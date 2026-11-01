@@ -13,7 +13,7 @@ use support::{Daemon, create, request};
 fn todo_survives_disconnect_restart_and_duplicate_retry_without_execution() {
     let mut daemon = Daemon::new();
     daemon.start();
-    let first = daemon.client().call(&create("save-1"));
+    let first = daemon.client().call(&create(&daemon, "save-1"));
     assert_eq!(first["kind"], "mutation");
     assert_eq!(first["change"]["todo"]["status"], "todo");
     let id = first["change"]["todo"]["id"].as_str().expect("Todo ID");
@@ -23,7 +23,7 @@ fn todo_survives_disconnect_restart_and_duplicate_retry_without_execution() {
     assert_eq!(todo["todo"], first["change"]["todo"]);
     daemon.stop();
     daemon.start();
-    assert_eq!(daemon.client().call(&create("save-1")), first);
+    assert_eq!(daemon.client().call(&create(&daemon, "save-1")), first);
     assert_eq!(daemon.client().call(&get), todo);
     let snapshot = daemon.client().call(&request("snapshot", "snapshot"));
     assert_eq!(snapshot["cursor"], first["cursor"]);
@@ -51,16 +51,16 @@ fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
     daemon.start();
     let mut subscriber = daemon.client();
     let initial =
-        subscriber.call(&json!({"version":1,"request_id":"watch","kind":"subscribe","after":null}));
+        subscriber.call(&json!({"version":2,"request_id":"watch","kind":"subscribe","after":null}));
     assert_eq!(initial["kind"], "snapshot");
-    let create_response = daemon.client().call(&create("create"));
+    let create_response = daemon.client().call(&create(&daemon, "create"));
     let first = subscriber.receive();
     assert_eq!(first["kind"], "events");
     assert_eq!(first["events"][0]["payload"], create_response["change"]);
     assert_eq!(first["cursor"], create_response["cursor"]);
     drop(subscriber);
-    let edit = json!({"version":1,"request_id":"edit","kind":"update_todo", "id":create_response["change"]["todo"]["id"],"expected_revision":1,"draft":{
-        "repo_path":"/fixture/repo-that-is-never-opened","title":"Edited greeting","objective":"Add a greeting and a test","acceptance":"Tests still pass"
+    let edit = json!({"version":2,"request_id":"edit","kind":"update_todo", "id":create_response["change"]["todo"]["id"],"expected_revision":1,"draft":{
+        "repo_path":daemon.repo_path(),"title":"Edited greeting","objective":"Add a greeting and a test","acceptance":"Tests still pass"
     }});
     let edited = daemon.client().call(&edit);
     assert_eq!(edited["change"]["todo"]["revision"], 2);
@@ -70,14 +70,14 @@ fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
         "duplicate edit returns original result"
     );
     let replay = daemon.client().call(
-        &json!({"version":1,"request_id":"reconnect","kind":"subscribe","after":first["cursor"]}),
+        &json!({"version":2,"request_id":"reconnect","kind":"subscribe","after":first["cursor"]}),
     );
     assert_eq!(replay["events"].as_array().expect("replay events").len(), 1);
     assert_eq!(replay["events"][0]["event_type"], "WorkstreamUpdated");
     assert_eq!(replay["events"][0]["payload"], edited["change"]);
     assert_eq!(replay["cursor"], edited["cursor"]);
     assert_eq!(replay["more"], false);
-    let reset = daemon.client().call(&json!({"version":1,"request_id":"reset","kind":"subscribe","after":{"database_id":"other-database","sequence":999}}));
+    let reset = daemon.client().call(&json!({"version":2,"request_id":"reset","kind":"subscribe","after":{"database_id":"other-database","sequence":999}}));
     assert_eq!(reset["kind"], "snapshot");
     assert_eq!(reset["todos"][0], edited["change"]["todo"]);
     daemon.stop();
@@ -106,7 +106,7 @@ fn concurrent_automatic_startup_has_one_authoritative_daemon() {
         "racing clients reached different daemons: {pids:?}"
     );
     let saved = daemon
-        .cli(&create("via-cli"))
+        .cli(&create(&daemon, "via-cli"))
         .wait_with_output()
         .expect("CLI create");
     assert!(
@@ -135,24 +135,24 @@ fn protocol_errors_bad_frames_and_stale_edits_do_not_mutate_state() {
     let mut daemon = Daemon::new();
     daemon.start();
     let mut client = daemon.client();
-    let mut bad_version = create("bad-version");
+    let mut bad_version = create(&daemon, "bad-version");
     bad_version["version"] = json!(99);
     assert_eq!(client.call(&bad_version)["code"], "incompatible_version");
     assert_eq!(
-        client.call(&json!({"version":1,"request_id":"start","kind":"start"}))["code"],
+        client.call(&json!({"version":2,"request_id":"start","kind":"start"}))["code"],
         "invalid_request"
     );
-    let mut bad_draft = create("invalid");
+    let mut bad_draft = create(&daemon, "invalid");
     bad_draft["draft"]["title"] = json!(" \t ");
     assert_eq!(client.call(&bad_draft)["code"], "validation");
-    let saved = client.call(&create("save"));
-    let mut changed = create("save");
+    let saved = client.call(&create(&daemon, "save"));
+    let mut changed = create(&daemon, "save");
     changed["draft"]["title"] = json!("Different objective");
     assert_eq!(client.call(&changed)["code"], "request_id_conflict");
     let mut edit = request("update_todo", "stale");
     edit["id"] = saved["change"]["todo"]["id"].clone();
     edit["expected_revision"] = json!(0);
-    edit["draft"] = create("draft")["draft"].clone();
+    edit["draft"] = create(&daemon, "draft")["draft"].clone();
     assert_eq!(client.call(&edit)["code"], "stale_revision");
     let mut oversized = UnixStream::connect(daemon.socket()).expect("connect oversized client");
     oversized
@@ -238,7 +238,7 @@ fn database_write_wait_does_not_block_async_ping_service() {
         .execute_batch("BEGIN IMMEDIATE")
         .expect("hold write lock");
     let mut writer = daemon.client();
-    writer.send(&create("waiting"));
+    writer.send(&create(&daemon, "waiting"));
     std::thread::sleep(std::time::Duration::from_millis(100));
     let start = Instant::now();
     assert_eq!(
@@ -273,12 +273,12 @@ fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
         writeln!(
             stream,
             "{}",
-            json!({"version":2,"request_id":request["request_id"],"kind":"pong","pid":123})
+            json!({"version":3,"request_id":request["request_id"],"kind":"pong","pid":123})
         )
         .expect("incompatible reply");
     });
     let output = daemon
-        .cli(&create("must-not-save"))
+        .cli(&create(&daemon, "must-not-save"))
         .wait_with_output()
         .expect("CLI finished");
     server.join().expect("fixture server completed");
@@ -296,14 +296,14 @@ fn disconnected_save_can_be_retried_without_duplicate_and_restart_after_crash_is
     let mut daemon = Daemon::new();
     daemon.start();
     let mut client = daemon.client();
-    client.send(&create("lost-reply"));
+    client.send(&create(&daemon, "lost-reply"));
     drop(client);
-    let saved = daemon.client().call(&create("lost-reply"));
+    let saved = daemon.client().call(&create(&daemon, "lost-reply"));
     assert_eq!(saved["kind"], "mutation");
     // Kill the daemon process owned by this test, retaining its socket and PID file.
     daemon.crash();
     daemon.start();
-    assert_eq!(daemon.client().call(&create("lost-reply")), saved);
+    assert_eq!(daemon.client().call(&create(&daemon, "lost-reply")), saved);
     let snapshot = daemon.client().call(&request("snapshot", "after-crash"));
     assert_eq!(snapshot["todos"].as_array().expect("Todos").len(), 1);
     assert_eq!(snapshot["cursor"]["sequence"], 1);
@@ -345,4 +345,77 @@ fn insecure_directories_and_symlink_database_are_rejected_before_services_start(
         }
         assert!(!daemon.socket().exists());
     }
+}
+
+#[test]
+fn repository_registration_resolves_aliases_and_defaults_without_execution_readiness() {
+    let mut daemon = Daemon::new();
+    let config = daemon.directory.path().join("menda.conf");
+    fs::write(&config,"default_base_branch current\nagent codex command /missing/codex\nagent claude command /missing/claude\nmax_process_retries 0\nstep_timeout_seconds 25\nunattended_execution yes\n").expect("fixture config");
+    let repo = std::path::PathBuf::from(daemon.repo_path());
+    fs::write(repo.join("dirty.txt"), b"user changes").expect("dirty source");
+    fs::create_dir(repo.join("nested")).expect("repository subdirectory");
+    let alias = daemon.directory.path().join("alias");
+    std::os::unix::fs::symlink(repo.join("nested"), &alias).expect("repository alias");
+    daemon.start();
+    let register =
+        json!({"version":2,"request_id":"register","kind":"register_project","repo_path":alias});
+    let registered = daemon.client().call(&register);
+    assert_eq!(registered["kind"], "project");
+    assert_eq!(registered["project"]["repo_path"], daemon.repo_path());
+    assert_eq!(
+        registered["project"]["registration"]["default_base_branch"],
+        "main"
+    );
+    assert_eq!(
+        daemon.client().call(&register),
+        registered,
+        "registration retry is idempotent"
+    );
+    let mut draft = create(&daemon, "save");
+    draft["draft"]["repo_path"] = json!(alias);
+    draft["draft"]["base_branch"] = json!("missing-branch");
+    let saved = daemon.client().call(&draft);
+    assert_eq!(saved["kind"], "mutation");
+    assert_eq!(
+        saved["change"]["project"]["id"],
+        registered["project"]["id"]
+    );
+    let planned = &saved["change"]["todo"]["planned"];
+    assert_eq!(
+        planned["implementation"]["agent"]["command"],
+        "/missing/codex"
+    );
+    assert_eq!(planned["implementation"]["agent"]["model"], Value::Null);
+    assert_eq!(planned["base_branch"], "missing-branch");
+    assert!(
+        planned["base_branch_issue"]
+            .as_str()
+            .expect("unavailable branch warning")
+            .contains("before Start")
+    );
+    assert_eq!(planned["unattended_default"], true);
+    assert_eq!(
+        planned["unattended_opt_in"], false,
+        "Save never grants unattended consent"
+    );
+    assert_eq!(planned["step_timeout_seconds"], 25);
+    assert_eq!(saved["change"]["todo"]["status"], "todo");
+    let snapshot = daemon
+        .client()
+        .call(&request("snapshot", "registered-snapshot"));
+    assert_eq!(snapshot["projects"].as_array().expect("projects").len(), 1);
+    assert_eq!(snapshot["cursor"]["sequence"], 2);
+    let initial = json!({"database_id":snapshot["cursor"]["database_id"],"sequence":0});
+    let replay = daemon
+        .client()
+        .call(&json!({"version":2,"request_id":"events","kind":"subscribe","after":initial}));
+    assert_eq!(replay["events"][0]["event_type"], "ProjectRegistered");
+    assert_eq!(replay["events"][0]["workstream_id"], Value::Null);
+    assert_eq!(replay["events"][1]["event_type"], "WorkstreamCreated");
+    assert_eq!(
+        fs::read(repo.join("dirty.txt")).expect("source preserved"),
+        b"user changes"
+    );
+    daemon.stop();
 }

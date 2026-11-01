@@ -17,7 +17,7 @@ def main():
         socket = root / "run/menda.sock"
 
         def call(kind, request_id, **fields):
-            request = dict(version=1, request_id=request_id, kind=kind, **fields)
+            request = dict(version=2, request_id=request_id, kind=kind, **fields)
             result = subprocess.run(
                 [str(BINARY), "--data-dir", str(root), "ipc"],
                 input=json.dumps(request) + "\n", text=True,
@@ -34,8 +34,12 @@ def main():
                 time.sleep(0.02)
 
         try:
-            print("Isolated Todo IPC demonstration; no agents or Git operations.")
-            draft = dict(repo_path=str(root / "illustrative-repo"), title="Add greeting",
+            print("Isolated Todo IPC demonstration; read-only repository discovery, no agents.")
+            repo=root / "repo"
+            repo.mkdir()
+            subprocess.run(["git","-C",str(repo),"init","--quiet","--initial-branch=main"],check=True)
+            subprocess.run(["git","-C",str(repo),"-c","user.name=Fixture","-c","user.email=fixture@example.invalid", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false","commit","--quiet","--allow-empty","-m","Initial"],check=True)
+            draft = dict(repo_path=str(repo), title="Add greeting",
                          objective="Add a greeting function and a test", acceptance="The test passes")
             saved = call("create_todo", "create", draft=draft)
             todo_id = saved["change"]["todo"]["id"]

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
@@ -9,6 +9,8 @@ pub(crate) const EVENT_BATCH: usize = 64;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TodoDraft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) base_branch: Option<String>,
     pub(crate) repo_path: String,
     pub(crate) title: String,
     pub(crate) objective: String,
@@ -34,6 +36,8 @@ impl TodoDraft {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Project {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) registration: Option<crate::git::Registration>,
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) repo_path: String,
@@ -42,6 +46,8 @@ pub(crate) struct Project {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Todo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) planned: Option<crate::config::Planned>,
     pub(crate) id: String,
     pub(crate) project_id: String,
     pub(crate) title: String,
@@ -76,15 +82,26 @@ pub(crate) struct Change {
 pub(crate) struct Event {
     pub(crate) sequence: i64,
     pub(crate) id: String,
-    pub(crate) workstream_id: String,
+    pub(crate) workstream_id: Option<String>,
     pub(crate) event_type: String,
     pub(crate) timestamp: i64,
-    pub(crate) payload: Change,
+    pub(crate) payload: EventPayload,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub(crate) enum EventPayload {
+    Todo(Box<Change>),
+    Project { project: Project },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
+    GetConfig,
+    RegisterProject {
+        repo_path: String,
+    },
     Ping,
     CreateTodo {
         draft: TodoDraft,
@@ -108,7 +125,10 @@ pub(crate) enum Operation {
 
 impl Operation {
     pub(crate) fn is_mutation(&self) -> bool {
-        matches!(self, Self::CreateTodo { .. } | Self::UpdateTodo { .. })
+        matches!(
+            self,
+            Self::CreateTodo { .. } | Self::UpdateTodo { .. } | Self::RegisterProject { .. }
+        )
     }
 }
 
@@ -165,6 +185,13 @@ impl Response {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
+    Config {
+        config: Box<crate::config::Config>,
+    },
+    Project {
+        project: Box<Project>,
+        cursor: Cursor,
+    },
     Pong {
         pid: u32,
     },

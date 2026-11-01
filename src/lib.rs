@@ -1,7 +1,9 @@
 //! Shared entrypoints for the demo frontend and durable Todo daemon.
 
+mod config;
 mod daemon;
 mod demo;
+mod git;
 mod ipc;
 mod model;
 mod paths;
@@ -11,23 +13,13 @@ mod tui;
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 
-/// Parse frontend arguments and launch the demo only when explicitly requested.
+/// Launch the persistent frontend, explicit demo, or supported CLI commands.
 pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
-    if args
-        .first()
-        .is_some_and(|arg| arg == "ipc" || arg == "--data-dir")
-    {
-        let result = ipc::data_directory(&args).and_then(|(root, rest)| {
-            anyhow::ensure!(rest == ["ipc"], "usage: menda [--data-dir PATH] ipc");
-            ipc::command(root)
-        });
-        return report("menda", result);
-    }
     match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: menda --demo | menda [--data-dir PATH] ipc\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. Changes are lost on exit.\nProduction TUI is deferred to task 03.\nDemo uses no database or daemon. No agents or Git operations are launched."
+                "Usage: menda --demo | menda [--data-dir PATH] [ipc | config validate]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. Changes are lost on exit.\nRun without --demo for persistent Todo preparation.\nDemo uses no database, daemon, or Git commands. Production uses read-only Git discovery; no agents are launched."
             );
             ExitCode::SUCCESS
         }
@@ -44,10 +36,41 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
                 }
             }
         }
-        _ => {
-            eprintln!("menda: production mode is not implemented; use menda --demo or --help");
-            ExitCode::FAILURE
-        }
+        _ => report(
+            "menda",
+            (|| -> anyhow::Result<()> {
+                let (root, rest) = ipc::data_directory(&args)?;
+                match rest {
+                    [command] if command == "ipc" => ipc::command(root),
+                    [group, command] if group == "config" && command == "validate" => {
+                        let config = if root.join("menda.conf").exists() {
+                            config::Config::load(&root)?
+                        } else {
+                            config::Config::defaults(&root)
+                        };
+                        println!(
+                            "{}: valid ({} / {} / {})",
+                            root.join("menda.conf").display(),
+                            config.default_agent,
+                            config.review_agent,
+                            config.lead_agent
+                        );
+                        Ok(())
+                    }
+                    [] => {
+                        anyhow::ensure!(
+                            io::stdin().is_terminal() && io::stdout().is_terminal(),
+                            "menda requires an interactive terminal; use --demo, config validate, or ipc"
+                        );
+                        tui::run_live(paths::AppPaths::prepare(&root)?)?;
+                        Ok(())
+                    }
+                    _ => anyhow::bail!(
+                        "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate] | --demo"
+                    ),
+                }
+            })(),
+        ),
     }
 }
 
@@ -56,7 +79,7 @@ pub fn daemon(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "Usage: mendad [--data-dir ABSOLUTE_PATH]\n\nForeground local Todo daemon; default data directory: ~/.menda.\nNo agents or Git operations are launched. Use Ctrl-C or an IPC shutdown request to stop."
+            "Usage: mendad [--data-dir ABSOLUTE_PATH]\n\nForeground local Todo daemon; default data directory: ~/.menda.\nNo agents are launched; repository discovery uses read-only Git. Use Ctrl-C or an IPC shutdown request to stop."
         );
         return ExitCode::SUCCESS;
     }

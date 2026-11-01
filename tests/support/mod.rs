@@ -48,10 +48,40 @@ impl Daemon {
             .expect("isolated data directory");
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
             .expect("private test directory");
+        let repo = directory.path().join("repo");
+        std::fs::create_dir(&repo).expect("fixture repo");
+        fixture_git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+        fixture_git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "Initial",
+            ],
+        );
         Self {
             directory,
             children: vec![],
         }
+    }
+    pub fn repo_path(&self) -> String {
+        self.directory
+            .path()
+            .join("repo")
+            .canonicalize()
+            .expect("fixture path")
+            .to_string_lossy()
+            .into_owned()
     }
     pub fn socket(&self) -> PathBuf {
         self.directory.path().join("run/menda.sock")
@@ -188,11 +218,25 @@ impl Drop for Daemon {
 }
 
 pub fn request(kind: &str, id: &str) -> Value {
-    json!({"version":1,"request_id":id,"kind":kind})
+    json!({"version":2,"request_id":id,"kind":kind})
 }
 
-pub fn create(id: &str) -> Value {
-    json!({"version":1,"request_id":id,"kind":"create_todo","draft": {
-        "repo_path":"/fixture/repo-that-is-never-opened", "title":"Greeting", "objective":"Add a greeting and a test", "acceptance":"Tests pass"
+pub fn create(daemon: &Daemon, id: &str) -> Value {
+    json!({"version":2,"request_id":id,"kind":"create_todo","draft": {
+        "repo_path":daemon.repo_path(), "title":"Greeting", "objective":"Add a greeting and a test", "acceptance":"Tests pass"
     }})
+}
+
+fn fixture_git(repo: &std::path::Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .expect("fixture Git");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

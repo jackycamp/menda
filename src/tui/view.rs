@@ -27,7 +27,11 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     if area.width < 20 || area.height < 14 {
         frame.render_widget(
-            Paragraph::new("Demo\nResize to at least 20 x 14.\nCtrl-C: quit"),
+            Paragraph::new(if app.live.is_none() {
+                "Demo\nResize to at least 20 x 14.\nCtrl-C: quit"
+            } else {
+                "Menda\nResize to at least 20 x 14.\nCtrl-C: quit"
+            }),
             area,
         );
         return;
@@ -39,14 +43,20 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
     ])
     .areas(area);
     frame.render_widget(
-        Paragraph::new("Menda | Demo | fixtures only; nothing runs or persists")
-            .style(ACCENT)
-            .wrap(Wrap { trim: false }),
+        Paragraph::new(if app.live.is_none() {
+            "Menda | Demo | fixtures only; nothing runs or persists"
+        } else if app.connected {
+            "Menda | Connected | durable Todo preparation"
+        } else {
+            "Menda | Disconnected | reconnecting; input retained"
+        })
+        .style(ACCENT)
+        .wrap(Wrap { trim: false }),
         header,
     );
     let help = match &app.screen {
         Screen::Board => {
-            "Arrows/hjkl: select | Enter: details | n: new Todo | e: edit | r: review | q/Ctrl-C: quit"
+            "Arrows/hjkl: select | Enter: details | n: new Todo | p: register repo | e: edit | r: review | q/Ctrl-C: quit"
         }
         Screen::Form(_) => {
             "Tab/Shift-Tab: field | Type: append | Backspace: delete | Ctrl-U: clear | Enter: newline in objective/notes | Ctrl-S: save | Esc: discard | Ctrl-C: quit"
@@ -60,19 +70,25 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         Screen::Board => board(frame, body, app),
         Screen::Form(form) => {
             board(frame, body, app);
-            form.render(frame, area);
+            let preview=app.config.as_ref().map(|c|format!("Workspace: {} | Roles: {}/{}/{}\nBase: {} | Save grants no execution permission",c.default_workspace_mode,c.default_agent,c.review_agent,c.lead_agent,c.default_base_branch))
+                .unwrap_or_else(||if app.live.is_none() {"* Required. Demo repo path; not opened or validated.".into()} else {"Waiting for daemon defaults; input stays editable.".into()});
+            form.render(frame, area, app.live.is_none(), &preview);
         }
         Screen::Details | Screen::Review => {
             if let Some(index) = app.selected() {
                 let text = if matches!(app.screen, Screen::Review) {
                     review(&app.source.tasks[index])
                 } else {
-                    details(&app.source.tasks[index], app.notice)
+                    details(&app.source.tasks[index], &app.notice, app.live.is_none())
                 };
                 let block = Block::bordered().title(if matches!(app.screen, Screen::Review) {
                     "Demo review | read only"
                 } else {
-                    "Demo details | read only progress"
+                    if app.live.is_none() {
+                        "Demo details | read only progress"
+                    } else {
+                        "Task details | read only progress"
+                    }
                 });
                 let inner = block.inner(body);
                 let status = app.source.tasks[index].status;
@@ -207,7 +223,7 @@ fn card(frame: &mut Frame, area: Rect, task: &Task, selected: bool) {
     );
 }
 
-fn details(task: &Task, notice: &str) -> String {
+fn details(task: &Task, notice: &str, demo: bool) -> String {
     let draft = &task.draft;
     let mut text = format!(
         "{}\nStatus: {}\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nWorkspace: {}\nBase branch: auto (fixture default)\nRoles/models: configured defaults (preview only)\nWorkflow: implement-review v1 (fixed)\nAgent: {}\nActivity: {}\nElapsed: {}\nAttention: {}\n\nProgress (latest fixture pass; read only)\n",
@@ -226,6 +242,56 @@ fn details(task: &Task, notice: &str) -> String {
         task.elapsed,
         task.attention,
     );
+    if let Some(planned) = task.record.as_ref().and_then(|r| r.planned.as_ref()) {
+        text = format!(
+            "{}\nStatus: {}\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nWorkspace: {} (not created)\nBase choice: {} -> {}\n{}\nImplementation: {} / {}\nReview: {} / {}\nLead: {} / {}\nTimeout: {}s | Process retries: {} | Review iterations: {}\nUnattended preference: {} | Task opt-in: no (requires Start)\nPlanned defaults; execution settings will resolve at Start.\n\nProgress (not started)\n",
+            draft.title,
+            task.status.label(),
+            draft.repo,
+            draft.objective,
+            optional(&draft.acceptance),
+            planned.workspace_mode,
+            planned.base_branch_choice,
+            planned.base_branch,
+            planned
+                .base_branch_issue
+                .as_deref()
+                .unwrap_or("Base branch is available"),
+            planned.implementation.provider,
+            planned
+                .implementation
+                .agent
+                .model
+                .as_deref()
+                .unwrap_or("provider default"),
+            planned.review.provider,
+            planned
+                .review
+                .agent
+                .model
+                .as_deref()
+                .unwrap_or("provider default"),
+            planned.lead.provider,
+            planned
+                .lead
+                .agent
+                .model
+                .as_deref()
+                .unwrap_or("provider default"),
+            planned.step_timeout_seconds,
+            planned.max_process_retries,
+            planned.max_review_iterations,
+            planned.unattended_default
+        );
+    } else if !demo {
+        text = format!(
+            "{}\nStatus: Todo\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nLegacy Todo: edit and save to register its repository and resolve planned defaults.\n\nProgress (not started)\n",
+            draft.title,
+            draft.repo,
+            draft.objective,
+            optional(&draft.acceptance)
+        );
+    }
     for (index, step) in STEPS.iter().enumerate() {
         let marker = match task.step {
             _ if task.status == Status::Completed => "[done]",
@@ -235,7 +301,11 @@ fn details(task: &Task, notice: &str) -> String {
         };
         text.push_str(&format!("{marker} {step}\n"));
     }
-    text.push_str("\nExecution history (static fixtures; no processes)\n");
+    text.push_str(if demo {
+        "\nExecution history (static fixtures; no processes)\n"
+    } else {
+        "\nExecution history\n"
+    });
     if task.history.is_empty() {
         text.push_str("No executions. Saved Todo only.\n");
     }
@@ -246,9 +316,11 @@ fn details(task: &Task, notice: &str) -> String {
     if task.status == Status::NeedsReview {
         text.push_str("Review 1: fixture snapshot demo-review-1. Press r to inspect.\n");
     } else {
-        text.push_str(
-            "No captured logs or real artifacts. Displayed activity is static demo data.\n",
-        );
+        text.push_str(if demo {
+            "No captured logs or real artifacts. Displayed activity is static demo data.\n"
+        } else {
+            "No executions, logs, or changes. Todo preparation only.\n"
+        });
     }
     text.push_str(&format!(
         "\nAvailable: {}\n{notice}\nStart, Pause, Resume, Cancel, and approval are deferred.\n",

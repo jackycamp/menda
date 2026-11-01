@@ -1,0 +1,100 @@
+# Configuration and preparing Todos
+
+The daemon reads `menda.conf` from its application directory, normally
+`~/.menda/menda.conf`. `--data-dir` selects an isolated application directory and
+configuration file. It generates the [default file](../src/config/default.conf)
+only when no file exists. Existing files are never replaced. Built-in defaults
+apply to settings omitted from the file.
+
+Run `menda config validate` to check the file without launching agents or a daemon.
+Errors include the file path and physical line number. A missing file validates
+the built-in defaults. The daemon applies the same parser on startup. Configuration
+reload, edit/get commands, configurable keyboard/mouse behavior, and per-task
+provider/workspace overrides belong to later delivery tasks; restart the daemon
+to apply file edits for now. Parsed UI preferences and bindings are retained but
+not applied in task 03. The frontend currently uses its documented fixed keys.
+
+## Grammar
+
+Each physical line contains one directive, with space/tab-separated tokens.
+Blank lines and lines beginning with `#` after whitespace are ignored. Comments
+occupy entire lines; inline comments are not supported. A `#` inside a value is
+literal text. A token can be unquoted or fully double quoted. Inside quotes, only
+`\\` and `\"` escapes are supported. Unknown escapes, unterminated quotes,
+embedded quotes in an unquoted token, and text after a closing quote are errors.
+There are no continuations, includes, environment substitutions, shell execution,
+or globs. An `include` directive produces an unsupported-directive error.
+
+For example:
+
+```conf
+agent codex command "/Applications/Agent Tools/codex"
+agent codex model default
+worktree_directory "worktrees with spaces"
+```
+
+Commands are executable names or paths, never shell command lines. Names without
+a slash remain names for future PATH lookup. Relative executable paths containing
+a slash and relative worktree paths resolve against the configuration directory.
+A leading `~/` expands only for these path settings; it stays literal in model
+names and other text. `model default` means no explicit model override.
+
+Duplicate scalar settings use the final value. Agent settings resolve per provider
+and property; key mappings resolve per key. Unknown directives, properties, keys,
+actions, providers, and malformed values are errors. Provider installation and
+authentication are not checked when parsing configuration or saving Todos.
+
+## Supported settings
+
+| Directive | Default | Allowed values |
+| --- | --- | --- |
+| `default_agent` | `codex` | `codex`, `claude` |
+| `review_agent` | `claude` | `codex`, `claude` |
+| `lead_agent` | `claude` | `codex`, `claude` |
+| `agent <provider> command` | provider name | nonempty executable name/path |
+| `agent <provider> model` | `default` | nonempty model name, or `default` |
+| `max_concurrent_agents` | `5` | positive 32-bit integer |
+| `default_workspace_mode` | `worktree` | `worktree`, `existing` (planned only) |
+| `worktree_directory` | `worktrees` | path relative to configuration directory, or absolute |
+| `default_base_branch` | `auto` | `auto`, `default`, `current`, or explicit ref |
+| `cleanup` | `prompt` | `prompt`, `never`; automatic destructive cleanup is unsupported |
+| `max_review_iterations` | `3` | nonnegative 32-bit integer |
+| `max_process_retries` | `0` | nonnegative 32-bit integer |
+| `step_timeout_seconds` | `1800` | positive 32-bit integer |
+| `unattended_execution` | `no` | `yes`, `no` |
+| `resume_sessions` | `yes` | `yes`, `no` |
+| `mouse_enabled` | `yes` | `yes`, `no` (applied in a later task) |
+| `show_activity` | `yes` | `yes`, `no` (applied in a later task) |
+| `refresh_interval` | `250` | positive integer, milliseconds (applied in a later task) |
+| `map <key> <action>` | Ctrl-N new, Ctrl-R review | parsed and retained; runtime mapping is deferred |
+
+Supported key tokens are a character or `enter`, `escape`, `tab`, or an arrow name,
+with optional `ctrl+`, `alt+`, or `shift+` modifiers. Actions are `new_workstream`,
+`review_workstream`, `quit`, `open_details`, `edit_workstream`, `start_workstream`,
+`pause_workstream`, `resume_workstream`, and `cancel_workstream`.
+
+## Repository and base branch
+
+Use `p` on the board to register a repository, or enter its path when creating a
+Todo. Discovery canonicalizes symlinks and subdirectories to the checkout root.
+Bare repositories and non-repository directories are rejected. The application
+runs only read-only Git discovery commands at this stage; it never fetches,
+creates a branch/worktree, checks out files, or cleans a source checkout.
+
+For `auto` / `default`, prefer a locally available `origin/HEAD` target, then
+local `main`, local `master`, then the current branch or detached HEAD commit.
+No network discovery occurs. `current` selects the current branch or detached
+commit. Explicit refs resolve locally using Git’s commit verification. If a
+selected base has no commit, including an unborn repository, the Todo is still
+saved with a visible issue to resolve before Start.
+
+Each saved Todo records planned role/model choices, workspace mode, base choice,
+timeout, review/process retry limits, and session preference. These are preparation
+defaults, not an execution contract; Start will resolve and persist effective
+settings in a later task. Saving never grants permission to execute. In particular,
+`unattended_execution yes` records a preference while the Todo’s explicit
+`unattended_opt_in` remains false until a future Start authorization.
+
+Schema-1 records are retained by migration. Their repository metadata and planned
+defaults become available when they are edited and saved. Historical events and
+successful request IDs are preserved.

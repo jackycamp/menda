@@ -2,15 +2,42 @@
 
 Local terminal supervision of autonomous coding tasks.
 
-Delivery tasks 01 and 02 provide an explicitly labelled, in-memory demo and a
-persistent Todo daemon with JSON IPC. The production board connection is task 03.
+Delivery tasks 01–03 provide a persistent Todo board, repository registration,
+configuration defaults, and a local SQLite daemon. A labelled in-memory demo is
+also available.
 The agreed scope and delivery sequence are documented in:
 
 - [MVP specification](/Users/jack/notes/menda/mvp-spec.md)
 - [Agent delivery plan](docs/implementation-plan.md)
 - [Specification consistency review](docs/spec-consistency-review.md)
 
-Run the demo from this directory (Rust 1.89 or newer):
+Build both binaries and launch the persistent board (Rust 1.89 or newer):
+
+```sh
+cargo build --bins
+cargo run --bin menda
+```
+
+Press `p` to register a repository, then `n` to create a Todo. You can also enter a
+repository directly in the task form; Save registers it if needed. Relative repo
+paths resolve against the frontend’s working directory. Save persists the task
+without launching agents or creating task branches/worktrees. Close and reopen
+the TUI to find the same Todo. Multiple clients receive live updates, and the
+frontend reconnects after a daemon restart while preserving draft input.
+
+The production form adds a base-branch field: `auto` / `default`, `current`, or an
+explicit ref. It previews role and workspace defaults. Details show planned
+models, limits, the resolved base, and any issue to resolve before Start. The
+repository may be dirty and providers may be unavailable or unauthenticated when
+saving a draft. Start and workflow execution remain unavailable.
+
+For isolated application data, use `menda --data-dir /absolute/private/directory`.
+The default is `~/.menda`. The daemon generates `menda.conf` only if absent.
+Validate it with `menda config validate` (or put `--data-dir PATH` before `config`).
+See [configuration](docs/configuration.md) and [IPC](docs/ipc.md) for details.
+
+Run the explicit in-memory demo:
+
 
 ```sh
 cargo run --bin menda -- --demo
@@ -42,19 +69,20 @@ Seeded paths such as `/demo/menda` are illustrative; paths are not opened or
 validated as Git repositories. Details and review scroll with arrow keys or
 Page Up / Page Down; `Home` returns to the top.
 
-All tasks, elapsed times, activity, history, diffs, and verification results are
-fixtures. Changes are lost on exit. The demo reads and writes no application data,
+In demo mode, tasks, elapsed times, activity, history, diffs, and verification
+results are fixtures. Demo changes are lost on exit. The demo reads and writes no application data,
 launches no agents or Git operations, and does not start a daemon. Start, Pause,
-Resume, Cancel, approval, feedback, provider settings, and the production TUI
-are deferred. Running `menda` without `--demo` reports an unimplemented TUI and
-exits unsuccessfully. `mendad` now runs the real Todo daemon. Task 09 is the first
+Resume, Cancel, approval, feedback, and per-task execution overrides are deferred.
+`mendad` runs the real Todo daemon; closing the frontend leaves it running. Task 09 is the first
 real task from Todo to Done.
 
-The task 02 foundation can be exercised independently of the demo UI:
+Exercise the persistent IPC foundation or full production terminal flow in
+disposable repositories and isolated application directories:
 
 ```sh
 cargo build --bins
 python3 tests/ipc_demo.py
+python3 tests/production_terminal.py
 ```
 
 This demonstration saves and edits a Todo, disconnects clients, restarts the
@@ -72,6 +100,7 @@ cargo doc --no-deps
 cargo build --bins
 python3 tests/demo_terminal.py
 python3 tests/ipc_demo.py
+python3 tests/production_terminal.py
 ```
 
 The opt-in Python smoke test uses a Unix pseudo-terminal and temporary home and
@@ -84,5 +113,7 @@ Daemon tests use isolated temporary application directories and cover persistenc
 atomic rollback, duplicate mutations, revisions, ordered replay, crash/restart,
 concurrent automatic startup, protocol compatibility, private permissions, and
 async responsiveness while SQLite waits for a write lock. Unix-socket integration
-tests require permission to bind local sockets. No test uses the normal Menda
-database or launches a provider.
+tests require permission to bind local sockets. No test uses the normal Menda database or launches a provider. Fixture setup
+creates temporary Git commits; application operations only inspect repository
+metadata. The production PTY test checks that source content, refs, and worktree
+listings remain unchanged.

@@ -1,86 +1,47 @@
 #!/usr/bin/env python3
 """Opt-in Unix PTY smoke test. Run after cargo build --bins."""
 
-import fcntl
-import os
 from pathlib import Path
-import pty
-import select
-import signal
-import struct
-import subprocess
+import sys
 import tempfile
-import termios
-import time
 
-BINARY = Path(__file__).resolve().parents[1] / "target/debug/menda"
+sys.dont_write_bytecode = True
+from production_terminal import Terminal
 
 
 def smoke(exit_key):
-    master, slave = pty.openpty()
-    before = termios.tcgetattr(slave)
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
-    with tempfile.TemporaryDirectory(prefix="menda-demo-smoke-") as directory:
-        env = dict(os.environ, TERM="xterm-256color", HOME=directory)
-        process = subprocess.Popen(
-            [str(BINARY), "--demo"], stdin=slave, stdout=slave, stderr=slave,
-            cwd=directory, env=env,
-        )
-        transcript = bytearray()
-
-        def drain(seconds=0.2):
-            deadline = time.monotonic() + seconds
-            chunk = bytearray()
-            while time.monotonic() < deadline:
-                readable, _, _ = select.select([master], [], [], 0.02)
-                if readable:
-                    data = os.read(master, 65536)
-                    chunk.extend(data)
-                    transcript.extend(data)
-            return chunk
-
-        def send(keys):
-            os.write(master, keys)
-            return drain()
-
+    with tempfile.TemporaryDirectory(prefix="menda-demo-smoke-", dir="/tmp") as directory:
+        root = Path(directory)
+        terminal = Terminal(root, root, None, demo=True)
         try:
-            drain(0.5)
-            assert b"Demo" in transcript and b"Todo" in transcript
-            send(b"n")
-            assert b"required" in send(b"\x13"), "empty form must reject save"
-            for value in (b"/demo/repo", b"Smoke title", b"Smoke objective", b"Works"):
-                send(value)
-                send(b"\t")
-            saved_output = send(b"\x13")
-            assert b"memory" in saved_output, repr(saved_output[-2000:])
-            send(b"e\t edited\x13")
-            send(b"\r")
-            send(b"\x1b[6~")
-            send(b"\x1b")
-            send(b"lj\r")
-            send(b"\x1b[6~")
-            send(b"\x1b")
-            assert b"review" in send(b"jjr").lower()
-            for _ in range(5):
-                send(b"\x1b[6~")
-            # Resize while a screen is open, then return to the narrow board.
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 15, 40, 0, 0))
-            process.send_signal(signal.SIGWINCH)
-            drain()
-            send(b"\x1b")
-            send(exit_key)
-            process.wait(timeout=5)
-            drain()
-            assert process.returncode == 0, transcript.decode(errors="replace")
-            assert termios.tcgetattr(slave) == before, "terminal settings were not restored"
-            assert b"\x1b[?1049l" in transcript, "alternate screen was not restored"
-            assert list(Path(directory).iterdir()) == [], "demo created application files"
+            terminal.wait(lambda screen: "Demo" in screen and "Todo" in screen, "demo board")
+            terminal.send("n")
+            terminal.wait(lambda screen: "New Todo" in screen, "new task modal")
+            terminal.send(b"\x13")
+            terminal.wait(lambda screen: "Repository path is required" in screen, "required fields")
+            for text in ("/demo/repo", "\tSmoke title", "\tSmoke objective", "\tWorks"):
+                terminal.send(text)
+            terminal.send(b"\x13")
+            terminal.wait(lambda screen: "New Todo" not in screen and "Smoke title" in screen, "saved demo Todo")
+            terminal.send("e\t edited")
+            terminal.send(b"\x13")
+            terminal.wait(lambda screen: "Edit Todo" not in screen and "Smoke title edited" in screen, "edited demo Todo")
+            terminal.send("\r")
+            terminal.wait(lambda screen: "Demo details" in screen, "Todo details")
+            terminal.send(b"\x1b")
+            terminal.send("lj\r")
+            terminal.wait(lambda screen: "Demo details" in screen and "Add greeting function" in screen, "running fixture details")
+            terminal.send(b"\x1b")
+            terminal.send("jjr")
+            terminal.wait(lambda screen: "Demo review" in screen, "fixture review")
+            terminal.send(b"\x1b[6~")
+            terminal.resize(40, 15)
+            terminal.wait(lambda screen: "Demo" in screen, "narrow rendering")
+            terminal.send(b"\x1b")
+            terminal.quit(exit_key)
+            assert list(root.iterdir()) == [], "demo created application files"
         finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
-            os.close(master)
-            os.close(slave)
+            terminal.close()
 
 
 if __name__ == "__main__":

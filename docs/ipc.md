@@ -1,7 +1,7 @@
 # Todo daemon and IPC
 
-Task 02 adds a local daemon and durable Todo operations. The production board is
-not connected yet. `menda --demo` continues to use its in-memory fixtures.
+Task 03 connects the production board and task form to the durable Todo daemon.
+`menda --demo` continues to use its isolated in-memory fixtures.
 
 Build both executables before using IPC:
 
@@ -12,7 +12,7 @@ cargo build --bins
 `mendad [--data-dir ABSOLUTE_PATH]` runs the daemon in the foreground. Without an
 override it uses `~/.menda`. The daemon creates private application directories,
 `menda.db`, a diagnostic PID file, and `run/menda.sock`. It stores no agent
-credentials and runs no agents or Git commands. Only Todo records can be created.
+credentials and runs no agents. Repository discovery uses read-only Git commands. Only Todo records can be created.
 
 `menda [--data-dir ABSOLUTE_PATH] ipc` reads one newline-terminated JSON request
 from stdin, starts the sibling `mendad` executable if necessary, and prints JSON
@@ -30,30 +30,35 @@ python3 tests/ipc_demo.py
 This script uses its own temporary data directory. It saves and edits a Todo
 through separate clients, stops the daemon, automatically restarts it, confirms
 that the same record and cursor survive, then shuts it down and removes the
-script-owned data. It does not touch `~/.menda` or open a repository.
+script-owned data. It does not touch `~/.menda` or a development checkout. It creates its own
+disposable Git repository and preserves it throughout the demonstration.
 
 ## Requests
 
 Transport is newline-delimited UTF-8 JSON over a Unix domain socket. Protocol
-version 1 requires `version`, `request_id`, and `kind`. Request IDs contain 1 to
+version 2 requires `version`, `request_id`, and `kind`. Request IDs contain 1 to
 128 bytes without control characters. These examples use an isolated directory:
 
 ```sh
 menda_data_dir="$(mktemp -d /tmp/menda-ipc.XXXXXX)"
 target/debug/menda --data-dir "$menda_data_dir" ipc <<'JSON'
-{"version":1,"request_id":"create-example-1","kind":"create_todo","draft":{"repo_path":"/example/project","title":"Add greeting","objective":"Add a greeting function and a test","acceptance":"The test passes"}}
+{"version":2,"request_id":"create-example-1","kind":"create_todo","draft":{"repo_path":"/absolute/path/to/your/repository","title":"Add greeting","objective":"Add a greeting function and a test","acceptance":"The test passes"}}
 JSON
 ```
 
-The repository path must be absolute. It is metadata in task 02: no filesystem
-or Git validation occurs. The first Todo for a path creates a project row;
-subsequent Todos for the same literal path share that row. Canonical repository
-identity, registration, configuration, and base-branch selection belong to task 03.
+The repository path must be absolute and identify a Git working repository. The
+daemon discovers and canonicalizes its root, so a symlink or subdirectory maps to
+the same project. Saving a Todo registers its repository if necessary. Registration
+can also be requested before creating any task. No branches, commits, worktrees,
+workspace locks, or provider processes are created by these operations. Dirty
+source checkouts are accepted when preparing drafts.
 
 Supported kinds:
 
 | Kind | Additional fields | Result kind |
 | --- | --- | --- |
+| `get_config` | none | `config`, the daemon’s active defaults |
+| `register_project` | `repo_path` | `project`, including registration and cursor |
 | `ping` | none | `pong`, including the daemon PID |
 | `create_todo` | `draft` | `mutation`, including `change` and `cursor` |
 | `update_todo` | `id`, `expected_revision`, `draft` | `mutation` |
@@ -64,7 +69,8 @@ Supported kinds:
 | `subscribe` | `after`: cursor or `null` | initial `snapshot` or `events`, then `events` |
 | `shutdown` | none | `stopping` |
 
-A draft has `repo_path`, `title`, `objective`, and optional `acceptance`. Title and
+A draft has `repo_path`, `title`, `objective`, optional `acceptance`, and optional
+`base_branch` (`auto`, `default`, `current`, or an explicit ref). Title and
 objective must contain non-whitespace text. Updating requires the revision most
 recently read by the client; a successful edit increments it. Every response has
 `version`, `request_id`, and `kind`. Errors have kind `error`, `code`, and `message`.
@@ -83,7 +89,7 @@ To stop the example daemon cleanly:
 
 ```sh
 target/debug/menda --data-dir "$menda_data_dir" ipc <<'JSON'
-{"version":1,"request_id":"stop-example-1","kind":"shutdown"}
+{"version":2,"request_id":"stop-example-1","kind":"shutdown"}
 JSON
 ```
 
@@ -101,8 +107,10 @@ Use a dedicated connection for a subscription. The server subscribes to change
 notifications before reading the initial state, so a concurrent write cannot fall
 between the snapshot and the stream. Events have a unique ID, workstream ID,
 event type, Unix timestamp in seconds, structured payload, and a global sequence.
-Each payload contains the full changed Todo and its project metadata. Apply it
-as an upsert to both collections.
+Workstream payloads contain the full changed Todo and its project metadata; apply
+them as upserts to both collections. `ProjectRegistered` payloads contain only
+`project` and have a null `workstream_id`. Upsert the project without creating a
+Todo. Registration also advances the durable event cursor.
 
 Keep the cursor only after applying a batch. After disconnection, subscribe with
 that cursor to replay committed events strictly after its sequence. `more: true`
@@ -123,8 +131,10 @@ a PID file is diagnostic only. Application directories require mode 0700 and
 current-user ownership. Files and the socket use mode 0600. Insecure existing
 paths and symlinks at application files are rejected rather than rewritten.
 
-Schema 1 stores only projects, Todos, events, request results, and database
-identity. SQLite is bundled, uses WAL and foreign keys, and runs on a dedicated
+Schema 2 stores projects, planned Todo defaults, registration metadata, events,
+request results, and database identity. Migration from schema 1 preserves records,
+event sequences, and successful mutation IDs. Legacy Todos have no planned
+settings until edited and saved. SQLite is bundled, uses WAL and foreign keys, and runs on a dedicated
 blocking worker. Mutations acquire the SQLite write lock before reading and write
 state, events, and request results in the same transaction. Future schema versions
 are rejected without migration or execution.
@@ -144,6 +154,15 @@ daemon log. The Rust minimum version is 1.89 because the selected bundled SQLite
 binding requires it.
 
 The implementation and deterministic tests were validated on macOS. Linux
-validation remains part of the cross-platform delivery work. Live agents,
-workflow execution, recovery of uncertain agent work, real Git registration, and
-the persistent production TUI are outside task 02.
+validation remains part of the cross-platform delivery work. Live agents, workflow execution, and recovery of uncertain agent work remain
+outside task 03. Configuration edits take effect after daemon restart until the
+explicit reload controls are delivered.
+
+
+## Protocol upgrade
+
+Task 03 uses protocol 2 because registration adds project-only events. Old clients
+and daemons fail the version handshake; a client never starts a second writer to
+work around that error. Stop an older daemon with its matching client or Ctrl-C
+in its foreground terminal before using the updated binaries. Database migration
+occurs once the updated daemon has acquired exclusive ownership.

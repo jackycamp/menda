@@ -1,3 +1,5 @@
+mod live;
+mod source;
 mod task_form;
 mod view;
 
@@ -5,8 +7,10 @@ use std::io;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::demo::DemoSource;
+use crate::ipc::{Operation, ResponseBody, TodoDraft};
 use crate::model::{Draft, Status};
+use live::{Live, Update};
+use source::BoardCache;
 use task_form::TaskForm;
 
 const COLUMNS: [&str; 3] = ["Todo", "In Progress", "Done"];
@@ -21,24 +25,153 @@ enum Screen {
 
 #[derive(Debug)]
 struct App {
-    source: DemoSource,
+    source: BoardCache,
+    live: Option<Live>,
+    config: Option<crate::config::Config>,
+    connected: bool,
     screen: Screen,
     column: usize,
     row: usize,
     scroll: u16,
-    notice: &'static str,
+    notice: String,
 }
 
 impl App {
     fn demo() -> Self {
         Self {
-            source: DemoSource::fixtures(),
+            source: BoardCache::demo(),
+            live: None,
+            config: None,
+            connected: true,
             screen: Screen::Board,
             column: 0,
             row: 0,
             scroll: 0,
-            notice: "In-memory fixtures. All changes are lost on exit.",
+            notice: "In-memory fixtures. All changes are lost on exit.".into(),
         }
+    }
+
+    fn production(paths: crate::paths::AppPaths) -> Self {
+        Self {
+            source: BoardCache::default(),
+            live: Some(Live::start(paths)),
+            config: None,
+            connected: false,
+            screen: Screen::Board,
+            column: 0,
+            row: 0,
+            scroll: 0,
+            notice: "Connecting to local daemon…".into(),
+        }
+    }
+
+    fn form(&self, draft: Draft, editing: Option<usize>) -> TaskForm {
+        let mut form = TaskForm::new(draft, editing);
+        if self.live.is_some() {
+            let record = editing
+                .and_then(|i| self.source.tasks.get(i))
+                .and_then(|t| t.record.as_ref());
+            form.record = record.map(|r| (r.id.clone(), r.revision));
+            let base = record
+                .and_then(|r| r.planned.as_ref())
+                .map(|p| p.base_branch_choice.clone())
+                .or_else(|| self.config.as_ref().map(|c| c.default_base_branch.clone()))
+                .unwrap_or_else(|| "auto".into());
+            form.values.push(base);
+        }
+        form
+    }
+
+    fn updates(&mut self) -> bool {
+        let mut dirty = false;
+        loop {
+            let update = self
+                .live
+                .as_mut()
+                .and_then(|live| live.updates.try_recv().ok());
+            let Some(update) = update else {
+                break;
+            };
+            dirty = true;
+            match update {
+                Update::Connection { connected, message } => {
+                    self.connected = connected;
+                    self.notice = message;
+                }
+                Update::Data(ResponseBody::Config { config }) => self.config = Some(*config),
+                Update::Data(body) => self.apply(body),
+                Update::Result(ResponseBody::Error { code, message }) => {
+                    self.notice = format!("{code}: {message}");
+                    if let Screen::Form(form) = &mut self.screen {
+                        form.saving = false;
+                        form.error = Some(self.notice.clone());
+                    }
+                }
+                Update::Result(body) => {
+                    let id = match &body {
+                        ResponseBody::Mutation { change, .. } => Some(change.todo.id.clone()),
+                        _ => None,
+                    };
+                    self.apply(body);
+                    self.screen = Screen::Board;
+                    self.column = 0;
+                    if let Some(id) = id {
+                        self.row = self
+                            .column_tasks(0)
+                            .iter()
+                            .position(|i| {
+                                self.source.tasks[*i]
+                                    .record
+                                    .as_ref()
+                                    .is_some_and(|r| r.id == id)
+                            })
+                            .unwrap_or(0);
+                    }
+                    self.notice = "Saved in daemon. Todo only; no execution started.".into();
+                }
+            }
+        }
+        dirty
+    }
+
+    fn apply(&mut self, body: ResponseBody) {
+        let selected = self
+            .selected()
+            .and_then(|i| self.source.tasks[i].record.as_ref().map(|r| r.id.clone()));
+        self.source.apply(body);
+        if let Some(id) = selected
+            && let Some(row) = self.column_tasks(self.column).iter().position(|i| {
+                self.source.tasks[*i]
+                    .record
+                    .as_ref()
+                    .is_some_and(|r| r.id == id)
+            })
+        {
+            self.row = row;
+        }
+        self.row = self
+            .row
+            .min(self.column_tasks(self.column).len().saturating_sub(1));
+    }
+
+    fn repository_path(value: &str) -> anyhow::Result<String> {
+        anyhow::ensure!(!value.is_empty(), "Repository path is required");
+        let path = if let Some(rest) = value.strip_prefix("~/") {
+            std::path::PathBuf::from(
+                std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?,
+            )
+            .join(rest)
+        } else {
+            std::path::PathBuf::from(value)
+        };
+        let path = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow::anyhow!("repository path must be UTF-8"))
     }
 
     fn column_tasks(&self, column: usize) -> Vec<usize> {
@@ -67,12 +200,58 @@ impl App {
             return true;
         }
         if let Screen::Form(form) = &mut self.screen {
-            if key.code == KeyCode::Esc {
+            if key.code == KeyCode::Esc && !form.saving {
                 self.screen = Screen::Board;
             } else if key.code == KeyCode::Char('s')
                 && key.modifiers.contains(KeyModifiers::CONTROL)
             {
-                match self.source.save(form.draft(), form.editing) {
+                if form.saving {
+                    return false;
+                }
+                if let Some(live) = &self.live {
+                    let repo_path = match Self::repository_path(&form.values[0]) {
+                        Ok(path) => path,
+                        Err(error) => {
+                            form.error = Some(error.to_string());
+                            return false;
+                        }
+                    };
+                    let operation = if form.repository_only {
+                        Operation::RegisterProject {
+                            repo_path: repo_path.clone(),
+                        }
+                    } else {
+                        if let Err(error) = form.draft().validate() {
+                            form.error = Some(error.into());
+                            return false;
+                        }
+                        let draft = TodoDraft {
+                            repo_path: repo_path.clone(),
+                            title: form.values[1].clone(),
+                            objective: form.values[2].clone(),
+                            acceptance: form.values[3].clone(),
+                            base_branch: form.values.get(4).filter(|s| !s.is_empty()).cloned(),
+                        };
+                        if let Some((id, revision)) = &form.record {
+                            Operation::UpdateTodo {
+                                id: id.clone(),
+                                expected_revision: *revision,
+                                draft,
+                            }
+                        } else {
+                            Operation::CreateTodo { draft }
+                        }
+                    };
+                    match live.request(operation) {
+                        Ok(()) => {
+                            form.saving = true;
+                            form.error = Some("Saving through daemon…".into());
+                        }
+                        Err(error) => form.error = Some(error.to_string()),
+                    }
+                    return false;
+                }
+                match self.source.save_demo(form.draft(), form.editing) {
                     Ok(index) => {
                         self.column = 0;
                         self.row = self
@@ -81,11 +260,11 @@ impl App {
                             .position(|i| *i == index)
                             .unwrap_or(0);
                         self.screen = Screen::Board;
-                        self.notice = "Saved demo Todo in memory. No execution was started.";
+                        self.notice = "Saved demo Todo in memory. No execution was started.".into();
                     }
-                    Err(message) => form.error = Some(message),
+                    Err(message) => form.error = Some(message.into()),
                 }
-            } else {
+            } else if !form.saving {
                 form.input(key);
             }
             return false;
@@ -110,17 +289,31 @@ impl App {
                 self.row = self.row.saturating_sub(1)
             }
             (Screen::Board, KeyCode::Char('n')) => {
-                self.screen = Screen::Form(TaskForm::new(Draft::default(), None));
+                let mut draft = Draft::default();
+                if self.live.is_some() {
+                    draft.repo = self
+                        .source
+                        .projects
+                        .last()
+                        .map(|p| p.repo_path.clone())
+                        .unwrap_or_default();
+                }
+                self.screen = Screen::Form(self.form(draft, None));
+            }
+            (Screen::Board, KeyCode::Char('p')) if self.live.is_some() => {
+                let mut form = TaskForm::new(Draft::default(), None);
+                form.repository_only = true;
+                form.values.truncate(1);
+                self.screen = Screen::Form(form);
             }
             (_, KeyCode::Char('e')) => {
                 if let Some(index) = self.selected() {
                     if self.source.tasks[index].status == Status::Todo {
-                        self.screen = Screen::Form(TaskForm::new(
-                            self.source.tasks[index].draft.clone(),
-                            Some(index),
-                        ));
+                        self.screen = Screen::Form(
+                            self.form(self.source.tasks[index].draft.clone(), Some(index)),
+                        );
                     } else {
-                        self.notice = "Only Todo tasks can be edited. Execution controls are not implemented.";
+                        self.notice = "Only Todo tasks can be edited. Execution controls are not implemented.".into();
                     }
                 }
             }
@@ -160,17 +353,32 @@ impl App {
 }
 
 pub(crate) fn run_demo() -> io::Result<()> {
-    // Ratatui restores raw mode, cursor, and alternate screen on return and panic.
+    run(App::demo())
+}
+pub(crate) fn run_live(paths: crate::paths::AppPaths) -> io::Result<()> {
+    run(App::production(paths))
+}
+
+fn run(mut app: App) -> io::Result<()> {
     ratatui::run(|terminal| {
-        let mut app = App::demo();
+        let mut dirty = true;
         loop {
-            terminal.draw(|frame| view::render(frame, &mut app))?;
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press && app.key(key) => {
-                    return Ok(());
+            dirty |= app.updates();
+            if dirty {
+                terminal.draw(|frame| view::render(frame, &mut app))?;
+                dirty = false;
+            }
+            if event::poll(std::time::Duration::from_millis(50))? {
+                match event::read()? {
+                    Event::Key(key) if key.kind == KeyEventKind::Press => {
+                        if app.key(key) {
+                            return Ok(());
+                        }
+                        dirty = true;
+                    }
+                    Event::Resize(_, _) => dirty = true,
+                    _ => {}
                 }
-                Event::Resize(_, _) => {}
-                _ => {}
             }
         }
     })
@@ -279,12 +487,12 @@ mod tests {
 
     #[test]
     fn whitespace_is_invalid_and_running_task_cannot_be_overwritten() {
-        let mut source = DemoSource::fixtures();
+        let mut source = BoardCache::demo();
         let mut draft = source.tasks[0].draft.clone();
         draft.title = " \t ".into();
-        assert!(source.save(draft, None).is_err());
+        assert!(source.save_demo(draft, None).is_err());
         let draft = source.tasks[0].draft.clone();
-        assert!(source.save(draft, Some(2)).is_err());
+        assert!(source.save_demo(draft, Some(2)).is_err());
         assert_eq!(source.tasks[2].status, Status::Running);
     }
 

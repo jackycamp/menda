@@ -36,7 +36,7 @@ pub(crate) struct Draft {
 impl Draft {
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if self.repo.trim().is_empty() {
-            return Err("Repository path is required (demo only; no repository is opened).");
+            return Err("Repository path is required.");
         }
         if self.title.trim().is_empty() {
             return Err("Title is required.");
@@ -59,6 +59,7 @@ pub(crate) const STEPS: [&str; 6] = [
 
 #[derive(Debug)]
 pub(crate) struct Task {
+    pub(crate) record: Option<crate::ipc::Todo>,
     pub(crate) draft: Draft,
     pub(crate) status: Status,
     /// Index into the fixed progress list, absent for unstarted Todo tasks.
@@ -73,6 +74,7 @@ pub(crate) struct Task {
 impl Task {
     pub(crate) fn todo(draft: Draft) -> Self {
         Self {
+            record: None,
             draft,
             status: Status::Todo,
             step: None,

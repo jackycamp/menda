@@ -12,6 +12,7 @@ use crate::ipc::{
 };
 
 pub(super) struct Store {
+    config: crate::config::Config,
     connection: Connection,
     database_id: String,
 }
@@ -23,8 +24,8 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 1 {
-            bail!("unsupported database schema {version}; this daemon supports schema 1");
+        if version > 2 {
+            bail!("unsupported database schema {version}; this daemon supports schema 2");
         }
         if version == 0 {
             let transaction = connection.transaction()?;
@@ -35,6 +36,13 @@ impl Store {
             )?;
             transaction.commit()?;
         }
+        if version < 2 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migration-2.sql"))?;
+            transaction.commit()?;
+        }
+        let config =
+            crate::config::Config::load_or_create(path.parent().unwrap_or(Path::new(".")))?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         let database_id = connection.query_row(
             "SELECT value FROM metadata WHERE key='database_id'",
@@ -42,6 +50,7 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok(Self {
+            config,
             connection,
             database_id,
         })
@@ -76,7 +85,25 @@ impl Store {
             return Ok(serde_json::from_str(&response)?);
         }
         let body = match &request.operation {
-            Operation::CreateTodo { draft } => create(&transaction, &self.database_id, draft)?,
+            Operation::GetConfig => ResponseBody::Config {
+                config: Box::new(self.config.clone()),
+            },
+            Operation::RegisterProject { repo_path } => {
+                if !Path::new(repo_path).is_absolute() {
+                    return Err(Fault::new("validation", "repo_path must be absolute"));
+                }
+                let now = timestamp()?;
+                let project = project(&transaction, repo_path, now, &self.config)?;
+                transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,NULL,'ProjectRegistered',?2,?3)",
+                    params![Uuid::new_v4().to_string(),now,serde_json::to_string(&crate::ipc::protocol::EventPayload::Project { project:project.clone() })?])?;
+                ResponseBody::Project {
+                    project: Box::new(project),
+                    cursor: cursor(&transaction, &self.database_id)?,
+                }
+            }
+            Operation::CreateTodo { draft } => {
+                create(&transaction, &self.database_id, draft, &self.config)?
+            }
             Operation::UpdateTodo {
                 id,
                 expected_revision,
@@ -87,6 +114,7 @@ impl Store {
                 id,
                 *expected_revision,
                 draft,
+                &self.config,
             )?,
             Operation::ListTodos => ResponseBody::Todos {
                 todos: todos(&transaction)?,
@@ -140,18 +168,37 @@ fn timestamp() -> Result<i64, Fault> {
         .map_err(|error| Fault::new("clock_error", error.to_string()))
 }
 
-fn project(transaction: &Transaction<'_>, repo_path: &str, now: i64) -> Result<Project, Fault> {
+fn project(
+    transaction: &Transaction<'_>,
+    repo_path: &str,
+    now: i64,
+    config: &crate::config::Config,
+) -> Result<Project, Fault> {
+    let original_path = repo_path.to_owned();
+    let (repo_path, registration) = crate::git::inspect(repo_path, &config.default_base_branch)?;
+    let repo_path = repo_path.as_str();
     let existing = transaction
         .query_row(
-            "SELECT id,name,repo_path,created_at FROM projects WHERE repo_path=?1",
-            [repo_path],
+            "SELECT id,name,repo_path,created_at,registration FROM projects WHERE repo_path=?1 OR repo_path=?2 ORDER BY (repo_path=?1) DESC LIMIT 1",
+            params![repo_path,original_path],
             read_project,
         )
         .optional()?;
-    if let Some(project) = existing {
+    if let Some(mut project) = existing {
+        project.registration = Some(registration);
+        project.repo_path = repo_path.into();
+        transaction.execute(
+            "UPDATE projects SET registration=?1,repo_path=?3 WHERE id=?2",
+            params![
+                serde_json::to_string(&project.registration)?,
+                project.id,
+                project.repo_path
+            ],
+        )?;
         return Ok(project);
     }
     let project = Project {
+        registration: Some(registration),
         id: Uuid::new_v4().to_string(),
         name: Path::new(repo_path)
             .file_name()
@@ -162,12 +209,13 @@ fn project(transaction: &Transaction<'_>, repo_path: &str, now: i64) -> Result<P
         created_at: now,
     };
     transaction.execute(
-        "INSERT INTO projects(id,name,repo_path,created_at) VALUES(?1,?2,?3,?4)",
+        "INSERT INTO projects(id,name,repo_path,created_at,registration) VALUES(?1,?2,?3,?4,?5)",
         params![
             project.id,
             project.name,
             project.repo_path,
-            project.created_at
+            project.created_at,
+            serde_json::to_string(&project.registration)?
         ],
     )?;
     Ok(project)
@@ -177,11 +225,13 @@ fn create(
     transaction: &Transaction<'_>,
     database_id: &str,
     draft: &TodoDraft,
+    config: &crate::config::Config,
 ) -> Result<ResponseBody, Fault> {
     draft.validate()?;
     let now = timestamp()?;
-    let project = project(transaction, &draft.repo_path, now)?;
+    let project = project(transaction, &draft.repo_path, now, config)?;
     let todo = Todo {
+        planned: Some(config.planned(&project.repo_path, draft.base_branch.as_deref())?),
         id: Uuid::new_v4().to_string(),
         project_id: project.id.clone(),
         title: draft.title.clone(),
@@ -192,8 +242,8 @@ fn create(
         created_at: now,
         updated_at: now,
     };
-    transaction.execute("INSERT INTO todos(id,project_id,title,objective,acceptance,revision,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![todo.id, todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.created_at, todo.updated_at])?;
+    transaction.execute("INSERT INTO todos(id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![todo.id, todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.created_at, todo.updated_at,serde_json::to_string(&todo.planned)?])?;
     record_change(
         transaction,
         database_id,
@@ -209,6 +259,7 @@ fn update(
     id: &str,
     revision: i64,
     draft: &TodoDraft,
+    config: &crate::config::Config,
 ) -> Result<ResponseBody, Fault> {
     draft.validate()?;
     let mut todo = todo(transaction, id)?;
@@ -219,15 +270,16 @@ fn update(
         ));
     }
     let now = timestamp()?;
-    let project = project(transaction, &draft.repo_path, now)?;
+    let project = project(transaction, &draft.repo_path, now, config)?;
+    todo.planned = Some(config.planned(&project.repo_path, draft.base_branch.as_deref())?);
     todo.project_id = project.id.clone();
     todo.title.clone_from(&draft.title);
     todo.objective.clone_from(&draft.objective);
     todo.acceptance.clone_from(&draft.acceptance);
     todo.revision += 1;
     todo.updated_at = now;
-    transaction.execute("UPDATE todos SET project_id=?1,title=?2,objective=?3,acceptance=?4,revision=?5,updated_at=?6 WHERE id=?7 AND status='todo'",
-        params![todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.updated_at, todo.id])?;
+    transaction.execute("UPDATE todos SET project_id=?1,title=?2,objective=?3,acceptance=?4,revision=?5,updated_at=?6,planned=?8 WHERE id=?7 AND status='todo'",
+        params![todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.updated_at, todo.id,serde_json::to_string(&todo.planned)?])?;
     record_change(
         transaction,
         database_id,
@@ -272,12 +324,13 @@ fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
 }
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
-    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at FROM todos WHERE id=?1", [id], read_todo)
+    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned FROM todos WHERE id=?1", [id], read_todo)
         .optional()?.ok_or_else(|| Fault::new("not_found", "Todo does not exist"))
 }
 
 fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
     Ok(Todo {
+        planned: read_json(row, 8)?,
         id: row.get(0)?,
         project_id: row.get(1)?,
         title: row.get(2)?,
@@ -292,11 +345,31 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
 
 fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
     Ok(Project {
+        registration: read_json(row, 4)?,
         id: row.get(0)?,
         name: row.get(1)?,
         repo_path: row.get(2)?,
         created_at: row.get(3)?,
     })
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(
+    row: &Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<T>> {
+    let value: Option<String> = row.get(index)?;
+    value
+        .map(|value| {
+            serde_json::from_str(&value).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    index,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        })
+        .transpose()
+        .map(Option::flatten)
 }
 
 fn bounded_rows<T: Serialize>(
@@ -319,13 +392,13 @@ fn bounded_rows<T: Serialize>(
 }
 
 fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
-    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at FROM todos ORDER BY rowid")?;
+    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned FROM todos ORDER BY rowid")?;
     bounded_rows(statement.query_map([], read_todo)?)
 }
 
 fn projects(connection: &Connection) -> Result<Vec<Project>, Fault> {
-    let mut statement =
-        connection.prepare("SELECT id,name,repo_path,created_at FROM projects ORDER BY rowid")?;
+    let mut statement = connection
+        .prepare("SELECT id,name,repo_path,created_at,registration FROM projects ORDER BY rowid")?;
     bounded_rows(statement.query_map([], read_project)?)
 }
 
@@ -369,264 +442,5 @@ fn events(connection: &Connection, after: &Cursor, high: i64) -> Result<Response
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ipc::VERSION;
-
-    fn draft() -> TodoDraft {
-        TodoDraft {
-            repo_path: "/fixture/repo".into(),
-            title: "Greeting".into(),
-            objective: "Add a greeting".into(),
-            acceptance: "Test passes".into(),
-        }
-    }
-
-    fn request(id: &str, operation: Operation) -> Request {
-        Request {
-            version: VERSION,
-            request_id: id.into(),
-            operation,
-        }
-    }
-
-    fn counts(store: &Store) -> (i64, i64, i64, i64) {
-        store.connection.query_row("SELECT (SELECT count(*) FROM projects), (SELECT count(*) FROM todos), (SELECT count(*) FROM events), (SELECT count(*) FROM requests)", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).expect("count fixture rows")
-    }
-
-    #[test]
-    fn reopen_replays_original_mutation_without_duplicate_events() {
-        let directory = tempfile::tempdir().expect("temporary data");
-        let path = directory.path().join("db");
-        let create = request("create-1", Operation::CreateTodo { draft: draft() });
-        let mut store = Store::open(&path).expect("open database");
-        let first = store.handle(&create).expect("create Todo");
-        assert_eq!(counts(&store), (1, 1, 1, 1));
-        drop(store);
-        let mut store = Store::open(&path).expect("reopen database");
-        assert_eq!(store.handle(&create).expect("replay create"), first);
-        assert_eq!(counts(&store), (1, 1, 1, 1));
-        let conflict = request(
-            "create-1",
-            Operation::CreateTodo {
-                draft: TodoDraft {
-                    title: "Changed".into(),
-                    ..draft()
-                },
-            },
-        );
-        assert_eq!(
-            store.handle(&conflict).expect_err("ID reused").code,
-            "request_id_conflict"
-        );
-        assert_eq!(counts(&store), (1, 1, 1, 1));
-        let wal: String = store
-            .connection
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .expect("journal mode");
-        assert_eq!(wal, "wal");
-        assert_eq!(
-            store
-                .connection
-                .pragma_query_value(None, "foreign_keys", |row| row.get::<_, u32>(0))
-                .expect("foreign keys"),
-            1
-        );
-    }
-
-    #[test]
-    fn event_or_request_failure_rolls_back_all_state() {
-        let directory = tempfile::tempdir().expect("temporary data");
-        let mut store = Store::open(&directory.path().join("db")).expect("open database");
-        for table in ["events", "requests"] {
-            store.connection.execute_batch(&format!("CREATE TRIGGER fail_write BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;")).expect("inject write failure");
-            let error = store
-                .handle(&request("create", Operation::CreateTodo { draft: draft() }))
-                .expect_err("transaction fails");
-            assert_eq!(error.code, "storage_error");
-            assert_eq!(
-                counts(&store),
-                (0, 0, 0, 0),
-                "failure in {table} must roll back project, Todo, event and request"
-            );
-            store
-                .connection
-                .execute_batch("DROP TRIGGER fail_write")
-                .expect("remove failure");
-        }
-        store
-            .handle(&request("create", Operation::CreateTodo { draft: draft() }))
-            .expect("same ID can be retried after rollback");
-        assert_eq!(counts(&store), (1, 1, 1, 1));
-    }
-
-    #[test]
-    fn stale_update_changes_neither_todo_nor_project_and_success_can_be_retried() {
-        let directory = tempfile::tempdir().expect("temporary data");
-        let mut store = Store::open(&directory.path().join("db")).expect("open database");
-        let ResponseBody::Mutation { change, .. } = store
-            .handle(&request("create", Operation::CreateTodo { draft: draft() }))
-            .expect("create")
-        else {
-            panic!("expected mutation")
-        };
-        let edited = TodoDraft {
-            repo_path: "/fixture/other".into(),
-            title: "Edited".into(),
-            ..draft()
-        };
-        let update = request(
-            "edit",
-            Operation::UpdateTodo {
-                id: change.todo.id.clone(),
-                expected_revision: 1,
-                draft: edited.clone(),
-            },
-        );
-        let updated = store.handle(&update).expect("update");
-        assert_eq!(store.handle(&update).expect("retry"), updated);
-        let stale = request(
-            "stale",
-            Operation::UpdateTodo {
-                id: change.todo.id,
-                expected_revision: 1,
-                draft: TodoDraft {
-                    repo_path: "/must/not/be/created".into(),
-                    ..edited
-                },
-            },
-        );
-        assert_eq!(
-            store.handle(&stale).expect_err("stale update").code,
-            "stale_revision"
-        );
-        assert_eq!(counts(&store), (2, 1, 2, 2));
-        let ResponseBody::Snapshot { todos, cursor, .. } = store
-            .handle(&request("snapshot", Operation::Snapshot))
-            .expect("snapshot")
-        else {
-            panic!("expected snapshot")
-        };
-        assert_eq!(cursor.sequence, 2);
-        assert_eq!(todos[0].title, "Edited");
-        assert_eq!(todos[0].revision, 2);
-    }
-
-    #[test]
-    fn snapshot_and_cursor_replay_produce_the_same_state_and_reset_unknown_cursors() {
-        let directory = tempfile::tempdir().expect("temporary data");
-        let mut store = Store::open(&directory.path().join("db")).expect("open database");
-        let ResponseBody::Snapshot {
-            cursor: initial, ..
-        } = store
-            .handle(&request("snapshot", Operation::Snapshot))
-            .expect("snapshot")
-        else {
-            panic!("expected snapshot")
-        };
-        for i in 0..70 {
-            store
-                .handle(&request(
-                    &format!("create-{i}"),
-                    Operation::CreateTodo { draft: draft() },
-                ))
-                .expect("create");
-        }
-        let ResponseBody::Events {
-            events,
-            cursor,
-            more,
-        } = store
-            .handle(&request(
-                "subscribe",
-                Operation::Subscribe {
-                    after: Some(initial),
-                },
-            ))
-            .expect("replay")
-        else {
-            panic!("expected events")
-        };
-        assert!(more);
-        assert_eq!(events.len(), EVENT_BATCH);
-        assert_eq!(cursor.sequence, EVENT_BATCH as i64);
-        let ResponseBody::Events {
-            events: tail,
-            cursor,
-            more,
-        } = store
-            .handle(&request(
-                "subscribe",
-                Operation::Subscribe {
-                    after: Some(cursor),
-                },
-            ))
-            .expect("next page")
-        else {
-            panic!("expected events")
-        };
-        assert!(!more);
-        assert_eq!(cursor.sequence, 70);
-        let ResponseBody::Snapshot {
-            todos,
-            cursor: high,
-            ..
-        } = store
-            .handle(&request("snapshot", Operation::Snapshot))
-            .expect("snapshot")
-        else {
-            panic!("expected snapshot")
-        };
-        let replayed: Vec<_> = events
-            .into_iter()
-            .chain(tail)
-            .map(|event| event.payload.todo)
-            .collect();
-        assert_eq!(replayed, todos);
-        assert_eq!(cursor, high);
-        for after in [
-            Cursor {
-                database_id: "foreign".into(),
-                sequence: 0,
-            },
-            Cursor {
-                sequence: 71,
-                ..high
-            },
-        ] {
-            assert!(matches!(
-                store.handle(&request(
-                    "reset",
-                    Operation::Subscribe { after: Some(after) }
-                )),
-                Ok(ResponseBody::Snapshot { .. })
-            ));
-        }
-    }
-
-    #[test]
-    fn future_schema_is_rejected_without_migration() {
-        let directory = tempfile::tempdir().expect("temporary data");
-        let path = directory.path().join("db");
-        let store = Store::open(&path).expect("database");
-        store
-            .connection
-            .pragma_update(None, "user_version", 2)
-            .expect("future schema");
-        drop(store);
-        assert!(
-            Store::open(&path)
-                .err()
-                .expect("must reject future schema")
-                .to_string()
-                .contains("unsupported database schema")
-        );
-        let connection = Connection::open(path).expect("inspect schema");
-        assert_eq!(
-            connection
-                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
-                .expect("schema version"),
-            2
-        );
-    }
-}
+#[path = "store_tests.rs"]
+mod tests;

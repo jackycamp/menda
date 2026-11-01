@@ -179,7 +179,12 @@ async fn connection(
             _ => {
                 let mutation = request.operation.is_mutation();
                 let response = database.request(request).await?;
-                if mutation && matches!(response.body, ResponseBody::Mutation { .. }) {
+                if mutation
+                    && matches!(
+                        response.body,
+                        ResponseBody::Mutation { .. } | ResponseBody::Project { .. }
+                    )
+                {
                     let _ = changes.send(());
                 }
                 write_response(&mut writer, &response).await?;

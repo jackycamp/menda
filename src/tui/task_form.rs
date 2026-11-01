@@ -2,33 +2,45 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::model::Draft;
 
-pub(super) const LABELS: [&str; 4] = [
+pub(super) const LABELS: [&str; 5] = [
     "Repository path *",
     "Title *",
     "Objective *",
     "Acceptance criteria",
+    "Base branch (auto/default/current/name)",
 ];
 
 #[derive(Debug)]
 pub(super) struct TaskForm {
-    pub(super) values: [String; 4],
+    pub(super) values: Vec<String>,
     pub(super) field: usize,
     pub(super) editing: Option<usize>,
-    pub(super) error: Option<&'static str>,
+    pub(super) record: Option<(String, i64)>,
+    pub(super) repository_only: bool,
+    pub(super) saving: bool,
+    pub(super) error: Option<String>,
 }
 
 impl TaskForm {
     pub(super) fn new(draft: Draft, editing: Option<usize>) -> Self {
         Self {
-            values: [draft.repo, draft.title, draft.objective, draft.acceptance],
+            values: vec![draft.repo, draft.title, draft.objective, draft.acceptance],
             field: 0,
             editing,
+            record: None,
+            repository_only: false,
+            saving: false,
             error: None,
         }
     }
 
     pub(super) fn draft(&self) -> Draft {
-        let [repo, title, objective, acceptance] = self.values.clone();
+        let [repo, title, objective, acceptance] = [
+            self.values[0].clone(),
+            self.values[1].clone(),
+            self.values[2].clone(),
+            self.values[3].clone(),
+        ];
         Draft {
             repo,
             title,
@@ -39,9 +51,9 @@ impl TaskForm {
 
     pub(super) fn input(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Tab | KeyCode::Down => self.field = (self.field + 1) % LABELS.len(),
+            KeyCode::Tab | KeyCode::Down => self.field = (self.field + 1) % self.values.len(),
             KeyCode::BackTab | KeyCode::Up => {
-                self.field = (self.field + LABELS.len() - 1) % LABELS.len()
+                self.field = (self.field + self.values.len() - 1) % self.values.len()
             }
             KeyCode::Backspace => {
                 self.values[self.field].pop();
@@ -49,7 +61,9 @@ impl TaskForm {
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.values[self.field].clear()
             }
-            KeyCode::Enter if self.field >= 2 => self.values[self.field].push('\n'),
+            KeyCode::Enter if self.field == 2 || self.field == 3 => {
+                self.values[self.field].push('\n')
+            }
             KeyCode::Char(c)
                 if !key
                     .modifiers
@@ -63,7 +77,13 @@ impl TaskForm {
 }
 
 impl TaskForm {
-    pub(super) fn render(&self, frame: &mut ratatui::Frame, area: ratatui::layout::Rect) {
+    pub(super) fn render(
+        &self,
+        frame: &mut ratatui::Frame,
+        area: ratatui::layout::Rect,
+        demo: bool,
+        preview: &str,
+    ) {
         use ratatui::{
             layout::{Constraint, Layout, Rect},
             style::{Color, Style},
@@ -81,11 +101,17 @@ impl TaskForm {
         );
         frame.render_widget(Clear, modal);
         let panel = Block::bordered()
-            .title(if self.editing.is_some() {
-                "Demo | Edit Todo"
-            } else {
-                "Demo | New Todo"
-            })
+            .title(format!(
+                "{} | {}",
+                if demo { "Demo" } else { "Menda" },
+                if self.repository_only {
+                    "Register repository"
+                } else if self.editing.is_some() {
+                    "Edit Todo"
+                } else {
+                    "New Todo"
+                }
+            ))
             .style(Style::new().bg(Color::Black))
             .border_style(super::view::ACCENT);
         let inner = panel.inner(modal);
@@ -96,9 +122,26 @@ impl TaskForm {
             Constraint::Length(2),
         ])
         .areas(inner);
-        let objective_height = (fields.height.saturating_sub(6) / 2).max(5);
-        let acceptance_height = fields.height.saturating_sub(6 + objective_height).max(5);
-        let heights = [3_u16, 3, objective_height, acceptance_height];
+        let heights = if self.repository_only {
+            vec![3_u16]
+        } else if demo {
+            let objective = (fields.height.saturating_sub(6) / 2).max(5);
+            vec![
+                3,
+                3,
+                objective,
+                fields.height.saturating_sub(6 + objective).max(5),
+            ]
+        } else {
+            let objective = (fields.height.saturating_sub(9) / 2).max(3);
+            vec![
+                3,
+                3,
+                objective,
+                fields.height.saturating_sub(9 + objective).max(3),
+                3,
+            ]
+        };
         let focused_end: u16 = heights[..=self.field].iter().sum();
         let offset = focused_end.saturating_sub(fields.height);
         let mut position = 0_u16;
@@ -134,11 +177,7 @@ impl TaskForm {
             position = end;
         }
         frame.render_widget(
-            Paragraph::new(
-                self.error
-                    .unwrap_or("* Required. Demo repo path; not opened or validated."),
-            )
-            .wrap(Wrap { trim: false }),
+            Paragraph::new(self.error.as_deref().unwrap_or(preview)).wrap(Wrap { trim: false }),
             message,
         );
         frame.render_widget(

@@ -79,7 +79,7 @@ async fn handshake(mut stream: UnixStream) -> Result<UnixStream> {
     }
 }
 
-async fn connect_or_start(paths: &AppPaths) -> Result<UnixStream> {
+pub(crate) async fn connect_or_start(paths: &AppPaths) -> Result<UnixStream> {
     match UnixStream::connect(paths.socket()).await {
         Ok(stream) => return handshake(stream).await,
         Err(error)
@@ -154,4 +154,29 @@ pub(crate) fn data_directory(args: &[String]) -> Result<(PathBuf, &[String])> {
     }
     let home = std::env::var_os("HOME").context("HOME is not set; specify --data-dir")?;
     Ok((PathBuf::from(home).join(".menda"), args))
+}
+
+pub(crate) async fn exchange(paths: &AppPaths, request: &Request) -> Result<Response> {
+    let mut stream = connect_or_start(paths).await?;
+    send(&mut stream, request).await?;
+    let frame = timeout(
+        IO_TIMEOUT,
+        read_frame(&mut BufReader::new(stream), MAX_RESPONSE),
+    )
+    .await??
+    .context("daemon disconnected before reply")?;
+    let response: Response = serde_json::from_slice(&frame)?;
+    anyhow::ensure!(
+        response.version == VERSION && response.request_id == request.request_id,
+        "daemon response version or request ID mismatch"
+    );
+    Ok(response)
+}
+
+pub(crate) async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
+    let mut bytes = serde_json::to_vec(request)?;
+    bytes.push(b'\n');
+    anyhow::ensure!(bytes.len() <= MAX_REQUEST, "request exceeds 64 KiB");
+    timeout(IO_TIMEOUT, stream.write_all(&bytes)).await??;
+    Ok(())
 }

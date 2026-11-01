@@ -1,0 +1,170 @@
+//! Typed configuration, with separate tokenization and line validation.
+
+mod parser;
+mod planned;
+pub(crate) use planned::Planned;
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+pub(crate) use parser::parse;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Provider {
+    Codex,
+    Claude,
+}
+impl Provider {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "codex" => Ok(Self::Codex),
+            "claude" => Ok(Self::Claude),
+            _ => Err(format!(
+                "unknown provider {value:?}; expected codex or claude"
+            )),
+        }
+    }
+}
+impl std::fmt::Display for Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct Agent {
+    pub(crate) command: PathBuf,
+    pub(crate) model: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkspaceMode {
+    Worktree,
+    Existing,
+}
+impl std::fmt::Display for WorkspaceMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Worktree => "worktree",
+            Self::Existing => "existing",
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Cleanup {
+    Prompt,
+    Never,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct Config {
+    pub(crate) default_agent: Provider,
+    pub(crate) review_agent: Provider,
+    pub(crate) lead_agent: Provider,
+    pub(crate) codex: Agent,
+    pub(crate) claude: Agent,
+    pub(crate) max_concurrent_agents: u32,
+    pub(crate) default_workspace_mode: WorkspaceMode,
+    pub(crate) worktree_directory: PathBuf,
+    pub(crate) default_base_branch: String,
+    pub(crate) cleanup: Cleanup,
+    pub(crate) max_review_iterations: u32,
+    pub(crate) max_process_retries: u32,
+    pub(crate) step_timeout_seconds: u32,
+    pub(crate) unattended_execution: bool,
+    pub(crate) resume_sessions: bool,
+    pub(crate) mouse_enabled: bool,
+    pub(crate) show_activity: bool,
+    pub(crate) refresh_interval: u32,
+    pub(crate) keybindings: BTreeMap<String, String>,
+}
+
+impl Config {
+    pub(crate) fn defaults(directory: &Path) -> Self {
+        Self {
+            default_agent: Provider::Codex,
+            review_agent: Provider::Claude,
+            lead_agent: Provider::Claude,
+            codex: Agent {
+                command: "codex".into(),
+                model: None,
+            },
+            claude: Agent {
+                command: "claude".into(),
+                model: None,
+            },
+            max_concurrent_agents: 5,
+            default_workspace_mode: WorkspaceMode::Worktree,
+            worktree_directory: directory.join("worktrees"),
+            default_base_branch: "auto".into(),
+            cleanup: Cleanup::Prompt,
+            max_review_iterations: 3,
+            max_process_retries: 0,
+            step_timeout_seconds: 1800,
+            unattended_execution: false,
+            resume_sessions: true,
+            mouse_enabled: true,
+            show_activity: true,
+            refresh_interval: 250,
+            keybindings: BTreeMap::from([
+                ("ctrl+n".into(), "new_workstream".into()),
+                ("ctrl+r".into(), "review_workstream".into()),
+            ]),
+        }
+    }
+
+    pub(crate) fn load(directory: &Path) -> Result<Self> {
+        let path = directory.join("menda.conf");
+        let text =
+            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        parse(&path, &text)
+    }
+
+    pub(crate) fn load_or_create(directory: &Path) -> Result<Self> {
+        let path = directory.join("menda.conf");
+        if !path.exists() {
+            // Publish a complete default file without replacing a user's concurrent edit.
+            let temporary = directory.join(format!(".menda.conf.{}", uuid::Uuid::new_v4()));
+            let result = (|| -> Result<()> {
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&temporary)?;
+                file.write_all(include_bytes!("default.conf"))?;
+                file.sync_all()?;
+                match fs::hard_link(&temporary, &path) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                    Err(error) => Err(error.into()),
+                }
+            })();
+            let _ = fs::remove_file(&temporary);
+            result?;
+        }
+        Self::load(directory)
+    }
+
+    pub(crate) fn agent(&self, provider: Provider) -> &Agent {
+        match provider {
+            Provider::Codex => &self.codex,
+            Provider::Claude => &self.claude,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
