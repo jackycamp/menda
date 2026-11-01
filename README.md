@@ -17,14 +17,18 @@ cargo run --bin menda -- --demo
 The board has Todo, In Progress, and Done columns. Queued, running, paused, blocked,
 and needs-review tasks share In Progress and keep their specific status on the card.
 Cards have individual borders and show only the title, repository path, status, and
-time. Titles use bold text and two rows; terminal font size is controlled by your
+time. Queued and paused are grey, blocked is red, running is purple, needs review
+is amber, and done is green. Status labels remain visible alongside the colours.
+Titles use bold text and two rows; terminal font size is controlled by your
 terminal. Use the arrow keys or `hjkl` to select a column and card. Press `Enter` for details,
 `n` for a new Todo, `e` to edit a Todo, and `r` on the seeded review task in In Progress to
 inspect the illustrative review. Press `Esc` to return to the board and `q` or
 `Ctrl-C` to quit. Columns follow the selection as the terminal narrows. Terminals
 smaller than 20 columns by 14 rows show a resize message.
 
-Creation and editing open a centred modal over the board. At 80x24, the single
+Creation and editing open a centred modal over the board, up to 112×34 cells
+(about 40% wider and taller than the original). Larger terminals provide more
+room for the objective and acceptance criteria. At 80x24, the single
 form shows all four fields: repository path, title, objective, and acceptance
 criteria. Short terminals scroll the form to keep the focused field visible.
 Use `Tab` / `Shift-Tab` to move between fields. Type to append text, `Backspace`

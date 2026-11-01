@@ -2,6 +2,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
+    text::{Line, Span, Text},
     widgets::{Block, Paragraph, Wrap},
 };
 
@@ -9,6 +10,18 @@ use super::{App, COLUMNS, Screen};
 use crate::model::{STEPS, Status, Task};
 
 pub(super) const ACCENT: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+
+fn status_style(status: Status) -> Style {
+    let color = match status {
+        Status::Todo => Color::Reset,
+        Status::Queued | Status::Paused => Color::Gray,
+        Status::Blocked => Color::Red,
+        Status::Running => Color::Rgb(168, 85, 247),
+        Status::NeedsReview => Color::Rgb(245, 158, 11),
+        Status::Completed => Color::Green,
+    };
+    Style::new().fg(color)
+}
 
 pub(super) fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
@@ -62,6 +75,18 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                     "Demo details | read only progress"
                 });
                 let inner = block.inner(body);
+                let status = app.source.tasks[index].status;
+                let text = Text::from(
+                    text.lines()
+                        .map(|line| {
+                            if line.starts_with("Status:") {
+                                Line::styled(line.to_owned(), status_style(status))
+                            } else {
+                                Line::from(line.to_owned())
+                            }
+                        })
+                        .collect::<Vec<_>>(),
+                );
                 let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
                 let max_scroll = paragraph
                     .line_count(inner.width)
@@ -151,9 +176,11 @@ fn board(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn card(frame: &mut Frame, area: Rect, task: &Task, selected: bool) {
-    let block = Block::bordered()
-        .border_style(if selected { ACCENT } else { Style::default() })
-        .title(if selected { "Selected" } else { "" });
+    let block = Block::bordered().border_style(if selected {
+        ACCENT
+    } else {
+        status_style(task.status)
+    });
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let [title, metadata] =
@@ -165,12 +192,17 @@ fn card(frame: &mut Frame, area: Rect, task: &Task, selected: bool) {
         title,
     );
     frame.render_widget(
-        Paragraph::new(format!(
-            "Repo: {}\nStatus: {}\nTime: {}",
-            task.draft.repo,
-            task.status.label(),
-            task.elapsed
-        )),
+        Paragraph::new(vec![
+            Line::from(format!("Repo: {}", task.draft.repo)),
+            Line::from(vec![
+                Span::raw("Status: "),
+                Span::styled(
+                    task.status.label(),
+                    status_style(task.status).add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Line::from(format!("Time: {}", task.elapsed)),
+        ]),
         metadata,
     );
 }

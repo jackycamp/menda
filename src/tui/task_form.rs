@@ -70,9 +70,9 @@ impl TaskForm {
             widgets::{Block, Clear, Paragraph, Wrap},
         };
 
-        // All four fields fit at 80x24; short terminals follow the focused field.
-        let width = area.width.saturating_sub(2).min(80);
-        let height = area.height.saturating_sub(2).min(24);
+        // About 40% larger than the original 80x24 modal, within the viewport.
+        let width = area.width.saturating_sub(2).min(112);
+        let height = area.height.saturating_sub(2).min(34);
         let modal = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
@@ -96,7 +96,9 @@ impl TaskForm {
             Constraint::Length(2),
         ])
         .areas(inner);
-        let heights = [3_u16, 3, 5, 5];
+        let objective_height = (fields.height.saturating_sub(6) / 2).max(5);
+        let acceptance_height = fields.height.saturating_sub(6 + objective_height).max(5);
+        let heights = [3_u16, 3, objective_height, acceptance_height];
         let focused_end: u16 = heights[..=self.field].iter().sum();
         let offset = focused_end.saturating_sub(fields.height);
         let mut position = 0_u16;
