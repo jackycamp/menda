@@ -2,7 +2,7 @@
 name = "menda"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Local terminal supervision of coding workstreams"
 license = "MIT"
 default-run = "menda"
@@ -10,6 +10,17 @@ default-run = "menda"
 [dependencies]
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
 crossterm = "0.29"
+anyhow = "1"
+fs2 = "0.4"
+rusqlite = { version = "0.41", features = ["bundled"] }
+rustix = { version = "1", features = ["process", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "net", "io-util", "signal", "sync", "time", "macros"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints.rust]
 unsafe_code = "forbid"

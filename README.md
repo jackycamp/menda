@@ -2,13 +2,15 @@
 
 Local terminal supervision of autonomous coding tasks.
 
-Delivery task 01 provides an explicitly labelled, in-memory demo. The agreed scope and delivery sequence are documented in:
+Delivery tasks 01 and 02 provide an explicitly labelled, in-memory demo and a
+persistent Todo daemon with JSON IPC. The production board connection is task 03.
+The agreed scope and delivery sequence are documented in:
 
 - [MVP specification](/Users/jack/notes/menda/mvp-spec.md)
 - [Agent delivery plan](docs/implementation-plan.md)
 - [Specification consistency review](docs/spec-consistency-review.md)
 
-Run the demo from this directory (Rust 1.88 or newer):
+Run the demo from this directory (Rust 1.89 or newer):
 
 ```sh
 cargo run --bin menda -- --demo
@@ -43,10 +45,22 @@ Page Up / Page Down; `Home` returns to the top.
 All tasks, elapsed times, activity, history, diffs, and verification results are
 fixtures. Changes are lost on exit. The demo reads and writes no application data,
 launches no agents or Git operations, and does not start a daemon. Start, Pause,
-Resume, Cancel, approval, feedback, provider settings, persistence, and production
-mode are deferred. Running `menda` without `--demo` or running `mendad` reports an
-unimplemented command and exits unsuccessfully. Task 09 is the first real task
-from Todo to Done.
+Resume, Cancel, approval, feedback, provider settings, and the production TUI
+are deferred. Running `menda` without `--demo` reports an unimplemented TUI and
+exits unsuccessfully. `mendad` now runs the real Todo daemon. Task 09 is the first
+real task from Todo to Done.
+
+The task 02 foundation can be exercised independently of the demo UI:
+
+```sh
+cargo build --bins
+python3 tests/ipc_demo.py
+```
+
+This demonstration saves and edits a Todo, disconnects clients, restarts the
+local daemon, and reads the same record from script-owned temporary storage.
+See [the IPC guide](docs/ipc.md) for protocol messages, automatic startup, data
+directories, shutdown, limits, and task boundaries.
 
 Validation commands:
 
@@ -57,6 +71,7 @@ cargo test
 cargo doc --no-deps
 cargo build --bins
 python3 tests/demo_terminal.py
+python3 tests/ipc_demo.py
 ```
 
 The opt-in Python smoke test uses a Unix pseudo-terminal and temporary home and
@@ -64,3 +79,10 @@ working directories. It exercises create/edit, seeded details and review, resize
 quit, and Ctrl-C, and checks terminal restoration and absence of application files.
 The Rust tests cover required fields, save/edit/discard, navigation, empty states,
 small rendering sizes, and explicit demo selection.
+
+Daemon tests use isolated temporary application directories and cover persistence,
+atomic rollback, duplicate mutations, revisions, ordered replay, crash/restart,
+concurrent automatic startup, protocol compatibility, private permissions, and
+async responsiveness while SQLite waits for a write lock. Unix-socket integration
+tests require permission to bind local sockets. No test uses the normal Menda
+database or launches a provider.

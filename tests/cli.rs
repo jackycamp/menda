@@ -18,7 +18,7 @@ fn production_and_unknown_arguments_never_open_fixtures() {
 }
 
 #[test]
-fn demo_requires_a_terminal_and_daemon_does_not_start() {
+fn demo_requires_a_terminal_and_invalid_daemon_args_do_not_start() {
     let output = Command::new(env!("CARGO_BIN_EXE_menda"))
         .arg("--demo")
         .output()
@@ -26,8 +26,9 @@ fn demo_requires_a_terminal_and_daemon_does_not_start() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("interactive terminal"));
     let output = Command::new(env!("CARGO_BIN_EXE_mendad"))
+        .arg("--unknown")
         .output()
         .expect("run daemon placeholder");
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("daemon is not implemented"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("usage: mendad"));
 }

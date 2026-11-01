@@ -1,0 +1,189 @@
+//! Single-owner local daemon. No scheduler or provider processes exist in task 02.
+
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
+
+use anyhow::Result;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+
+use crate::ipc::protocol::MAX_REQUEST;
+use crate::ipc::{Fault, Operation, Request, Response, ResponseBody, read_frame, write_response};
+use crate::paths::AppPaths;
+use crate::storage::Database;
+
+/// Caps per-connection input buffers, database waiters, and subscriber tasks.
+const MAX_CLIENTS: usize = 64;
+/// Notifications carry no state. Lagging subscribers replay durable database events.
+const NOTIFICATION_QUEUE: usize = 16;
+
+pub(crate) async fn run(paths: AppPaths) -> Result<()> {
+    // Lock before opening SQLite, removing sockets, or starting runtime services.
+    let _owner = paths.lock()?;
+    let (database, worker) = Database::start(paths.root.join("menda.db")).await?;
+    let listener = UnixListener::bind(paths.socket())?;
+    std::fs::set_permissions(paths.socket(), std::fs::Permissions::from_mode(0o600))?;
+    let (changes, _) = broadcast::channel(NOTIFICATION_QUEUE);
+    let (stop_sender, mut stop_receiver) = watch::channel(false);
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let capacity = Arc::new(Semaphore::new(MAX_CLIENTS));
+    let mut clients = JoinSet::new();
+    let result = loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok((stream, _)) => {
+                        if let Ok(permit) = capacity.clone().try_acquire_owned() {
+                            let database = database.clone();
+                            let changes = changes.clone();
+                            let stop = stop_sender.clone();
+                            clients.spawn(async move {
+                                let _permit = permit;
+                                if let Err(error) = connection(stream, database, changes, stop).await {
+                                    eprintln!("mendad: connection closed: {error:#}");
+                                }
+                            });
+                        }
+                    }
+                    Err(error) => break Err(error.into()),
+                }
+            }
+            _ = tokio::signal::ctrl_c() => break Ok(()),
+            _ = terminate.recv() => break Ok(()),
+            _ = stop_receiver.changed() => break Ok(()),
+            Some(result) = clients.join_next(), if !clients.is_empty() => {
+                if let Err(error) = result { eprintln!("mendad: connection task failed: {error}"); }
+            }
+        }
+    };
+    // Disconnect clients, then drain any already accepted database work before
+    // releasing ownership. No work is dispatched on shutdown or subsequent start.
+    drop(listener);
+    clients.abort_all();
+    while clients.join_next().await.is_some() {}
+    drop(database);
+    worker.await?;
+    result
+}
+
+async fn connection(
+    stream: UnixStream,
+    database: Database,
+    changes: broadcast::Sender<()>,
+    stop: watch::Sender<bool>,
+) -> Result<()> {
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = BufReader::new(reader);
+    loop {
+        let frame = match timeout(
+            crate::ipc::framing::IDLE_TIMEOUT,
+            read_frame(&mut reader, MAX_REQUEST),
+        )
+        .await
+        {
+            Ok(Ok(Some(frame))) => frame,
+            Ok(Ok(None)) => return Ok(()),
+            other => {
+                let response = Response::new(
+                    String::new(),
+                    Fault::new(
+                        "invalid_frame",
+                        format!("bounded newline-delimited JSON required: {other:?}"),
+                    )
+                    .into(),
+                );
+                write_response(&mut writer, &response).await?;
+                return Ok(());
+            }
+        };
+        let request: Request = match serde_json::from_slice(&frame) {
+            Ok(request) => request,
+            Err(error) => {
+                write_response(
+                    &mut writer,
+                    &Response::new(
+                        String::new(),
+                        Fault::new("invalid_request", error.to_string()).into(),
+                    ),
+                )
+                .await?;
+                continue;
+            }
+        };
+        if let Err(error) = request.validate() {
+            write_response(
+                &mut writer,
+                &Response::new(request.request_id, error.into()),
+            )
+            .await?;
+            continue;
+        }
+        match request.operation {
+            Operation::Ping => {
+                write_response(
+                    &mut writer,
+                    &Response::new(
+                        request.request_id,
+                        ResponseBody::Pong {
+                            pid: std::process::id(),
+                        },
+                    ),
+                )
+                .await?
+            }
+            Operation::Shutdown => {
+                write_response(
+                    &mut writer,
+                    &Response::new(request.request_id, ResponseBody::Stopping),
+                )
+                .await?;
+                let _ = stop.send(true);
+                return Ok(());
+            }
+            Operation::Subscribe { .. } => {
+                // Subscribe before taking a snapshot, so changes committed while
+                // sending it cannot fall between the snapshot and event stream.
+                let mut notifications = changes.subscribe();
+                let mut request = request;
+                loop {
+                    let response = database.request(request.clone()).await?;
+                    let (cursor, more) = match &response.body {
+                        ResponseBody::Snapshot { cursor, .. } => (Some(cursor.clone()), false),
+                        ResponseBody::Events { cursor, more, .. } => (Some(cursor.clone()), *more),
+                        _ => (None, false),
+                    };
+                    write_response(&mut writer, &response).await?;
+                    let Some(cursor) = cursor else {
+                        return Ok(());
+                    };
+                    request.operation = Operation::Subscribe {
+                        after: Some(cursor),
+                    };
+                    if !more {
+                        tokio::select! {
+                            notification = notifications.recv() => {
+                                if matches!(notification, Err(broadcast::error::RecvError::Closed)) { return Ok(()); }
+                            }
+                            // Detect abandoned subscribers even while no events arrive.
+                            disconnected = reader.fill_buf() => {
+                                let _ = disconnected?;
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                let mutation = request.operation.is_mutation();
+                let response = database.request(request).await?;
+                if mutation && matches!(response.body, ResponseBody::Mutation { .. }) {
+                    let _ = changes.send(());
+                }
+                write_response(&mut writer, &response).await?;
+            }
+        }
+    }
+}
