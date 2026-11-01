@@ -17,7 +17,7 @@ def main():
         socket = root / "run/menda.sock"
 
         def call(kind, request_id, **fields):
-            request = dict(version=2, request_id=request_id, kind=kind, **fields)
+            request = dict(version=3, request_id=request_id, kind=kind, **fields)
             result = subprocess.run(
                 [str(BINARY), "--data-dir", str(root), "ipc"],
                 input=json.dumps(request) + "\n", text=True,

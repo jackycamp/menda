@@ -182,7 +182,9 @@ async fn connection(
                 if mutation
                     && matches!(
                         response.body,
-                        ResponseBody::Mutation { .. } | ResponseBody::Project { .. }
+                        ResponseBody::Mutation { .. }
+                            | ResponseBody::Project { .. }
+                            | ResponseBody::Deleted { .. }
                     )
                 {
                     let _ = changes.send(());

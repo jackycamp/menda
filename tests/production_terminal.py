@@ -143,7 +143,7 @@ def main():
         terminals = []
 
         def call(kind, **fields):
-            request = dict(version=2, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)
+            request = dict(version=3, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(5)
                 stream.connect(str(data / "run/menda.sock"))
@@ -216,14 +216,34 @@ def main():
             saved(second, "Reconnected greeting")
             saved(observer, "Reconnected greeting")
             assert call("get_todo", id=todo["id"])["todo"]["revision"] == 3
+            second.send("d")
+            second.wait(lambda screen: "Delete Todo?" in screen, "delete confirmation")
+            second.send(b"\x1b")
+            assert len(call("list_todos")["todos"]) == 1, "cancel must keep task"
+            observer.send("\r")
+            observer.wait(lambda screen: "Task details" in screen, "observer details before deletion")
+            second.send("d")
+            second.wait(lambda screen: "Delete Todo?" in screen, "delete confirmation again")
+            second.send("y")
+            second.wait(lambda screen: "Todo (0)" in screen and "Delete Todo?" not in screen, "deleted Todo removed from board")
+            observer.wait(lambda screen: "Todo (0)" in screen and "Task details" not in screen, "remote deletion closes details")
+            assert call("list_todos")["todos"] == []
+            assert len(call("list_projects")["projects"]) == 1
             second.quit()
             observer.quit()
+            call("shutdown")
+            deadline = time.monotonic() + 5
+            while (data / "run/menda.sock").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            reopened = start()
+            reopened.wait(lambda screen: "Todo (0)" in screen, "deletion survives reopen and restart")
+            reopened.quit()
             assert git("for-each-ref", "--format=%(refname) %(objectname)") == refs
             assert git("worktree", "list", "--porcelain") == worktrees
             assert dirty.read_text() == "Existing user content\n"
             assert list((data / "worktrees").iterdir()) == []
             assert list((data / "artifacts").iterdir()) == []
-            print("Production PTY passed: register, save, reopen, edit, live updates, daemon reconnect, terminal restoration; no agents, branches, or worktrees created")
+            print("Production PTY passed: register, save, reopen, edit, live updates, daemon reconnect, confirmed deletion, terminal restoration; no agents, branches, or worktrees created")
         finally:
             for terminal in terminals:
                 terminal.close()

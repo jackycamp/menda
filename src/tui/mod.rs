@@ -1,3 +1,4 @@
+mod delete_dialog;
 mod live;
 mod source;
 mod task_form;
@@ -9,6 +10,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 
 use crate::ipc::{Operation, ResponseBody, TodoDraft};
 use crate::model::{Draft, Status};
+use delete_dialog::{DeleteDialog, Target};
 use live::{Live, Update};
 use source::BoardCache;
 use task_form::TaskForm;
@@ -21,6 +23,7 @@ enum Screen {
     Form(TaskForm),
     Details,
     Review,
+    Delete(DeleteDialog),
 }
 
 #[derive(Debug)]
@@ -102,12 +105,20 @@ impl App {
                 Update::Data(body) => self.apply(body),
                 Update::Result(ResponseBody::Error { code, message }) => {
                     self.notice = format!("{code}: {message}");
-                    if let Screen::Form(form) = &mut self.screen {
-                        form.saving = false;
-                        form.error = Some(self.notice.clone());
+                    match &mut self.screen {
+                        Screen::Form(form) => {
+                            form.saving = false;
+                            form.error = Some(self.notice.clone());
+                        }
+                        Screen::Delete(dialog) => {
+                            dialog.pending = false;
+                            dialog.error = Some(self.notice.clone());
+                        }
+                        _ => {}
                     }
                 }
                 Update::Result(body) => {
+                    let deleting = matches!(body, ResponseBody::Deleted { .. });
                     let id = match &body {
                         ResponseBody::Mutation { change, .. } => Some(change.todo.id.clone()),
                         _ => None,
@@ -127,7 +138,12 @@ impl App {
                             })
                             .unwrap_or(0);
                     }
-                    self.notice = "Saved in daemon. Todo only; no execution started.".into();
+                    self.notice = if deleting {
+                        "Todo deleted. Repository files are unchanged."
+                    } else {
+                        "Saved in daemon. Todo only; no execution started."
+                    }
+                    .into();
                 }
             }
         }
@@ -139,6 +155,16 @@ impl App {
             .selected()
             .and_then(|i| self.source.tasks[i].record.as_ref().map(|r| r.id.clone()));
         self.source.apply(body);
+        if selected.as_ref().is_some_and(|id| {
+            !self
+                .source
+                .tasks
+                .iter()
+                .any(|task| task.record.as_ref().is_some_and(|r| &r.id == id))
+        }) && matches!(self.screen, Screen::Details | Screen::Review)
+        {
+            self.screen = Screen::Board;
+        }
         if let Some(id) = selected
             && let Some(row) = self.column_tasks(self.column).iter().position(|i| {
                 self.source.tasks[*i]
@@ -198,6 +224,40 @@ impl App {
     fn key(&mut self, key: KeyEvent) -> bool {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return true;
+        }
+        if let Screen::Delete(dialog) = &mut self.screen {
+            match key.code {
+                KeyCode::Char('q') => return true,
+                KeyCode::Esc | KeyCode::Char('n') if !dialog.pending => self.screen = Screen::Board,
+                KeyCode::Char('y') | KeyCode::Enter if !dialog.pending => match &dialog.target {
+                    Target::Persistent { id, revision } => {
+                        if let Some(live) = &self.live {
+                            match live.request(Operation::DeleteTodo {
+                                id: id.clone(),
+                                expected_revision: *revision,
+                            }) {
+                                Ok(()) => {
+                                    dialog.pending = true;
+                                    dialog.error = None;
+                                }
+                                Err(error) => dialog.error = Some(error.to_string()),
+                            }
+                        }
+                    }
+                    Target::Demo(index) => match self.source.delete_demo(*index) {
+                        Ok(()) => {
+                            self.screen = Screen::Board;
+                            self.row = self
+                                .row
+                                .min(self.column_tasks(self.column).len().saturating_sub(1));
+                            self.notice = "Demo Todo deleted from memory.".into();
+                        }
+                        Err(error) => dialog.error = Some(error.into()),
+                    },
+                },
+                _ => {}
+            }
+            return false;
         }
         if let Screen::Form(form) = &mut self.screen {
             if key.code == KeyCode::Esc && !form.saving {
@@ -305,6 +365,32 @@ impl App {
                 form.repository_only = true;
                 form.values.truncate(1);
                 self.screen = Screen::Form(form);
+            }
+            (Screen::Board | Screen::Details, KeyCode::Char('d') | KeyCode::Delete) => {
+                if let Some(index) = self.selected() {
+                    let task = &self.source.tasks[index];
+                    if task.status != Status::Todo
+                        || task.step.is_some()
+                        || !task.history.is_empty()
+                    {
+                        self.notice = "Only unstarted Todo tasks can be deleted.".into();
+                    } else {
+                        let target = task
+                            .record
+                            .as_ref()
+                            .map(|r| Target::Persistent {
+                                id: r.id.clone(),
+                                revision: r.revision,
+                            })
+                            .unwrap_or(Target::Demo(index));
+                        self.screen = Screen::Delete(DeleteDialog {
+                            title: task.draft.title.clone(),
+                            target,
+                            pending: false,
+                            error: None,
+                        });
+                    }
+                }
             }
             (_, KeyCode::Char('e')) => {
                 if let Some(index) = self.selected() {
@@ -604,5 +690,35 @@ mod tests {
                 .draw(|frame| view::render(frame, &mut app))
                 .expect("render empty board");
         }
+    }
+}
+
+#[cfg(test)]
+mod deletion_tests {
+    use super::*;
+
+    fn key(app: &mut App, code: KeyCode) {
+        app.key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn deletion_needs_confirmation_and_only_unstarted_todos_are_eligible() {
+        let mut app = App::demo();
+        let count = app.source.tasks.len();
+        key(&mut app, KeyCode::Char('d'));
+        assert!(matches!(app.screen, Screen::Delete(_)));
+        assert_eq!(app.source.tasks.len(), count);
+        key(&mut app, KeyCode::Esc);
+        assert!(matches!(app.screen, Screen::Board));
+        assert_eq!(app.source.tasks.len(), count);
+        key(&mut app, KeyCode::Delete);
+        key(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.source.tasks.len(), count - 1);
+        assert_eq!(app.selected(), None);
+        key(&mut app, KeyCode::Right);
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Char('d'));
+        assert!(matches!(app.screen, Screen::Board));
+        assert!(app.notice.contains("unstarted"));
     }
 }

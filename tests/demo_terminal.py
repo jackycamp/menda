@@ -38,6 +38,11 @@ def smoke(exit_key):
             terminal.resize(40, 15)
             terminal.wait(lambda screen: "Demo" in screen, "narrow rendering")
             terminal.send(b"\x1b")
+            terminal.send("h")
+            terminal.send("d")
+            terminal.wait(lambda screen: "Delete Todo?" in screen, "demo delete confirmation")
+            terminal.send("y")
+            terminal.wait(lambda screen: "Todo (1)" in screen and "Delete Todo?" not in screen, "deleted demo Todo")
             terminal.quit(exit_key)
             assert list(root.iterdir()) == [], "demo created application files"
         finally:
@@ -47,4 +52,4 @@ def smoke(exit_key):
 if __name__ == "__main__":
     for key in (b"q", b"\x03"):
         smoke(key)
-    print("PTY smoke passed: create/edit, details, review, resize, q/Ctrl-C, terminal restoration, no files")
+    print("PTY smoke passed: create/edit/delete, details, review, resize, q/Ctrl-C, terminal restoration, no files")

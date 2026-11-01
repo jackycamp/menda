@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
@@ -91,6 +91,7 @@ pub(crate) struct Event {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub(crate) enum EventPayload {
+    Deleted { deleted_todo_id: String },
     Todo(Box<Change>),
     Project { project: Project },
 }
@@ -105,6 +106,10 @@ pub(crate) enum Operation {
     Ping,
     CreateTodo {
         draft: TodoDraft,
+    },
+    DeleteTodo {
+        id: String,
+        expected_revision: i64,
     },
     UpdateTodo {
         id: String,
@@ -127,7 +132,10 @@ impl Operation {
     pub(crate) fn is_mutation(&self) -> bool {
         matches!(
             self,
-            Self::CreateTodo { .. } | Self::UpdateTodo { .. } | Self::RegisterProject { .. }
+            Self::CreateTodo { .. }
+                | Self::UpdateTodo { .. }
+                | Self::DeleteTodo { .. }
+                | Self::RegisterProject { .. }
         )
     }
 }
@@ -185,6 +193,10 @@ impl Response {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
+    Deleted {
+        deleted_todo_id: String,
+        cursor: Cursor,
+    },
     Config {
         config: Box<crate::config::Config>,
     },

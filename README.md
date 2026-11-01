@@ -18,7 +18,11 @@ cargo build --bins
 cargo run --bin menda
 ```
 
-Press `p` to register a repository, then `n` to create a Todo. You can also enter a
+Press `p` to register a repository, then `n` to create a Todo.
+To delete an unstarted Todo, select it and press `d` or `Delete`. Confirm with
+`y` / `Enter`, or keep it with `n` / `Esc`. Deletion works from the board and task
+details, updates other clients, and survives restart. Repository files and project
+registration stay intact; audit history is retained. You can also enter a
 repository directly in the task form; Save registers it if needed. Relative repo
 paths resolve against the frontend’s working directory. Save persists the task
 without launching agents or creating task branches/worktrees. Close and reopen
@@ -50,7 +54,8 @@ time. Queued and paused are grey, blocked is red, running is purple, needs revie
 is amber, and done is green. Status labels remain visible alongside the colours.
 Titles use bold text and two rows; terminal font size is controlled by your
 terminal. Use the arrow keys or `hjkl` to select a column and card. Press `Enter` for details,
-`n` for a new Todo, `e` to edit a Todo, and `r` on the seeded review task in In Progress to
+`n` for a new Todo, `e` to edit a Todo, `d` / `Delete` to delete an unstarted Todo,
+and `r` on the seeded review task in In Progress to
 inspect the illustrative review. Press `Esc` to return to the board and `q` or
 `Ctrl-C` to quit. Columns follow the selection as the terminal narrows. Terminals
 smaller than 20 columns by 14 rows show a resize message.
@@ -111,7 +116,8 @@ small rendering sizes, and explicit demo selection.
 
 Daemon tests use isolated temporary application directories and cover persistence,
 atomic rollback, duplicate mutations, revisions, ordered replay, crash/restart,
-concurrent automatic startup, protocol compatibility, private permissions, and
+concurrent automatic startup, protocol compatibility, deletion confirmation and
+replay, private permissions, and
 async responsiveness while SQLite waits for a write lock. Unix-socket integration
 tests require permission to bind local sockets. No test uses the normal Menda database or launches a provider. Fixture setup
 creates temporary Git commits; application operations only inspect repository

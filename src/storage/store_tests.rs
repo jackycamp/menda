@@ -298,7 +298,7 @@ fn future_schema_is_rejected_without_migration() {
     let store = Store::open(&path).expect("database");
     store
         .connection
-        .pragma_update(None, "user_version", 3)
+        .pragma_update(None, "user_version", 4)
         .expect("future schema");
     drop(store);
     assert!(
@@ -313,7 +313,7 @@ fn future_schema_is_rejected_without_migration() {
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .expect("schema version"),
-        3
+        4
     );
 }
 
@@ -391,4 +391,191 @@ fn schema_one_upgrade_preserves_records_events_and_deduplication() {
         "event sequence must continue across migration"
     );
     assert_eq!(counts(&store), (1, 2, 2, 2));
+}
+
+#[test]
+fn deletion_survives_restart_and_retry_without_removing_history_or_project() {
+    let directory = tempfile::tempdir().expect("fixture data");
+    let path = directory.path().join("db");
+    let mut store = Store::open(&path).expect("database");
+    let create = request(
+        "create",
+        Operation::CreateTodo {
+            draft: draft(directory.path()),
+        },
+    );
+    let ResponseBody::Mutation {
+        change,
+        cursor: before,
+    } = store.handle(&create).expect("create")
+    else {
+        panic!("expected mutation")
+    };
+    let id = change.todo.id.clone();
+    let delete_request = request(
+        "delete",
+        Operation::DeleteTodo {
+            id: id.clone(),
+            expected_revision: 1,
+        },
+    );
+    let deleted = store.handle(&delete_request).expect("delete");
+    assert_eq!(
+        counts(&store),
+        (1, 1, 2, 2),
+        "history and foreign-key row remain"
+    );
+    assert_eq!(
+        store
+            .handle(&request("get", Operation::GetTodo { id: id.clone() }))
+            .expect_err("deleted task cannot be read")
+            .code,
+        "not_found"
+    );
+    let ResponseBody::Snapshot {
+        projects, todos, ..
+    } = store
+        .handle(&request("snapshot", Operation::Snapshot))
+        .expect("snapshot")
+    else {
+        panic!("expected snapshot")
+    };
+    assert!(todos.is_empty());
+    assert_eq!(projects.len(), 1);
+    let ResponseBody::Events { events, .. } = store
+        .handle(&request(
+            "replay",
+            Operation::Subscribe {
+                after: Some(before),
+            },
+        ))
+        .expect("replay")
+    else {
+        panic!("expected events")
+    };
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event_type, "WorkstreamDeleted");
+    assert_eq!(events[0].workstream_id.as_deref(), Some(id.as_str()));
+    assert!(
+        matches!(&events[0].payload,crate::ipc::protocol::EventPayload::Deleted {deleted_todo_id} if deleted_todo_id==&id)
+    );
+    drop(store);
+    let mut store = Store::open(&path).expect("reopen");
+    assert_eq!(
+        store.handle(&delete_request).expect("idempotent retry"),
+        deleted
+    );
+    assert_eq!(
+        store
+            .handle(&request("delete-again", delete_request.operation))
+            .expect_err("new delete of removed task")
+            .code,
+        "not_found"
+    );
+    assert_eq!(
+        store
+            .handle(&request(
+                "edit",
+                Operation::UpdateTodo {
+                    id,
+                    expected_revision: 1,
+                    draft: draft(directory.path())
+                }
+            ))
+            .expect_err("deleted task cannot be edited")
+            .code,
+        "not_found"
+    );
+    assert_eq!(counts(&store), (1, 1, 2, 2));
+}
+
+#[test]
+fn stale_or_started_todos_cannot_be_deleted_and_write_failure_is_atomic() {
+    let directory = tempfile::tempdir().expect("fixture data");
+    let mut store = Store::open(&directory.path().join("db")).expect("database");
+    let ResponseBody::Mutation { change, .. } = store
+        .handle(&request(
+            "create",
+            Operation::CreateTodo {
+                draft: draft(directory.path()),
+            },
+        ))
+        .expect("create")
+    else {
+        panic!("expected mutation")
+    };
+    let id = change.todo.id;
+    let stale = request(
+        "stale-delete",
+        Operation::DeleteTodo {
+            id: id.clone(),
+            expected_revision: 0,
+        },
+    );
+    assert_eq!(
+        store.handle(&stale).expect_err("stale confirmation").code,
+        "stale_revision"
+    );
+    let delete_request = request(
+        "delete",
+        Operation::DeleteTodo {
+            id: id.clone(),
+            expected_revision: 1,
+        },
+    );
+    for table in ["events", "requests"] {
+        store.connection.execute_batch(&format!("CREATE TRIGGER fail_delete BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'fixture failure'); END;")).expect("inject failure");
+        assert_eq!(
+            store
+                .handle(&delete_request)
+                .expect_err("atomic rollback")
+                .code,
+            "storage_error"
+        );
+        assert!(
+            store
+                .handle(&request("get", Operation::GetTodo { id: id.clone() }))
+                .is_ok()
+        );
+        assert_eq!(counts(&store), (1, 1, 1, 1));
+        store
+            .connection
+            .execute_batch("DROP TRIGGER fail_delete")
+            .expect("remove failure");
+    }
+    store
+        .connection
+        .execute_batch("PRAGMA ignore_check_constraints=ON")
+        .expect("future status fixture");
+    store
+        .connection
+        .execute("UPDATE todos SET status='running' WHERE id=?1", [&id])
+        .expect("started fixture");
+    assert_eq!(
+        store
+            .handle(&delete_request)
+            .expect_err("started task")
+            .code,
+        "invalid_state"
+    );
+    store
+        .connection
+        .execute("UPDATE todos SET status='todo' WHERE id=?1", [&id])
+        .expect("historical fixture");
+    store.connection.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES('started',?1,'StepStarted',1,'{}')",[&id]).expect("execution history fixture");
+    assert_eq!(
+        store
+            .handle(&delete_request)
+            .expect_err("historically started Todo")
+            .code,
+        "invalid_state"
+    );
+    assert_eq!(
+        store
+            .connection
+            .query_row("SELECT deleted_at FROM todos WHERE id=?1", [&id], |row| row
+                .get::<_, Option<i64>>(0))
+            .expect("retained task"),
+        None
+    );
 }

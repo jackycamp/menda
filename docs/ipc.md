@@ -36,13 +36,13 @@ disposable Git repository and preserves it throughout the demonstration.
 ## Requests
 
 Transport is newline-delimited UTF-8 JSON over a Unix domain socket. Protocol
-version 2 requires `version`, `request_id`, and `kind`. Request IDs contain 1 to
+version 3 requires `version`, `request_id`, and `kind`. Request IDs contain 1 to
 128 bytes without control characters. These examples use an isolated directory:
 
 ```sh
 menda_data_dir="$(mktemp -d /tmp/menda-ipc.XXXXXX)"
 target/debug/menda --data-dir "$menda_data_dir" ipc <<'JSON'
-{"version":2,"request_id":"create-example-1","kind":"create_todo","draft":{"repo_path":"/absolute/path/to/your/repository","title":"Add greeting","objective":"Add a greeting function and a test","acceptance":"The test passes"}}
+{"version":3,"request_id":"create-example-1","kind":"create_todo","draft":{"repo_path":"/absolute/path/to/your/repository","title":"Add greeting","objective":"Add a greeting function and a test","acceptance":"The test passes"}}
 JSON
 ```
 
@@ -62,6 +62,7 @@ Supported kinds:
 | `ping` | none | `pong`, including the daemon PID |
 | `create_todo` | `draft` | `mutation`, including `change` and `cursor` |
 | `update_todo` | `id`, `expected_revision`, `draft` | `mutation` |
+| `delete_todo` | `id`, `expected_revision` | `deleted`, including `deleted_todo_id` and cursor |
 | `get_todo` | `id` | `todo` |
 | `list_todos` | none | `todos` |
 | `list_projects` | none | `projects` |
@@ -85,11 +86,32 @@ revision returns `stale_revision`; get the latest record before preparing a new
 edit with a new request ID. Request records survive daemon restarts. Validation
 and failed writes are rolled back and do not reserve the ID.
 
+## Deleting an unstarted Todo
+
+`delete_todo` requires the Todo ID and the revision the user inspected. The daemon
+rejects stale revisions, tasks outside Todo, and tasks with queued/started execution
+history. The delete request does not open the repository or change its files.
+
+A successful deletion commits a deletion marker, `WorkstreamDeleted` event, and
+request result atomically. List/get/snapshot operations omit deleted Todos. Project
+registration is retained. Rows and historical events remain in the private database
+for audit and foreign-key integrity; deletion is not a history purge, and there is
+no restore command yet. Retrying the same successful request returns its original
+`deleted` response and cursor. A new request to delete it again returns `not_found`.
+A delayed retry of an earlier successful create/edit is a historical acknowledgement
+and does not restore the deleted Todo; use snapshots/events as authoritative state.
+
+Deletion events have a `workstream_id` and a payload of the form
+`{"deleted_todo_id":"..."}`. Clients remove that ID from their state and apply
+each batch cursor normally. Replay after reconnect includes these events, preventing
+deleted tasks from reappearing. Current clients also ignore delayed save results
+for IDs they have already observed as deleted.
+
 To stop the example daemon cleanly:
 
 ```sh
 target/debug/menda --data-dir "$menda_data_dir" ipc <<'JSON'
-{"version":2,"request_id":"stop-example-1","kind":"shutdown"}
+{"version":3,"request_id":"stop-example-1","kind":"shutdown"}
 JSON
 ```
 
@@ -131,8 +153,9 @@ a PID file is diagnostic only. Application directories require mode 0700 and
 current-user ownership. Files and the socket use mode 0600. Insecure existing
 paths and symlinks at application files are rejected rather than rewritten.
 
-Schema 2 stores projects, planned Todo defaults, registration metadata, events,
-request results, and database identity. Migration from schema 1 preserves records,
+Schema 3 stores projects, planned Todo defaults, registration metadata, deletion
+markers, events,
+request results, and database identity. Migration from schemas 1 and 2 preserves records,
 event sequences, and successful mutation IDs. Legacy Todos have no planned
 settings until edited and saved. SQLite is bundled, uses WAL and foreign keys, and runs on a dedicated
 blocking worker. Mutations acquire the SQLite write lock before reading and write
@@ -161,7 +184,7 @@ explicit reload controls are delivered.
 
 ## Protocol upgrade
 
-Task 03 uses protocol 2 because registration adds project-only events. Old clients
+Protocol 3 adds deletion operations and removal events to the task 03 protocol. Old clients
 and daemons fail the version handshake; a client never starts a second writer to
 work around that error. Stop an older daemon with its matching client or Ctrl-C
 in its foreground terminal before using the updated binaries. Database migration

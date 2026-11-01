@@ -24,8 +24,8 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 2 {
-            bail!("unsupported database schema {version}; this daemon supports schema 2");
+        if version > 3 {
+            bail!("unsupported database schema {version}; this daemon supports schema 3");
         }
         if version == 0 {
             let transaction = connection.transaction()?;
@@ -39,6 +39,11 @@ impl Store {
         if version < 2 {
             let transaction = connection.transaction()?;
             transaction.execute_batch(include_str!("migration-2.sql"))?;
+            transaction.commit()?;
+        }
+        if version < 3 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migration-3.sql"))?;
             transaction.commit()?;
         }
         let config =
@@ -104,6 +109,10 @@ impl Store {
             Operation::CreateTodo { draft } => {
                 create(&transaction, &self.database_id, draft, &self.config)?
             }
+            Operation::DeleteTodo {
+                id,
+                expected_revision,
+            } => delete(&transaction, &self.database_id, id, *expected_revision)?,
             Operation::UpdateTodo {
                 id,
                 expected_revision,
@@ -312,6 +321,54 @@ fn record_change(
     })
 }
 
+fn delete(
+    transaction: &Transaction<'_>,
+    database_id: &str,
+    id: &str,
+    expected_revision: i64,
+) -> Result<ResponseBody, Fault> {
+    let (revision, status) = transaction
+        .query_row(
+            "SELECT revision,status FROM todos WHERE id=?1 AND deleted_at IS NULL",
+            [id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| Fault::new("not_found", "Todo does not exist or was already deleted"))?;
+    if status != "todo" {
+        return Err(Fault::new(
+            "invalid_state",
+            "only unstarted Todo tasks can be deleted",
+        ));
+    }
+    if revision != expected_revision {
+        return Err(Fault::new(
+            "stale_revision",
+            "Todo changed; inspect its latest revision before deleting",
+        ));
+    }
+    let started:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE workstream_id=?1 AND event_type IN ('WorkstreamQueued','WorkflowStarted','StepStarted'))",[id],|row|row.get(0))?;
+    if started {
+        return Err(Fault::new(
+            "invalid_state",
+            "tasks with execution history cannot be deleted",
+        ));
+    }
+    let now = timestamp()?;
+    transaction.execute(
+        "UPDATE todos SET deleted_at=?1 WHERE id=?2",
+        params![now, id],
+    )?;
+    let payload = crate::ipc::protocol::EventPayload::Deleted {
+        deleted_todo_id: id.into(),
+    };
+    transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,'WorkstreamDeleted',?3,?4)",params![Uuid::new_v4().to_string(),id,now,serde_json::to_string(&payload)?])?;
+    Ok(ResponseBody::Deleted {
+        deleted_todo_id: id.into(),
+        cursor: cursor(transaction, database_id)?,
+    })
+}
+
 fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
     let sequence =
         connection.query_row("SELECT coalesce(max(sequence),0) FROM events", [], |row| {
@@ -324,7 +381,7 @@ fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
 }
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
-    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned FROM todos WHERE id=?1", [id], read_todo)
+    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned FROM todos WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
         .optional()?.ok_or_else(|| Fault::new("not_found", "Todo does not exist"))
 }
 
@@ -392,7 +449,7 @@ fn bounded_rows<T: Serialize>(
 }
 
 fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
-    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned FROM todos ORDER BY rowid")?;
+    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned FROM todos WHERE deleted_at IS NULL ORDER BY rowid")?;
     bounded_rows(statement.query_map([], read_todo)?)
 }
 

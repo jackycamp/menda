@@ -56,18 +56,23 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
     );
     let help = match &app.screen {
         Screen::Board => {
-            "Arrows/hjkl: select | Enter: details | n: new Todo | p: register repo | e: edit | r: review | q/Ctrl-C: quit"
+            "Arrows/hjkl: select | Enter: details | n: new Todo | p: register repo | e: edit | d/Del: delete | r: review | q/Ctrl-C: quit"
         }
+        Screen::Delete(_) => "y/Enter: delete Todo | n/Esc: keep | q/Ctrl-C: quit",
         Screen::Form(_) => {
             "Tab/Shift-Tab: field | Type: append | Backspace: delete | Ctrl-U: clear | Enter: newline in objective/notes | Ctrl-S: save | Esc: discard | Ctrl-C: quit"
         }
         Screen::Details | Screen::Review => {
-            "Up/Down/PgUp/PgDn: scroll | Home: top | e: edit Todo | r: review | Esc: board | q/Ctrl-C: quit"
+            "Up/Down/PgUp/PgDn: scroll | Home: top | e: edit Todo | d/Del: delete Todo | r: review | Esc: board | q/Ctrl-C: quit"
         }
     };
     frame.render_widget(Paragraph::new(help).wrap(Wrap { trim: false }), footer);
     match &app.screen {
         Screen::Board => board(frame, body, app),
+        Screen::Delete(dialog) => {
+            board(frame, body, app);
+            dialog.render(frame, area, app.live.is_none());
+        }
         Screen::Form(form) => {
             board(frame, body, app);
             let preview=app.config.as_ref().map(|c|format!("Workspace: {} | Roles: {}/{}/{}\nBase: {} | Save grants no execution permission",c.default_workspace_mode,c.default_agent,c.review_agent,c.lead_agent,c.default_base_branch))
@@ -325,7 +330,7 @@ fn details(task: &Task, notice: &str, demo: bool) -> String {
     text.push_str(&format!(
         "\nAvailable: {}\n{notice}\nStart, Pause, Resume, Cancel, and approval are deferred.\n",
         if task.status == Status::Todo {
-            "e: edit Todo; Esc: board"
+            "e: edit Todo; d/Del: delete Todo; Esc: board"
         } else if task.status == Status::NeedsReview {
             "r: inspect fixture review; Esc: board"
         } else {
