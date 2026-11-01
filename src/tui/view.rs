@@ -1,0 +1,249 @@
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
+    widgets::{Block, Paragraph, Wrap},
+};
+
+use super::{App, COLUMNS, Screen};
+use crate::model::{STEPS, Status, Task};
+
+pub(super) const ACCENT: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+
+pub(super) fn render(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    if area.width < 20 || area.height < 14 {
+        frame.render_widget(
+            Paragraph::new("Demo\nResize to at least 20 x 14.\nCtrl-C: quit"),
+            area,
+        );
+        return;
+    }
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Min(1),
+        Constraint::Length(4),
+    ])
+    .areas(area);
+    frame.render_widget(
+        Paragraph::new("Menda | Demo | fixtures only; nothing runs or persists")
+            .style(ACCENT)
+            .wrap(Wrap { trim: false }),
+        header,
+    );
+    let help = match &app.screen {
+        Screen::Board => {
+            "Arrows/hjkl: select | Enter: details | n: new Todo | e: edit | r: review | q/Ctrl-C: quit"
+        }
+        Screen::Form(_) => {
+            "Tab/Shift-Tab: field | Type: append | Backspace: delete | Ctrl-U: clear | Enter: newline in objective/notes | Ctrl-S: save | Esc: discard | Ctrl-C: quit"
+        }
+        Screen::Details | Screen::Review => {
+            "Up/Down/PgUp/PgDn: scroll | Home: top | e: edit Todo | r: review | Esc: board | q/Ctrl-C: quit"
+        }
+    };
+    frame.render_widget(Paragraph::new(help).wrap(Wrap { trim: false }), footer);
+    match &app.screen {
+        Screen::Board => board(frame, body, app),
+        Screen::Form(form) => {
+            board(frame, body, app);
+            form.render(frame, area);
+        }
+        Screen::Details | Screen::Review => {
+            if let Some(index) = app.selected() {
+                let text = if matches!(app.screen, Screen::Review) {
+                    review(&app.source.tasks[index])
+                } else {
+                    details(&app.source.tasks[index], app.notice)
+                };
+                let block = Block::bordered().title(if matches!(app.screen, Screen::Review) {
+                    "Demo review | read only"
+                } else {
+                    "Demo details | read only progress"
+                });
+                let inner = block.inner(body);
+                let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
+                let max_scroll = paragraph
+                    .line_count(inner.width)
+                    .saturating_sub(usize::from(inner.height))
+                    .min(usize::from(u16::MAX)) as u16;
+                app.scroll = app.scroll.min(max_scroll);
+                frame.render_widget(paragraph.block(block).scroll((app.scroll, 0)), body);
+            }
+        }
+    }
+}
+
+// Two title lines, three metadata lines, and a border above and below.
+const CARD_HEIGHT: u16 = 7;
+
+fn board(frame: &mut Frame, area: Rect, app: &App) {
+    let [notice, columns] =
+        Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
+    frame.render_widget(
+        Paragraph::new(format!(
+            "{} | {}/3: {}",
+            app.notice,
+            app.column + 1,
+            COLUMNS[app.column]
+        ))
+        .wrap(Wrap { trim: false }),
+        notice,
+    );
+    let count = usize::from(columns.width / 26).clamp(1, COLUMNS.len());
+    let first = app.column.saturating_sub(count - 1);
+    let areas = Layout::horizontal(vec![Constraint::Ratio(1, count as u32); count]).split(columns);
+    for (offset, area) in areas.iter().enumerate() {
+        let column = first + offset;
+        let indices = app.column_tasks(column);
+        let active = column == app.column;
+        let [heading, cards] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(*area);
+        frame.render_widget(
+            Paragraph::new(format!(
+                "{} ({}){}",
+                COLUMNS[column],
+                indices.len(),
+                if active && !indices.is_empty() {
+                    format!("  {}/{}", app.row + 1, indices.len())
+                } else {
+                    String::new()
+                }
+            ))
+            .style(if active { ACCENT } else { Style::default() }),
+            heading,
+        );
+        if indices.is_empty() {
+            frame.render_widget(
+                Paragraph::new("No tasks\nn: new Todo").block(Block::bordered()),
+                cards,
+            );
+            continue;
+        }
+        let capacity = usize::from(cards.height / CARD_HEIGHT).max(1);
+        let start = if active {
+            app.row.saturating_sub(capacity - 1)
+        } else {
+            0
+        };
+        for (slot, (row, index)) in indices
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(capacity)
+            .enumerate()
+        {
+            let y = cards.y + slot as u16 * CARD_HEIGHT;
+            let card_area = Rect::new(
+                cards.x,
+                y,
+                cards.width,
+                CARD_HEIGHT.min(cards.bottom().saturating_sub(y)),
+            );
+            card(
+                frame,
+                card_area,
+                &app.source.tasks[*index],
+                active && row == app.row,
+            );
+        }
+    }
+}
+
+fn card(frame: &mut Frame, area: Rect, task: &Task, selected: bool) {
+    let block = Block::bordered()
+        .border_style(if selected { ACCENT } else { Style::default() })
+        .title(if selected { "Selected" } else { "" });
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [title, metadata] =
+        Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
+    frame.render_widget(
+        Paragraph::new(task.draft.title.as_str())
+            .style(Style::new().add_modifier(Modifier::BOLD))
+            .wrap(Wrap { trim: false }),
+        title,
+    );
+    frame.render_widget(
+        Paragraph::new(format!(
+            "Repo: {}\nStatus: {}\nTime: {}",
+            task.draft.repo,
+            task.status.label(),
+            task.elapsed
+        )),
+        metadata,
+    );
+}
+
+fn details(task: &Task, notice: &str) -> String {
+    let draft = &task.draft;
+    let mut text = format!(
+        "{}\nStatus: {}\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nWorkspace: {}\nBase branch: auto (fixture default)\nRoles/models: configured defaults (preview only)\nWorkflow: implement-review v1 (fixed)\nAgent: {}\nActivity: {}\nElapsed: {}\nAttention: {}\n\nProgress (latest fixture pass; read only)\n",
+        draft.title,
+        task.status.label(),
+        draft.repo,
+        draft.objective,
+        optional(&draft.acceptance),
+        if task.status == Status::Todo {
+            "Not created; planned managed worktree"
+        } else {
+            "Demo workspace label; no path is accessed"
+        },
+        task.agent,
+        task.activity,
+        task.elapsed,
+        task.attention,
+    );
+    for (index, step) in STEPS.iter().enumerate() {
+        let marker = match task.step {
+            _ if task.status == Status::Completed => "[done]",
+            Some(current) if index < current => "[done]",
+            Some(current) if index == current => "[current]",
+            _ => "[pending]",
+        };
+        text.push_str(&format!("{marker} {step}\n"));
+    }
+    text.push_str("\nExecution history (static fixtures; no processes)\n");
+    if task.history.is_empty() {
+        text.push_str("No executions. Saved Todo only.\n");
+    }
+    for entry in &task.history {
+        text.push_str(&format!("{entry}\n"));
+    }
+    text.push_str("\nLogs / structured outputs / changes\n");
+    if task.status == Status::NeedsReview {
+        text.push_str("Review 1: fixture snapshot demo-review-1. Press r to inspect.\n");
+    } else {
+        text.push_str(
+            "No captured logs or real artifacts. Displayed activity is static demo data.\n",
+        );
+    }
+    text.push_str(&format!(
+        "\nAvailable: {}\n{notice}\nStart, Pause, Resume, Cancel, and approval are deferred.\n",
+        if task.status == Status::Todo {
+            "e: edit Todo; Esc: board"
+        } else if task.status == Status::NeedsReview {
+            "r: inspect fixture review; Esc: board"
+        } else {
+            "Esc: board"
+        }
+    ));
+    text
+}
+
+fn optional(value: &str) -> &str {
+    if value.is_empty() {
+        "Not specified"
+    } else {
+        value
+    }
+}
+
+fn review(task: &Task) -> String {
+    format!(
+        "{}\n\nOriginal requirements\n{}\nAcceptance: {}\n\nImplementation summary (fixture)\nAdded greeting() and a unit test.\n\nSnapshot: demo-review-1 (illustrative; no retained artifact)\nCombined diff / new file src/greeting.rs (fixture)\n+pub fn greeting() -> &'static str {{\n+    \"Hello\"\n+}}\n+#[test]\n+fn greets() {{ assert_eq!(greeting(), \"Hello\"); }}\n\nAutomated review findings (fixture)\nNo blocking findings.\nAccepted: keep the greeting API small.\nDisputed: none.\n\nVerification (agent-reported fixture; commands were NOT run)\ncargo test: reported pass\nSupporting log: fixture only; no log file\nFailed checks: none reported\nSkipped: integration test; no service in demo\nUnavailable: provider checks; no provider connected\nUnknown: platform coverage\nVerification gap: this screen provides no real execution evidence.\n\nTask Lead readiness rationale (fixture)\nThe illustrative change meets the fixture acceptance criterion.\n\nReview actions are unavailable in task 01.\nApproval, feedback, and cancellation require later workflow and snapshot tasks.\nEsc: board\n",
+        task.draft.title,
+        task.draft.objective,
+        optional(&task.draft.acceptance)
+    )
+}

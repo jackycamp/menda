@@ -1,0 +1,86 @@
+//! Data needed to display fixtures; no execution or persistence semantics.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Status {
+    Todo,
+    Queued,
+    Running,
+    Paused,
+    NeedsReview,
+    Blocked,
+    Completed,
+}
+
+impl Status {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Todo => "Todo",
+            Self::Queued => "Queued",
+            Self::Running => "Running",
+            Self::Paused => "Paused",
+            Self::NeedsReview => "Needs review",
+            Self::Blocked => "Blocked",
+            Self::Completed => "Done",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Draft {
+    pub(crate) repo: String,
+    pub(crate) title: String,
+    pub(crate) objective: String,
+    pub(crate) acceptance: String,
+}
+
+impl Draft {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        if self.repo.trim().is_empty() {
+            return Err("Repository path is required (demo only; no repository is opened).");
+        }
+        if self.title.trim().is_empty() {
+            return Err("Title is required.");
+        }
+        if self.objective.trim().is_empty() {
+            return Err("Objective is required.");
+        }
+        Ok(())
+    }
+}
+
+pub(crate) const STEPS: [&str; 6] = [
+    "Plan",
+    "Implement",
+    "Review",
+    "Assess findings",
+    "Human approval",
+    "Completion",
+];
+
+#[derive(Debug)]
+pub(crate) struct Task {
+    pub(crate) draft: Draft,
+    pub(crate) status: Status,
+    /// Index into the fixed progress list, absent for unstarted Todo tasks.
+    pub(crate) step: Option<usize>,
+    pub(crate) activity: &'static str,
+    pub(crate) agent: &'static str,
+    pub(crate) elapsed: &'static str,
+    pub(crate) attention: &'static str,
+    pub(crate) history: Vec<&'static str>,
+}
+
+impl Task {
+    pub(crate) fn todo(draft: Draft) -> Self {
+        Self {
+            draft,
+            status: Status::Todo,
+            step: None,
+            activity: "Prepared; not started",
+            agent: "None",
+            elapsed: "Not started",
+            attention: "None",
+            history: vec![],
+        }
+    }
+}

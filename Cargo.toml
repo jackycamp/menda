@@ -1,0 +1,15 @@
+[package]
+name = "menda"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Local terminal supervision of coding workstreams"
+license = "MIT"
+default-run = "menda"
+
+[dependencies]
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
+crossterm = "0.29"
+
+[lints.rust]
+unsafe_code = "forbid"
