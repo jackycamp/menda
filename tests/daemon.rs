@@ -283,7 +283,9 @@ fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
         .expect("CLI finished");
     server.join().expect("fixture server completed");
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("incompatible daemon protocol"));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("incompatible daemon protocol (client 4, daemon 5)"));
+    assert!(error.contains("restart the existing mendad after building both binaries"));
     assert!(
         !daemon.directory.path().join("menda.db").exists(),
         "client must not start a second writer"

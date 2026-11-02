@@ -109,6 +109,14 @@ impl App {
             match update {
                 Update::Connection { connected, message } => {
                     self.connected = connected;
+                    if !connected
+                        && let Screen::Form(form) = &mut self.screen
+                        && form.saving
+                    {
+                        form.error = Some(format!(
+                            "Waiting for daemon reconnect; this save will retry automatically. {message}"
+                        ));
+                    }
                     self.notice = message;
                 }
                 Update::Data(ResponseBody::Config { config }) => self.config = Some(*config),
@@ -402,6 +410,13 @@ impl App {
                 if form.saving {
                     return false;
                 }
+                if !self.connected {
+                    form.error = Some(format!(
+                        "Cannot save while disconnected. Your input is retained; retry Ctrl-S after reconnecting. {}",
+                        self.notice
+                    ));
+                    return false;
+                }
                 if let Some(live) = &self.live {
                     let repo_path = match Self::repository_path(&form.values[0]) {
                         Ok(path) => path,
@@ -688,6 +703,35 @@ mod tests {
         for character in text.chars() {
             press(app, KeyCode::Char(character));
         }
+    }
+
+    #[test]
+    fn disconnected_save_keeps_the_form_editable_and_can_be_retried() {
+        let mut app = App::demo();
+        let initial_count = app.source.tasks.len();
+        press(&mut app, KeyCode::Char('n'));
+        for value in ["/demo/repository", "Title", "Objective"] {
+            type_text(&mut app, value);
+            press(&mut app, KeyCode::Tab);
+        }
+        app.connected = false;
+        app.notice = "Restart the existing daemon.".into();
+        save(&mut app);
+        assert!(matches!(&app.screen, Screen::Form(form)
+            if !form.saving && form.values[1] == "Title"
+                && form.error.as_deref().is_some_and(|e| e.contains("Cannot save while disconnected"))));
+        assert_eq!(app.source.tasks.len(), initial_count);
+        type_text(&mut app, "Still editable");
+        app.connected = true;
+        save(&mut app);
+        assert!(matches!(app.screen, Screen::Board));
+        assert_eq!(app.source.tasks.len(), initial_count + 1);
+        assert_eq!(
+            app.source.tasks[app.selected().expect("saved task")]
+                .draft
+                .acceptance,
+            "Still editable"
+        );
     }
 
     #[test]

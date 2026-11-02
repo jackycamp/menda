@@ -115,6 +115,7 @@ cargo build --bins
 python3 tests/ipc_demo.py
 python3 tests/production_terminal.py
 python3 tests/simulated_terminal.py
+python3 tests/connection_terminal.py
 ```
 
 This demonstration saves and edits a Todo, disconnects clients, restarts the

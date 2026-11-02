@@ -72,6 +72,11 @@ async fn handshake(
         .await??
         .context("daemon closed during handshake")?;
     let response: Response = serde_json::from_slice(&frame)?;
+    anyhow::ensure!(
+        response.version == VERSION,
+        "incompatible daemon protocol (client {VERSION}, daemon {}); restart the existing mendad after building both binaries; no second daemon was started",
+        response.version
+    );
     match response.body {
         ResponseBody::Pong { mode: actual, .. }
             if actual == mode
@@ -80,7 +85,14 @@ async fn handshake(
         {
             Ok(reader.into_inner())
         }
-        _ => bail!("incompatible daemon protocol; no second daemon was started"),
+        ResponseBody::Pong { mode: actual, .. } if actual != mode => {
+            bail!(
+                "daemon execution mode differs from the client; use the matching mode and data directory; no second daemon was started"
+            )
+        }
+        _ => bail!(
+            "incompatible daemon handshake; restart the existing mendad after building both binaries; no second daemon was started"
+        ),
     }
 }
 

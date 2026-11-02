@@ -124,6 +124,14 @@ JSON
 SIGINT and SIGTERM also request clean shutdown. Accepted database work drains
 before the lock is released. Shutdown does not change Todo status.
 
+After a protocol upgrade, build both binaries with `cargo build --bins` and
+restart the old daemon. If it rejects the new client's shutdown request, inspect
+the PID in the selected data directory's `run/mendad.pid`, verify that it belongs
+to that directory's `mendad`, and send that process SIGTERM. The TUI reconnects
+automatically. Saved tasks and open drafts are retained. An unsent Save while
+disconnected leaves the form editable; retry Ctrl-S once connected. A save already
+in flight retains its request ID and retries automatically after reconnecting.
+
 ## Snapshots and reconnect
 
 A snapshot contains all projects, all Todos, and a cursor of the form
