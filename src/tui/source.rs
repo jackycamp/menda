@@ -92,7 +92,13 @@ impl BoardCache {
         }
     }
     fn todo(&mut self, todo: Todo) {
-        if self.deleted.contains(&todo.id) {
+        if self.deleted.contains(&todo.id)
+            || self.tasks.iter().any(|task| {
+                task.record
+                    .as_ref()
+                    .is_some_and(|old| old.id == todo.id && old.revision > todo.revision)
+            })
+        {
             return;
         }
         let repo = self
@@ -107,6 +113,47 @@ impl BoardCache {
             objective: todo.objective.clone(),
             acceptance: todo.acceptance.clone(),
         });
+        task.status = match todo.status {
+            crate::ipc::protocol::TodoStatus::Todo => Status::Todo,
+            crate::ipc::protocol::TodoStatus::Queued => Status::Queued,
+            crate::ipc::protocol::TodoStatus::Running => Status::Running,
+            crate::ipc::protocol::TodoStatus::Blocked => Status::Blocked,
+            crate::ipc::protocol::TodoStatus::NeedsReview => Status::NeedsReview,
+            crate::ipc::protocol::TodoStatus::Completed => Status::Completed,
+        };
+        if let Some(workflow) = &todo.workflow {
+            use crate::core::workflow::Phase;
+            task.step = match &workflow.phase {
+                Phase::Queued { step } | Phase::Running { step, .. } => Some(step.index()),
+                Phase::Blocked { continuation, .. } => continuation.map(|step| step.index()),
+                Phase::NeedsReview { .. } => Some(4),
+                Phase::Completed { .. } => Some(5),
+            };
+            task.agent = if matches!(workflow.phase, Phase::Running { .. }) {
+                "Simulated agent (no process)"
+            } else {
+                "None active"
+            };
+            task.activity = match workflow.phase {
+                Phase::Queued { .. } => "Queued (simulation)",
+                Phase::Running { .. } => "Running (simulation)",
+                Phase::Blocked { .. } => "Human attention required",
+                Phase::NeedsReview { .. } => "Awaiting simulated approval",
+                Phase::Completed { .. } => "Completed (simulation)",
+            };
+            task.attention = if matches!(
+                workflow.phase,
+                Phase::Blocked { .. } | Phase::NeedsReview { .. }
+            ) {
+                "Human attention required"
+            } else {
+                "None"
+            };
+            task.elapsed = format!(
+                "{}s (simulated)",
+                todo.updated_at.saturating_sub(workflow.started_at)
+            );
+        }
         task.record = Some(todo);
         if let Some(old) = self
             .tasks
@@ -157,5 +204,40 @@ mod tests {
         });
         assert!(cache.tasks.is_empty());
         assert_eq!(cache.projects.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod ordering_tests {
+    use super::*;
+    use crate::ipc::Cursor;
+    #[test]
+    fn delayed_mutation_acknowledgement_cannot_overwrite_a_newer_task_revision() {
+        let project:Project=serde_json::from_value(serde_json::json!({"id":"project","name":"repo","repo_path":"/fixture/repo","created_at":1})).expect("project");
+        let original:Todo=serde_json::from_value(serde_json::json!({"id":"task","project_id":"project","title":"Original","objective":"Greeting","acceptance":"","revision":1,"created_at":1,"updated_at":1,"status":"todo"})).expect("task");
+        let mut latest = original.clone();
+        latest.revision = 3;
+        latest.title = "Latest".into();
+        let cursor = Cursor {
+            database_id: "fixture".into(),
+            sequence: 3,
+        };
+        let mut cache = BoardCache::default();
+        cache.apply(ResponseBody::Mutation {
+            change: Box::new(Change {
+                project: project.clone(),
+                todo: latest,
+            }),
+            cursor: cursor.clone(),
+        });
+        cache.apply(ResponseBody::Mutation {
+            change: Box::new(Change {
+                project,
+                todo: original,
+            }),
+            cursor,
+        });
+        assert_eq!(cache.tasks[0].draft.title, "Latest");
+        assert_eq!(cache.tasks[0].record.as_ref().expect("record").revision, 3);
     }
 }

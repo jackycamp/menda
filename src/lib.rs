@@ -1,12 +1,14 @@
 //! Shared entrypoints for the demo frontend and durable Todo daemon.
 
 mod config;
+mod core;
 mod daemon;
 mod demo;
 mod git;
 mod ipc;
 mod model;
 mod paths;
+mod simulation;
 mod storage;
 mod tui;
 
@@ -19,7 +21,7 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
     match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: menda --demo | menda [--data-dir PATH] [ipc | config validate]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. Changes are lost on exit.\nRun without --demo for persistent Todo preparation.\nDemo uses no database, daemon, or Git commands. Production uses read-only Git discovery; no agents are launched."
+                "Usage: menda --demo | menda [--data-dir PATH] [ipc | config validate] | menda --simulate --data-dir PATH [ipc]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. Changes are lost on exit.\nRun without --demo for persistent Todo preparation.\nDemo uses no database, daemon, or Git commands. Production uses read-only Git discovery; no agents are launched."
             );
             ExitCode::SUCCESS
         }
@@ -39,9 +41,10 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
         _ => report(
             "menda",
             (|| -> anyhow::Result<()> {
-                let (root, rest) = ipc::data_directory(&args)?;
+                let (mode, args) = ipc::client::mode_args(&args)?;
+                let (root, rest) = ipc::data_directory(args)?;
                 match rest {
-                    [command] if command == "ipc" => ipc::command(root),
+                    [command] if command == "ipc" => ipc::command(root, mode),
                     [group, command] if group == "config" && command == "validate" => {
                         let config = if root.join("menda.conf").exists() {
                             config::Config::load(&root)?
@@ -62,7 +65,7 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
                             io::stdin().is_terminal() && io::stdout().is_terminal(),
                             "menda requires an interactive terminal; use --demo, config validate, or ipc"
                         );
-                        tui::run_live(paths::AppPaths::prepare(&root)?)?;
+                        tui::run_live(paths::AppPaths::with_mode(&root, mode)?)?;
                         Ok(())
                     }
                     _ => anyhow::bail!(
@@ -79,14 +82,15 @@ pub fn daemon(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "Usage: mendad [--data-dir ABSOLUTE_PATH]\n\nForeground local Todo daemon; default data directory: ~/.menda.\nNo agents are launched; repository discovery uses read-only Git. Use Ctrl-C or an IPC shutdown request to stop."
+            "Usage: mendad [--data-dir ABSOLUTE_PATH] | mendad --simulate --data-dir ABSOLUTE_PATH\n\nForeground local Todo daemon; default data directory: ~/.menda.\nNo agents are launched; repository discovery uses read-only Git. Use Ctrl-C or an IPC shutdown request to stop."
         );
         return ExitCode::SUCCESS;
     }
     let result = (|| {
-        let (root, rest) = ipc::data_directory(&args)?;
+        let (mode, args) = ipc::client::mode_args(&args)?;
+        let (root, rest) = ipc::data_directory(args)?;
         anyhow::ensure!(rest.is_empty(), "usage: mendad [--data-dir ABSOLUTE_PATH]");
-        let paths = paths::AppPaths::prepare(&root)?;
+        let paths = paths::AppPaths::with_mode(&root, mode)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;

@@ -5,16 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-
 use crate::ipc::Fault;
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Registration {
-    pub(crate) base_branch_choice: String,
-    pub(crate) default_base_branch: String,
-    pub(crate) base_branch_issue: Option<String>,
-}
+pub(crate) use crate::core::models::Registration;
 
 pub(crate) fn inspect(path: &str, choice: &str) -> Result<(String, Registration), Fault> {
     let path = Path::new(path).canonicalize().map_err(|error| {

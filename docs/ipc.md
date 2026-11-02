@@ -1,6 +1,6 @@
 # Todo daemon and IPC
 
-Task 03 connects the production board and task form to the durable Todo daemon.
+Tasks 03 and 04 connect the production board and task form to the durable Todo daemon.
 `menda --demo` continues to use its isolated in-memory fixtures.
 
 Build both executables before using IPC:
@@ -36,13 +36,13 @@ disposable Git repository and preserves it throughout the demonstration.
 ## Requests
 
 Transport is newline-delimited UTF-8 JSON over a Unix domain socket. Protocol
-version 3 requires `version`, `request_id`, and `kind`. Request IDs contain 1 to
+version 4 requires `version`, `request_id`, and `kind`. Request IDs contain 1 to
 128 bytes without control characters. These examples use an isolated directory:
 
 ```sh
 menda_data_dir="$(mktemp -d /tmp/menda-ipc.XXXXXX)"
 target/debug/menda --data-dir "$menda_data_dir" ipc <<'JSON'
-{"version":3,"request_id":"create-example-1","kind":"create_todo","draft":{"repo_path":"/absolute/path/to/your/repository","title":"Add greeting","objective":"Add a greeting function and a test","acceptance":"The test passes"}}
+{"version":4,"request_id":"create-example-1","kind":"create_todo","draft":{"repo_path":"/absolute/path/to/your/repository","title":"Add greeting","objective":"Add a greeting function and a test","acceptance":"The test passes"}}
 JSON
 ```
 
@@ -59,7 +59,13 @@ Supported kinds:
 | --- | --- | --- |
 | `get_config` | none | `config`, the daemon’s active defaults |
 | `register_project` | `repo_path` | `project`, including registration and cursor |
-| `ping` | none | `pong`, including the daemon PID |
+| `ping` | none | `pong`, including daemon PID and `preparation`/`simulation` mode |
+| `get_history` | `id` | `history`, with task ID and chronological attempts |
+| `start` | `id`, `expected_revision`, optional `scenario` | `mutation`; simulation mode only |
+| `request_changes` | `id`, `expected_revision`, `feedback` | `mutation`; simulation mode only |
+| `respond` | `id`, `expected_revision`, `response` | `mutation`; records clarification, does not Resume |
+| `resume` | `id`, `expected_revision` | `mutation`; guarded simulation continuation |
+| `approve` | `id`, `expected_revision`, `review_token` | `mutation`; explicit simulated approval |
 | `create_todo` | `draft` | `mutation`, including `change` and `cursor` |
 | `update_todo` | `id`, `expected_revision`, `draft` | `mutation` |
 | `delete_todo` | `id`, `expected_revision` | `deleted`, including `deleted_todo_id` and cursor |
@@ -111,7 +117,7 @@ To stop the example daemon cleanly:
 
 ```sh
 target/debug/menda --data-dir "$menda_data_dir" ipc <<'JSON'
-{"version":3,"request_id":"stop-example-1","kind":"shutdown"}
+{"version":4,"request_id":"stop-example-1","kind":"shutdown"}
 JSON
 ```
 
@@ -153,9 +159,9 @@ a PID file is diagnostic only. Application directories require mode 0700 and
 current-user ownership. Files and the socket use mode 0600. Insecure existing
 paths and symlinks at application files are rejected rather than rewritten.
 
-Schema 3 stores projects, planned Todo defaults, registration metadata, deletion
-markers, events,
-request results, and database identity. Migration from schemas 1 and 2 preserves records,
+Schema 4 stores projects, planned/effective settings, workflow continuation,
+attempts, registration metadata, deletion markers, events, request results, mode,
+and database identity. Migration from schemas 1–3 preserves records,
 event sequences, and successful mutation IDs. Legacy Todos have no planned
 settings until edited and saved. SQLite is bundled, uses WAL and foreign keys, and runs on a dedicated
 blocking worker. Mutations acquire the SQLite write lock before reading and write
@@ -177,15 +183,52 @@ daemon log. The Rust minimum version is 1.89 because the selected bundled SQLite
 binding requires it.
 
 The implementation and deterministic tests were validated on macOS. Linux
-validation remains part of the cross-platform delivery work. Live agents, workflow execution, and recovery of uncertain agent work remain
-outside task 03. Configuration edits take effect after daemon restart until the
+validation remains part of the cross-platform delivery work. Real agents, real workflow execution, and recovery of uncertain agent work remain
+outside task 04. Explicitly selected simulation is documented separately. Configuration edits take effect after daemon restart until the
 explicit reload controls are delivered.
 
 
 ## Protocol upgrade
 
-Protocol 3 adds deletion operations and removal events to the task 03 protocol. Old clients
+Protocol 4 adds workflow operations, typed lifecycle state, history, and an explicit
+daemon mode handshake. Old clients
 and daemons fail the version handshake; a client never starts a second writer to
 work around that error. Stop an older daemon with its matching client or Ctrl-C
 in its foreground terminal before using the updated binaries. Database migration
 occurs once the updated daemon has acquired exclusive ownership.
+
+
+## Simulation requests
+
+Select simulation explicitly on both ends:
+
+```sh
+mendad --simulate --data-dir /absolute/private/simulation-directory
+menda --simulate --data-dir /absolute/private/simulation-directory ipc
+```
+
+The daemon also starts automatically when the simulation frontend/IPC client needs
+it. The mode handshake must match; a client never starts a competing writer to get
+around a mismatch. A normal preparation daemon rejects workflow mutations with
+`execution_disabled`. Directories are permanently marked with their execution mode.
+
+`start` accepts `happy`, `clarification`, `review_changes`, `missing_verification`,
+`exhaust_revisions`, or `safe_retry` as `scenario` (default `happy`). It queues one
+fixed `implement-review` workflow and records effective configuration. It never
+launches a provider. A second Start is rejected; a retry with the same successful
+request ID returns the original acknowledgement without dispatching again.
+
+Started records carry `workflow` with identifier/version, phase, simulated flag,
+settings, counters, session identities, typed current reports, and human feedback.
+Approvals must name the current review token and task revision. Feedback returns
+to assessment; clarification stays blocked until an explicit Resume. Requests that
+would bypass a step, approve stale evidence, ignore missing verification, or clear
+an unrecoverable block fail without advancing state. Only explicit approval reaches
+Completed. All check results are simulated/not run and remain labelled that way.
+
+Every workflow transition advances the task revision and event cursor. Clients
+must ignore mutation acknowledgements older than a task revision already applied
+from the stream. The current TUI does this, preserving newer progress after a
+network retry returns a historical cached response. Attempt history and artifacts
+are retained across subsequent passes and daemon restarts. Simulation recovery
+never authorizes real process recovery or validates a real Git snapshot.

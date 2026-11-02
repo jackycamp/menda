@@ -298,7 +298,7 @@ fn future_schema_is_rejected_without_migration() {
     let store = Store::open(&path).expect("database");
     store
         .connection
-        .pragma_update(None, "user_version", 4)
+        .pragma_update(None, "user_version", 1000)
         .expect("future schema");
     drop(store);
     assert!(
@@ -313,7 +313,7 @@ fn future_schema_is_rejected_without_migration() {
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .expect("schema version"),
-        4
+        1000
     );
 }
 

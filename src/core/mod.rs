@@ -1,0 +1,8 @@
+//! Domain data and the fixed implement-review workflow; no UI or storage dependencies.
+pub(crate) mod models;
+pub(crate) mod outcomes;
+pub(crate) mod settings;
+pub(crate) mod status;
+#[cfg(test)]
+mod tests;
+pub(crate) mod workflow;

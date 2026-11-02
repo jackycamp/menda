@@ -2,9 +2,9 @@
 
 Local terminal supervision of autonomous coding tasks.
 
-Delivery tasks 01–03 provide a persistent Todo board, repository registration,
-configuration defaults, and a local SQLite daemon. A labelled in-memory demo is
-also available.
+Delivery tasks 01–04 provide a persistent Todo board, repository registration,
+configuration defaults, a local SQLite daemon, and an explicitly selected simulated
+workflow. Real agent execution is not implemented.
 The agreed scope and delivery sequence are documented in:
 
 - [MVP specification](/Users/jack/notes/menda/mvp-spec.md)
@@ -33,15 +33,40 @@ The production form adds a base-branch field: `auto` / `default`, `current`, or 
 explicit ref. It previews role and workspace defaults. Details show planned
 models, limits, the resolved base, and any issue to resolve before Start. The
 repository may be dirty and providers may be unavailable or unauthenticated when
-saving a draft. Start and workflow execution remain unavailable.
+saving a draft. Real Start remains unavailable; use simulation to exercise the
+workflow without providers.
 
 For isolated application data, use `menda --data-dir /absolute/private/directory`.
 The default is `~/.menda`. The daemon generates `menda.conf` only if absent.
 Validate it with `menda config validate` (or put `--data-dir PATH` before `config`).
 See [configuration](docs/configuration.md) and [IPC](docs/ipc.md) for details.
 
-Run the explicit in-memory demo:
+Run a simulated task through the workflow:
 
+```sh
+menda_sim_dir="$(mktemp -d /tmp/menda-sim.XXXXXX)"
+cargo run --bin menda -- --simulate --data-dir "$menda_sim_dir"
+```
+
+Use a disposable repository with a commit. Save a Todo, press `s` and Enter to
+Start the simulation, then `r` for review, `f` for written feedback, and `a` plus
+Enter to approve it into Done. Clarification requires a response with `f`, followed
+by an explicit `s` to Resume. See [simulation](docs/simulation.md) for fixture setup,
+scenarios, history, session IDs, and limits.
+
+One default provider/model/effort now applies to all roles unless overridden:
+
+```conf
+default_agent codex
+default_model default
+default_effort high
+```
+
+These settings live in the selected application directory’s `menda.conf`. Existing
+role/provider overrides remain supported and existing files are not overwritten.
+In simulation these are recorded settings; no provider is invoked.
+
+Run the explicit in-memory demo:
 
 ```sh
 cargo run --bin menda -- --demo
@@ -76,8 +101,9 @@ Page Up / Page Down; `Home` returns to the top.
 
 In demo mode, tasks, elapsed times, activity, history, diffs, and verification
 results are fixtures. Demo changes are lost on exit. The demo reads and writes no application data,
-launches no agents or Git operations, and does not start a daemon. Start, Pause,
-Resume, Cancel, approval, feedback, and per-task execution overrides are deferred.
+launches no agents or Git operations, and does not start a daemon. The in-memory
+demo remains static; the persisted workflow is enabled only by `--simulate`. Real
+execution, pause/cancel, and per-task execution overrides are deferred.
 `mendad` runs the real Todo daemon; closing the frontend leaves it running. Task 09 is the first
 real task from Todo to Done.
 
@@ -88,6 +114,7 @@ disposable repositories and isolated application directories:
 cargo build --bins
 python3 tests/ipc_demo.py
 python3 tests/production_terminal.py
+python3 tests/simulated_terminal.py
 ```
 
 This demonstration saves and edits a Todo, disconnects clients, restarts the
@@ -106,6 +133,7 @@ cargo build --bins
 python3 tests/demo_terminal.py
 python3 tests/ipc_demo.py
 python3 tests/production_terminal.py
+python3 tests/simulated_terminal.py
 ```
 
 The opt-in Python smoke test uses a Unix pseudo-terminal and temporary home and
@@ -123,3 +151,9 @@ tests require permission to bind local sockets. No test uses the normal Menda da
 creates temporary Git commits; application operations only inspect repository
 metadata. The production PTY test checks that source content, refs, and worktree
 listings remain unchanged.
+
+The workflow domain and typed records live under `src/core/`. Simulation uses
+in-process deterministic results, distinct attempt rows, immutable fake result
+artifacts, and explicit human gates. Tests cover missing verification, invalid
+transitions, duplicate Start, stale approval, feedback, clarification, bounded
+review/retry counters, interruption, isolation, and lack of automatic completion.

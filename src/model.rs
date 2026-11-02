@@ -66,7 +66,7 @@ pub(crate) struct Task {
     pub(crate) step: Option<usize>,
     pub(crate) activity: &'static str,
     pub(crate) agent: &'static str,
-    pub(crate) elapsed: &'static str,
+    pub(crate) elapsed: String,
     pub(crate) attention: &'static str,
     pub(crate) history: Vec<&'static str>,
 }
@@ -80,7 +80,7 @@ impl Task {
             step: None,
             activity: "Prepared; not started",
             agent: "None",
-            elapsed: "Not started",
+            elapsed: "Not started".into(),
             attention: "None",
             history: vec![],
         }

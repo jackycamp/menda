@@ -1,3 +1,5 @@
+#[path = "simulation.rs"]
+mod simulation;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,17 +17,45 @@ pub(super) struct Store {
     config: crate::config::Config,
     connection: Connection,
     database_id: String,
+    mode: crate::core::models::ExecutionMode,
+    root: std::path::PathBuf,
 }
 
 impl Store {
+    #[cfg(test)]
     pub(super) fn open(path: &Path) -> Result<Self> {
+        Self::open_with_mode(path, crate::core::models::ExecutionMode::Preparation)
+    }
+
+    pub(super) fn open_with_mode(
+        path: &Path,
+        mode: crate::core::models::ExecutionMode,
+    ) -> Result<Self> {
         drop(crate::paths::private_file(path)?);
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 3 {
-            bail!("unsupported database schema {version}; this daemon supports schema 3");
+        if version > 4 {
+            bail!("unsupported database schema {version}; this daemon supports schema 4");
+        }
+        if version != 0 {
+            let saved_mode: Option<String> = connection
+                .query_row(
+                    "SELECT value FROM metadata WHERE key='execution_mode'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let saved_mode = saved_mode
+                .map(|json| serde_json::from_str::<crate::core::models::ExecutionMode>(&json))
+                .transpose()?
+                .unwrap_or_default();
+            if saved_mode != mode {
+                bail!(
+                    "application directory mode mismatch; use a separate directory for --simulate"
+                );
+            }
         }
         if version == 0 {
             let transaction = connection.transaction()?;
@@ -46,6 +76,40 @@ impl Store {
             transaction.execute_batch(include_str!("migration-3.sql"))?;
             transaction.commit()?;
         }
+        if version < 4 {
+            connection.pragma_update(None, "foreign_keys", "OFF")?;
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migration-4.sql"))?;
+            transaction.commit()?;
+            connection.pragma_update(None, "foreign_keys", "ON")?;
+            let violations: i64 = connection.query_row(
+                "SELECT count(*) FROM pragma_foreign_key_check",
+                [],
+                |row| row.get(0),
+            )?;
+            if violations != 0 {
+                bail!("database foreign key validation failed after migration");
+            }
+        }
+        let saved_mode: Option<String> = connection
+            .query_row(
+                "SELECT value FROM metadata WHERE key='execution_mode'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mode_json = serde_json::to_string(&mode)?;
+        let existing = saved_mode.unwrap_or_else(|| {
+            serde_json::to_string(&crate::core::models::ExecutionMode::Preparation)
+                .expect("mode enum serializes")
+        });
+        if version != 0 && existing != mode_json {
+            bail!("application directory mode mismatch; use a separate directory for --simulate");
+        }
+        connection.execute(
+            "INSERT OR IGNORE INTO metadata(key,value) VALUES('execution_mode',?1)",
+            [mode_json],
+        )?;
         let config =
             crate::config::Config::load_or_create(path.parent().unwrap_or(Path::new(".")))?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -54,11 +118,17 @@ impl Store {
             [],
             |row| row.get(0),
         )?;
-        Ok(Self {
+        let mut store = Self {
             config,
             connection,
             database_id,
-        })
+            mode,
+            root: path.parent().unwrap_or(Path::new(".")).into(),
+        };
+        if mode == crate::core::models::ExecutionMode::Simulation {
+            store.interrupt_simulations()?;
+        }
+        Ok(store)
     }
 
     pub(super) fn handle(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
@@ -89,7 +159,87 @@ impl Store {
             }
             return Ok(serde_json::from_str(&response)?);
         }
+        if matches!(
+            request.operation,
+            Operation::Start { .. }
+                | Operation::RequestChanges { .. }
+                | Operation::Approve { .. }
+                | Operation::Respond { .. }
+                | Operation::Resume { .. }
+        ) && self.mode != crate::core::models::ExecutionMode::Simulation
+        {
+            return Err(Fault::new(
+                "execution_disabled",
+                "real agents are not implemented; explicitly select --simulate with a separate --data-dir",
+            ));
+        }
         let body = match &request.operation {
+            Operation::Start {
+                id,
+                expected_revision,
+                scenario,
+            } => simulation::start(
+                &transaction,
+                &self.database_id,
+                &self.config,
+                id,
+                *expected_revision,
+                *scenario,
+            )?,
+            Operation::RequestChanges {
+                id,
+                expected_revision,
+                feedback,
+            } => simulation::control(
+                &transaction,
+                &self.database_id,
+                id,
+                *expected_revision,
+                |wf| wf.request_changes(feedback.clone()),
+                "ReviewRequestedChanges",
+            )?,
+            Operation::Approve {
+                id,
+                expected_revision,
+                review_token,
+            } => simulation::control(
+                &transaction,
+                &self.database_id,
+                id,
+                *expected_revision,
+                |wf| wf.approve(review_token),
+                "HumanApproved",
+            )?,
+            Operation::Respond {
+                id,
+                expected_revision,
+                response,
+            } => simulation::control(
+                &transaction,
+                &self.database_id,
+                id,
+                *expected_revision,
+                |wf| wf.respond(response.clone()),
+                "ClarificationRecorded",
+            )?,
+            Operation::Resume {
+                id,
+                expected_revision,
+            } => simulation::control(
+                &transaction,
+                &self.database_id,
+                id,
+                *expected_revision,
+                |wf| wf.resume(),
+                "WorkstreamResumed",
+            )?,
+            Operation::GetHistory { id } => {
+                let _ = todo(&transaction, id)?;
+                ResponseBody::History {
+                    id: id.clone(),
+                    attempts: simulation::history(&transaction, id)?,
+                }
+            }
             Operation::GetConfig => ResponseBody::Config {
                 config: Box::new(self.config.clone()),
             },
@@ -236,10 +386,13 @@ fn create(
     draft: &TodoDraft,
     config: &crate::config::Config,
 ) -> Result<ResponseBody, Fault> {
-    draft.validate()?;
+    draft
+        .validate()
+        .map_err(|message| Fault::new("validation", message))?;
     let now = timestamp()?;
     let project = project(transaction, &draft.repo_path, now, config)?;
     let todo = Todo {
+        workflow: None,
         planned: Some(config.planned(&project.repo_path, draft.base_branch.as_deref())?),
         id: Uuid::new_v4().to_string(),
         project_id: project.id.clone(),
@@ -270,8 +423,16 @@ fn update(
     draft: &TodoDraft,
     config: &crate::config::Config,
 ) -> Result<ResponseBody, Fault> {
-    draft.validate()?;
+    draft
+        .validate()
+        .map_err(|message| Fault::new("validation", message))?;
     let mut todo = todo(transaction, id)?;
+    if todo.status != TodoStatus::Todo || todo.workflow.is_some() {
+        return Err(Fault::new(
+            "invalid_state",
+            "only unstarted Todos can be edited",
+        ));
+    }
     if todo.revision != revision {
         return Err(Fault::new(
             "stale_revision",
@@ -381,19 +542,28 @@ fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
 }
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
-    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned FROM todos WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
+    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status FROM todos WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
         .optional()?.ok_or_else(|| Fault::new("not_found", "Todo does not exist"))
 }
 
 fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
     Ok(Todo {
+        workflow: read_json(row, 9)?,
         planned: read_json(row, 8)?,
         id: row.get(0)?,
         project_id: row.get(1)?,
         title: row.get(2)?,
         objective: row.get(3)?,
         acceptance: row.get(4)?,
-        status: TodoStatus::Todo,
+        status: serde_json::from_value(serde_json::Value::String(row.get(10)?)).map_err(
+            |error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    10,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            },
+        )?,
         revision: row.get(5)?,
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
@@ -449,7 +619,7 @@ fn bounded_rows<T: Serialize>(
 }
 
 fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
-    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned FROM todos WHERE deleted_at IS NULL ORDER BY rowid")?;
+    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status FROM todos WHERE deleted_at IS NULL ORDER BY rowid")?;
     bounded_rows(statement.query_map([], read_todo)?)
 }
 

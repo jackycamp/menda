@@ -1,35 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use serde::{Deserialize, Serialize};
-
-use super::{Agent, Config, Provider, WorkspaceMode};
+use super::Config;
+use crate::core::settings::{Planned, Role};
 use crate::git;
 use crate::ipc::Fault;
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Role {
-    pub(crate) provider: Provider,
-    pub(crate) agent: Agent,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Planned {
-    pub(crate) workspace_mode: WorkspaceMode,
-    pub(crate) worktree_directory: PathBuf,
-    pub(crate) base_branch_choice: String,
-    pub(crate) base_branch: String,
-    pub(crate) base_branch_issue: Option<String>,
-    pub(crate) implementation: Role,
-    pub(crate) review: Role,
-    pub(crate) lead: Role,
-    pub(crate) max_concurrent_agents: u32,
-    pub(crate) max_review_iterations: u32,
-    pub(crate) max_process_retries: u32,
-    pub(crate) step_timeout_seconds: u32,
-    pub(crate) resume_sessions: bool,
-    pub(crate) unattended_default: bool,
-    pub(crate) unattended_opt_in: bool,
-}
 
 impl Config {
     pub(crate) fn planned(&self, repo: &str, choice: Option<&str>) -> Result<Planned, Fault> {
@@ -39,7 +13,7 @@ impl Config {
         let branch = git::branch(Path::new(repo), choice)?;
         let role = |provider| Role {
             provider,
-            agent: self.agent(provider).clone(),
+            agent: self.agent(provider),
         };
         Ok(Planned {
             workspace_mode: self.default_workspace_mode,

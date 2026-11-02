@@ -1,70 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 3;
+pub(crate) const VERSION: u32 = 4;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
 pub(crate) const EVENT_BATCH: usize = 64;
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TodoDraft {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) base_branch: Option<String>,
-    pub(crate) repo_path: String,
-    pub(crate) title: String,
-    pub(crate) objective: String,
-    #[serde(default)]
-    pub(crate) acceptance: String,
-}
-
-impl TodoDraft {
-    pub(crate) fn validate(&self) -> Result<(), Fault> {
-        if self.repo_path.trim().is_empty() || !std::path::Path::new(&self.repo_path).is_absolute()
-        {
-            return Err(Fault::new(
-                "validation",
-                "repo_path must be an absolute repository path; Git validation is deferred",
-            ));
-        }
-        if self.title.trim().is_empty() || self.objective.trim().is_empty() {
-            return Err(Fault::new("validation", "title and objective are required"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Project {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) registration: Option<crate::git::Registration>,
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) repo_path: String,
-    pub(crate) created_at: i64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Todo {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) planned: Option<crate::config::Planned>,
-    pub(crate) id: String,
-    pub(crate) project_id: String,
-    pub(crate) title: String,
-    pub(crate) objective: String,
-    pub(crate) acceptance: String,
-    pub(crate) status: TodoStatus,
-    pub(crate) revision: i64,
-    pub(crate) created_at: i64,
-    pub(crate) updated_at: i64,
-}
-
-// Execution states are introduced with the workflow; task 02 only stores Todos.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum TodoStatus {
-    Todo,
-}
+pub(crate) use crate::core::models::{Project, Todo, TodoDraft, TodoStatus};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Cursor {
@@ -99,6 +41,34 @@ pub(crate) enum EventPayload {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
+    Start {
+        id: String,
+        expected_revision: i64,
+        #[serde(default)]
+        scenario: crate::core::workflow::Scenario,
+    },
+    RequestChanges {
+        id: String,
+        expected_revision: i64,
+        feedback: String,
+    },
+    Approve {
+        id: String,
+        expected_revision: i64,
+        review_token: String,
+    },
+    Respond {
+        id: String,
+        expected_revision: i64,
+        response: String,
+    },
+    Resume {
+        id: String,
+        expected_revision: i64,
+    },
+    GetHistory {
+        id: String,
+    },
     GetConfig,
     RegisterProject {
         repo_path: String,
@@ -136,6 +106,11 @@ impl Operation {
                 | Self::UpdateTodo { .. }
                 | Self::DeleteTodo { .. }
                 | Self::RegisterProject { .. }
+                | Self::Start { .. }
+                | Self::RequestChanges { .. }
+                | Self::Approve { .. }
+                | Self::Respond { .. }
+                | Self::Resume { .. }
         )
     }
 }
@@ -204,8 +179,13 @@ pub(crate) enum ResponseBody {
         project: Box<Project>,
         cursor: Cursor,
     },
+    History {
+        id: String,
+        attempts: Vec<crate::core::models::Attempt>,
+    },
     Pong {
         pid: u32,
+        mode: crate::core::models::ExecutionMode,
     },
     Mutation {
         change: Box<Change>,

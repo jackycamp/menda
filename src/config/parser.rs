@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
 
-use super::{Cleanup, Config, Provider, WorkspaceMode};
+use super::{Cleanup, Config, Effort, Provider, WorkspaceMode};
 
 pub(super) fn tokenize(line: &str) -> Result<Vec<String>, String> {
     let mut chars = line.trim_matches([' ', '\t']).chars().peekable();
@@ -55,11 +55,23 @@ pub(super) fn tokenize(line: &str) -> Result<Vec<String>, String> {
 pub(crate) fn parse(path: &Path, text: &str) -> Result<Config> {
     let directory = path.parent().unwrap_or(Path::new("."));
     let mut config = Config::defaults(directory);
+    let mut review_override = false;
+    let mut lead_override = false;
     for (index, line) in text.lines().enumerate() {
-        let result = tokenize(line).and_then(|tokens| apply(&mut config, directory, &tokens));
+        let result = tokenize(line).and_then(|tokens| {
+            review_override |= tokens.first().is_some_and(|t| t == "review_agent");
+            lead_override |= tokens.first().is_some_and(|t| t == "lead_agent");
+            apply(&mut config, directory, &tokens)
+        });
         if let Err(error) = result {
             return Err(anyhow!("{}:{}: {error}", path.display(), index + 1));
         }
+    }
+    if !review_override {
+        config.review_agent = config.default_agent;
+    }
+    if !lead_override {
+        config.lead_agent = config.default_agent;
     }
     Ok(config)
 }
@@ -123,11 +135,16 @@ fn apply(config: &mut Config, directory: &Path, tokens: &[String]) -> Result<(),
                 }
             }
             "model" if !tokens[3].is_empty() => {
-                agent.model = (tokens[3] != "default").then(|| tokens[3].clone())
+                agent.model = (tokens[3] != "default").then(|| tokens[3].clone());
+                agent.model_configured = true;
+            }
+            "effort" => {
+                agent.effort = Effort::parse(&tokens[3])?;
+                agent.effort_configured = true;
             }
             _ => {
                 return Err(
-                    "expected agent <codex|claude> <command|model> <nonempty value>".into(),
+                    "expected agent <codex|claude> <command|model|effort> <nonempty value>".into(),
                 );
             }
         }
@@ -173,6 +190,10 @@ fn apply(config: &mut Config, directory: &Path, tokens: &[String]) -> Result<(),
     let value = &tokens[1];
     match directive {
         "default_agent" => config.default_agent = Provider::parse(value)?,
+        "default_model" if !value.is_empty() => {
+            config.default_model = (value != "default").then(|| value.clone())
+        }
+        "default_effort" => config.default_effort = Effort::parse(value)?,
         "review_agent" => config.review_agent = Provider::parse(value)?,
         "lead_agent" => config.lead_agent = Provider::parse(value)?,
         "max_concurrent_agents" => config.max_concurrent_agents = number(value, 1)?,

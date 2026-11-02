@@ -14,7 +14,10 @@ use store::Store;
 /// Bounds queued database work even when many clients connect together.
 const DATABASE_QUEUE: usize = 32;
 
-type Job = (Request, oneshot::Sender<Response>);
+enum Job {
+    Request(Request, oneshot::Sender<Response>),
+    Tick(oneshot::Sender<Result<Option<crate::ipc::ResponseBody>, crate::ipc::Fault>>),
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Database {
@@ -22,11 +25,14 @@ pub(crate) struct Database {
 }
 
 impl Database {
-    pub(crate) async fn start(path: PathBuf) -> Result<(Self, JoinHandle<()>)> {
+    pub(crate) async fn start(
+        path: PathBuf,
+        mode: crate::core::models::ExecutionMode,
+    ) -> Result<(Self, JoinHandle<()>)> {
         let (sender, mut receiver) = mpsc::channel::<Job>(DATABASE_QUEUE);
         let (ready_sender, ready_receiver) = oneshot::channel();
         let worker = tokio::task::spawn_blocking(move || {
-            let mut store = match Store::open(&path) {
+            let mut store = match Store::open_with_mode(&path, mode) {
                 Ok(store) => {
                     let _ = ready_sender.send(Ok(()));
                     store
@@ -36,9 +42,16 @@ impl Database {
                     return;
                 }
             };
-            while let Some((request, response)) = receiver.blocking_recv() {
-                let body = store.handle(&request).unwrap_or_else(Into::into);
-                let _ = response.send(Response::new(request.request_id, body));
+            while let Some(job) = receiver.blocking_recv() {
+                match job {
+                    Job::Request(request, response) => {
+                        let body = store.handle(&request).unwrap_or_else(Into::into);
+                        let _ = response.send(Response::new(request.request_id, body));
+                    }
+                    Job::Tick(response) => {
+                        let _ = response.send(store.tick());
+                    }
+                }
             }
         });
         ready_receiver
@@ -47,10 +60,21 @@ impl Database {
         Ok((Self { sender }, worker))
     }
 
+    pub(crate) async fn tick(&self) -> Result<Option<crate::ipc::ResponseBody>> {
+        let (sender, receiver) = oneshot::channel();
+        self.sender
+            .send(Job::Tick(sender))
+            .await
+            .context("database worker unavailable")?;
+        receiver
+            .await?
+            .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))
+    }
+
     pub(crate) async fn request(&self, request: Request) -> Result<Response> {
         let (sender, receiver) = oneshot::channel();
         self.sender
-            .send((request, sender))
+            .send(Job::Request(request, sender))
             .await
             .context("database worker is unavailable")?;
         receiver

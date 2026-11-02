@@ -12,7 +12,7 @@ the built-in defaults. The daemon applies the same parser on startup. Configurat
 reload, edit/get commands, configurable keyboard/mouse behavior, and per-task
 provider/workspace overrides belong to later delivery tasks; restart the daemon
 to apply file edits for now. Parsed UI preferences and bindings are retained but
-not applied in task 03. The frontend currently uses its documented fixed keys.
+not applied yet. The frontend currently uses its documented fixed keys.
 
 ## Grammar
 
@@ -25,9 +25,21 @@ embedded quotes in an unquoted token, and text after a closing quote are errors.
 There are no continuations, includes, environment substitutions, shell execution,
 or globs. An `include` directive produces an unsupported-directive error.
 
-For example:
+The simplest configuration selects one provider and shared settings for every role:
 
 ```conf
+default_agent codex
+default_model default
+default_effort high
+```
+
+Planning, implementation, review, and assessment still have separate appropriate
+conversation contexts. To override a role or provider, for example:
+
+```conf
+review_agent claude
+agent claude model default
+agent claude effort medium
 agent codex command "/Applications/Agent Tools/codex"
 agent codex model default
 worktree_directory "worktrees with spaces"
@@ -37,7 +49,12 @@ Commands are executable names or paths, never shell command lines. Names without
 a slash remain names for future PATH lookup. Relative executable paths containing
 a slash and relative worktree paths resolve against the configuration directory.
 A leading `~/` expands only for these path settings; it stays literal in model
-names and other text. `model default` means no explicit model override.
+names and other text. `model default` means no explicit model override. An explicit
+`agent ... model default` or `effort default` disables the corresponding global
+override for that provider. Omit provider-level lines to inherit global settings.
+Old files with explicit role selections retain those choices. Model/effort values
+are preparation settings in this delivery; native provider/model capability checks
+belong to the real adapters, not fake execution.
 
 Duplicate scalar settings use the final value. Agent settings resolve per provider
 and property; key mappings resolve per key. Unknown directives, properties, keys,
@@ -49,10 +66,13 @@ authentication are not checked when parsing configuration or saving Todos.
 | Directive | Default | Allowed values |
 | --- | --- | --- |
 | `default_agent` | `codex` | `codex`, `claude` |
-| `review_agent` | `claude` | `codex`, `claude` |
-| `lead_agent` | `claude` | `codex`, `claude` |
+| `default_model` | `default` | nonempty model name, or `default` |
+| `default_effort` | `default` | `default`, `low`, `medium`, `high`, `xhigh`, `max` |
+| `review_agent` | inherits `default_agent` | optional `codex` or `claude` override |
+| `lead_agent` | inherits `default_agent` | optional `codex` or `claude` override |
 | `agent <provider> command` | provider name | nonempty executable name/path |
-| `agent <provider> model` | `default` | nonempty model name, or `default` |
+| `agent <provider> model` | inherits `default_model` | nonempty model name, or `default` |
+| `agent <provider> effort` | inherits `default_effort` | effort label, or `default` |
 | `max_concurrent_agents` | `5` | positive 32-bit integer |
 | `default_workspace_mode` | `worktree` | `worktree`, `existing` (planned only) |
 | `worktree_directory` | `worktrees` | path relative to configuration directory, or absolute |
@@ -90,11 +110,17 @@ saved with a visible issue to resolve before Start.
 
 Each saved Todo records planned role/model choices, workspace mode, base choice,
 timeout, review/process retry limits, and session preference. These are preparation
-defaults, not an execution contract; Start will resolve and persist effective
-settings in a later task. Saving never grants permission to execute. In particular,
+defaults, not an execution contract. Simulated Start resolves and records effective
+settings for that run; real-provider Start remains deferred. Saving never grants permission to execute. In particular,
 `unattended_execution yes` records a preference while the Todo’s explicit
 `unattended_opt_in` remains false until a future Start authorization.
 
 Schema-1 records are retained by migration. Their repository metadata and planned
 defaults become available when they are edited and saved. Historical events and
 successful request IDs are preserved.
+
+
+Simulation uses the same configuration grammar in its explicitly selected private
+application directory. Its mode is persisted separately from configuration; editing
+a directive cannot turn a production daemon into a fake one. See
+[simulation](simulation.md) for launch commands and controls.

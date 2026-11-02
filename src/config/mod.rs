@@ -2,7 +2,6 @@
 
 mod parser;
 mod planned;
-pub(crate) use planned::Planned;
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -15,53 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use parser::parse;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Provider {
-    Codex,
-    Claude,
-}
-impl Provider {
-    pub(crate) fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "codex" => Ok(Self::Codex),
-            "claude" => Ok(Self::Claude),
-            _ => Err(format!(
-                "unknown provider {value:?}; expected codex or claude"
-            )),
-        }
-    }
-}
-impl std::fmt::Display for Provider {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-        })
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Agent {
-    pub(crate) command: PathBuf,
-    pub(crate) model: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum WorkspaceMode {
-    Worktree,
-    Existing,
-}
-impl std::fmt::Display for WorkspaceMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Worktree => "worktree",
-            Self::Existing => "existing",
-        })
-    }
-}
-
+pub(crate) use crate::core::settings::{Agent, Effort, Provider, WorkspaceMode};
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Cleanup {
@@ -72,6 +25,10 @@ pub(crate) enum Cleanup {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Config {
     pub(crate) default_agent: Provider,
+    #[serde(default)]
+    pub(crate) default_model: Option<String>,
+    #[serde(default)]
+    pub(crate) default_effort: Option<Effort>,
     pub(crate) review_agent: Provider,
     pub(crate) lead_agent: Provider,
     pub(crate) codex: Agent,
@@ -96,15 +53,23 @@ impl Config {
     pub(crate) fn defaults(directory: &Path) -> Self {
         Self {
             default_agent: Provider::Codex,
-            review_agent: Provider::Claude,
-            lead_agent: Provider::Claude,
+            default_model: None,
+            default_effort: None,
+            review_agent: Provider::Codex,
+            lead_agent: Provider::Codex,
             codex: Agent {
                 command: "codex".into(),
                 model: None,
+                effort: None,
+                model_configured: false,
+                effort_configured: false,
             },
             claude: Agent {
                 command: "claude".into(),
                 model: None,
+                effort: None,
+                model_configured: false,
+                effort_configured: false,
             },
             max_concurrent_agents: 5,
             default_workspace_mode: WorkspaceMode::Worktree,
@@ -158,11 +123,18 @@ impl Config {
         Self::load(directory)
     }
 
-    pub(crate) fn agent(&self, provider: Provider) -> &Agent {
-        match provider {
-            Provider::Codex => &self.codex,
-            Provider::Claude => &self.claude,
+    pub(crate) fn agent(&self, provider: Provider) -> Agent {
+        let mut agent = match provider {
+            Provider::Codex => self.codex.clone(),
+            Provider::Claude => self.claude.clone(),
+        };
+        if !agent.model_configured {
+            agent.model.clone_from(&self.default_model);
         }
+        if !agent.effort_configured {
+            agent.effort = self.default_effort;
+        }
+        agent
     }
 }
 

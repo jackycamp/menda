@@ -16,7 +16,7 @@ use super::{Operation, Request, Response, ResponseBody, VERSION};
 use crate::paths::AppPaths;
 
 /// Send one JSON request from stdin, or keep reading a subscription until disconnect.
-pub(crate) fn command(root: PathBuf) -> Result<()> {
+pub(crate) fn command(root: PathBuf, mode: crate::core::models::ExecutionMode) -> Result<()> {
     // Read outside the async runtime and bound input before opening application data.
     let mut frame = Vec::new();
     io::stdin()
@@ -30,7 +30,7 @@ pub(crate) fn command(root: PathBuf) -> Result<()> {
     request
         .validate()
         .map_err(|error| anyhow::anyhow!("{}: {}", error.code, error.message))?;
-    let paths = AppPaths::prepare(&root)?;
+    let paths = AppPaths::with_mode(&root, mode)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -55,7 +55,10 @@ pub(crate) fn command(root: PathBuf) -> Result<()> {
     })
 }
 
-async fn handshake(mut stream: UnixStream) -> Result<UnixStream> {
+async fn handshake(
+    mut stream: UnixStream,
+    mode: crate::core::models::ExecutionMode,
+) -> Result<UnixStream> {
     let request = Request {
         version: VERSION,
         request_id: uuid::Uuid::new_v4().to_string(),
@@ -70,8 +73,10 @@ async fn handshake(mut stream: UnixStream) -> Result<UnixStream> {
         .context("daemon closed during handshake")?;
     let response: Response = serde_json::from_slice(&frame)?;
     match response.body {
-        ResponseBody::Pong { .. }
-            if response.version == VERSION && response.request_id == request.request_id =>
+        ResponseBody::Pong { mode: actual, .. }
+            if actual == mode
+                && response.version == VERSION
+                && response.request_id == request.request_id =>
         {
             Ok(reader.into_inner())
         }
@@ -81,7 +86,7 @@ async fn handshake(mut stream: UnixStream) -> Result<UnixStream> {
 
 pub(crate) async fn connect_or_start(paths: &AppPaths) -> Result<UnixStream> {
     match UnixStream::connect(paths.socket()).await {
-        Ok(stream) => return handshake(stream).await,
+        Ok(stream) => return handshake(stream, paths.mode).await,
         Err(error)
             if matches!(
                 error.kind(),
@@ -93,7 +98,7 @@ pub(crate) async fn connect_or_start(paths: &AppPaths) -> Result<UnixStream> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match UnixStream::connect(paths.socket()).await {
-            Ok(stream) => return handshake(stream).await,
+            Ok(stream) => return handshake(stream, paths.mode).await,
             Err(error)
                 if matches!(
                     error.kind(),
@@ -122,7 +127,11 @@ fn spawn_daemon(paths: &AppPaths) -> Result<()> {
         .append(true)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(&log_path)?;
-    let mut child = Command::new(&executable)
+    let mut command = Command::new(&executable);
+    if paths.mode == crate::core::models::ExecutionMode::Simulation {
+        command.arg("--simulate");
+    }
+    let mut child = command
         .arg("--data-dir")
         .arg(&paths.root)
         .process_group(0)
@@ -179,4 +188,18 @@ pub(crate) async fn send(stream: &mut UnixStream, request: &Request) -> Result<(
     anyhow::ensure!(bytes.len() <= MAX_REQUEST, "request exceeds 64 KiB");
     timeout(IO_TIMEOUT, stream.write_all(&bytes)).await??;
     Ok(())
+}
+
+pub(crate) fn mode_args(
+    args: &[String],
+) -> Result<(crate::core::models::ExecutionMode, &[String])> {
+    if args.first().is_some_and(|arg| arg == "--simulate") {
+        anyhow::ensure!(
+            args.get(1).is_some_and(|arg| arg == "--data-dir"),
+            "--simulate requires an explicit --data-dir path"
+        );
+        Ok((crate::core::models::ExecutionMode::Simulation, &args[1..]))
+    } else {
+        Ok((crate::core::models::ExecutionMode::Preparation, args))
+    }
 }

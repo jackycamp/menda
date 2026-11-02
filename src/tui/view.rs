@@ -45,6 +45,12 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
     frame.render_widget(
         Paragraph::new(if app.live.is_none() {
             "Menda | Demo | fixtures only; nothing runs or persists"
+        } else if app.simulation {
+            if app.connected {
+                "Menda | SIMULATION | no real agents, code changes, or tests"
+            } else {
+                "Menda | SIMULATION | reconnecting; input retained"
+            }
         } else if app.connected {
             "Menda | Connected | durable Todo preparation"
         } else {
@@ -56,7 +62,10 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
     );
     let help = match &app.screen {
         Screen::Board => {
-            "Arrows/hjkl: select | Enter: details | n: new Todo | p: register repo | e: edit | d/Del: delete | r: review | q/Ctrl-C: quit"
+            "Arrows/hjkl: select | Enter: details | n: new Todo | p: register repo | e: edit | d/Del: delete | s: Start/Resume | r: review | a: approve | f: feedback | q/Ctrl-C: quit"
+        }
+        Screen::Workflow(_) => {
+            "SIMULATION: Enter to Start/approve | Tab: scenario | Ctrl-S: submit feedback | Esc: cancel"
         }
         Screen::Delete(_) => "y/Enter: delete Todo | n/Esc: keep | q/Ctrl-C: quit",
         Screen::Form(_) => {
@@ -69,6 +78,10 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
     frame.render_widget(Paragraph::new(help).wrap(Wrap { trim: false }), footer);
     match &app.screen {
         Screen::Board => board(frame, body, app),
+        Screen::Workflow(dialog) => {
+            board(frame, body, app);
+            dialog.render(frame, area);
+        }
         Screen::Delete(dialog) => {
             board(frame, body, app);
             dialog.render(frame, area, app.live.is_none());
@@ -81,18 +94,42 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         }
         Screen::Details | Screen::Review => {
             if let Some(index) = app.selected() {
-                let text = if matches!(app.screen, Screen::Review) {
+                let text = if app.source.tasks[index]
+                    .record
+                    .as_ref()
+                    .is_some_and(|r| r.workflow.is_some())
+                {
+                    let history = app.source.tasks[index]
+                        .record
+                        .as_ref()
+                        .and_then(|r| app.histories.get(&r.id))
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    super::workflow_view::details(
+                        &app.source.tasks[index],
+                        history,
+                        matches!(app.screen, Screen::Review),
+                    )
+                } else if matches!(app.screen, Screen::Review) {
                     review(&app.source.tasks[index])
                 } else {
                     details(&app.source.tasks[index], &app.notice, app.live.is_none())
                 };
                 let block = Block::bordered().title(if matches!(app.screen, Screen::Review) {
-                    "Demo review | read only"
+                    if app.simulation {
+                        "SIMULATED review | a: approve | f: request changes"
+                    } else {
+                        "Demo review | read only"
+                    }
                 } else {
                     if app.live.is_none() {
                         "Demo details | read only progress"
                     } else {
-                        "Task details | read only progress"
+                        if app.simulation {
+                            "SIMULATION | progress and attempts (h: refresh)"
+                        } else {
+                            "Task details | read only progress"
+                        }
                     }
                 });
                 let inner = block.inner(body);
@@ -296,6 +333,9 @@ fn details(task: &Task, notice: &str, demo: bool) -> String {
             draft.objective,
             optional(&draft.acceptance)
         );
+    }
+    if let Some(planned) = task.record.as_ref().and_then(|r| r.planned.as_ref()) {
+        text.push_str(&format!("Planned effort: Lead {:?}, implementation {:?}, review {:?} (None means provider default)\n",planned.lead.agent.effort,planned.implementation.agent.effort,planned.review.agent.effort));
     }
     for (index, step) in STEPS.iter().enumerate() {
         let marker = match task.step {

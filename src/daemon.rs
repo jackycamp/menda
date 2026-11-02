@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::sync::{Notify, Semaphore, broadcast, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -23,10 +23,37 @@ const NOTIFICATION_QUEUE: usize = 16;
 pub(crate) async fn run(paths: AppPaths) -> Result<()> {
     // Lock before opening SQLite, removing sockets, or starting runtime services.
     let _owner = paths.lock()?;
-    let (database, worker) = Database::start(paths.root.join("menda.db")).await?;
+    let mode = paths.mode;
+    let (database, worker) = Database::start(paths.root.join("menda.db"), mode).await?;
     let listener = UnixListener::bind(paths.socket())?;
     std::fs::set_permissions(paths.socket(), std::fs::Permissions::from_mode(0o600))?;
     let (changes, _) = broadcast::channel(NOTIFICATION_QUEUE);
+    let wake = Arc::new(Notify::new());
+    let scheduler = if mode == crate::core::models::ExecutionMode::Simulation {
+        let database = database.clone();
+        let changes = changes.clone();
+        let wake = wake.clone();
+        Some(tokio::spawn(async move {
+            loop {
+                wake.notified().await;
+                loop {
+                    match database.tick().await {
+                        Ok(Some(_)) => {
+                            let _ = changes.send(());
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        }
+                        Ok(None) => break,
+                        Err(error) => {
+                            eprintln!("mendad: simulation stopped: {error:#}");
+                            break;
+                        }
+                    }
+                }
+            }
+        }))
+    } else {
+        None
+    };
     let (stop_sender, mut stop_receiver) = watch::channel(false);
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let capacity = Arc::new(Semaphore::new(MAX_CLIENTS));
@@ -39,10 +66,10 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
                         if let Ok(permit) = capacity.clone().try_acquire_owned() {
                             let database = database.clone();
                             let changes = changes.clone();
-                            let stop = stop_sender.clone();
+                            let stop = stop_sender.clone();let wake=wake.clone();
                             clients.spawn(async move {
                                 let _permit = permit;
-                                if let Err(error) = connection(stream, database, changes, stop).await {
+                                if let Err(error) = connection(stream, database, changes, stop,wake,mode).await {
                                     eprintln!("mendad: connection closed: {error:#}");
                                 }
                             });
@@ -62,6 +89,10 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
     // Disconnect clients, then drain any already accepted database work before
     // releasing ownership. No work is dispatched on shutdown or subsequent start.
     drop(listener);
+    if let Some(scheduler) = scheduler {
+        scheduler.abort();
+        let _ = scheduler.await;
+    }
     clients.abort_all();
     while clients.join_next().await.is_some() {}
     drop(database);
@@ -74,6 +105,8 @@ async fn connection(
     database: Database,
     changes: broadcast::Sender<()>,
     stop: watch::Sender<bool>,
+    wake: Arc<Notify>,
+    mode: crate::core::models::ExecutionMode,
 ) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
@@ -129,6 +162,7 @@ async fn connection(
                         request.request_id,
                         ResponseBody::Pong {
                             pid: std::process::id(),
+                            mode,
                         },
                     ),
                 )
@@ -188,6 +222,7 @@ async fn connection(
                     )
                 {
                     let _ = changes.send(());
+                    wake.notify_one();
                 }
                 write_response(&mut writer, &response).await?;
             }

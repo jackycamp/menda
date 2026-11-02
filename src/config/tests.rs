@@ -102,3 +102,36 @@ fn tilde_expands_only_in_path_settings() {
     assert_eq!(config.codex.command, home.join("tools/codex"));
     assert_eq!(config.codex.model.as_deref(), Some("~/literal"));
 }
+
+#[test]
+fn global_provider_model_and_effort_apply_to_all_roles_with_optional_overrides() {
+    let config = parse(
+        Path::new("/fixture/menda.conf"),
+        "default_agent claude\ndefault_model test-model\ndefault_effort high\n",
+    )
+    .expect("global defaults");
+    assert_eq!(config.default_agent, Provider::Claude);
+    assert_eq!(config.review_agent, Provider::Claude);
+    assert_eq!(config.lead_agent, Provider::Claude);
+    assert_eq!(
+        config.agent(config.lead_agent).model.as_deref(),
+        Some("test-model")
+    );
+    assert_eq!(config.agent(config.review_agent).effort, Some(Effort::High));
+    let config=parse(Path::new("/fixture/menda.conf"),"review_agent codex\ndefault_agent claude\ndefault_model global-model\ndefault_effort high\nagent codex model default\nagent codex effort low\n").expect("optional overrides");
+    assert_eq!(config.lead_agent, Provider::Claude);
+    assert_eq!(config.review_agent, Provider::Codex);
+    assert_eq!(
+        config.agent(Provider::Claude).model.as_deref(),
+        Some("global-model")
+    );
+    assert_eq!(config.agent(Provider::Codex).model, None);
+    assert_eq!(config.agent(Provider::Codex).effort, Some(Effort::Low));
+    assert!(
+        parse(
+            Path::new("/fixture/menda.conf"),
+            "default_effort unlimited\n"
+        )
+        .is_err()
+    );
+}

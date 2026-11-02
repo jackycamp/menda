@@ -3,6 +3,8 @@ mod live;
 mod source;
 mod task_form;
 mod view;
+mod workflow_dialog;
+mod workflow_view;
 
 use std::io;
 
@@ -14,6 +16,7 @@ use delete_dialog::{DeleteDialog, Target};
 use live::{Live, Update};
 use source::BoardCache;
 use task_form::TaskForm;
+use workflow_dialog::{Action as WorkflowAction, WorkflowDialog};
 
 const COLUMNS: [&str; 3] = ["Todo", "In Progress", "Done"];
 
@@ -24,6 +27,7 @@ enum Screen {
     Details,
     Review,
     Delete(DeleteDialog),
+    Workflow(WorkflowDialog),
 }
 
 #[derive(Debug)]
@@ -32,6 +36,8 @@ struct App {
     live: Option<Live>,
     config: Option<crate::config::Config>,
     connected: bool,
+    simulation: bool,
+    histories: std::collections::HashMap<String, Vec<crate::core::models::Attempt>>,
     screen: Screen,
     column: usize,
     row: usize,
@@ -46,6 +52,8 @@ impl App {
             live: None,
             config: None,
             connected: true,
+            simulation: false,
+            histories: std::collections::HashMap::new(),
             screen: Screen::Board,
             column: 0,
             row: 0,
@@ -57,6 +65,8 @@ impl App {
     fn production(paths: crate::paths::AppPaths) -> Self {
         Self {
             source: BoardCache::default(),
+            simulation: paths.mode == crate::core::models::ExecutionMode::Simulation,
+            histories: std::collections::HashMap::new(),
             live: Some(Live::start(paths)),
             config: None,
             connected: false,
@@ -110,12 +120,19 @@ impl App {
                             form.saving = false;
                             form.error = Some(self.notice.clone());
                         }
+                        Screen::Workflow(dialog) => {
+                            dialog.pending = false;
+                            dialog.error = Some(self.notice.clone());
+                        }
                         Screen::Delete(dialog) => {
                             dialog.pending = false;
                             dialog.error = Some(self.notice.clone());
                         }
                         _ => {}
                     }
+                }
+                Update::Result(ResponseBody::History { id, attempts }) => {
+                    self.histories.insert(id, attempts);
                 }
                 Update::Result(body) => {
                     let deleting = matches!(body, ResponseBody::Deleted { .. });
@@ -125,10 +142,23 @@ impl App {
                     };
                     self.apply(body);
                     self.screen = Screen::Board;
-                    self.column = 0;
+                    self.column = id
+                        .as_ref()
+                        .and_then(|id| {
+                            self.source
+                                .tasks
+                                .iter()
+                                .find(|task| task.record.as_ref().is_some_and(|r| &r.id == id))
+                        })
+                        .map(|task| match task.status {
+                            Status::Todo => 0,
+                            Status::Completed => 2,
+                            _ => 1,
+                        })
+                        .unwrap_or(0);
                     if let Some(id) = id {
                         self.row = self
-                            .column_tasks(0)
+                            .column_tasks(self.column)
                             .iter()
                             .position(|i| {
                                 self.source.tasks[*i]
@@ -141,7 +171,11 @@ impl App {
                     self.notice = if deleting {
                         "Todo deleted. Repository files are unchanged."
                     } else {
-                        "Saved in daemon. Todo only; no execution started."
+                        if self.simulation {
+                            "Simulation state saved in daemon."
+                        } else {
+                            "Saved in daemon. Todo only; no execution started."
+                        }
                     }
                     .into();
                 }
@@ -166,18 +200,42 @@ impl App {
             self.screen = Screen::Board;
         }
         if let Some(id) = selected
-            && let Some(row) = self.column_tasks(self.column).iter().position(|i| {
+            && let Some(task) = self
+                .source
+                .tasks
+                .iter()
+                .find(|task| task.record.as_ref().is_some_and(|r| r.id == id))
+        {
+            self.column = match task.status {
+                Status::Todo => 0,
+                Status::Completed => 2,
+                _ => 1,
+            };
+            if let Some(row) = self.column_tasks(self.column).iter().position(|i| {
                 self.source.tasks[*i]
                     .record
                     .as_ref()
                     .is_some_and(|r| r.id == id)
-            })
-        {
-            self.row = row;
+            }) {
+                self.row = row;
+            }
         }
         self.row = self
             .row
             .min(self.column_tasks(self.column).len().saturating_sub(1));
+    }
+
+    fn load_history(&mut self) {
+        if let Some(live) = &self.live
+            && let Some(record) = self
+                .selected()
+                .and_then(|i| self.source.tasks[i].record.as_ref())
+            && let Err(error) = live.request(Operation::GetHistory {
+                id: record.id.clone(),
+            })
+        {
+            self.notice = error.to_string();
+        }
     }
 
     fn repository_path(value: &str) -> anyhow::Result<String> {
@@ -224,6 +282,82 @@ impl App {
     fn key(&mut self, key: KeyEvent) -> bool {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return true;
+        }
+        if let Screen::Workflow(dialog) = &mut self.screen {
+            if key.code == KeyCode::Esc && !dialog.pending {
+                self.screen = Screen::Board;
+                return false;
+            }
+            if dialog.pending {
+                return false;
+            }
+            let submit = match dialog.action {
+                WorkflowAction::Start { .. } | WorkflowAction::Approve { .. } => {
+                    key.code == KeyCode::Enter
+                }
+                _ => {
+                    key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL)
+                }
+            };
+            if submit {
+                let operation = match &dialog.action {
+                    WorkflowAction::Start { scenario } => Operation::Start {
+                        id: dialog.id.clone(),
+                        expected_revision: dialog.revision,
+                        scenario: crate::core::workflow::Scenario::ALL[*scenario],
+                    },
+                    WorkflowAction::Feedback => Operation::RequestChanges {
+                        id: dialog.id.clone(),
+                        expected_revision: dialog.revision,
+                        feedback: dialog.text.clone(),
+                    },
+                    WorkflowAction::Clarification => Operation::Respond {
+                        id: dialog.id.clone(),
+                        expected_revision: dialog.revision,
+                        response: dialog.text.clone(),
+                    },
+                    WorkflowAction::Approve { review_token } => Operation::Approve {
+                        id: dialog.id.clone(),
+                        expected_revision: dialog.revision,
+                        review_token: review_token.clone(),
+                    },
+                };
+                if let Some(live) = &self.live {
+                    match live.request(operation) {
+                        Ok(()) => dialog.pending = true,
+                        Err(error) => dialog.error = Some(error.to_string()),
+                    }
+                }
+            } else {
+                match &mut dialog.action {
+                    WorkflowAction::Start { scenario } => match key.code {
+                        KeyCode::Tab | KeyCode::Down => {
+                            *scenario = (*scenario + 1) % crate::core::workflow::Scenario::ALL.len()
+                        }
+                        KeyCode::BackTab | KeyCode::Up => {
+                            *scenario = (*scenario + crate::core::workflow::Scenario::ALL.len() - 1)
+                                % crate::core::workflow::Scenario::ALL.len()
+                        }
+                        _ => {}
+                    },
+                    WorkflowAction::Feedback | WorkflowAction::Clarification => match key.code {
+                        KeyCode::Backspace => {
+                            dialog.text.pop();
+                        }
+                        KeyCode::Enter => dialog.text.push('\n'),
+                        KeyCode::Char(c)
+                            if !key
+                                .modifiers
+                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                        {
+                            dialog.text.push(c)
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            return false;
         }
         if let Screen::Delete(dialog) = &mut self.screen {
             match key.code {
@@ -333,6 +467,71 @@ impl App {
             return true;
         }
         match (&self.screen, key.code) {
+            (
+                Screen::Board | Screen::Details | Screen::Review,
+                KeyCode::Char('s') | KeyCode::Char('a') | KeyCode::Char('f'),
+            ) => {
+                if !self.simulation {
+                    self.notice="Real execution is not implemented. Use --simulate --data-dir with an isolated directory.".into();
+                    return false;
+                }
+                if let Some(record) = self
+                    .selected()
+                    .and_then(|i| self.source.tasks[i].record.as_ref())
+                {
+                    let action = match key.code {
+                        KeyCode::Char('s') if record.workflow.is_none() => {
+                            Some(WorkflowAction::Start { scenario: 0 })
+                        }
+                        KeyCode::Char('s')
+                            if record.status == crate::ipc::protocol::TodoStatus::Blocked =>
+                        {
+                            if let Some(live) = &self.live
+                                && let Err(error) = live.request(Operation::Resume {
+                                    id: record.id.clone(),
+                                    expected_revision: record.revision,
+                                })
+                            {
+                                self.notice = error.to_string();
+                            }
+                            None
+                        }
+                        KeyCode::Char('a') => {
+                            record.workflow.as_ref().and_then(|wf| match &wf.phase {
+                                crate::core::workflow::Phase::NeedsReview { review_token } => {
+                                    Some(WorkflowAction::Approve {
+                                        review_token: review_token.clone(),
+                                    })
+                                }
+                                _ => None,
+                            })
+                        }
+                        KeyCode::Char('f')
+                            if record.status == crate::ipc::protocol::TodoStatus::NeedsReview =>
+                        {
+                            Some(WorkflowAction::Feedback)
+                        }
+                        KeyCode::Char('f')
+                            if record.status == crate::ipc::protocol::TodoStatus::Blocked =>
+                        {
+                            Some(WorkflowAction::Clarification)
+                        }
+                        _ => None,
+                    };
+                    if let Some(action) = action {
+                        self.screen = Screen::Workflow(WorkflowDialog {
+                            id: record.id.clone(),
+                            revision: record.revision,
+                            title: record.title.clone(),
+                            action,
+                            text: String::new(),
+                            pending: false,
+                            error: None,
+                        });
+                    }
+                }
+            }
+            (Screen::Details | Screen::Review, KeyCode::Char('h')) => self.load_history(),
             (Screen::Board, KeyCode::Left | KeyCode::Char('h')) => {
                 self.column = self.column.saturating_sub(1);
                 self.row = 0;
@@ -406,6 +605,7 @@ impl App {
             (Screen::Board, KeyCode::Enter) if self.selected().is_some() => {
                 self.screen = Screen::Details;
                 self.scroll = 0;
+                self.load_history();
             }
             (_, KeyCode::Char('r'))
                 if self
@@ -414,6 +614,7 @@ impl App {
             {
                 self.screen = Screen::Review;
                 self.scroll = 0;
+                self.load_history();
             }
             (Screen::Details | Screen::Review, KeyCode::Esc) => {
                 self.screen = Screen::Board;

@@ -38,6 +38,7 @@ impl Client {
 pub struct Daemon {
     pub directory: tempfile::TempDir,
     children: Vec<Child>,
+    pub simulation: bool,
 }
 
 impl Daemon {
@@ -72,6 +73,7 @@ impl Daemon {
         Self {
             directory,
             children: vec![],
+            simulation: false,
         }
     }
     pub fn repo_path(&self) -> String {
@@ -93,8 +95,12 @@ impl Daemon {
                 .join(format!("test-daemon-{}.log", self.children.len())),
         )
         .expect("test log");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mendad"));
+        if self.simulation {
+            command.arg("--simulate");
+        }
         self.children.push(
-            Command::new(env!("CARGO_BIN_EXE_mendad"))
+            command
                 .arg("--data-dir")
                 .arg(self.directory.path())
                 .stdin(Stdio::null())
@@ -175,7 +181,11 @@ impl Daemon {
         self.children.clear();
     }
     pub fn cli(&self, value: &Value) -> Child {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_menda"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_menda"));
+        if self.simulation {
+            command.arg("--simulate");
+        }
+        let mut child = command
             .arg("--data-dir")
             .arg(self.directory.path())
             .arg("ipc")
@@ -218,11 +228,11 @@ impl Drop for Daemon {
 }
 
 pub fn request(kind: &str, id: &str) -> Value {
-    json!({"version":3,"request_id":id,"kind":kind})
+    json!({"version":4,"request_id":id,"kind":kind})
 }
 
 pub fn create(daemon: &Daemon, id: &str) -> Value {
-    json!({"version":3,"request_id":id,"kind":"create_todo","draft": {
+    json!({"version":4,"request_id":id,"kind":"create_todo","draft": {
         "repo_path":daemon.repo_path(), "title":"Greeting", "objective":"Add a greeting and a test", "acceptance":"Tests pass"
     }})
 }

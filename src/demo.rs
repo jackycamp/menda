@@ -69,7 +69,7 @@ pub(crate) fn fixtures() -> Vec<Task> {
             } else {
                 "None active (fixture)"
             },
-            elapsed: "2m 14s (fixed)",
+            elapsed: "2m 14s (fixed)".into(),
             attention,
             history: [
                 "Pass 1 / Plan / fixture plan prepared",
