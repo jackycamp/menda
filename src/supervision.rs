@@ -1,5 +1,5 @@
 //! Daemon-owned fixture dispatch. The SQLite actor never waits for subprocess lifetime.
-use crate::core::execution::{Phase, Update};
+use crate::core::execution::Update;
 use crate::storage::Database;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -85,19 +85,16 @@ pub(crate) async fn run(
             }
         };
         if let Err(error) = result {
-            eprintln!(
-                "mendad: execution finalization failed; persisted launch remains fenced: {error}"
-            );
+            // The runner may have spawned even when both metadata/result writes failed.
+            // Stop dispatch permanently for this daemon run; the active row preserves
+            // capacity and startup reconciliation fences the unfinished execution.
+            eprintln!("mendad: execution finalization failed; dispatch stopped: {error}");
+            let _ = changes.send(());
+            return;
         }
         let _ = changes.send(());
         if *shutdown.borrow() {
             return;
-        }
-        // There is no retry: finished/interrupted phases are never eligible for claim.
-        if let Ok(Some(record)) = database.execution(Some(&id), Update::Inspect).await
-            && matches!(record.phase, Phase::LaunchIntended)
-        {
-            eprintln!("mendad: refusing to redispatch incomplete launch");
         }
     }
 }

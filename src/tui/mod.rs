@@ -1,4 +1,5 @@
 mod delete_dialog;
+mod execution_log;
 mod execution_view;
 mod live;
 mod source;
@@ -40,8 +41,7 @@ struct App {
     connected: bool,
     simulation: bool,
     fixture_execution: bool,
-    log_text: String,
-    log_offset: u64,
+    logs: execution_log::View,
     histories: std::collections::HashMap<String, Vec<crate::core::models::Attempt>>,
     screen: Screen,
     column: usize,
@@ -59,8 +59,7 @@ impl App {
             connected: true,
             simulation: false,
             fixture_execution: false,
-            log_text: String::new(),
-            log_offset: 0,
+            logs: execution_log::View::default(),
             histories: std::collections::HashMap::new(),
             screen: Screen::Board,
             column: 0,
@@ -75,8 +74,7 @@ impl App {
             source: BoardCache::default(),
             simulation: paths.mode == crate::core::models::ExecutionMode::Simulation,
             fixture_execution: paths.mode == crate::core::models::ExecutionMode::FixtureExecution,
-            log_text: String::new(),
-            log_offset: 0,
+            logs: execution_log::View::default(),
             histories: std::collections::HashMap::new(),
             live: Some(Live::start(paths)),
             config: None,
@@ -151,10 +149,27 @@ impl App {
                     }
                 }
                 Update::Result(ResponseBody::Log {
-                    text, next_offset, ..
+                    execution_id,
+                    stream,
+                    offset,
+                    next_offset,
+                    text,
                 }) => {
-                    self.log_text = text;
-                    self.log_offset = next_offset;
+                    let selected = self
+                        .selected()
+                        .and_then(|index| self.source.tasks[index].record.as_ref())
+                        .and_then(|record| record.execution.as_ref())
+                        .map(|execution| execution.id.as_str());
+                    self.logs.accept(
+                        selected,
+                        execution_log::Page {
+                            execution_id,
+                            stream,
+                            offset,
+                            next_offset,
+                            text,
+                        },
+                    );
                 }
                 Update::Result(ResponseBody::History { id, attempts }) => {
                     self.histories.insert(id, attempts);

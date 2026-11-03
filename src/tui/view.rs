@@ -102,7 +102,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                     .as_ref()
                     .is_some_and(|r| r.execution.is_some())
                 {
-                    super::execution_view::details(&app.source.tasks[index], &app.log_text)
+                    super::execution_view::details(&app.source.tasks[index], &app.logs)
                 } else if app.source.tasks[index]
                     .record
                     .as_ref()

@@ -373,3 +373,97 @@ fn fixture_capacity_and_typed_mode_boundary_do_not_dispatch_arbitrary_commands()
     wait(&daemon, &first["id"], |t| t["status"] == "cancelled");
     daemon.stop();
 }
+
+#[test]
+fn failed_metadata_and_finalization_fence_dispatch_even_after_artifacts_move_and_cancel() {
+    for move_artifacts in [false, true] {
+        let mut daemon = fixture(10);
+        let connection = rusqlite::Connection::open(daemon.directory.path().join("menda.db"))
+            .expect("fixture database");
+        connection.execute_batch("CREATE TRIGGER fail_dispatch_writes BEFORE INSERT ON events WHEN NEW.event_type IN ('ExecutionStarted','ExecutionFinished') BEGIN SELECT RAISE(ABORT,'both dispatch writes interrupted'); END;").expect("inject both failures");
+        let task = start(&daemon, "happy");
+        let original = artifacts(&task);
+        wait_file(&original.join("final.json"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if fs::read_to_string(daemon.directory.path().join("test-daemon-0.log"))
+                .unwrap_or_default()
+                .contains("dispatch stopped")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "supervisor did not enter fail-closed dispatch state"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let manifest = fs::read(original.join("final.json")).expect("first retained manifest");
+        let first: Value = serde_json::from_slice(&manifest).expect("manifest JSON");
+        assert!(
+            first["observed_outcome"]["reason"]
+                .as_str()
+                .expect("metadata failure")
+                .contains("ownership metadata"),
+            "runner must already have spawned before failing metadata persistence"
+        );
+        let retained = if move_artifacts {
+            let retained = original.with_file_name("retained-first-attempt");
+            fs::rename(&original, &retained).expect("retain artifacts aside");
+            retained
+        } else {
+            original.clone()
+        };
+        connection
+            .execute_batch("DROP TRIGGER fail_dispatch_writes")
+            .expect("restore database writes");
+        let unrelated=daemon.client().call(&json!({"version":5,"request_id":"wake-unrelated","kind":"register_project","repo_path":daemon.repo_path()}));
+        assert_eq!(unrelated["kind"], "project");
+        let latest = get(&daemon, &task["id"]);
+        assert_eq!(latest["execution"]["phase"]["phase"], "launch_intended");
+        assert_eq!(
+            cancel(&daemon, &latest)["change"]["todo"]["status"],
+            "cancelling"
+        );
+        daemon.client().call(&request("ping", "after-cancel-wake"));
+        std::thread::sleep(Duration::from_millis(300));
+        let fenced = get(&daemon, &task["id"]);
+        assert_eq!(
+            fenced["execution"]["phase"]["phase"], "cancelling",
+            "later wakes cannot reinterpret an earlier attempt as a safe pre-spawn failure"
+        );
+        assert!(fenced["execution"]["process"].is_null());
+        assert_eq!(fenced["execution"]["id"], task["execution"]["id"]);
+        assert_eq!(
+            fs::read(retained.join("final.json")).expect("unchanged first manifest"),
+            manifest,
+            "no attempt may replace retained evidence"
+        );
+        if move_artifacts {
+            assert!(
+                !original.exists(),
+                "artifact absence must not permit replacement spawn"
+            );
+        }
+        assert_eq!(
+            reservation_count(&daemon),
+            1,
+            "uncertain ownership cannot be released by a second runner pass"
+        );
+        let second =
+            daemon.client().call(&create(&daemon, "capacity-create"))["change"]["todo"].clone();
+        let denied=daemon.client().call(&json!({"version":5,"request_id":"capacity-start","kind":"start_fixture","id":second["id"],"expected_revision":second["revision"]}));
+        assert_eq!(denied["code"], "capacity");
+        daemon.stop();
+        daemon.start();
+        let recovered = get(&daemon, &task["id"]);
+        assert_eq!(recovered["execution"]["phase"]["phase"], "interrupted");
+        assert_eq!(recovered["execution"]["cancellation_requested"], true);
+        assert_eq!(reservation_count(&daemon), 1);
+        assert_eq!(
+            fs::read(retained.join("final.json")).expect("evidence after restart"),
+            manifest
+        );
+        daemon.stop();
+    }
+}

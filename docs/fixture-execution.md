@@ -80,7 +80,10 @@ stderr. It closes stdin after the prompt. A stalled input consumer, long line or
 output flood cannot prevent cancellation checks. Combined stdout/stderr retention
 is capped at 1 MiB per invocation. A quota or write failure stops execution and
 records a failure. Structured result parsing is capped at 64 KiB. Log reads use
-byte offsets and a maximum 16 KiB chunk; the TUI retains one 4 KiB request at a time.
+byte offsets and a maximum 16 KiB chunk; the TUI retains one 4 KiB page at a time.
+Each displayed page and pending read identifies its execution, stream and byte
+offset. Task switches hide other execution logs, late replies cannot replace a
+different requested source, and stdout navigation never uses a stderr cursor.
 
 Private per-execution artifacts are stored at:
 
@@ -122,6 +125,10 @@ observable, but never signals from persisted PID numbers or automatically starts
 a replacement. Missing leader metadata cannot prove descendants absent. Resume
 for these executions remains disabled. Result files left before a failed final
 transaction remain evidence and do not authorize automatic success or replay.
+If final state cannot be persisted, the dispatcher stops for that daemon run.
+Its active slot and workspace reservation remain retained. Later notifications
+and Cancel requests cannot retry that invocation or replace its manifest. Restart
+reconciliation keeps the unfinished execution blocked for intervention.
 
 ## Current limits
 

@@ -270,19 +270,20 @@ impl App {
             crate::core::execution::LogStream::Stdout
         };
         let offset = if code == KeyCode::Char(']') {
-            self.log_offset
+            self.logs.stdout_offset(&execution.id)
         } else {
             0
         };
-        if let Some(live) = &self.live
-            && let Err(error) = live.request(Operation::ReadLog {
-                execution_id: execution.id.clone(),
-                stream,
-                offset,
-                limit: 4096,
-            })
-        {
-            self.notice = error.to_string();
+        let request = super::execution_log::Request {
+            execution_id: execution.id.clone(),
+            stream,
+            offset,
+        };
+        if let Some(live) = &self.live {
+            match live.request(request.operation()) {
+                Ok(()) => self.logs.requested(request),
+                Err(error) => self.notice = error.to_string(),
+            }
         }
     }
 }
