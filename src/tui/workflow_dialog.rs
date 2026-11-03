@@ -8,6 +8,7 @@ use ratatui::{
 #[derive(Clone, Debug)]
 pub(super) enum Action {
     Start { scenario: usize },
+    ManagedStart,
     Feedback,
     Clarification,
     Approve { review_token: String },
@@ -38,6 +39,10 @@ impl WorkflowDialog {
                 "Start SIMULATED workflow?\n\nScenario: {}\nTab/Shift-Tab: choose fixture scenario\n\nNo provider executable, source edit, branch, or worktree will be created. Session IDs and reports will be simulated. Completion requires your explicit approval.\n\nEnter: Start simulation",
                 Scenario::ALL[*scenario].label()
             ),
+            Action::ManagedStart => format!(
+                "Start managed workspace provisioning?\n\n{}\n\nStart resolves the base commit and creates one task branch and worktree. Source changes stay in the source checkout. Workspace ownership persists.\n\nReal execution is not implemented. The task stops as Blocked with no agent process.\n\nEnter: provision managed workspace",
+                self.text
+            ),
             Action::Feedback => format!(
                 "Request changes to the simulated result.\nFeedback (required):\n{}█\n\nCtrl-S: submit and return to Task Lead assessment",
                 self.text
@@ -62,7 +67,11 @@ impl WorkflowDialog {
         frame.render_widget(
             Paragraph::new(text).wrap(Wrap { trim: false }).block(
                 Block::bordered()
-                    .title("SIMULATION ONLY")
+                    .title(if matches!(self.action, Action::ManagedStart) {
+                        "MANAGED WORKSPACE"
+                    } else {
+                        "SIMULATION ONLY"
+                    })
                     .border_style(super::view::ACCENT),
             ),
             modal,

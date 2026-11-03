@@ -3,6 +3,7 @@ mod live;
 mod source;
 mod task_form;
 mod view;
+mod workflow_controls;
 mod workflow_dialog;
 mod workflow_view;
 
@@ -182,7 +183,7 @@ impl App {
                         if self.simulation {
                             "Simulation state saved in daemon."
                         } else {
-                            "Saved in daemon. Todo only; no execution started."
+                            "Saved in daemon. No agents are running."
                         }
                     }
                     .into();
@@ -291,80 +292,8 @@ impl App {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return true;
         }
-        if let Screen::Workflow(dialog) = &mut self.screen {
-            if key.code == KeyCode::Esc && !dialog.pending {
-                self.screen = Screen::Board;
-                return false;
-            }
-            if dialog.pending {
-                return false;
-            }
-            let submit = match dialog.action {
-                WorkflowAction::Start { .. } | WorkflowAction::Approve { .. } => {
-                    key.code == KeyCode::Enter
-                }
-                _ => {
-                    key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL)
-                }
-            };
-            if submit {
-                let operation = match &dialog.action {
-                    WorkflowAction::Start { scenario } => Operation::Start {
-                        id: dialog.id.clone(),
-                        expected_revision: dialog.revision,
-                        scenario: crate::core::workflow::Scenario::ALL[*scenario],
-                    },
-                    WorkflowAction::Feedback => Operation::RequestChanges {
-                        id: dialog.id.clone(),
-                        expected_revision: dialog.revision,
-                        feedback: dialog.text.clone(),
-                    },
-                    WorkflowAction::Clarification => Operation::Respond {
-                        id: dialog.id.clone(),
-                        expected_revision: dialog.revision,
-                        response: dialog.text.clone(),
-                    },
-                    WorkflowAction::Approve { review_token } => Operation::Approve {
-                        id: dialog.id.clone(),
-                        expected_revision: dialog.revision,
-                        review_token: review_token.clone(),
-                    },
-                };
-                if let Some(live) = &self.live {
-                    match live.request(operation) {
-                        Ok(()) => dialog.pending = true,
-                        Err(error) => dialog.error = Some(error.to_string()),
-                    }
-                }
-            } else {
-                match &mut dialog.action {
-                    WorkflowAction::Start { scenario } => match key.code {
-                        KeyCode::Tab | KeyCode::Down => {
-                            *scenario = (*scenario + 1) % crate::core::workflow::Scenario::ALL.len()
-                        }
-                        KeyCode::BackTab | KeyCode::Up => {
-                            *scenario = (*scenario + crate::core::workflow::Scenario::ALL.len() - 1)
-                                % crate::core::workflow::Scenario::ALL.len()
-                        }
-                        _ => {}
-                    },
-                    WorkflowAction::Feedback | WorkflowAction::Clarification => match key.code {
-                        KeyCode::Backspace => {
-                            dialog.text.pop();
-                        }
-                        KeyCode::Enter => dialog.text.push('\n'),
-                        KeyCode::Char(c)
-                            if !key
-                                .modifiers
-                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                        {
-                            dialog.text.push(c)
-                        }
-                        _ => {}
-                    },
-                    _ => {}
-                }
-            }
+        if matches!(self.screen, Screen::Workflow(_)) {
+            self.workflow_dialog_key(key);
             return false;
         }
         if let Screen::Delete(dialog) = &mut self.screen {
@@ -486,66 +415,9 @@ impl App {
                 Screen::Board | Screen::Details | Screen::Review,
                 KeyCode::Char('s') | KeyCode::Char('a') | KeyCode::Char('f'),
             ) => {
-                if !self.simulation {
-                    self.notice="Real execution is not implemented. Use --simulate --data-dir with an isolated directory.".into();
-                    return false;
-                }
-                if let Some(record) = self
-                    .selected()
-                    .and_then(|i| self.source.tasks[i].record.as_ref())
-                {
-                    let action = match key.code {
-                        KeyCode::Char('s') if record.workflow.is_none() => {
-                            Some(WorkflowAction::Start { scenario: 0 })
-                        }
-                        KeyCode::Char('s')
-                            if record.status == crate::ipc::protocol::TodoStatus::Blocked =>
-                        {
-                            if let Some(live) = &self.live
-                                && let Err(error) = live.request(Operation::Resume {
-                                    id: record.id.clone(),
-                                    expected_revision: record.revision,
-                                })
-                            {
-                                self.notice = error.to_string();
-                            }
-                            None
-                        }
-                        KeyCode::Char('a') => {
-                            record.workflow.as_ref().and_then(|wf| match &wf.phase {
-                                crate::core::workflow::Phase::NeedsReview { review_token } => {
-                                    Some(WorkflowAction::Approve {
-                                        review_token: review_token.clone(),
-                                    })
-                                }
-                                _ => None,
-                            })
-                        }
-                        KeyCode::Char('f')
-                            if record.status == crate::ipc::protocol::TodoStatus::NeedsReview =>
-                        {
-                            Some(WorkflowAction::Feedback)
-                        }
-                        KeyCode::Char('f')
-                            if record.status == crate::ipc::protocol::TodoStatus::Blocked =>
-                        {
-                            Some(WorkflowAction::Clarification)
-                        }
-                        _ => None,
-                    };
-                    if let Some(action) = action {
-                        self.screen = Screen::Workflow(WorkflowDialog {
-                            id: record.id.clone(),
-                            revision: record.revision,
-                            title: record.title.clone(),
-                            action,
-                            text: String::new(),
-                            pending: false,
-                            error: None,
-                        });
-                    }
-                }
+                self.open_workflow(key);
             }
+
             (Screen::Details | Screen::Review, KeyCode::Char('h')) => self.load_history(),
             (Screen::Board, KeyCode::Left | KeyCode::Char('h')) => {
                 self.column = self.column.saturating_sub(1);

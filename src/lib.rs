@@ -5,12 +5,14 @@ mod core;
 mod daemon;
 mod demo;
 mod git;
+mod git_command;
 mod ipc;
 mod model;
 mod paths;
 mod simulation;
 mod storage;
 mod tui;
+mod worktrees;
 
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
@@ -21,7 +23,7 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
     match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: menda --demo | menda [--data-dir PATH] [ipc | config validate] | menda --simulate --data-dir PATH [ipc]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. Changes are lost on exit.\nRun without --demo for persistent Todo preparation.\nDemo uses no database, daemon, or Git commands. Production uses read-only Git discovery; no agents are launched."
+                "Usage: menda --demo | menda [--data-dir PATH] [ipc | config validate] | menda --simulate --data-dir PATH [ipc]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. Changes are lost on exit.\nRun without --demo for persistent Todo preparation.\nDemo uses no database, daemon, or Git commands. Production provisions managed worktrees only after Start; no agents are launched."
             );
             ExitCode::SUCCESS
         }
@@ -82,7 +84,7 @@ pub fn daemon(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "Usage: mendad [--data-dir ABSOLUTE_PATH] | mendad --simulate --data-dir ABSOLUTE_PATH\n\nForeground local Todo daemon; default data directory: ~/.menda.\nNo agents are launched; repository discovery uses read-only Git. Use Ctrl-C or an IPC shutdown request to stop."
+            "Usage: mendad [--data-dir ABSOLUTE_PATH] | mendad --simulate --data-dir ABSOLUTE_PATH\n\nForeground local Todo daemon; default data directory: ~/.menda.\nNo agents are launched; Start can provision managed worktrees. Use Ctrl-C or an IPC shutdown request to stop."
         );
         return ExitCode::SUCCESS;
     }

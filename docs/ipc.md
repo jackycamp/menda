@@ -1,6 +1,6 @@
 # Todo daemon and IPC
 
-Tasks 03 and 04 connect the production board and task form to the durable Todo daemon.
+Tasks 03–05 connect the production board and task form to the durable Todo daemon.
 `menda --demo` continues to use its isolated in-memory fixtures.
 
 Build both executables before using IPC:
@@ -12,7 +12,7 @@ cargo build --bins
 `mendad [--data-dir ABSOLUTE_PATH]` runs the daemon in the foreground. Without an
 override it uses `~/.menda`. The daemon creates private application directories,
 `menda.db`, a diagnostic PID file, and `run/menda.sock`. It stores no agent
-credentials and runs no agents. Repository discovery uses read-only Git commands. Only Todo records can be created.
+credentials and runs no agents. Saving and registering use read-only Git discovery. Explicit Start can provision managed worktrees; real execution stays disabled. See [managed workspaces](managed-workspaces.md).
 
 `menda [--data-dir ABSOLUTE_PATH] ipc` reads one newline-terminated JSON request
 from stdin, starts the sibling `mendad` executable if necessary, and prints JSON
@@ -61,7 +61,7 @@ Supported kinds:
 | `register_project` | `repo_path` | `project`, including registration and cursor |
 | `ping` | none | `pong`, including daemon PID and `preparation`/`simulation` mode |
 | `get_history` | `id` | `history`, with task ID and chronological attempts |
-| `start` | `id`, `expected_revision`, optional `scenario` | `mutation`; simulation mode only |
+| `start` | `id`, `expected_revision`, optional `scenario` | `mutation`; managed provisioning in normal mode, fake workflow in simulation |
 | `request_changes` | `id`, `expected_revision`, `feedback` | `mutation`; simulation mode only |
 | `respond` | `id`, `expected_revision`, `response` | `mutation`; records clarification, does not Resume |
 | `resume` | `id`, `expected_revision` | `mutation`; guarded simulation continuation |
@@ -167,9 +167,9 @@ a PID file is diagnostic only. Application directories require mode 0700 and
 current-user ownership. Files and the socket use mode 0600. Insecure existing
 paths and symlinks at application files are rejected rather than rewritten.
 
-Schema 4 stores projects, planned/effective settings, workflow continuation,
+Schema 5 stores managed provisioning intent, workspace reservations, request receipts, and projects, planned/effective settings, workflow continuation,
 attempts, registration metadata, deletion markers, events, request results, mode,
-and database identity. Migration from schemas 1–3 preserves records,
+and database identity. Migration from schemas 1–4 preserves records,
 event sequences, and successful mutation IDs. Legacy Todos have no planned
 settings until edited and saved. SQLite is bundled, uses WAL and foreign keys, and runs on a dedicated
 blocking worker. Mutations acquire the SQLite write lock before reading and write
@@ -217,13 +217,12 @@ menda --simulate --data-dir /absolute/private/simulation-directory ipc
 
 The daemon also starts automatically when the simulation frontend/IPC client needs
 it. The mode handshake must match; a client never starts a competing writer to get
-around a mismatch. A normal preparation daemon rejects workflow mutations with
-`execution_disabled`. Directories are permanently marked with their execution mode.
+around a mismatch. A normal preparation daemon provisions a managed workspace on Start and stops Blocked without agents. Other workflow mutations return `execution_disabled`. Directories are permanently marked with their execution mode.
 
 `start` accepts `happy`, `clarification`, `review_changes`, `missing_verification`,
 `exhaust_revisions`, or `safe_retry` as `scenario` (default `happy`). It queues one
 fixed `implement-review` workflow and records effective configuration. It never
-launches a provider. A second Start is rejected; a retry with the same successful
+launches a provider. A second simulation Start is rejected; a retry with the same successful
 request ID returns the original acknowledgement without dispatching again.
 
 Started records carry `workflow` with identifier/version, phase, simulated flag,
@@ -240,3 +239,29 @@ from the stream. The current TUI does this, preserving newer progress after a
 network retry returns a historical cached response. Attempt history and artifacts
 are retained across subsequent passes and daemon restarts. Simulation recovery
 never authorizes real process recovery or validates a real Git snapshot.
+
+## Managed provisioning requests
+
+Normal Start persists an optional `managed` record on the Todo. It includes the
+owner, operation token, repository identity, base branch and commit, branch, path,
+effective settings, provisioning state and observed workspace identities.
+The normal mode name remains `preparation` for compatibility. `workflow` and
+attempts remain absent because managed provisioning does not execute an agent.
+
+The intent transaction writes `WorkspaceProvisioningIntended` and a provisioning
+request receipt before Git changes. The final transaction writes
+`WorkspaceProvisioningFinished` and the cached response. Startup may write
+`WorkspaceReconciled` after read-only reconciliation. Each event carries the full
+changed task. Task state and event updates are atomic within each transaction.
+Git and SQLite are reconciled through persisted intent; they are not one atomic
+transaction.
+
+A lost final transaction does not permit another Git operation. The same Start
+request reads its receipt and returns current fenced state. Reusing that request
+ID for another operation returns `request_id_conflict`, including before a final
+response has been saved. New Start requests for started tasks return
+`invalid_state`. Historical cached acknowledgements can be older than current
+state; clients must keep applying revisions and durable events normally.
+
+See [managed workspaces](managed-workspaces.md) for proof checks, interruption
+behaviour, limitations and an isolated terminal demonstration.

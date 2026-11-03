@@ -97,9 +97,9 @@ with optional `ctrl+`, `alt+`, or `shift+` modifiers. Actions are `new_workstrea
 
 Use `p` on the board to register a repository, or enter its path when creating a
 Todo. Discovery canonicalizes symlinks and subdirectories to the checkout root.
-Bare repositories and non-repository directories are rejected. The application
-runs only read-only Git discovery commands at this stage; it never fetches,
-creates a branch/worktree, checks out files, or cleans a source checkout.
+Bare repositories and non-repository directories are rejected. Saving and registration run read-only Git discovery. Explicit normal Start can
+create a managed branch and worktree from a selected commit. Menda never fetches
+or cleans a source checkout. See [managed workspaces](managed-workspaces.md).
 
 For `auto` / `default`, prefer a locally available `origin/HEAD` target, then
 local `main`, local `master`, then the current branch or detached HEAD commit.
@@ -110,8 +110,9 @@ saved with a visible issue to resolve before Start.
 
 Each saved Todo records planned role/model choices, workspace mode, base choice,
 timeout, review/process retry limits, and session preference. These are preparation
-defaults, not an execution contract. Simulated Start resolves and records effective
-settings for that run; real-provider Start remains deferred. Saving never grants permission to execute. In particular,
+defaults, not an execution contract. Start resolves and records effective settings for that run. Normal Start
+provisions managed worktrees and stops before real execution. Simulated Start
+keeps its no-Git-mutation contract. Real-provider execution remains deferred. Saving never grants permission to execute. In particular,
 `unattended_execution yes` records a preference while the Todo’s explicit
 `unattended_opt_in` remains false until a future Start authorization.
 

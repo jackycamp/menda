@@ -446,7 +446,13 @@ fn deletion_is_broadcast_replayed_and_durable_with_stale_confirmation_protection
     deletion["expected_revision"] = json!(2);
     let deleted = daemon.client().call(&deletion);
     assert_eq!(deleted["kind"], "deleted");
-    let event = subscriber.receive();
+    // Failed mutations may wake subscribers without advancing the durable cursor.
+    let event = loop {
+        let event = subscriber.receive();
+        if !event["events"].as_array().expect("event batch").is_empty() {
+            break event;
+        }
+    };
     assert_eq!(event["events"][0]["event_type"], "WorkstreamDeleted");
     assert_eq!(event["events"][0]["payload"]["deleted_todo_id"], id);
     assert_eq!(event["cursor"], deleted["cursor"]);
@@ -478,6 +484,45 @@ fn deletion_is_broadcast_replayed_and_durable_with_stale_confirmation_protection
             .as_array()
             .expect("Todos")
             .is_empty()
+    );
+    daemon.stop();
+}
+
+#[test]
+fn failed_start_finalization_still_publishes_committed_intent_to_subscribers() {
+    let mut daemon = Daemon::new();
+    fs::write(
+        daemon.directory.path().join("menda.conf"),
+        "worktree_directory worktrees\n",
+    )
+    .expect("isolated worktree configuration");
+    daemon.start();
+    let saved = daemon.client().call(&create(&daemon, "create"));
+    let task = &saved["change"]["todo"];
+    let mut subscriber = daemon.client();
+    let initial =
+        subscriber.call(&json!({"version":4,"request_id":"watch","kind":"subscribe","after":null}));
+    assert_eq!(initial["todos"][0]["status"], "todo");
+    let connection = rusqlite::Connection::open(daemon.directory.path().join("menda.db"))
+        .expect("fixture database");
+    connection.execute_batch("CREATE TRIGGER fail_finish BEFORE INSERT ON events WHEN NEW.event_type='WorkspaceProvisioningFinished' BEGIN SELECT RAISE(ABORT,'interrupted finalization'); END;").expect("inject final transaction failure");
+    let response = daemon.client().call(&json!({"version":4,"request_id":"start","kind":"start","id":task["id"],"expected_revision":task["revision"]}));
+    assert_eq!(response["code"], "storage_error");
+    let event = subscriber.receive();
+    assert_eq!(event["kind"], "events");
+    assert_eq!(
+        event["events"][0]["event_type"],
+        "WorkspaceProvisioningIntended"
+    );
+    let observed = &event["events"][0]["payload"]["todo"];
+    assert_eq!(observed["status"], "blocked");
+    assert_eq!(observed["managed"]["state"]["stage"], "intent");
+    let authoritative = daemon
+        .client()
+        .call(&json!({"version":4,"request_id":"get","kind":"get_todo","id":task["id"]}));
+    assert_eq!(
+        observed, &authoritative["todo"],
+        "subscriber must receive the committed authoritative state despite failed finalization"
     );
     daemon.stop();
 }

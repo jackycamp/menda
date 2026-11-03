@@ -266,6 +266,9 @@ fn card(frame: &mut Frame, area: Rect, task: &Task, selected: bool) {
 }
 
 fn details(task: &Task, notice: &str, demo: bool) -> String {
+    if task.record.as_ref().is_some_and(|r| r.managed.is_some()) {
+        return super::workflow_controls::managed_details(task);
+    }
     let draft = &task.draft;
     let mut text = format!(
         "{}\nStatus: {}\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nWorkspace: {}\nBase branch: auto (fixture default)\nRoles/models: configured defaults (preview only)\nWorkflow: implement-review v1 (fixed)\nAgent: {}\nActivity: {}\nElapsed: {}\nAttention: {}\n\nProgress (latest fixture pass; read only)\n",
@@ -368,7 +371,7 @@ fn details(task: &Task, notice: &str, demo: bool) -> String {
         });
     }
     text.push_str(&format!(
-        "\nAvailable: {}\n{notice}\nStart, Pause, Resume, Cancel, and approval are deferred.\n",
+        "\nAvailable: {}\n{notice}\ns: confirm managed workspace provisioning. Agent execution, Pause, Resume, Cancel, and approval are deferred.\n",
         if task.status == Status::Todo {
             "e: edit Todo; d/Del: delete Todo; Esc: board"
         } else if task.status == Status::NeedsReview {

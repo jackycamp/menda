@@ -46,6 +46,8 @@ pub(crate) struct Project {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Todo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) managed: Option<super::workspace::Managed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) planned: Option<super::settings::Planned>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) workflow: Option<super::workflow::Workflow>,

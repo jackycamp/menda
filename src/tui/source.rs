@@ -154,6 +154,11 @@ impl BoardCache {
                 todo.updated_at.saturating_sub(workflow.started_at)
             );
         }
+        if todo.managed.is_some() {
+            task.agent = "None active";
+            task.activity = "Managed workspace reserved; execution unavailable";
+            task.attention = "Human attention required";
+        }
         task.record = Some(todo);
         if let Some(old) = self
             .tasks

@@ -1,3 +1,5 @@
+#[path = "managed.rs"]
+mod managed;
 #[path = "simulation.rs"]
 mod simulation;
 use std::path::Path;
@@ -36,8 +38,8 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 4 {
-            bail!("unsupported database schema {version}; this daemon supports schema 4");
+        if version > 5 {
+            bail!("unsupported database schema {version}; this daemon supports schema 5");
         }
         if version != 0 {
             let saved_mode: Option<String> = connection
@@ -91,6 +93,11 @@ impl Store {
                 bail!("database foreign key validation failed after migration");
             }
         }
+        if version < 5 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migration-5.sql"))?;
+            transaction.commit()?;
+        }
         let saved_mode: Option<String> = connection
             .query_row(
                 "SELECT value FROM metadata WHERE key='execution_mode'",
@@ -127,12 +134,21 @@ impl Store {
         };
         if mode == crate::core::models::ExecutionMode::Simulation {
             store.interrupt_simulations()?;
+        } else {
+            store
+                .reconcile_managed()
+                .map_err(|f| anyhow::anyhow!("{}", f.message))?;
         }
         Ok(store)
     }
 
     pub(super) fn handle(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
         request.validate()?;
+        if self.mode == crate::core::models::ExecutionMode::Preparation
+            && matches!(request.operation, Operation::Start { .. })
+        {
+            return self.start_managed(request);
+        }
         // Reads, snapshots, state changes, durable events, and idempotency records all
         // pass through this single owner. A snapshot's cursor describes its exact rows.
         let transaction =
@@ -159,10 +175,20 @@ impl Store {
             }
             return Ok(serde_json::from_str(&response)?);
         }
+        let pending: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM provisioning_requests WHERE request_id=?1)",
+            [&request.request_id],
+            |row| row.get(0),
+        )?;
+        if pending {
+            return Err(Fault::new(
+                "request_id_conflict",
+                "request_id belongs to a recorded provisioning intent",
+            ));
+        }
         if matches!(
             request.operation,
-            Operation::Start { .. }
-                | Operation::RequestChanges { .. }
+            Operation::RequestChanges { .. }
                 | Operation::Approve { .. }
                 | Operation::Respond { .. }
                 | Operation::Resume { .. }
@@ -392,6 +418,7 @@ fn create(
     let now = timestamp()?;
     let project = project(transaction, &draft.repo_path, now, config)?;
     let todo = Todo {
+        managed: None,
         workflow: None,
         planned: Some(config.planned(&project.repo_path, draft.base_branch.as_deref())?),
         id: Uuid::new_v4().to_string(),
@@ -542,12 +569,13 @@ fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
 }
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
-    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status FROM todos WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
+    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed FROM todos WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
         .optional()?.ok_or_else(|| Fault::new("not_found", "Todo does not exist"))
 }
 
 fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
     Ok(Todo {
+        managed: read_json(row, 11)?,
         workflow: read_json(row, 9)?,
         planned: read_json(row, 8)?,
         id: row.get(0)?,
@@ -619,7 +647,7 @@ fn bounded_rows<T: Serialize>(
 }
 
 fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
-    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status FROM todos WHERE deleted_at IS NULL ORDER BY rowid")?;
+    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed FROM todos WHERE deleted_at IS NULL ORDER BY rowid")?;
     bounded_rows(statement.query_map([], read_todo)?)
 }
 
@@ -671,3 +699,7 @@ fn events(connection: &Connection, after: &Cursor, high: i64) -> Result<Response
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "managed_tests.rs"]
+mod managed_tests;

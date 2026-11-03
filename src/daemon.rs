@@ -213,6 +213,11 @@ async fn connection(
             _ => {
                 let mutation = request.operation.is_mutation();
                 let response = database.request(request).await?;
+                // A mutation may commit durable intent before a later transaction fails.
+                // Wake replay for errors too; an unchanged cursor is harmless.
+                if mutation {
+                    let _ = changes.send(());
+                }
                 if mutation
                     && matches!(
                         response.body,
@@ -221,7 +226,6 @@ async fn connection(
                             | ResponseBody::Deleted { .. }
                     )
                 {
-                    let _ = changes.send(());
                     wake.notify_one();
                 }
                 write_response(&mut writer, &response).await?;

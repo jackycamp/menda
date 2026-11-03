@@ -288,10 +288,20 @@ fn crash_records_interrupted_attempt_and_requires_manual_resume() {
 #[test]
 fn production_never_dispatches_simulated_work_and_mode_mismatches_do_not_start_another_writer() {
     let mut daemon = Daemon::new();
+    std::fs::write(
+        daemon.directory.path().join("menda.conf"),
+        "worktree_directory worktrees\n",
+    )
+    .expect("isolated worktrees");
     daemon.start();
     let todo = saved(&daemon);
-    assert_eq!(start(&daemon, &todo, "happy")["code"], "execution_disabled");
-    assert_eq!(task(&daemon, &todo["id"])["status"], "todo");
+    let provisioned = start(&daemon, &todo, "happy");
+    assert_eq!(provisioned["kind"], "mutation", "{provisioned}");
+    let managed = task(&daemon, &todo["id"]);
+    assert_eq!(managed["status"], "blocked");
+    assert_eq!(managed["managed"]["state"]["stage"], "ready");
+    assert!(managed.get("workflow").is_none());
+    assert!(history(&daemon, &todo["id"]).is_empty());
     let pid = daemon.client().call(&request("ping", "pid"))["pid"].clone();
     daemon.simulation = true;
     let output = daemon

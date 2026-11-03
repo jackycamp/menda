@@ -6,3 +6,4 @@ pub(crate) mod status;
 #[cfg(test)]
 mod tests;
 pub(crate) mod workflow;
+pub(crate) mod workspace;
