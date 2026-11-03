@@ -2,9 +2,10 @@
 
 Local terminal supervision of autonomous coding tasks.
 
-Delivery tasks 01–05 provide a persistent Todo board, repository registration,
+Delivery tasks 01–06 provide a persistent Todo board, repository registration,
 configuration defaults, a local SQLite daemon, and an explicitly selected simulated
 workflow, plus managed worktrees and durable workspace ownership after explicit Start.
+An explicit fixture mode also runs supervised local test subprocesses.
 Real agent execution is not implemented.
 The agreed scope and delivery sequence are documented in:
 
@@ -41,6 +42,12 @@ not duplicate resources. Ownership and provisioning intent persist across restar
 ambiguous resources remain blocked. See [managed workspaces](docs/managed-workspaces.md)
 for disposable demonstration commands. Use simulation to exercise the full workflow
 without providers.
+
+To exercise task 06 in disposable storage, use `--fixture-execution --data-dir PATH`.
+This mode runs a fixed local executable in a managed worktree, streams bounded logs,
+and supports Cancel of its owned child group. Closing the TUI leaves execution
+running. Fixture success stays distinct from real task completion. See
+[supervised fixture execution](docs/fixture-execution.md) for commands and limits.
 
 For isolated application data, use `menda --data-dir /absolute/private/directory`.
 The default is `~/.menda`. The daemon generates `menda.conf` only if absent.
@@ -123,6 +130,7 @@ python3 tests/production_terminal.py
 python3 tests/simulated_terminal.py
 python3 tests/connection_terminal.py
 python3 tests/managed_terminal.py
+python3 tests/fixture_terminal.py
 ```
 
 This demonstration saves and edits a Todo, disconnects clients, restarts the
@@ -144,6 +152,7 @@ python3 tests/production_terminal.py
 python3 tests/simulated_terminal.py
 python3 tests/connection_terminal.py
 python3 tests/managed_terminal.py
+python3 tests/fixture_terminal.py
 ```
 
 The opt-in Python smoke test uses a Unix pseudo-terminal and temporary home and

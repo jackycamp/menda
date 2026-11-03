@@ -120,6 +120,8 @@ impl BoardCache {
             crate::ipc::protocol::TodoStatus::Blocked => Status::Blocked,
             crate::ipc::protocol::TodoStatus::NeedsReview => Status::NeedsReview,
             crate::ipc::protocol::TodoStatus::Completed => Status::Completed,
+            crate::ipc::protocol::TodoStatus::Cancelling => Status::Cancelling,
+            crate::ipc::protocol::TodoStatus::Cancelled => Status::Cancelled,
         };
         if let Some(workflow) = &todo.workflow {
             use crate::core::workflow::Phase;
@@ -158,6 +160,14 @@ impl BoardCache {
             task.agent = "None active";
             task.activity = "Managed workspace reserved; execution unavailable";
             task.attention = "Human attention required";
+        }
+        if todo.execution.is_some() {
+            task.activity = "Fixture subprocess supervision";
+            task.agent = if todo.status == crate::ipc::protocol::TodoStatus::Running {
+                "Local fixture executable"
+            } else {
+                "None active"
+            };
         }
         task.record = Some(todo);
         if let Some(old) = self

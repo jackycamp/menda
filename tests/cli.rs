@@ -89,11 +89,38 @@ fn simulation_requires_explicit_isolated_data_and_never_opens_the_normal_directo
     use std::io::Write;
     writeln!(
         child.stdin.take().expect("stdin"),
-        "{{\"version\":4,\"kind\":\"ping\",\"request_id\":\"check\"}}"
+        "{{\"version\":5,\"kind\":\"ping\",\"request_id\":\"check\"}}"
     )
     .expect("ping request");
     let output = child.wait_with_output().expect("rejected normal directory");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("cannot use the normal"));
+    assert!(!directory.path().join(".menda").exists());
+}
+
+#[test]
+fn fixture_execution_requires_an_explicit_isolated_directory() {
+    let directory = tempfile::tempdir().expect("isolated HOME");
+    for args in [
+        vec!["--fixture-execution".to_owned()],
+        vec![
+            "--fixture-execution".to_owned(),
+            "--data-dir".into(),
+            directory
+                .path()
+                .join(".menda")
+                .to_string_lossy()
+                .into_owned(),
+            "ipc".into(),
+        ],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_menda"))
+            .args(args)
+            .env("HOME", directory.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("fixture CLI rejects unsafe data selection");
+        assert!(!output.status.success());
+    }
     assert!(!directory.path().join(".menda").exists());
 }

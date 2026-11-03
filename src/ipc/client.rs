@@ -143,6 +143,9 @@ fn spawn_daemon(paths: &AppPaths) -> Result<()> {
     if paths.mode == crate::core::models::ExecutionMode::Simulation {
         command.arg("--simulate");
     }
+    if paths.mode == crate::core::models::ExecutionMode::FixtureExecution {
+        command.arg("--fixture-execution");
+    }
     let mut child = command
         .arg("--data-dir")
         .arg(&paths.root)
@@ -205,12 +208,22 @@ pub(crate) async fn send(stream: &mut UnixStream, request: &Request) -> Result<(
 pub(crate) fn mode_args(
     args: &[String],
 ) -> Result<(crate::core::models::ExecutionMode, &[String])> {
-    if args.first().is_some_and(|arg| arg == "--simulate") {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--simulate" || arg == "--fixture-execution")
+    {
         anyhow::ensure!(
             args.get(1).is_some_and(|arg| arg == "--data-dir"),
-            "--simulate requires an explicit --data-dir path"
+            "fixture/simulation mode requires an explicit --data-dir path"
         );
-        Ok((crate::core::models::ExecutionMode::Simulation, &args[1..]))
+        Ok((
+            if args[0] == "--simulate" {
+                crate::core::models::ExecutionMode::Simulation
+            } else {
+                crate::core::models::ExecutionMode::FixtureExecution
+            },
+            &args[1..],
+        ))
     } else {
         Ok((crate::core::models::ExecutionMode::Preparation, args))
     }

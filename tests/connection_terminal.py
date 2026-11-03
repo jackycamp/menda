@@ -74,7 +74,7 @@ def main():
             if (run / "mendad.pid").exists():
                 with socket.socket(socket.AF_UNIX) as stream:
                     stream.connect(address)
-                    stream.sendall(b'{"version":4,"request_id":"connection-test-stop","kind":"shutdown"}\n')
+                    stream.sendall(b'{"version":5,"request_id":"connection-test-stop","kind":"shutdown"}\n')
                     stream.makefile("rb").readline()
 
 

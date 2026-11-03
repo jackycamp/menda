@@ -9,6 +9,8 @@ pub(crate) enum Status {
     NeedsReview,
     Blocked,
     Completed,
+    Cancelling,
+    Cancelled,
 }
 
 impl Status {
@@ -21,6 +23,8 @@ impl Status {
             Self::NeedsReview => "Needs review",
             Self::Blocked => "Blocked",
             Self::Completed => "Done",
+            Self::Cancelling => "Cancelling",
+            Self::Cancelled => "Cancelled",
         }
     }
 }

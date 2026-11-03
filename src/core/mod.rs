@@ -1,4 +1,5 @@
 //! Domain data and the fixed implement-review workflow; no UI or storage dependencies.
+pub(crate) mod execution;
 pub(crate) mod models;
 pub(crate) mod outcomes;
 pub(crate) mod settings;

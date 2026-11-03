@@ -14,6 +14,8 @@ impl App {
             let submit = match dialog.action {
                 WorkflowAction::Start { .. }
                 | WorkflowAction::ManagedStart
+                | WorkflowAction::FixtureStart { .. }
+                | WorkflowAction::CancelFixture
                 | WorkflowAction::Approve { .. } => key.code == KeyCode::Enter,
                 _ => {
                     key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL)
@@ -25,6 +27,15 @@ impl App {
                         id: dialog.id.clone(),
                         expected_revision: dialog.revision,
                         scenario: crate::core::workflow::Scenario::ALL[*scenario],
+                    },
+                    WorkflowAction::FixtureStart { scenario } => Operation::StartFixture {
+                        id: dialog.id.clone(),
+                        expected_revision: dialog.revision,
+                        scenario: crate::core::execution::FixtureScenario::ALL[*scenario],
+                    },
+                    WorkflowAction::CancelFixture => Operation::Cancel {
+                        id: dialog.id.clone(),
+                        expected_revision: dialog.revision,
                     },
                     WorkflowAction::ManagedStart => Operation::Start {
                         id: dialog.id.clone(),
@@ -55,6 +66,18 @@ impl App {
                 }
             } else {
                 match &mut dialog.action {
+                    WorkflowAction::FixtureStart { scenario } => match key.code {
+                        KeyCode::Tab | KeyCode::Down => {
+                            *scenario =
+                                (*scenario + 1) % crate::core::execution::FixtureScenario::ALL.len()
+                        }
+                        KeyCode::BackTab | KeyCode::Up => {
+                            *scenario =
+                                (*scenario + crate::core::execution::FixtureScenario::ALL.len() - 1)
+                                    % crate::core::execution::FixtureScenario::ALL.len()
+                        }
+                        _ => {}
+                    },
                     WorkflowAction::Start { scenario } => match key.code {
                         KeyCode::Tab | KeyCode::Down => {
                             *scenario = (*scenario + 1) % crate::core::workflow::Scenario::ALL.len()
@@ -85,6 +108,10 @@ impl App {
         }
     }
     pub(super) fn open_workflow(&mut self, key: KeyEvent) {
+        if self.fixture_execution {
+            self.open_fixture_control(key.code);
+            return;
+        }
         if !self.simulation {
             self.open_managed_start(key.code);
             return;
@@ -197,4 +224,65 @@ pub(super) fn managed_details(task: &crate::model::Task) -> String {
         managed.state,
         managed.reason()
     )
+}
+
+impl App {
+    fn open_fixture_control(&mut self, code: KeyCode) {
+        let Some(record) = self
+            .selected()
+            .and_then(|i| self.source.tasks[i].record.as_ref())
+        else {
+            return;
+        };
+        let action = if code == KeyCode::Char('s')
+            && record.status == crate::core::models::TodoStatus::Todo
+        {
+            WorkflowAction::FixtureStart { scenario: 0 }
+        } else if code == KeyCode::Char('c') && record.execution.is_some() {
+            WorkflowAction::CancelFixture
+        } else {
+            self.notice =
+                "Fixture mode: s starts a Todo; c cancels an invocation. No provider or Resume."
+                    .into();
+            return;
+        };
+        self.screen = Screen::Workflow(WorkflowDialog {
+            id: record.id.clone(),
+            revision: record.revision,
+            title: record.title.clone(),
+            action,
+            text: String::new(),
+            pending: false,
+            error: None,
+        });
+    }
+    pub(super) fn read_execution_log(&mut self, code: KeyCode) {
+        let Some(execution) = self
+            .selected()
+            .and_then(|i| self.source.tasks[i].record.as_ref())
+            .and_then(|r| r.execution.as_ref())
+        else {
+            return;
+        };
+        let stream = if code == KeyCode::Char('O') {
+            crate::core::execution::LogStream::Stderr
+        } else {
+            crate::core::execution::LogStream::Stdout
+        };
+        let offset = if code == KeyCode::Char(']') {
+            self.log_offset
+        } else {
+            0
+        };
+        if let Some(live) = &self.live
+            && let Err(error) = live.request(Operation::ReadLog {
+                execution_id: execution.id.clone(),
+                stream,
+                offset,
+                limit: 4096,
+            })
+        {
+            self.notice = error.to_string();
+        }
+    }
 }

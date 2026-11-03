@@ -44,7 +44,7 @@ impl AppPaths {
     }
 
     pub(crate) fn with_mode(root: &Path, mode: crate::core::models::ExecutionMode) -> Result<Self> {
-        if mode == crate::core::models::ExecutionMode::Simulation {
+        if mode != crate::core::models::ExecutionMode::Preparation {
             let normal = PathBuf::from(
                 std::env::var_os("HOME")
                     .context("HOME must be set for simulation isolation checks")?,
@@ -57,11 +57,11 @@ impl AppPaths {
                     .zip(normal.canonicalize().ok())
                     .is_some_and(|(left, right)| left == right)
             {
-                bail!("simulation cannot use the normal ~/.menda directory");
+                bail!("fixture/simulation mode cannot use the normal ~/.menda directory");
             }
         }
         let mut paths = Self::prepare(root)?;
-        if mode == crate::core::models::ExecutionMode::Simulation {
+        if mode != crate::core::models::ExecutionMode::Preparation {
             let normal =
                 PathBuf::from(std::env::var_os("HOME").context("HOME must be set")?).join(".menda");
             if normal
@@ -69,7 +69,7 @@ impl AppPaths {
                 .ok()
                 .is_some_and(|normal| normal == paths.root)
             {
-                bail!("simulation cannot use the normal ~/.menda directory");
+                bail!("fixture/simulation mode cannot use the normal ~/.menda directory");
             }
         }
         paths.mode = mode;

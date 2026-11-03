@@ -21,7 +21,7 @@ BINARY = Path(__file__).resolve().parents[1] / "target/debug/menda"
 
 
 class Terminal:
-    def __init__(self, root, repo, data, demo=False, simulation=False):
+    def __init__(self, root, repo, data, demo=False, simulation=False, fixture_execution=False):
         self.master, self.slave = pty.openpty()
         self.before = termios.tcgetattr(self.slave)
         self.width, self.height = 110, 38
@@ -32,7 +32,7 @@ class Terminal:
         self.pending = ""
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.process = subprocess.Popen(
-            ([str(BINARY), "--demo"] if demo else ([str(BINARY), "--simulate", "--data-dir", str(data)] if simulation else [str(BINARY), "--data-dir", str(data)])), stdin=self.slave,
+            ([str(BINARY), "--demo"] if demo else ([str(BINARY), "--simulate", "--data-dir", str(data)] if simulation else ([str(BINARY), "--fixture-execution", "--data-dir", str(data)] if fixture_execution else [str(BINARY), "--data-dir", str(data)]))), stdin=self.slave,
             stdout=self.slave, stderr=self.slave, cwd=repo,
             env=dict(os.environ, TERM="xterm-256color", HOME=str(root / "home")),
         )
@@ -143,7 +143,7 @@ def main():
         terminals = []
 
         def call(kind, **fields):
-            request = dict(version=4, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)
+            request = dict(version=5, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(5)
                 stream.connect(str(data / "run/menda.sock"))

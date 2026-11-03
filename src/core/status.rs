@@ -10,4 +10,6 @@ pub(crate) enum TodoStatus {
     Blocked,
     NeedsReview,
     Completed,
+    Cancelling,
+    Cancelled,
 }

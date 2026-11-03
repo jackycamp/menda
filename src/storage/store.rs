@@ -1,3 +1,5 @@
+#[path = "execution.rs"]
+mod execution;
 #[path = "managed.rs"]
 mod managed;
 #[path = "simulation.rs"]
@@ -38,8 +40,8 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 5 {
-            bail!("unsupported database schema {version}; this daemon supports schema 5");
+        if version > 6 {
+            bail!("unsupported database schema {version}; this daemon supports schema 6");
         }
         if version != 0 {
             let saved_mode: Option<String> = connection
@@ -55,7 +57,7 @@ impl Store {
                 .unwrap_or_default();
             if saved_mode != mode {
                 bail!(
-                    "application directory mode mismatch; use a separate directory for --simulate"
+                    "application directory mode mismatch; use a separate directory for --simulate or --fixture-execution"
                 );
             }
         }
@@ -98,6 +100,20 @@ impl Store {
             transaction.execute_batch(include_str!("migration-5.sql"))?;
             transaction.commit()?;
         }
+        if version < 6 {
+            connection.pragma_update(None, "foreign_keys", "OFF")?;
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migration-6.sql"))?;
+            transaction.commit()?;
+            connection.pragma_update(None, "foreign_keys", "ON")?;
+            let violations: i64 =
+                connection.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                    r.get(0)
+                })?;
+            if violations != 0 {
+                bail!("database foreign key validation failed after migration");
+            }
+        }
         let saved_mode: Option<String> = connection
             .query_row(
                 "SELECT value FROM metadata WHERE key='execution_mode'",
@@ -111,7 +127,9 @@ impl Store {
                 .expect("mode enum serializes")
         });
         if version != 0 && existing != mode_json {
-            bail!("application directory mode mismatch; use a separate directory for --simulate");
+            bail!(
+                "application directory mode mismatch; use a separate directory for --simulate or --fixture-execution"
+            );
         }
         connection.execute(
             "INSERT OR IGNORE INTO metadata(key,value) VALUES('execution_mode',?1)",
@@ -139,13 +157,19 @@ impl Store {
                 .reconcile_managed()
                 .map_err(|f| anyhow::anyhow!("{}", f.message))?;
         }
+        store
+            .interrupt_executions()
+            .map_err(|f| anyhow::anyhow!("{}", f.message))?;
         Ok(store)
     }
 
     pub(super) fn handle(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
         request.validate()?;
-        if self.mode == crate::core::models::ExecutionMode::Preparation
-            && matches!(request.operation, Operation::Start { .. })
+        if self.mode != crate::core::models::ExecutionMode::Simulation
+            && matches!(
+                request.operation,
+                Operation::Start { .. } | Operation::StartFixture { .. }
+            )
         {
             return self.start_managed(request);
         }
@@ -200,6 +224,35 @@ impl Store {
             ));
         }
         let body = match &request.operation {
+            Operation::StartFixture { .. } => {
+                return Err(Fault::new(
+                    "execution_disabled",
+                    "fixture subprocess Start requires --fixture-execution",
+                ));
+            }
+            Operation::Cancel {
+                id,
+                expected_revision,
+            } => execution::cancel(
+                &transaction,
+                &self.database_id,
+                id,
+                *expected_revision,
+                self.mode,
+            )?,
+            Operation::GetExecutions { id } => {
+                let _ = todo(&transaction, id)?;
+                ResponseBody::Executions {
+                    id: id.clone(),
+                    executions: execution::history(&transaction, id)?,
+                }
+            }
+            Operation::ReadLog { .. } => {
+                return Err(Fault::new(
+                    "internal_error",
+                    "log reads require daemon file worker",
+                ));
+            }
             Operation::Start {
                 id,
                 expected_revision,
@@ -418,6 +471,7 @@ fn create(
     let now = timestamp()?;
     let project = project(transaction, &draft.repo_path, now, config)?;
     let todo = Todo {
+        execution: None,
         managed: None,
         workflow: None,
         planned: Some(config.planned(&project.repo_path, draft.base_branch.as_deref())?),
@@ -569,13 +623,14 @@ fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
 }
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
-    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed FROM todos WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
+    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=todos.id) FROM todos WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
         .optional()?.ok_or_else(|| Fault::new("not_found", "Todo does not exist"))
 }
 
 fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
     Ok(Todo {
         managed: read_json(row, 11)?,
+        execution: read_json(row, 12)?,
         workflow: read_json(row, 9)?,
         planned: read_json(row, 8)?,
         id: row.get(0)?,
@@ -647,7 +702,7 @@ fn bounded_rows<T: Serialize>(
 }
 
 fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
-    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed FROM todos WHERE deleted_at IS NULL ORDER BY rowid")?;
+    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=todos.id) FROM todos WHERE deleted_at IS NULL ORDER BY rowid")?;
     bounded_rows(statement.query_map([], read_todo)?)
 }
 
@@ -703,3 +758,7 @@ mod tests;
 #[cfg(test)]
 #[path = "managed_tests.rs"]
 mod managed_tests;
+
+#[cfg(test)]
+#[path = "execution_tests.rs"]
+mod execution_tests;

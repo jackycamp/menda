@@ -1,0 +1,303 @@
+//! One concrete subprocess supervisor with bounded raw pipes and runtime-owned process groups.
+mod artifacts;
+mod process;
+pub(crate) use artifacts::log;
+
+use crate::core::execution::{Execution, ProcessIdentity, Update};
+use rustix::process::Signal;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
+
+pub(crate) const CANCEL: u8 = 1;
+pub(crate) const SHUTDOWN: u8 = 2;
+const GRACE: Duration = Duration::from_millis(300);
+const STOP_LIMIT: Duration = Duration::from_secs(3);
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct Outcome {
+    pub(crate) success: bool,
+    pub(crate) stopped: bool,
+    pub(crate) reason: String,
+    pub(crate) exit_code: Option<i32>,
+}
+impl Outcome {
+    fn failure(reason: String, stopped: bool) -> Self {
+        Self {
+            success: false,
+            stopped,
+            reason,
+            exit_code: None,
+        }
+    }
+}
+
+pub(crate) fn run(
+    execution: Execution,
+    stop: Arc<AtomicU8>,
+    mut update: impl FnMut(Update) -> Result<Execution, String>,
+) -> Outcome {
+    let result = execute(&execution, &stop, &mut update);
+    let mut outcome = match result {
+        Ok(outcome) => outcome,
+        Err(reason) => Outcome::failure(reason, true),
+    };
+    if let Err(reason) = artifacts::manifest(&execution, &outcome) {
+        outcome.success = false;
+        outcome.reason = format!(
+            "{}; final artifact retention failed: {reason}",
+            outcome.reason
+        );
+    }
+    outcome
+}
+fn execute(
+    execution: &Execution,
+    stop: &AtomicU8,
+    update: &mut impl FnMut(Update) -> Result<Execution, String>,
+) -> Result<Outcome, String> {
+    let current = update(Update::Inspect)?;
+    if current.cancellation_requested || stop.load(Ordering::SeqCst) != 0 {
+        return Ok(Outcome::failure(
+            "stopped before spawn; no process launched".into(),
+            true,
+        ));
+    }
+    if !matches!(current.phase, crate::core::execution::Phase::LaunchIntended) {
+        return Err("launch intent no longer permits spawn".into());
+    }
+    let (mut stdout_log, mut stderr_log) = artifacts::prepare(execution)?;
+    let mut child = Command::new(&execution.spec.executable)
+        .args(&execution.spec.arguments)
+        .current_dir(&execution.spec.directory)
+        .env("MENDA_EXECUTION_ID", &execution.id)
+        .env("MENDA_LAUNCH_TOKEN", &execution.launch_token)
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn failed: {e}"))?;
+    // Every path after spawn stays inside supervision; setup/storage failures stop the owned group.
+    let identity = ProcessIdentity {
+        pid: child.id(),
+        group: child.id(),
+        start_observation: process::birth(child.id()),
+    };
+    let mut reason = None;
+    match update(Update::Started(identity)) {
+        Ok(current) if current.cancellation_requested => stop.store(CANCEL, Ordering::SeqCst),
+        Ok(_) => {}
+        Err(error) => {
+            reason = Some(format!(
+                "cannot persist process ownership metadata: {error}"
+            ))
+        }
+    }
+    let mut stdin = child.stdin.take();
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let mut pipe_setup_failed = false;
+    for result in [
+        stdin.as_ref().map(process::nonblocking),
+        stdout.as_ref().map(process::nonblocking),
+        stderr.as_ref().map(process::nonblocking),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Err(error) = result {
+            reason = Some(format!("pipe setup failed: {error}"));
+            pipe_setup_failed = true;
+        }
+    }
+    if pipe_setup_failed {
+        stdin = None;
+        stdout = None;
+        stderr = None;
+    }
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(u64::from(execution.spec.timeout_seconds));
+    let mut prompt_offset = 0;
+    let mut total = 0;
+    let mut stop_started = None;
+    let mut killed = false;
+    let mut status = None;
+    let mut stopped = false;
+    loop {
+        if stop.load(Ordering::SeqCst) != 0 && reason.is_none() {
+            reason = Some(
+                if stop.load(Ordering::SeqCst) == CANCEL {
+                    "cancellation requested"
+                } else {
+                    "daemon shutdown; manual recovery required"
+                }
+                .into(),
+            );
+        }
+        if Instant::now() >= deadline && reason.is_none() {
+            reason = Some("execution timeout; partial side effects retained; no retry".into());
+        }
+        if let Err(error) = drain(
+            &mut stdout,
+            &mut stdout_log,
+            &mut total,
+            execution.spec.output_limit,
+        ) {
+            reason.get_or_insert(error);
+        }
+        if let Err(error) = drain(
+            &mut stderr,
+            &mut stderr_log,
+            &mut total,
+            execution.spec.output_limit,
+        ) {
+            reason.get_or_insert(error);
+        }
+        if reason.is_some() {
+            stdin = None;
+        }
+        if let Some(input) = stdin.as_mut() {
+            let remaining = &execution.spec.prompt.as_bytes()[prompt_offset..];
+            if remaining.is_empty() {
+                stdin = None;
+            } else {
+                match input.write(&remaining[..remaining.len().min(8192)]) {
+                    Ok(0) => {
+                        reason.get_or_insert("child stdin closed before prompt completion".into());
+                    }
+                    Ok(n) => prompt_offset += n,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(error) => {
+                        reason.get_or_insert(format!("prompt input failed: {error}"));
+                    }
+                }
+            }
+        }
+        let exited = match process::exited(&child) {
+            Ok(exited) => exited,
+            Err(error) => {
+                reason.get_or_insert(format!("child ownership observation failed: {error}"));
+                false
+            }
+        };
+        if exited {
+            match process::live_members(child.id()) {
+                Ok(members) if members.is_empty() => {
+                    // An unreaped leader still anchors group identity while proving no live members.
+                    if stdout.is_none() && stderr.is_none() {
+                        stopped = true;
+                        status = child.wait().ok();
+                        break;
+                    }
+                    reason.get_or_insert(
+                        "pipes remain open after group exit; descendant ownership uncertain".into(),
+                    );
+                }
+                Ok(_) => {
+                    reason.get_or_insert(
+                        "leader exited while descendants remained; owned group terminated".into(),
+                    );
+                }
+                Err(error) => {
+                    reason.get_or_insert(format!("group termination uncertain: {error}"));
+                }
+            }
+        }
+        if reason.is_some() && stop_started.is_none() {
+            stop_started = Some(Instant::now());
+            if let Err(error) = process::signal(&child, Signal::TERM) {
+                reason = Some(format!("group TERM failed: {error}"));
+            }
+        }
+        if let Some(stopping) = stop_started {
+            if stopping.elapsed() >= GRACE && !killed {
+                killed = true;
+                if let Err(error) = process::signal(&child, Signal::KILL) {
+                    reason = Some(format!("group KILL failed: {error}"));
+                }
+            }
+            if stopping.elapsed() >= STOP_LIMIT {
+                if exited {
+                    status = child.wait().ok();
+                }
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if stdout_log
+        .sync_all()
+        .and_then(|()| stderr_log.sync_all())
+        .is_err()
+    {
+        reason = Some("required log retention failed".into());
+    }
+    if !stopped {
+        return Ok(Outcome::failure(
+            format!(
+                "{}; termination not proven; ownership retained",
+                reason.unwrap_or_else(|| "execution interrupted".into())
+            ),
+            false,
+        ));
+    }
+    let exit_code = status.as_ref().and_then(|status| status.code());
+    if reason.is_none() && !status.as_ref().is_some_and(|status| status.success()) {
+        reason = Some(format!("nonzero or signal exit: {status:?}"));
+    }
+    if reason.is_none() && prompt_offset != execution.spec.prompt.len() {
+        reason = Some("child exited before full prompt input".into());
+    }
+    if reason.is_none()
+        && let Err(error) = artifacts::validate(execution)
+    {
+        reason = Some(error);
+    }
+    Ok(Outcome{success:reason.is_none(),stopped,reason:reason.unwrap_or_else(||"fixture process finished; evidence validated; no provider work or production completion".into()),exit_code})
+}
+fn drain<T: Read>(
+    pipe: &mut Option<T>,
+    log: &mut File,
+    total: &mut u64,
+    limit: u64,
+) -> Result<(), String> {
+    let Some(reader) = pipe.as_mut() else {
+        return Ok(());
+    };
+    let mut buffer = [0; 8192];
+    let mut failure = None;
+    // Bound work per poll so floods cannot starve cancellation or stdin progress.
+    for _ in 0..16 {
+        match reader.read(&mut buffer) {
+            Ok(0) => {
+                *pipe = None;
+                break;
+            }
+            Ok(n) => {
+                if *total + n as u64 > limit {
+                    failure = Some(
+                        "log quota exceeded; output stopped and partial evidence retained".into(),
+                    );
+                } else {
+                    log.write_all(&buffer[..n])
+                        .map_err(|e| format!("required log write failed: {e}"))?;
+                    *total += n as u64;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) => return Err(format!("pipe read failed: {error}")),
+        }
+    }
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

@@ -16,6 +16,7 @@ fn status_style(status: Status) -> Style {
         Status::Todo => Color::Reset,
         Status::Queued | Status::Paused => Color::Gray,
         Status::Blocked => Color::Red,
+        Status::Cancelling | Status::Cancelled => Color::Gray,
         Status::Running => Color::Rgb(168, 85, 247),
         Status::NeedsReview => Color::Rgb(245, 158, 11),
         Status::Completed => Color::Green,
@@ -51,6 +52,8 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
             } else {
                 "Menda | SIMULATION | reconnecting; input retained"
             }
+        } else if app.fixture_execution {
+            "Menda | FIXTURE EXECUTION | real local subprocess; no provider"
         } else if app.connected {
             "Menda | Connected | durable Todo preparation"
         } else {
@@ -95,6 +98,12 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         Screen::Details | Screen::Review => {
             if let Some(index) = app.selected() {
                 let text = if app.source.tasks[index]
+                    .record
+                    .as_ref()
+                    .is_some_and(|r| r.execution.is_some())
+                {
+                    super::execution_view::details(&app.source.tasks[index], &app.log_text)
+                } else if app.source.tasks[index]
                     .record
                     .as_ref()
                     .is_some_and(|r| r.workflow.is_some())

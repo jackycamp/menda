@@ -4,13 +4,16 @@ mod config;
 mod core;
 mod daemon;
 mod demo;
+mod fixture;
 mod git;
 mod git_command;
 mod ipc;
 mod model;
 mod paths;
+mod runner;
 mod simulation;
 mod storage;
+mod supervision;
 mod tui;
 mod worktrees;
 
@@ -23,7 +26,7 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
     match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: menda --demo | menda [--data-dir PATH] [ipc | config validate] | menda --simulate --data-dir PATH [ipc]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. Changes are lost on exit.\nRun without --demo for persistent Todo preparation.\nDemo uses no database, daemon, or Git commands. Production provisions managed worktrees only after Start; no agents are launched."
+                "Usage: menda --demo | menda [--data-dir PATH] [ipc | config validate] | menda --simulate --data-dir PATH [ipc] | menda --fixture-execution --data-dir PATH [ipc]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. Changes are lost on exit.\nRun without --demo for persistent Todo preparation.\nDemo uses no database, daemon, or Git commands. Production provisions managed worktrees only after Start; no agents are launched."
             );
             ExitCode::SUCCESS
         }
@@ -82,9 +85,15 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
 /// Run the local Todo daemon using the default or explicitly selected data directory.
 pub fn daemon(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
+    if args
+        .first()
+        .is_some_and(|arg| arg.starts_with("--fixture-child") || arg == "--fixture-descendant")
+    {
+        return report("fixture subprocess", fixture::run(&args));
+    }
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "Usage: mendad [--data-dir ABSOLUTE_PATH] | mendad --simulate --data-dir ABSOLUTE_PATH\n\nForeground local Todo daemon; default data directory: ~/.menda.\nNo agents are launched; Start can provision managed worktrees. Use Ctrl-C or an IPC shutdown request to stop."
+            "Usage: mendad [--data-dir ABSOLUTE_PATH] | mendad --simulate --data-dir ABSOLUTE_PATH | mendad --fixture-execution --data-dir ABSOLUTE_PATH\n\nForeground local Todo daemon; default data directory: ~/.menda.\nNo agents are launched; Start can provision managed worktrees. Use Ctrl-C or an IPC shutdown request to stop."
         );
         return ExitCode::SUCCESS;
     }

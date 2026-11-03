@@ -46,7 +46,7 @@ def main():
         terminals = []
 
         def call(kind, request_id=None, **fields):
-            request = dict(version=4, request_id=request_id or f"check-{time.monotonic_ns()}", kind=kind, **fields)
+            request = dict(version=5, request_id=request_id or f"check-{time.monotonic_ns()}", kind=kind, **fields)
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(15)
                 stream.connect(str(data / "run/menda.sock"))

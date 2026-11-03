@@ -1,6 +1,6 @@
 # Todo daemon and IPC
 
-Tasks 03–05 connect the production board and task form to the durable Todo daemon.
+Tasks 03–06 connect the production board and task form to the durable Todo daemon.
 `menda --demo` continues to use its isolated in-memory fixtures.
 
 Build both executables before using IPC:
@@ -36,13 +36,13 @@ disposable Git repository and preserves it throughout the demonstration.
 ## Requests
 
 Transport is newline-delimited UTF-8 JSON over a Unix domain socket. Protocol
-version 4 requires `version`, `request_id`, and `kind`. Request IDs contain 1 to
+version 5 requires `version`, `request_id`, and `kind`. Request IDs contain 1 to
 128 bytes without control characters. These examples use an isolated directory:
 
 ```sh
 menda_data_dir="$(mktemp -d /tmp/menda-ipc.XXXXXX)"
 target/debug/menda --data-dir "$menda_data_dir" ipc <<'JSON'
-{"version":4,"request_id":"create-example-1","kind":"create_todo","draft":{"repo_path":"/absolute/path/to/your/repository","title":"Add greeting","objective":"Add a greeting function and a test","acceptance":"The test passes"}}
+{"version":5,"request_id":"create-example-1","kind":"create_todo","draft":{"repo_path":"/absolute/path/to/your/repository","title":"Add greeting","objective":"Add a greeting function and a test","acceptance":"The test passes"}}
 JSON
 ```
 
@@ -59,7 +59,7 @@ Supported kinds:
 | --- | --- | --- |
 | `get_config` | none | `config`, the daemon’s active defaults |
 | `register_project` | `repo_path` | `project`, including registration and cursor |
-| `ping` | none | `pong`, including daemon PID and `preparation`/`simulation` mode |
+| `ping` | none | `pong`, including daemon PID and `preparation`/`simulation`/`fixture_execution` mode |
 | `get_history` | `id` | `history`, with task ID and chronological attempts |
 | `start` | `id`, `expected_revision`, optional `scenario` | `mutation`; managed provisioning in normal mode, fake workflow in simulation |
 | `request_changes` | `id`, `expected_revision`, `feedback` | `mutation`; simulation mode only |
@@ -117,7 +117,7 @@ To stop the example daemon cleanly:
 
 ```sh
 target/debug/menda --data-dir "$menda_data_dir" ipc <<'JSON'
-{"version":4,"request_id":"stop-example-1","kind":"shutdown"}
+{"version":5,"request_id":"stop-example-1","kind":"shutdown"}
 JSON
 ```
 
@@ -167,9 +167,9 @@ a PID file is diagnostic only. Application directories require mode 0700 and
 current-user ownership. Files and the socket use mode 0600. Insecure existing
 paths and symlinks at application files are rejected rather than rewritten.
 
-Schema 5 stores managed provisioning intent, workspace reservations, request receipts, and projects, planned/effective settings, workflow continuation,
+Schema 6 stores supervised execution records and cancellation state, plus managed provisioning intent, workspace reservations, request receipts, and projects, planned/effective settings, workflow continuation,
 attempts, registration metadata, deletion markers, events, request results, mode,
-and database identity. Migration from schemas 1–4 preserves records,
+and database identity. Migration from schemas 1–5 preserves records,
 event sequences, and successful mutation IDs. Legacy Todos have no planned
 settings until edited and saved. SQLite is bundled, uses WAL and foreign keys, and runs on a dedicated
 blocking worker. Mutations acquire the SQLite write lock before reading and write
@@ -198,7 +198,7 @@ explicit reload controls are delivered.
 
 ## Protocol upgrade
 
-Protocol 4 adds workflow operations, typed lifecycle state, history, and an explicit
+Protocol 5 adds supervised fixture execution and Cancel/log controls alongside workflow operations, typed lifecycle state, history, and an explicit
 daemon mode handshake. Old clients
 and daemons fail the version handshake; a client never starts a second writer to
 work around that error. Stop an older daemon with its matching client or Ctrl-C
@@ -265,3 +265,35 @@ state; clients must keep applying revisions and durable events normally.
 
 See [managed workspaces](managed-workspaces.md) for proof checks, interruption
 behaviour, limitations and an isolated terminal demonstration.
+
+## Supervised fixture requests
+
+Protocol 5 adds explicit `fixture_execution` mode, execution records, Cancel and
+bounded log reads. Build both binaries and restart old daemons before using it.
+Older client/daemon versions fail the handshake without starting another writer.
+Fixture mode requires `--fixture-execution --data-dir ABSOLUTE_PATH` on both ends
+and rejects the normal application directory. Mode identity persists in SQLite.
+
+| Kind | Fields | Result |
+| --- | --- | --- |
+| `start_fixture` | `id`, `expected_revision`, optional fixed `scenario` | `mutation`; provisions a managed workspace and records one launch intent |
+| `cancel` | `id`, `expected_revision` | `mutation`; persists cancellation before acknowledgement |
+| `get_executions` | `id` | `executions`; labelled subprocess records for that task |
+| `read_log` | `execution_id`, `stream` (`stdout`/`stderr`), `offset`, `limit` | `log`; byte offsets and bounded text |
+
+Fixture Start is unavailable in normal or simulation modes. No operation accepts
+an arbitrary executable or shell command. `read_log` resolves a stored execution
+identity and fixed stream filename, never a caller-provided path. Limits are
+1 to 16384 bytes per log request. `next_offset` advances by source bytes, while
+invalid UTF-8 is displayed with replacement characters.
+
+Todos carry an optional `execution` record. Its immutable specification, token,
+phase, process ownership diagnostics and cancellation intent are separate from
+simulated `workflow` and attempt/session records. New lifecycle states are
+`cancelling` and `cancelled`; neither means successful completion. Events include
+`ExecutionLaunchIntended`, `ExecutionStarted`, `CancellationRequested`,
+`ExecutionFinished` and `ExecutionInterrupted`. State and its event commit
+atomically. Late results cannot override durable cancellation.
+
+See [supervised fixture execution](fixture-execution.md) for isolated commands,
+artifact bounds, child-group ownership, crash fencing and current exclusions.

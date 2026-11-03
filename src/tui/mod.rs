@@ -1,4 +1,5 @@
 mod delete_dialog;
+mod execution_view;
 mod live;
 mod source;
 mod task_form;
@@ -38,6 +39,9 @@ struct App {
     config: Option<crate::config::Config>,
     connected: bool,
     simulation: bool,
+    fixture_execution: bool,
+    log_text: String,
+    log_offset: u64,
     histories: std::collections::HashMap<String, Vec<crate::core::models::Attempt>>,
     screen: Screen,
     column: usize,
@@ -54,6 +58,9 @@ impl App {
             config: None,
             connected: true,
             simulation: false,
+            fixture_execution: false,
+            log_text: String::new(),
+            log_offset: 0,
             histories: std::collections::HashMap::new(),
             screen: Screen::Board,
             column: 0,
@@ -67,6 +74,9 @@ impl App {
         Self {
             source: BoardCache::default(),
             simulation: paths.mode == crate::core::models::ExecutionMode::Simulation,
+            fixture_execution: paths.mode == crate::core::models::ExecutionMode::FixtureExecution,
+            log_text: String::new(),
+            log_offset: 0,
             histories: std::collections::HashMap::new(),
             live: Some(Live::start(paths)),
             config: None,
@@ -139,6 +149,12 @@ impl App {
                         }
                         _ => {}
                     }
+                }
+                Update::Result(ResponseBody::Log {
+                    text, next_offset, ..
+                }) => {
+                    self.log_text = text;
+                    self.log_offset = next_offset;
                 }
                 Update::Result(ResponseBody::History { id, attempts }) => {
                     self.histories.insert(id, attempts);
@@ -413,11 +429,14 @@ impl App {
         match (&self.screen, key.code) {
             (
                 Screen::Board | Screen::Details | Screen::Review,
-                KeyCode::Char('s') | KeyCode::Char('a') | KeyCode::Char('f'),
+                KeyCode::Char('s') | KeyCode::Char('a') | KeyCode::Char('f') | KeyCode::Char('c'),
             ) => {
                 self.open_workflow(key);
             }
 
+            (Screen::Details, KeyCode::Char('o') | KeyCode::Char('O') | KeyCode::Char(']')) => {
+                self.read_execution_log(key.code)
+            }
             (Screen::Details | Screen::Review, KeyCode::Char('h')) => self.load_history(),
             (Screen::Board, KeyCode::Left | KeyCode::Char('h')) => {
                 self.column = self.column.saturating_sub(1);

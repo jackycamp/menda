@@ -55,6 +55,16 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
         None
     };
     let (stop_sender, mut stop_receiver) = watch::channel(false);
+    let fixture_supervisor = if mode == crate::core::models::ExecutionMode::FixtureExecution {
+        Some(tokio::spawn(crate::supervision::run(
+            database.clone(),
+            wake.clone(),
+            changes.clone(),
+            stop_receiver.clone(),
+        )))
+    } else {
+        None
+    };
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let capacity = Arc::new(Semaphore::new(MAX_CLIENTS));
     let mut clients = JoinSet::new();
@@ -92,6 +102,10 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
     if let Some(scheduler) = scheduler {
         scheduler.abort();
         let _ = scheduler.await;
+    }
+    let _ = stop_sender.send(true);
+    if let Some(supervisor) = fixture_supervisor {
+        let _ = supervisor.await;
     }
     clients.abort_all();
     while clients.join_next().await.is_some() {}
@@ -176,6 +190,29 @@ async fn connection(
                 .await?;
                 let _ = stop.send(true);
                 return Ok(());
+            }
+            Operation::ReadLog {
+                ref execution_id,
+                stream,
+                offset,
+                limit,
+            } => {
+                let body = match database
+                    .execution(Some(execution_id), crate::core::execution::Update::Inspect)
+                    .await
+                {
+                    Ok(Some(execution)) => match tokio::task::spawn_blocking(move || {
+                        crate::runner::log(&execution, stream, offset, limit)
+                    })
+                    .await
+                    {
+                        Ok(Ok(body)) => body,
+                        other => Fault::new("log", format!("log read failed: {other:?}")).into(),
+                    },
+                    Ok(None) => Fault::new("not_found", "execution missing").into(),
+                    Err(error) => Fault::new("execution", error.to_string()).into(),
+                };
+                write_response(&mut writer, &Response::new(request.request_id, body)).await?;
             }
             Operation::Subscribe { .. } => {
                 // Subscribe before taking a snapshot, so changes committed while

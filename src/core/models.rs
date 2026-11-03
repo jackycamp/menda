@@ -46,6 +46,8 @@ pub(crate) struct Project {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Todo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution: Option<super::execution::Execution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) managed: Option<super::workspace::Managed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) planned: Option<super::settings::Planned>,
@@ -70,6 +72,7 @@ pub(crate) enum ExecutionMode {
     #[default]
     Preparation,
     Simulation,
+    FixtureExecution,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

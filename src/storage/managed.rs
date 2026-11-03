@@ -40,22 +40,42 @@ impl Store {
             transaction.commit()?;
             return Ok(response);
         }
-        let Operation::Start {
-            id,
-            expected_revision,
-            scenario,
-        } = &request.operation
-        else {
-            return Err(Fault::new(
-                "internal_error",
-                "managed Start requires Start operation",
-            ));
+        let (id, expected_revision, fixture) = match &request.operation {
+            Operation::Start {
+                id,
+                expected_revision,
+                scenario,
+            } if self.mode == crate::core::models::ExecutionMode::Preparation
+                && *scenario == crate::core::workflow::Scenario::Happy =>
+            {
+                (id, expected_revision, None)
+            }
+            Operation::StartFixture {
+                id,
+                expected_revision,
+                scenario,
+            } if self.mode == crate::core::models::ExecutionMode::FixtureExecution => {
+                (id, expected_revision, Some(*scenario))
+            }
+            _ => {
+                return Err(Fault::new(
+                    "execution_disabled",
+                    "select the matching explicit mode and Start operation",
+                ));
+            }
         };
-        if *scenario != crate::core::workflow::Scenario::Happy {
-            return Err(Fault::new(
-                "validation",
-                "simulation scenarios require --simulate",
-            ));
+        if fixture.is_some() {
+            let busy: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM executions WHERE active=1)",
+                [],
+                |r| r.get(0),
+            )?;
+            if busy {
+                return Err(Fault::new(
+                    "capacity",
+                    "one fixture invocation is already active or uncertain",
+                ));
+            }
         }
         let mut task = todo(&transaction, id)?;
         if task.status != TodoStatus::Todo || task.managed.is_some() || task.workflow.is_some() {
@@ -146,12 +166,17 @@ impl Store {
                 }
             }
         }
-        let response = persist(
-            &transaction,
-            &self.database_id,
-            task,
-            "WorkspaceProvisioningFinished",
-        )?;
+        if matches!(task.managed.as_ref().map(|m| &m.state), Some(State::Ready))
+            && let Some(scenario) = fixture
+        {
+            super::execution::prepare(&transaction, &mut task, &self.root, scenario)?;
+        }
+        let kind = if task.execution.is_some() {
+            "ExecutionLaunchIntended"
+        } else {
+            "WorkspaceProvisioningFinished"
+        };
+        let response = persist(&transaction, &self.database_id, task, kind)?;
         cache(&transaction, request, &operation, &response)?;
         transaction.commit()?;
         Ok(response)
@@ -245,10 +270,22 @@ fn persist(
     mut task: Todo,
     kind: &str,
 ) -> Result<ResponseBody, Fault> {
-    task.status = TodoStatus::Blocked;
+    if task.execution.is_none() && task.status != TodoStatus::Cancelled {
+        task.status = TodoStatus::Blocked;
+    }
     task.revision += 1;
     task.updated_at = timestamp()?;
-    transaction.execute("UPDATE todos SET status='blocked',revision=?1,updated_at=?2,managed=?3,planned=?4 WHERE id=?5",params![task.revision,task.updated_at,serde_json::to_string(&task.managed)?,serde_json::to_string(&task.planned)?,task.id])?;
+    transaction.execute(
+        "UPDATE todos SET status=?6,revision=?1,updated_at=?2,managed=?3,planned=?4 WHERE id=?5",
+        params![
+            task.revision,
+            task.updated_at,
+            serde_json::to_string(&task.managed)?,
+            serde_json::to_string(&task.planned)?,
+            task.id,
+            serde_json::to_value(task.status)?.as_str()
+        ],
+    )?;
     let project = transaction.query_row(
         "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
         [&task.project_id],

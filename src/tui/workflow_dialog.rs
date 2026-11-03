@@ -9,6 +9,8 @@ use ratatui::{
 pub(super) enum Action {
     Start { scenario: usize },
     ManagedStart,
+    FixtureStart { scenario: usize },
+    CancelFixture,
     Feedback,
     Clarification,
     Approve { review_token: String },
@@ -39,6 +41,8 @@ impl WorkflowDialog {
                 "Start SIMULATED workflow?\n\nScenario: {}\nTab/Shift-Tab: choose fixture scenario\n\nNo provider executable, source edit, branch, or worktree will be created. Session IDs and reports will be simulated. Completion requires your explicit approval.\n\nEnter: Start simulation",
                 Scenario::ALL[*scenario].label()
             ),
+            Action::FixtureStart{scenario}=>format!("Start FIXTURE subprocess?\n\nScenario: {}\nTab/Shift-Tab selects a fixed fixture.\n\nThis provisions a real managed worktree, writes fixture files and logs, and runs a local fixture executable. No provider or coding agent runs. Success does not complete a production task.\n\nEnter: authorize fixture invocation",crate::core::execution::FixtureScenario::ALL[*scenario].name()),
+            Action::CancelFixture=>"Cancel FIXTURE invocation?\n\nCancellation is durable before acknowledgment. The daemon stops its owned process group and retains files and logs. Uncertain termination stays blocked with ownership retained.\n\nEnter: Cancel fixture".into(),
             Action::ManagedStart => format!(
                 "Start managed workspace provisioning?\n\n{}\n\nStart resolves the base commit and creates one task branch and worktree. Source changes stay in the source checkout. Workspace ownership persists.\n\nReal execution is not implemented. The task stops as Blocked with no agent process.\n\nEnter: provision managed workspace",
                 self.text
@@ -67,11 +71,18 @@ impl WorkflowDialog {
         frame.render_widget(
             Paragraph::new(text).wrap(Wrap { trim: false }).block(
                 Block::bordered()
-                    .title(if matches!(self.action, Action::ManagedStart) {
-                        "MANAGED WORKSPACE"
-                    } else {
-                        "SIMULATION ONLY"
-                    })
+                    .title(
+                        if matches!(
+                            self.action,
+                            Action::FixtureStart { .. } | Action::CancelFixture
+                        ) {
+                            "FIXTURE EXECUTION"
+                        } else if matches!(self.action, Action::ManagedStart) {
+                            "MANAGED WORKSPACE"
+                        } else {
+                            "SIMULATION ONLY"
+                        },
+                    )
                     .border_style(super::view::ACCENT),
             ),
             modal,
