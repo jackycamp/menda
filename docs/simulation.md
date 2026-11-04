@@ -23,9 +23,9 @@ git -C "$menda_sim_dir/project" init --quiet --initial-branch=main
 git -C "$menda_sim_dir/project" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet --allow-empty -m "Simulation base"
 ```
 
-Enter that repository path in the task form, or register it with `p`. The normal `menda` command supports durable preparation and managed workspace
-provisioning after Start, then stops before agent execution. See
-[managed workspaces](managed-workspaces.md). The
+Enter that repository path in the task form, or register it with `p`. The normal `menda` command supports durable preparation and same-checkout Current/New branch
+preparation after Start, then stops before agent execution. See
+[Start options](start-options.md). The
 simulation flag requires an explicit absolute `--data-dir`. The normal `~/.menda`
 directory is rejected, and existing preparation/simulation databases cannot be
 opened in the other mode. There is no implicit fallback to fake agents.
@@ -87,8 +87,8 @@ attempts and artifacts remain historical evidence.
 
 The simulated dispatcher runs one invocation at a time. Configured production
 concurrency, real process supervision/timeouts, pause/cancel, and real-provider
-adapters belong to later tasks. Managed provisioning and ownership are available
-only through normal Start; simulation does not create or reserve workspaces. Results are typed
+adapters belong to later tasks. Normal checkout preparation and the explicit managed fixture harness have their
+own ownership paths; simulation does not create or reserve workspaces. Results are typed
 planning, implementation, review, assessment, and intervention contracts. Invalid
 step results, stale approvals, unknown findings, missing reports, invalid actions,
 revision exhaustion, and unresolved human feedback cannot bypass the human gate.

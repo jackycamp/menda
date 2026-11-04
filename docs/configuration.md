@@ -74,7 +74,7 @@ authentication are not checked when parsing configuration or saving Todos.
 | `agent <provider> model` | inherits `default_model` | nonempty model name, or `default` |
 | `agent <provider> effort` | inherits `default_effort` | effort label, or `default` |
 | `max_concurrent_agents` | `5` | positive 32-bit integer |
-| `default_workspace_mode` | `worktree` | `worktree`, `existing` (planned only) |
+| `default_workspace_mode` | `worktree` | legacy simulation/fixture planning; normal Start ignores it |
 | `worktree_directory` | `worktrees` | path relative to configuration directory, or absolute |
 | `default_base_branch` | `auto` | `auto`, `default`, `current`, or explicit ref |
 | `cleanup` | `prompt` | `prompt`, `never`; automatic destructive cleanup is unsupported |
@@ -98,8 +98,8 @@ with optional `ctrl+`, `alt+`, or `shift+` modifiers. Actions are `new_workstrea
 Use `p` on the board to register a repository, or enter its path when creating a
 Todo. Discovery canonicalizes symlinks and subdirectories to the checkout root.
 Bare repositories and non-repository directories are rejected. Saving and registration run read-only Git discovery. Explicit normal Start can
-create a managed branch and worktree from a selected commit. Menda never fetches
-or cleans a source checkout. See [managed workspaces](managed-workspaces.md).
+prepare the same checkout using Current branch or New branch at current HEAD. Menda never fetches
+or cleans a source checkout. See [Start options](start-options.md).
 
 For `auto` / `default`, prefer a locally available `origin/HEAD` target, then
 local `main`, local `master`, then the current branch or detached HEAD commit.
@@ -111,7 +111,7 @@ saved with a visible issue to resolve before Start.
 Each saved Todo records planned role/model choices, workspace mode, base choice,
 timeout, review/process retry limits, and session preference. These are preparation
 defaults, not an execution contract. Start resolves and records effective settings for that run. Normal Start
-provisions managed worktrees and stops before real execution. Simulated Start
+prepares the current checkout and stops before real execution. Simulated Start
 keeps its no-Git-mutation contract. Real-provider execution remains deferred. Saving never grants permission to execute. In particular,
 `unattended_execution yes` records a preference while the Todo’s explicit
 `unattended_opt_in` remains false until a future Start authorization.
@@ -125,3 +125,16 @@ Simulation uses the same configuration grammar in its explicitly selected privat
 application directory. Its mode is persisted separately from configuration; editing
 a directive cannot turn a production daemon into a fake one. See
 [simulation](simulation.md) for launch commands and controls.
+
+## Normal Start compatibility
+
+Normal Start always defaults to Current branch. New branch creates and switches
+to a new name at the same checkout's current HEAD. Worktree is Coming soon and
+cannot be submitted. Legacy workspace/base settings and saved Todo base overrides
+remain parseable for existing records and technical simulation/fixture use, but
+they do not control normal Start. The normal form no longer exposes a base field.
+Existing user configuration files are never rewritten.
+
+The fixture harness explicitly selects managed worktree provisioning. Simulation
+keeps its no-Git-mutation contract. See [Start options](start-options.md) for initial
+dirty evidence, ownership and the narrow safe Cancel of prepared normal tasks.

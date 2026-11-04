@@ -8,7 +8,8 @@ use ratatui::{
 #[derive(Clone, Debug)]
 pub(super) enum Action {
     Start { scenario: usize },
-    ManagedStart,
+    CheckoutStart(super::checkout_view::Options),
+    CancelCheckout,
     FixtureStart { scenario: usize },
     CancelFixture,
     Feedback,
@@ -28,7 +29,14 @@ pub(super) struct WorkflowDialog {
 impl WorkflowDialog {
     pub(super) fn render(&self, frame: &mut Frame, area: Rect) {
         let width = area.width.saturating_sub(2).min(90);
-        let height = area.height.saturating_sub(2).min(22);
+        let height =
+            area.height
+                .saturating_sub(2)
+                .min(if matches!(self.action, Action::CheckoutStart(_)) {
+                    28
+                } else {
+                    22
+                });
         let modal = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
@@ -43,10 +51,8 @@ impl WorkflowDialog {
             ),
             Action::FixtureStart{scenario}=>format!("Start FIXTURE subprocess?\n\nScenario: {}\nTab/Shift-Tab selects a fixed fixture.\n\nThis provisions a real managed worktree, writes fixture files and logs, and runs a local fixture executable. No provider or coding agent runs. Success does not complete a production task.\n\nEnter: authorize fixture invocation",crate::core::execution::FixtureScenario::ALL[*scenario].name()),
             Action::CancelFixture=>"Cancel FIXTURE invocation?\n\nCancellation is durable before acknowledgment. The daemon stops its owned process group and retains files and logs. Uncertain termination stays blocked with ownership retained.\n\nEnter: Cancel fixture".into(),
-            Action::ManagedStart => format!(
-                "Start managed workspace provisioning?\n\n{}\n\nStart resolves the base commit and creates one task branch and worktree. Source changes stay in the source checkout. Workspace ownership persists.\n\nReal execution is not implemented. The task stops as Blocked with no agent process.\n\nEnter: provision managed workspace",
-                self.text
-            ),
+            Action::CheckoutStart(options)=>options.body(),
+            Action::CancelCheckout=>"Cancel this prepared checkout task?\n\nNo agent has run. Cancellation releases this task's reservation and retains all files, branches and initial evidence.\n\nEnter: Cancel task".into(),
             Action::Feedback => format!(
                 "Request changes to the simulated result.\nFeedback (required):\n{}█\n\nCtrl-S: submit and return to Task Lead assessment",
                 self.text
@@ -77,8 +83,10 @@ impl WorkflowDialog {
                             Action::FixtureStart { .. } | Action::CancelFixture
                         ) {
                             "FIXTURE EXECUTION"
-                        } else if matches!(self.action, Action::ManagedStart) {
-                            "MANAGED WORKSPACE"
+                        } else if matches!(self.action, Action::CheckoutStart(_)) {
+                            "START OPTIONS"
+                        } else if matches!(self.action, Action::CancelCheckout) {
+                            "CANCEL TASK"
                         } else {
                             "SIMULATION ONLY"
                         },

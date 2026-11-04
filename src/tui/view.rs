@@ -93,6 +93,11 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
             board(frame, body, app);
             let preview=app.config.as_ref().map(|c|format!("Workspace: {} | Roles: {}/{}/{}\nBase: {} | Save grants no execution permission",c.default_workspace_mode,c.default_agent,c.review_agent,c.lead_agent,c.default_base_branch))
                 .unwrap_or_else(||if app.live.is_none() {"* Required. Demo repo path; not opened or validated.".into()} else {"Waiting for daemon defaults; input stays editable.".into()});
+            let preview = if app.live.is_some() && !app.simulation && !app.fixture_execution {
+                "Start options: Current branch (default), New branch; Worktree Coming soon. Save grants no execution permission.".into()
+            } else {
+                preview
+            };
             form.render(frame, area, app.live.is_none(), &preview);
         }
         Screen::Details | Screen::Review => {
@@ -121,6 +126,21 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                     )
                 } else if matches!(app.screen, Screen::Review) {
                     review(&app.source.tasks[index])
+                } else if app.source.tasks[index]
+                    .record
+                    .as_ref()
+                    .is_some_and(|r| r.checkout.is_some())
+                {
+                    super::checkout_view::details(&app.source.tasks[index])
+                } else if app.live.is_some()
+                    && !app.simulation
+                    && !app.fixture_execution
+                    && app.source.tasks[index]
+                        .record
+                        .as_ref()
+                        .is_some_and(|r| r.managed.is_none())
+                {
+                    super::checkout_view::todo_details(&app.source.tasks[index])
                 } else {
                     details(&app.source.tasks[index], &app.notice, app.live.is_none())
                 };

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 5;
+pub(crate) const VERSION: u32 = 6;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
@@ -60,7 +60,15 @@ pub(crate) enum Operation {
         offset: u64,
         limit: u32,
     },
+    GetStartOptions {
+        id: String,
+    },
     Start {
+        #[serde(
+            default,
+            skip_serializing_if = "crate::core::checkout::Choice::is_current"
+        )]
+        choice: crate::core::checkout::Choice,
         id: String,
         expected_revision: i64,
         #[serde(default)]
@@ -189,6 +197,10 @@ impl Response {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
+    StartOptions {
+        id: String,
+        preview: crate::core::checkout::Preview,
+    },
     Executions {
         id: String,
         executions: Vec<crate::core::execution::Execution>,

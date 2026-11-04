@@ -13,7 +13,8 @@ impl App {
             }
             let submit = match dialog.action {
                 WorkflowAction::Start { .. }
-                | WorkflowAction::ManagedStart
+                | WorkflowAction::CheckoutStart(_)
+                | WorkflowAction::CancelCheckout
                 | WorkflowAction::FixtureStart { .. }
                 | WorkflowAction::CancelFixture
                 | WorkflowAction::Approve { .. } => key.code == KeyCode::Enter,
@@ -24,6 +25,7 @@ impl App {
             if submit {
                 let operation = match &dialog.action {
                     WorkflowAction::Start { scenario } => Operation::Start {
+                        choice: Default::default(),
                         id: dialog.id.clone(),
                         expected_revision: dialog.revision,
                         scenario: crate::core::workflow::Scenario::ALL[*scenario],
@@ -37,10 +39,24 @@ impl App {
                         id: dialog.id.clone(),
                         expected_revision: dialog.revision,
                     },
-                    WorkflowAction::ManagedStart => Operation::Start {
+                    WorkflowAction::CheckoutStart(options) => {
+                        let choice = match options.choice() {
+                            Ok(choice) => choice,
+                            Err(message) => {
+                                dialog.error = Some(message.into());
+                                return;
+                            }
+                        };
+                        Operation::Start {
+                            id: dialog.id.clone(),
+                            expected_revision: dialog.revision,
+                            scenario: crate::core::workflow::Scenario::Happy,
+                            choice,
+                        }
+                    }
+                    WorkflowAction::CancelCheckout => Operation::Cancel {
                         id: dialog.id.clone(),
                         expected_revision: dialog.revision,
-                        scenario: crate::core::workflow::Scenario::Happy,
                     },
                     WorkflowAction::Feedback => Operation::RequestChanges {
                         id: dialog.id.clone(),
@@ -66,6 +82,7 @@ impl App {
                 }
             } else {
                 match &mut dialog.action {
+                    WorkflowAction::CheckoutStart(options) => options.input(key),
                     WorkflowAction::FixtureStart { scenario } => match key.code {
                         KeyCode::Tab | KeyCode::Down => {
                             *scenario =
@@ -113,7 +130,7 @@ impl App {
             return;
         }
         if !self.simulation {
-            self.open_managed_start(key.code);
+            self.open_checkout_control(key.code);
             return;
         }
         if let Some(record) = self
@@ -170,32 +187,53 @@ impl App {
             }
         }
     }
-    fn open_managed_start(&mut self, code: KeyCode) {
+    fn open_checkout_control(&mut self, code: KeyCode) {
         if self.live.is_none() {
-            self.notice = "Demo does not provision workspaces.".into();
+            self.notice = "Demo does not prepare real checkouts.".into();
             return;
         }
         let Some(record) = self
             .selected()
-            .and_then(|i| self.source.tasks[i].record.as_ref())
+            .and_then(|index| self.source.tasks[index].record.as_ref())
         else {
             return;
         };
-        if code != KeyCode::Char('s') || record.status != crate::ipc::protocol::TodoStatus::Todo {
-            self.notice = record
-                .managed
+        let action = if code == KeyCode::Char('s')
+            && record.status == crate::core::models::TodoStatus::Todo
+        {
+            if let Some(live) = &self.live
+                && let Err(error) = live.request(Operation::GetStartOptions {
+                    id: record.id.clone(),
+                })
+            {
+                self.notice = error.to_string();
+                return;
+            }
+            WorkflowAction::CheckoutStart(super::checkout_view::Options::default())
+        } else if code == KeyCode::Char('c')
+            && record
+                .checkout
                 .as_ref()
-                .map(|m| m.reason().to_owned())
-                .unwrap_or_else(|| "Real workflow controls are not implemented.".into());
+                .is_some_and(|checkout| checkout.preparation_completed_at.is_some())
+            && record.status != crate::core::models::TodoStatus::Cancelled
+        {
+            WorkflowAction::CancelCheckout
+        } else {
+            self.notice = record
+                .checkout
+                .as_ref()
+                .map(|checkout| checkout.reason().to_owned())
+                .unwrap_or_else(|| {
+                    "Use Start on an unstarted Todo. Real execution is unavailable.".into()
+                });
             return;
-        }
-        let preview = record.planned.as_ref().map(|p| format!("Base: {} -> {}\nWorkspace mode: {}\nDirectory: {}\nLead: {} | Implement: {} | Review: {}",p.base_branch_choice,p.base_branch,p.workspace_mode,p.worktree_directory.display(),p.lead.provider,p.implementation.provider,p.review.provider)).unwrap_or_else(|| "Current configuration defaults resolve at Start.".into());
+        };
         self.screen = Screen::Workflow(WorkflowDialog {
             id: record.id.clone(),
             revision: record.revision,
             title: record.title.clone(),
-            action: WorkflowAction::ManagedStart,
-            text: preview,
+            action,
+            text: String::new(),
             pending: false,
             error: None,
         });

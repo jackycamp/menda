@@ -1,5 +1,6 @@
 //! Shared entrypoints for the demo frontend and durable Todo daemon.
 
+mod checkout;
 mod config;
 mod core;
 mod daemon;

@@ -72,12 +72,31 @@ fn fixture() -> (tempfile::TempDir, Store, PathBuf, Todo) {
     else {
         panic!("mutation");
     };
-    (directory, store, repo, change.todo)
+    // This fixture represents a legacy Todo saved before normal Start changed to Current.
+    let mut task = change.todo;
+    task.planned = Some(
+        store
+            .config
+            .planned(repo.to_str().expect("path"), Some("main"))
+            .expect("legacy planned base"),
+    );
+    store
+        .connection
+        .execute(
+            "UPDATE todos SET planned=?1 WHERE id=?2",
+            params![
+                serde_json::to_string(&task.planned).expect("legacy settings"),
+                task.id
+            ],
+        )
+        .expect("legacy fixture");
+    (directory, store, repo, task)
 }
 fn start(store: &mut Store, task: &Todo) -> Result<ResponseBody, Fault> {
-    store.handle(&request(
+    store.start_managed(&request(
         "start",
         Operation::Start {
+            choice: Default::default(),
             id: task.id.clone(),
             expected_revision: task.revision,
             scenario: crate::core::workflow::Scenario::Happy,
@@ -158,6 +177,7 @@ fn explicit_start_pins_selected_commit_and_preserves_all_dirty_source_state() {
         .handle(&request(
             "start-again",
             Operation::Start {
+                choice: Default::default(),
                 id: task.id.clone(),
                 expected_revision: saved.revision,
                 scenario: crate::core::workflow::Scenario::Happy,
@@ -478,6 +498,7 @@ fn pending_intent(store: &mut Store, repo: &Path, task: &Todo) -> Managed {
         .expect("intent");
     store.connection.execute("INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token) VALUES(?1,?2,?3,?4,?5)",params![task.id,serde_json::to_string(&managed.repository).expect("repo"),managed.branch,managed.path.to_string_lossy(),managed.token]).expect("reserve");
     let operation = Operation::Start {
+        choice: Default::default(),
         id: task.id.clone(),
         expected_revision: task.revision,
         scenario: crate::core::workflow::Scenario::Happy,

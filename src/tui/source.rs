@@ -169,6 +169,11 @@ impl BoardCache {
                 "None active"
             };
         }
+        if todo.checkout.is_some() {
+            task.activity = "Checkout prepared; execution unavailable";
+            task.agent = "None active";
+            task.attention = "Pre-existing changes retained";
+        }
         task.record = Some(todo);
         if let Some(old) = self
             .tasks

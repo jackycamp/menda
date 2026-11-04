@@ -1,8 +1,8 @@
 # Supervised fixture execution
 
 Task 06 runs fixed local test executables under daemon supervision. It does not
-invoke Codex, Claude or another coding agent. Normal managed Start and explicit
-simulation keep their earlier behaviour. Fixture success never marks a production
+invoke Codex, Claude or another coding agent. Normal Start prepares Current/New branch in the selected checkout. Explicit
+simulation keeps its no-Git contract. See [Start options](start-options.md). Fixture success never marks a production
 task Done and provides no real review approval.
 
 ## Run an isolated demonstration

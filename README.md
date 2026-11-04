@@ -4,7 +4,7 @@ Local terminal supervision of autonomous coding tasks.
 
 Delivery tasks 01–06 provide a persistent Todo board, repository registration,
 configuration defaults, a local SQLite daemon, and an explicitly selected simulated
-workflow, plus managed worktrees and durable workspace ownership after explicit Start.
+workflow, plus durable checkout ownership after explicit Start.
 An explicit fixture mode also runs supervised local test subprocesses.
 Real agent execution is not implemented.
 The agreed scope and delivery sequence are documented in:
@@ -31,17 +31,15 @@ without launching agents or creating task branches/worktrees. Close and reopen
 the TUI to find the same Todo. Multiple clients receive live updates, and the
 frontend reconnects after a daemon restart while preserving draft input.
 
-The production form adds a base-branch field: `auto` / `default`, `current`, or an
-explicit ref. It previews role and workspace defaults. Details show planned
-models, limits, the resolved base, and any issue to resolve before Start. The
-repository may be dirty and providers may be unavailable or unauthenticated when
-saving a draft. Press `s` and confirm with Enter to provision one managed branch
-and worktree from the selected commit. The task stops as Blocked because real
-execution is not implemented. Source changes stay untouched. Repeated Start does
-not duplicate resources. Ownership and provisioning intent persist across restart;
-ambiguous resources remain blocked. See [managed workspaces](docs/managed-workspaces.md)
-for disposable demonstration commands. Use simulation to exercise the full workflow
-without providers.
+Normal Start offers Current branch (default) and New branch. Both use the selected
+checkout at its current HEAD and preserve staged, unstaged and untracked work.
+Worktree is visible as Coming soon and is disabled. The task stops as Blocked
+because real execution is not implemented. Details retain the starting commit
+and label initial changes as pre-existing work. A safely prepared task can Cancel
+to release its checkout without changing files or branches. See
+[Start options](docs/start-options.md) for isolated demonstrations and recovery limits.
+The normal form has no base-branch field; old workspace/base defaults cannot
+silently create a worktree or branch from main.
 
 To exercise task 06 in disposable storage, use `--fixture-execution --data-dir PATH`.
 This mode runs a fixed local executable in a managed worktree, streams bounded logs,
@@ -130,6 +128,7 @@ python3 tests/production_terminal.py
 python3 tests/simulated_terminal.py
 python3 tests/connection_terminal.py
 python3 tests/managed_terminal.py
+python3 tests/checkout_terminal.py
 python3 tests/fixture_terminal.py
 ```
 
@@ -152,6 +151,7 @@ python3 tests/production_terminal.py
 python3 tests/simulated_terminal.py
 python3 tests/connection_terminal.py
 python3 tests/managed_terminal.py
+python3 tests/checkout_terminal.py
 python3 tests/fixture_terminal.py
 ```
 
@@ -168,7 +168,8 @@ replay, private permissions, and
 async responsiveness while SQLite waits for a write lock. Unix-socket integration
 tests require permission to bind local sockets. No test uses the normal Menda database or launches a provider. Fixture setup
 creates temporary Git commits. Save and registration only inspect repository
-metadata; explicit normal Start provisions managed worktrees. The production PTY
+metadata; normal Start prepares the same checkout, while explicit fixture Start
+provisions a managed worktree. The production PTY
 test checks that unstarted Todo source content, refs, and worktree
 listings remain unchanged.
 

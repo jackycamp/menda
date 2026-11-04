@@ -1,3 +1,4 @@
+mod checkout_view;
 mod delete_dialog;
 mod execution_log;
 mod execution_view;
@@ -99,7 +100,9 @@ impl App {
                 .map(|p| p.base_branch_choice.clone())
                 .or_else(|| self.config.as_ref().map(|c| c.default_base_branch.clone()))
                 .unwrap_or_else(|| "auto".into());
-            form.values.push(base);
+            if self.simulation || self.fixture_execution {
+                form.values.push(base);
+            }
         }
         form
     }
@@ -146,6 +149,14 @@ impl App {
                             dialog.error = Some(self.notice.clone());
                         }
                         _ => {}
+                    }
+                }
+                Update::Result(ResponseBody::StartOptions { id, preview }) => {
+                    if let Screen::Workflow(dialog) = &mut self.screen
+                        && dialog.id == id
+                        && let WorkflowAction::CheckoutStart(options) = &mut dialog.action
+                    {
+                        options.preview = Some(preview);
                     }
                 }
                 Update::Result(ResponseBody::Log {

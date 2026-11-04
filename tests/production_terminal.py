@@ -143,7 +143,7 @@ def main():
         terminals = []
 
         def call(kind, **fields):
-            request = dict(version=5, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)
+            request = dict(version=6, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(5)
                 stream.connect(str(data / "run/menda.sock"))
@@ -171,6 +171,7 @@ def main():
             assert len(call("list_projects")["projects"]) == 1
             first.send("n")
             first.wait(lambda screen: "New Todo" in screen, "task modal")
+            assert "Base branch" not in first.screen(), "normal Todo form must not expose the obsolete base field"
             for text in ("\tPersisted greeting", "\tAdd a greeting function and a test", "\tThe test passes"):
                 first.send(text)
             first.send(b"\x13")

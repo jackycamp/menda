@@ -45,6 +45,7 @@ impl Store {
                 id,
                 expected_revision,
                 scenario,
+                ..
             } if self.mode == crate::core::models::ExecutionMode::Preparation
                 && *scenario == crate::core::workflow::Scenario::Happy =>
             {
@@ -54,6 +55,7 @@ impl Store {
                 id,
                 expected_revision,
                 scenario,
+                ..
             } if self.mode == crate::core::models::ExecutionMode::FixtureExecution => {
                 (id, expected_revision, Some(*scenario))
             }
@@ -78,7 +80,11 @@ impl Store {
             }
         }
         let mut task = todo(&transaction, id)?;
-        if task.status != TodoStatus::Todo || task.managed.is_some() || task.workflow.is_some() {
+        if task.status != TodoStatus::Todo
+            || task.managed.is_some()
+            || task.checkout.is_some()
+            || task.workflow.is_some()
+        {
             return Err(Fault::new(
                 "invalid_state",
                 "task already started; its workspace reservation is retained",
@@ -95,10 +101,13 @@ impl Store {
             [&task.project_id],
             read_project,
         )?;
-        let effective = self.config.planned(
+        let mut effective = self.config.planned(
             &project.repo_path,
             task.planned.as_ref().map(|p| p.base_branch_choice.as_str()),
         )?;
+        if fixture.is_some() {
+            effective.workspace_mode = WorkspaceMode::Worktree;
+        }
         if effective.workspace_mode != WorkspaceMode::Worktree {
             return Err(Fault::new(
                 "workspace_mode",

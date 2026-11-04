@@ -12,7 +12,7 @@ cargo build --bins
 `mendad [--data-dir ABSOLUTE_PATH]` runs the daemon in the foreground. Without an
 override it uses `~/.menda`. The daemon creates private application directories,
 `menda.db`, a diagnostic PID file, and `run/menda.sock`. It stores no agent
-credentials and runs no agents. Saving and registering use read-only Git discovery. Explicit Start can provision managed worktrees; real execution stays disabled. See [managed workspaces](managed-workspaces.md).
+credentials and runs no agents. Saving and registering use read-only Git discovery. Normal Start prepares Current branch or New branch in the selected checkout; real execution stays disabled. Worktree is Coming soon. See [Start options](start-options.md).
 
 `menda [--data-dir ABSOLUTE_PATH] ipc` reads one newline-terminated JSON request
 from stdin, starts the sibling `mendad` executable if necessary, and prints JSON
@@ -36,13 +36,13 @@ disposable Git repository and preserves it throughout the demonstration.
 ## Requests
 
 Transport is newline-delimited UTF-8 JSON over a Unix domain socket. Protocol
-version 5 requires `version`, `request_id`, and `kind`. Request IDs contain 1 to
+version 6 requires `version`, `request_id`, and `kind`. Request IDs contain 1 to
 128 bytes without control characters. These examples use an isolated directory:
 
 ```sh
 menda_data_dir="$(mktemp -d /tmp/menda-ipc.XXXXXX)"
 target/debug/menda --data-dir "$menda_data_dir" ipc <<'JSON'
-{"version":5,"request_id":"create-example-1","kind":"create_todo","draft":{"repo_path":"/absolute/path/to/your/repository","title":"Add greeting","objective":"Add a greeting function and a test","acceptance":"The test passes"}}
+{"version":6,"request_id":"create-example-1","kind":"create_todo","draft":{"repo_path":"/absolute/path/to/your/repository","title":"Add greeting","objective":"Add a greeting function and a test","acceptance":"The test passes"}}
 JSON
 ```
 
@@ -61,7 +61,7 @@ Supported kinds:
 | `register_project` | `repo_path` | `project`, including registration and cursor |
 | `ping` | none | `pong`, including daemon PID and `preparation`/`simulation`/`fixture_execution` mode |
 | `get_history` | `id` | `history`, with task ID and chronological attempts |
-| `start` | `id`, `expected_revision`, optional `scenario` | `mutation`; managed provisioning in normal mode, fake workflow in simulation |
+| `start` | `id`, `expected_revision`, optional `choice` | `mutation`; Current/New checkout preparation in normal mode, fake workflow in simulation |
 | `request_changes` | `id`, `expected_revision`, `feedback` | `mutation`; simulation mode only |
 | `respond` | `id`, `expected_revision`, `response` | `mutation`; records clarification, does not Resume |
 | `resume` | `id`, `expected_revision` | `mutation`; guarded simulation continuation |
@@ -117,7 +117,7 @@ To stop the example daemon cleanly:
 
 ```sh
 target/debug/menda --data-dir "$menda_data_dir" ipc <<'JSON'
-{"version":5,"request_id":"stop-example-1","kind":"shutdown"}
+{"version":6,"request_id":"stop-example-1","kind":"shutdown"}
 JSON
 ```
 
@@ -167,9 +167,9 @@ a PID file is diagnostic only. Application directories require mode 0700 and
 current-user ownership. Files and the socket use mode 0600. Insecure existing
 paths and symlinks at application files are rejected rather than rewritten.
 
-Schema 6 stores supervised execution records and cancellation state, plus managed provisioning intent, workspace reservations, request receipts, and projects, planned/effective settings, workflow continuation,
+Schema 7 adds checkout preparation records and native identity reservation indexes; it retains supervised execution records and cancellation state, plus managed provisioning intent, workspace reservations, request receipts, and projects, planned/effective settings, workflow continuation,
 attempts, registration metadata, deletion markers, events, request results, mode,
-and database identity. Migration from schemas 1–5 preserves records,
+and database identity. Migration from schemas 1–6 preserves records,
 event sequences, and successful mutation IDs. Legacy Todos have no planned
 settings until edited and saved. SQLite is bundled, uses WAL and foreign keys, and runs on a dedicated
 blocking worker. Mutations acquire the SQLite write lock before reading and write
@@ -198,7 +198,7 @@ explicit reload controls are delivered.
 
 ## Protocol upgrade
 
-Protocol 5 adds supervised fixture execution and Cancel/log controls alongside workflow operations, typed lifecycle state, history, and an explicit
+Protocol 6 includes supervised fixture execution and Cancel/log controls alongside workflow operations, typed lifecycle state, history, and an explicit
 daemon mode handshake. Old clients
 and daemons fail the version handshake; a client never starts a second writer to
 work around that error. Stop an older daemon with its matching client or Ctrl-C
@@ -217,7 +217,7 @@ menda --simulate --data-dir /absolute/private/simulation-directory ipc
 
 The daemon also starts automatically when the simulation frontend/IPC client needs
 it. The mode handshake must match; a client never starts a competing writer to get
-around a mismatch. A normal preparation daemon provisions a managed workspace on Start and stops Blocked without agents. Other workflow mutations return `execution_disabled`. Directories are permanently marked with their execution mode.
+around a mismatch. A normal preparation daemon prepares the selected checkout on Start and stops Blocked without agents. Other workflow mutations return `execution_disabled`. Directories are permanently marked with their execution mode.
 
 `start` accepts `happy`, `clarification`, `review_changes`, `missing_verification`,
 `exhaust_revisions`, or `safe_retry` as `scenario` (default `happy`). It queues one
@@ -240,35 +240,49 @@ network retry returns a historical cached response. Attempt history and artifact
 are retained across subsequent passes and daemon restarts. Simulation recovery
 never authorizes real process recovery or validates a real Git snapshot.
 
-## Managed provisioning requests
+## Normal checkout preparation
 
-Normal Start persists an optional `managed` record on the Todo. It includes the
-owner, operation token, repository identity, base branch and commit, branch, path,
-effective settings, provisioning state and observed workspace identities.
-The normal mode name remains `preparation` for compatibility. `workflow` and
-attempts remain absent because managed provisioning does not execute an agent.
+`get_start_options` with `id` returns the current checkout branch, HEAD and initial
+change summary. It acquires no reservation. `start` defaults to Current branch
+when `choice` is absent. Supported choice objects are:
 
-The intent transaction writes `WorkspaceProvisioningIntended` and a provisioning
-request receipt before Git changes. The final transaction writes
-`WorkspaceProvisioningFinished` and the cached response. Startup may write
-`WorkspaceReconciled` after read-only reconciliation. Each event carries the full
-changed task. Task state and event updates are atomic within each transaction.
-Git and SQLite are reconciled through persisted intent; they are not one atomic
-transaction.
+```json
+{"mode":"current"}
+{"mode":"new_branch","name":"my-new-branch"}
+```
 
-A lost final transaction does not permit another Git operation. The same Start
-request reads its receipt and returns current fenced state. Reusing that request
-ID for another operation returns `request_id_conflict`, including before a final
-response has been saved. New Start requests for started tasks return
-`invalid_state`. Historical cached acknowledgements can be older than current
-state; clients must keep applying revisions and durable events normally.
+`{"mode":"worktree"}` returns `worktree_unavailable` before provisioning. Old
+workspace/base defaults do not select a worktree or another commit. Simulation
+accepts its existing `scenario` field and retains its explicit no-Git contract.
+Fixture subprocess Start remains a separate operation and explicit mode.
 
-See [managed workspaces](managed-workspaces.md) for proof checks, interruption
-behaviour, limitations and an isolated terminal demonstration.
+Normal Todos carry an optional `checkout` record with owner, operation token,
+canonical/native workspace and Git identities, original/selected branch, starting
+commit, frozen settings and initial evidence reference. `preparation_completed_at`
+is a monotonic completion proof, independent of later Ready/Blocked observations.
+Events are `CheckoutPrepared`, `CheckoutPreparationIntended`,
+`CheckoutPreparationFinished`, `CheckoutReconciled` and `CheckoutCancelled`.
+
+Current preparation commits its task, reservation, proof, event and response
+atomically without Git mutation. New branch commits intent and request identity
+before Git switching, then commits proven completion and response afterward.
+Repeated successful request IDs return historical acknowledgements. Interrupted
+request replay never switches or retries Git. Branch names matching the intent
+do not prove interrupted completion.
+
+Normal `cancel` requires a completed preparation and no workflow, attempt or
+execution history. Its transaction marks Cancelled, releases only that task's
+reservation and stores its event/response. It performs no Git/files operation.
+An interrupted New intent without proof cannot release ownership. See
+[Start options](start-options.md) for retained pre-existing evidence and limits.
+
+Existing legacy managed records and cached acknowledgements remain readable.
+Their reconciliation is unchanged; normal new Starts no longer provision them.
+See [managed worktrees and legacy records](managed-workspaces.md).
 
 ## Supervised fixture requests
 
-Protocol 5 adds explicit `fixture_execution` mode, execution records, Cancel and
+Protocol 6 includes explicit `fixture_execution` mode, execution records, Cancel and
 bounded log reads. Build both binaries and restart old daemons before using it.
 Older client/daemon versions fail the handshake without starting another writer.
 Fixture mode requires `--fixture-execution --data-dir ABSOLUTE_PATH` on both ends
@@ -277,7 +291,7 @@ and rejects the normal application directory. Mode identity persists in SQLite.
 | Kind | Fields | Result |
 | --- | --- | --- |
 | `start_fixture` | `id`, `expected_revision`, optional fixed `scenario` | `mutation`; provisions a managed workspace and records one launch intent |
-| `cancel` | `id`, `expected_revision` | `mutation`; persists cancellation before acknowledgement |
+| `cancel` | `id`, `expected_revision` | `mutation`; guarded normal checkout release, or supervised fixture cancellation |
 | `get_executions` | `id` | `executions`; labelled subprocess records for that task |
 | `read_log` | `execution_id`, `stream` (`stdout`/`stderr`), `offset`, `limit` | `log`; byte offsets and bounded text |
 
@@ -297,3 +311,13 @@ atomically. Late results cannot override durable cancellation.
 
 See [supervised fixture execution](fixture-execution.md) for isolated commands,
 artifact bounds, child-group ownership, crash fencing and current exclusions.
+
+## Version 6 restart requirement
+
+Version 6 changes normal Start semantics and adds checkout options. Build both
+binaries and restart an older daemon before using the new UI. A version-5 daemon
+must not receive a new Current confirmation and interpret it as managed worktree
+provisioning. The protocol handshake rejects that pairing, even when `choice`
+is omitted. A failed handshake never starts a competing writer. Use the shutdown
+procedure above with the old matching client or its verified daemon PID. Tests
+never stop or restart the user's real application daemon.

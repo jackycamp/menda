@@ -52,6 +52,14 @@ fn io_fault(error: std::io::Error) -> Fault {
 }
 
 pub(crate) fn run(root: &Path, args: &[&str], input: Option<&str>) -> Result<Vec<u8>, Fault> {
+    run_input(root, args, input.map(str::as_bytes))
+}
+
+pub(crate) fn bytes_input(root: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Fault> {
+    run_input(root, args, Some(input))
+}
+
+fn run_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, Fault> {
     let out = Capture::new()?;
     let err = Capture::new()?;
     let mut command = Command::new("git");
@@ -85,7 +93,7 @@ pub(crate) fn run(root: &Path, args: &[&str], input: Option<&str>) -> Result<Vec
             .stdin
             .take()
             .ok_or_else(|| Fault::new("git", "Git input unavailable"))?
-            .write_all(input.as_bytes());
+            .write_all(input);
         if let Err(error) = written {
             let _ = child.kill();
             let _ = child.wait();
