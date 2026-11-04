@@ -325,6 +325,16 @@ fn private_directory(path: &Path) -> Result<(), Fault> {
     }
     Ok(())
 }
+/// Read a native lock only as exclusion evidence; this never establishes ownership.
+pub(crate) fn reservation_lock(git_directory: &Path) -> Result<Option<String>, Fault> {
+    let path = git_directory.join("locked");
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io(error)),
+        Ok(_) => metadata_text(&path).map(|text| Some(text.trim_end().to_owned())),
+    }
+}
+
 fn metadata_text(path: &Path) -> Result<String, Fault> {
     let mut file = OpenOptions::new()
         .read(true)

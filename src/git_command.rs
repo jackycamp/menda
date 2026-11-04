@@ -1,6 +1,6 @@
 //! Bounded native Git calls without inherited repository overrides or shell parsing.
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -60,6 +60,19 @@ pub(crate) fn bytes_input(root: &Path, args: &[&str], input: &[u8]) -> Result<Ve
 }
 
 fn run_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, Fault> {
+    // A regular private file gives the child EOF without a post-spawn pipe write.
+    // A stalled reader therefore cannot prevent the process deadline from running.
+    let mut input_file = if let Some(bytes) = input {
+        if bytes.len() as u64 > OUTPUT_LIMIT {
+            return Err(Fault::new("git", "Git input exceeded 1 MiB"));
+        }
+        let mut capture = Capture::new()?;
+        capture.file.write_all(bytes).map_err(io_fault)?;
+        capture.file.seek(SeekFrom::Start(0)).map_err(io_fault)?;
+        Some(capture)
+    } else {
+        None
+    };
     let out = Capture::new()?;
     let err = Capture::new()?;
     let mut command = Command::new("git");
@@ -75,8 +88,8 @@ fn run_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>
         ])
         .arg(root)
         .args(args)
-        .stdin(if input.is_some() {
-            Stdio::piped()
+        .stdin(if let Some(capture) = input_file.as_mut() {
+            Stdio::from(capture.file.try_clone().map_err(io_fault)?)
         } else {
             Stdio::null()
         })
@@ -87,20 +100,8 @@ fn run_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>
         command.env_remove(key);
     }
     command.env("GIT_TERMINAL_PROMPT", "0");
-    let mut child = command.spawn().map_err(io_fault)?;
-    if let Some(input) = input {
-        let written = child
-            .stdin
-            .take()
-            .ok_or_else(|| Fault::new("git", "Git input unavailable"))?
-            .write_all(input);
-        if let Err(error) = written {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io_fault(error));
-        }
-    }
     let deadline = Instant::now() + TIME_LIMIT;
+    let mut child = command.spawn().map_err(io_fault)?;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -141,3 +142,7 @@ pub(crate) fn text(root: &Path, args: &[&str]) -> Result<String, Fault> {
         .map(|s| s.trim_end_matches(['\n', '\r']).to_owned())
         .map_err(|_| Fault::new("git", "Git metadata must be UTF-8"))
 }
+
+#[cfg(test)]
+#[path = "git_command_tests.rs"]
+mod tests;

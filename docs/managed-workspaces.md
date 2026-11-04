@@ -11,6 +11,14 @@ retained. Startup inspects those resources read-only. Matching names alone never
 establish ownership; incomplete or conflicting proof remains Blocked. The change
 does not adopt, reset, delete or convert a legacy managed workspace.
 
+Retained native checkout and Git-directory identities also reserve those resources.
+Startup fills missing reservation keys from committed ownership proof before it
+accepts requests. A later path or branch change does not release those keys.
+Conflicting native claims stop startup without replacing or releasing either owner.
+An interrupted operation without committed native proof still excludes another
+owner when its native worktree lock matches the retained reservation token.
+This lock check excludes a second owner; it does not adopt the resource.
+
 The explicit `--fixture-execution` mode still provisions managed worktrees as a
 technical harness in isolated application storage. It explicitly chooses that
 mode rather than relying on normal Start defaults. See [fixture execution](fixture-execution.md)

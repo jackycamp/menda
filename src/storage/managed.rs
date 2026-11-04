@@ -282,6 +282,9 @@ fn persist(
     if task.execution.is_none() && task.status != TodoStatus::Cancelled {
         task.status = TodoStatus::Blocked;
     }
+    if let Some(managed) = &task.managed {
+        super::reservations::retain_managed(transaction, &task.id, managed)?;
+    }
     task.revision += 1;
     task.updated_at = timestamp()?;
     transaction.execute(

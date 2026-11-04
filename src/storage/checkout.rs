@@ -172,10 +172,11 @@ impl Store {
             read_project,
         )?;
         let observed = crate::checkout::inspect(&project.repo_path)?;
+        super::reservations::reject_retained_lock(&transaction, &observed.git_directory)?;
         let branch = crate::checkout::validate_choice(&observed, choice)?;
         let token = Uuid::new_v4().to_string();
         // Canonical path and both native identities prevent aliases from obtaining another owner.
-        transaction.execute("INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token,workspace_identity,git_directory_identity) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,serde_json::to_string(&observed.repository)?,branch,observed.workspace.path.to_string_lossy(),token,format!("{}:{}",observed.workspace.device,observed.workspace.inode),format!("{}:{}",observed.git_directory.device,observed.git_directory.inode)])
+        transaction.execute("INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token,workspace_identity,git_directory_identity) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,serde_json::to_string(&observed.repository)?,branch,observed.workspace.path.to_string_lossy(),token,super::reservations::native_key(&observed.workspace),super::reservations::native_key(&observed.git_directory)])
             .map_err(|error|Fault::new("workspace_conflict",format!("another task owns this checkout or branch: {error}")))?;
         let initial = crate::checkout::capture(&observed.workspace.path)?;
         let baseline = crate::checkout::retain(&self.root, id, &token, &initial)?;

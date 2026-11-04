@@ -79,7 +79,7 @@ pub(super) fn details(task: &Task) -> String {
         return String::new();
     };
     format!(
-        "{}\nStatus: {}\nCheckout: {}\nBranch: {}\nStarting HEAD: {}\nOriginal branch: {}\nChoice: {:?}\n\nObjective\n{}\n\nPre-existing changes (present before this task)\nStaged: {} | Unstaged: {} | Untracked: {}\nInitial evidence: {}\nTracked patches and untracked hashes retained. Untracked contents are not copied. This is not a review snapshot or task output.\n\n{}\n\nNo coding agent has run. Files and branches stay in this checkout.\n{}\nEsc: board",
+        "{}\nStatus: {}\nCheckout: {}\nBranch: {}\nStarting HEAD: {}\nOriginal branch: {}\nChoice: {:?}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nPre-existing changes (present before this task)\nStaged: {} | Unstaged: {} | Untracked: {}\nInitial evidence: {}\nTracked patches and untracked hashes retained. Untracked contents are not copied. This is not a review snapshot or task output.\n\n{}\n\nNo coding agent has run. Files and branches stay in this checkout.\n{}\nEsc: board",
         task.draft.title,
         task.status.label(),
         checkout.workspace.path.display(),
@@ -88,12 +88,19 @@ pub(super) fn details(task: &Task) -> String {
         checkout.original_branch,
         checkout.choice,
         task.draft.objective,
+        task.draft.acceptance,
         checkout.baseline.initial_changes.staged,
         checkout.baseline.initial_changes.unstaged,
         checkout.baseline.initial_changes.untracked,
         checkout.baseline.directory.display(),
-        checkout.reason(),
-        if checkout.preparation_completed_at.is_some() {
+        if task.status == crate::model::Status::Cancelled {
+            "Preparation record retained; task cancelled and checkout reservation released"
+        } else {
+            checkout.reason()
+        },
+        if task.status == crate::model::Status::Cancelled {
+            "Cancelled tasks are final; files, branch and initial evidence are retained"
+        } else if checkout.preparation_completed_at.is_some() {
             "c: Cancel and release this checkout without changing files"
         } else {
             "Unproven preparation: cancellation cannot release ownership; manual intervention required"
@@ -169,5 +176,94 @@ mod tests {
             }
         );
         assert!(!options.body().contains("Base branch"));
+    }
+    #[test]
+    fn prepared_and_cancelled_details_retain_requirements_and_truthful_actions() {
+        use crate::core::checkout::{Baseline, Checkout, InitialChanges, State};
+        use crate::core::settings::{Planned, Role, WorkspaceMode};
+        use crate::core::workspace::Identity;
+        let config = crate::config::Config::defaults(std::path::Path::new("/fixture/app"));
+        let role = Role {
+            provider: config.default_agent,
+            agent: config.agent(config.default_agent),
+        };
+        let effective = Planned {
+            workspace_mode: WorkspaceMode::Existing,
+            worktree_directory: "/fixture/unused".into(),
+            base_branch_choice: "current".into(),
+            base_branch: "feature".into(),
+            base_branch_issue: None,
+            implementation: role.clone(),
+            review: role.clone(),
+            lead: role,
+            max_concurrent_agents: 1,
+            max_review_iterations: 1,
+            max_process_retries: 0,
+            step_timeout_seconds: 10,
+            resume_sessions: false,
+            unattended_default: false,
+            unattended_opt_in: false,
+        };
+        let identity = Identity {
+            path: "/fixture/repo".into(),
+            device: 1,
+            inode: 2,
+        };
+        let checkout = Checkout {
+            owner: "task".into(),
+            token: "token".into(),
+            repository: identity.clone(),
+            workspace: identity.clone(),
+            git_directory: identity,
+            original_branch: "feature".into(),
+            branch: "feature".into(),
+            starting_commit: "pinned".into(),
+            choice: Choice::Current,
+            effective,
+            baseline: Baseline {
+                directory: "/fixture/evidence".into(),
+                initial_changes: InitialChanges {
+                    staged: false,
+                    unstaged: false,
+                    untracked: 0,
+                },
+                hash_algorithm: "sha1".into(),
+            },
+            state: State::Ready,
+            preparation_completed_at: Some(1),
+        };
+        let mut task = Task::todo(crate::model::Draft {
+            repo: "/fixture/repo".into(),
+            title: "Task".into(),
+            objective: "Objective".into(),
+            acceptance: "Keep the saved acceptance criteria".into(),
+        });
+        task.status = crate::model::Status::Blocked;
+        task.record = Some(crate::ipc::Todo {
+            checkout: Some(checkout),
+            execution: None,
+            managed: None,
+            planned: None,
+            workflow: None,
+            id: "task".into(),
+            project_id: "project".into(),
+            title: task.draft.title.clone(),
+            objective: task.draft.objective.clone(),
+            acceptance: task.draft.acceptance.clone(),
+            status: crate::core::models::TodoStatus::Blocked,
+            revision: 2,
+            created_at: 1,
+            updated_at: 1,
+        });
+        let prepared = details(&task);
+        assert!(prepared.contains("Acceptance criteria\nKeep the saved acceptance criteria"));
+        assert!(prepared.contains("c: Cancel and release"));
+        task.status = crate::model::Status::Cancelled;
+        task.record.as_mut().expect("record").status = crate::core::models::TodoStatus::Cancelled;
+        let cancelled = details(&task);
+        assert!(cancelled.contains("Keep the saved acceptance criteria"));
+        assert!(cancelled.contains("checkout reservation released"));
+        assert!(!cancelled.contains("c: Cancel"));
+        assert!(!cancelled.contains("Checkout ready"));
     }
 }

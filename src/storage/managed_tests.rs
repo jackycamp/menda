@@ -631,3 +631,6 @@ fn metadata_created_before_checkout_completion_never_recovers_as_ready() {
     );
     assert_eq!(git(&repo, &["for-each-ref"]), refs);
 }
+
+#[path = "reservation_tests.rs"]
+mod reservation_tests;

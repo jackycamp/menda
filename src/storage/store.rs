@@ -4,6 +4,8 @@ mod checkout;
 mod execution;
 #[path = "managed.rs"]
 mod managed;
+#[path = "reservations.rs"]
+mod reservations;
 #[path = "simulation.rs"]
 mod simulation;
 use std::path::Path;
@@ -150,6 +152,8 @@ impl Store {
             [],
             |row| row.get(0),
         )?;
+        reservations::backfill_managed(&mut connection)
+            .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))?;
         let mut store = Self {
             config,
             connection,
