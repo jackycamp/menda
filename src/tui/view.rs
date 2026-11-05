@@ -3,7 +3,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Paragraph, Wrap},
+    widgets::{Block, Clear, Paragraph, Wrap},
 };
 
 use super::{App, COLUMNS, Screen};
@@ -101,6 +101,9 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
             form.render(frame, area, app.live.is_none(), &preview);
         }
         Screen::Details | Screen::Review => {
+            if matches!(app.screen, Screen::Details) {
+                board(frame, body, app);
+            }
             if let Some(index) = app.selected() {
                 let text = if app.source.tasks[index]
                     .record
@@ -161,7 +164,21 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                         }
                     }
                 });
-                let inner = block.inner(body);
+                let content_area = if matches!(app.screen, Screen::Details) {
+                    let width = body.width.saturating_sub(4).min(100);
+                    let height = body.height.saturating_sub(2).min(30);
+                    let modal = Rect::new(
+                        body.x + (body.width - width) / 2,
+                        body.y + (body.height - height) / 2,
+                        width,
+                        height,
+                    );
+                    frame.render_widget(Clear, modal);
+                    modal
+                } else {
+                    body
+                };
+                let inner = block.inner(content_area);
                 let status = app.source.tasks[index].status;
                 let text = Text::from(
                     text.lines()
@@ -180,7 +197,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                     .saturating_sub(usize::from(inner.height))
                     .min(usize::from(u16::MAX)) as u16;
                 app.scroll = app.scroll.min(max_scroll);
-                frame.render_widget(paragraph.block(block).scroll((app.scroll, 0)), body);
+                frame.render_widget(paragraph.block(block).scroll((app.scroll, 0)), content_area);
             }
         }
     }

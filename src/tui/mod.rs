@@ -884,3 +884,6 @@ mod deletion_tests {
         assert!(app.notice.contains("unstarted"));
     }
 }
+
+#[cfg(test)]
+mod modal_tests;
