@@ -140,7 +140,7 @@ def main(mode="new"):
             assert call("get_history", id=task["id"])["attempts"] == []
             (repo / "later-user-edit").write_text("keep this edit too\n")
             terminal.send("c")
-            terminal.wait(lambda screen: "Cancel this prepared checkout task?" in screen, "release confirmation")
+            terminal.wait(lambda screen: "Cancel this task?" in screen, "release confirmation")
             terminal.send("\r")
             terminal.wait(lambda screen: "Cancelled" in screen, "cancelled preparation")
             assert call("get_todo", id=task["id"])["todo"]["status"] == "cancelled"

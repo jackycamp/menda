@@ -142,7 +142,7 @@ async fn session(
                     };
                     updates.send(Update::Data(response.body)).await?;
                     *cursor=Some(next);
-                    updates.send(Update::Connection {connected:true,message:if paths.mode==crate::core::models::ExecutionMode::Simulation {"Connected to SIMULATION; no real agents or source changes."} else {"Connected. Todo preparation only; real execution is not implemented."}.into()}).await?;
+                    updates.send(Update::Connection {connected:true,message:if paths.mode==crate::core::models::ExecutionMode::Simulation {"Connected to SIMULATION; no real agents or source changes."} else {"Connected."}.into()}).await?;
                     break;
                 }
                 command=commands.recv()=> {

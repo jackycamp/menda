@@ -52,7 +52,7 @@ impl WorkflowDialog {
             Action::FixtureStart{scenario}=>format!("Start FIXTURE subprocess?\n\nScenario: {}\nTab/Shift-Tab selects a fixed fixture.\n\nThis provisions a real managed worktree, writes fixture files and logs, and runs a local fixture executable. No provider or coding agent runs. Success does not complete a production task.\n\nEnter: authorize fixture invocation",crate::core::execution::FixtureScenario::ALL[*scenario].name()),
             Action::CancelFixture=>"Cancel FIXTURE invocation?\n\nCancellation is durable before acknowledgment. The daemon stops its owned process group and retains files and logs. Uncertain termination stays blocked with ownership retained.\n\nEnter: Cancel fixture".into(),
             Action::CheckoutStart(options)=>options.body(),
-            Action::CancelCheckout=>"Cancel this prepared checkout task?\n\nNo agent has run. Cancellation releases this task's reservation and retains all files, branches and initial evidence.\n\nEnter: Cancel task".into(),
+            Action::CancelCheckout=>"Cancel this task?\n\nRelease this checkout. Keep all files and the branch.\n\nEnter: Cancel task".into(),
             Action::Feedback => format!(
                 "Request changes to the simulated result.\nFeedback (required):\n{}█\n\nCtrl-S: submit and return to Task Lead assessment",
                 self.text

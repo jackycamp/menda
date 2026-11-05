@@ -225,7 +225,7 @@ impl App {
                         if self.simulation {
                             "Simulation state saved in daemon."
                         } else {
-                            "Saved in daemon. No agents are running."
+                            "Task saved."
                         }
                     }
                     .into();
@@ -530,7 +530,7 @@ impl App {
                             self.form(self.source.tasks[index].draft.clone(), Some(index)),
                         );
                     } else {
-                        self.notice = "Only Todo tasks can be edited. Execution controls are not implemented.".into();
+                        self.notice = "Only Todo tasks can be edited.".into();
                     }
                 }
             }

@@ -58,7 +58,7 @@ impl Options {
     pub(super) fn body(&self) -> String {
         let preview=self.preview.as_ref().map(|p|format!("Checkout: {}\nCurrent branch: {}\nHEAD: {}\nPre-existing: staged {}; unstaged {}; untracked {}",p.directory.display(),p.branch,p.commit,p.initial_changes.staged,p.initial_changes.unstaged,p.initial_changes.untracked)).unwrap_or_else(||"Checking current checkout…".into());
         format!(
-            "Choose where to start:\n{} Current branch (default)\n{} New branch\n  Worktree — Coming soon (disabled)\n\nNew branch name: {}\n\n{}\n\nBoth supported choices use this same checkout and current HEAD. Pre-existing changes are retained. No agent runs; the task stops as Blocked.\n\nTab/arrows: choose | type new name | Enter: Start",
+            "Choose where to start:\n{} Current branch (default)\n{} New branch\n  Worktree — Coming soon (disabled)\n\nNew branch name: {}\n\n{}\n\nTab/arrows: choose | type new name | Enter: Start",
             if matches!(self.selection, Selection::Current) {
                 ">"
             } else {
@@ -79,27 +79,26 @@ pub(super) fn details(task: &Task) -> String {
         return String::new();
     };
     format!(
-        "{}\nStatus: {}\nCheckout: {}\nBranch: {}\nStarting HEAD: {}\nOriginal branch: {}\nChoice: {:?}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nPre-existing changes (present before this task)\nStaged: {} | Unstaged: {} | Untracked: {}\nInitial evidence: {}\nTracked patches and untracked hashes retained. Untracked contents are not copied. This is not a review snapshot or task output.\n\n{}\n\nNo coding agent has run. Files and branches stay in this checkout.\n{}\nEsc: board",
+        "{}\nStatus: {}\nCheckout: {}\nBranch: {}\nStarting HEAD: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nPre-existing changes\nStaged: {} | Unstaged: {} | Untracked: {}\n\n{}\n{}\nEsc: board",
         task.draft.title,
         task.status.label(),
         checkout.workspace.path.display(),
         checkout.branch,
         checkout.starting_commit,
-        checkout.original_branch,
-        checkout.choice,
         task.draft.objective,
         task.draft.acceptance,
         checkout.baseline.initial_changes.staged,
         checkout.baseline.initial_changes.unstaged,
         checkout.baseline.initial_changes.untracked,
-        checkout.baseline.directory.display(),
         if task.status == crate::model::Status::Cancelled {
-            "Preparation record retained; task cancelled and checkout reservation released"
+            "Task cancelled; checkout reservation released"
+        } else if matches!(checkout.state, crate::core::checkout::State::Ready) {
+            "Task execution is unavailable"
         } else {
             checkout.reason()
         },
         if task.status == crate::model::Status::Cancelled {
-            "Cancelled tasks are final; files, branch and initial evidence are retained"
+            "Files and branch are retained"
         } else if checkout.preparation_completed_at.is_some() {
             "c: Cancel and release this checkout without changing files"
         } else {
@@ -123,7 +122,7 @@ pub(super) fn todo_details(task: &Task) -> String {
         })
         .unwrap_or_default();
     format!(
-        "{}\nStatus: {}\nCheckout: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nStart defaults to Current branch. New branch uses the same checkout at its current HEAD. Worktree: Coming soon.\n\nCurrent branch, HEAD and pre-existing changes are checked in the Start dialog and pinned at Start. Dirty changes are allowed and retained. Save grants no execution permission.\n\n{}\n\nNo checkout ownership has been acquired. No agent has run.\n\ns: Start options | e: edit | d: delete unstarted Todo | Esc: board",
+        "{}\nStatus: {}\nCheckout: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nStart on the Current branch or a New branch. Worktree: Coming soon.\n\n{}\n\ns: Start options | e: edit | d: delete unstarted Todo | Esc: board",
         task.draft.title,
         task.status.label(),
         task.draft.repo,

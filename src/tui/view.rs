@@ -94,7 +94,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
             let preview=app.config.as_ref().map(|c|format!("Workspace: {} | Roles: {}/{}/{}\nBase: {} | Save grants no execution permission",c.default_workspace_mode,c.default_agent,c.review_agent,c.lead_agent,c.default_base_branch))
                 .unwrap_or_else(||if app.live.is_none() {"* Required. Demo repo path; not opened or validated.".into()} else {"Waiting for daemon defaults; input stays editable.".into()});
             let preview = if app.live.is_some() && !app.simulation && !app.fixture_execution {
-                "Start options: Current branch (default), New branch; Worktree Coming soon. Save grants no execution permission.".into()
+                "Start options: Current branch (default), New branch; Worktree Coming soon.".into()
             } else {
                 preview
             };

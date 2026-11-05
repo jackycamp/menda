@@ -248,7 +248,7 @@ pub(super) fn managed_details(task: &crate::model::Task) -> String {
         return String::new();
     };
     format!(
-        "{}\nStatus: {}\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nManaged workspace\n{}\nBranch: {}\nBase branch: {}\nStarting commit: {}\nOwner: {}\nProvisioning: {:?}\n\n{}\n\nOwnership is retained. No agent process, simulated workflow, or review snapshot exists. Real execution and cleanup controls are not implemented.\n\nEsc: board",
+        "{}\nStatus: {}\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nManaged workspace\n{}\nBranch: {}\nBase branch: {}\nStarting commit: {}\nOwner: {}\nProvisioning: {:?}\n\n{}\n\nEsc: board",
         task.draft.title,
         task.status.label(),
         task.draft.repo,
