@@ -5,6 +5,7 @@ pub(crate) mod models;
 pub(crate) mod outcomes;
 pub(crate) mod provider;
 pub(crate) mod settings;
+pub(crate) mod snapshot;
 pub(crate) mod status;
 #[cfg(test)]
 mod tests;

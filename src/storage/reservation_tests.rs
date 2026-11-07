@@ -80,7 +80,7 @@ fn schema_six_migration_backfills_retained_managed_native_proof() {
     drop(store);
     let database = root.path().join("menda.db");
     let connection = rusqlite::Connection::open(&database).expect("legacy DB");
-    connection.execute_batch("DROP INDEX reserved_checkout_identity; DROP INDEX reserved_git_directory_identity; ALTER TABLE workspace_reservations DROP COLUMN workspace_identity; ALTER TABLE workspace_reservations DROP COLUMN git_directory_identity; ALTER TABLE todos DROP COLUMN checkout; PRAGMA user_version=6;").expect("schema six fixture");
+    connection.execute_batch("DROP TABLE approval_decisions; DROP TABLE review_snapshots; DROP INDEX reserved_checkout_identity; DROP INDEX reserved_git_directory_identity; ALTER TABLE workspace_reservations DROP COLUMN workspace_identity; ALTER TABLE workspace_reservations DROP COLUMN git_directory_identity; ALTER TABLE todos DROP COLUMN checkout; PRAGMA user_version=6;").expect("schema six fixture");
     drop(connection);
     let store = Store::open(&database).expect("migrate and backfill");
     assert_keys(&store, &prepared);

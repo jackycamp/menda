@@ -14,6 +14,7 @@ mod model;
 mod paths;
 mod runner;
 mod simulation;
+mod snapshots;
 mod storage;
 mod supervision;
 mod tui;

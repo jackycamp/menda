@@ -8,6 +8,8 @@ mod managed;
 mod reservations;
 #[path = "simulation.rs"]
 mod simulation;
+#[path = "snapshots.rs"]
+mod snapshots;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -44,8 +46,8 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 7 {
-            bail!("unsupported database schema {version}; this daemon supports schema 7");
+        if version > 8 {
+            bail!("unsupported database schema {version}; this daemon supports schema 8");
         }
         if version != 0 {
             let saved_mode: Option<String> = connection
@@ -121,6 +123,11 @@ impl Store {
         if version < 7 {
             let transaction = connection.transaction()?;
             transaction.execute_batch(include_str!("migration-7.sql"))?;
+            transaction.commit()?;
+        }
+        if version < 8 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migration-8.sql"))?;
             transaction.commit()?;
         }
         let saved_mode: Option<String> = connection
