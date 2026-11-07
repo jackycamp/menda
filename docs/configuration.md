@@ -46,15 +46,16 @@ worktree_directory "worktrees with spaces"
 ```
 
 Commands are executable names or paths, never shell command lines. Names without
-a slash remain names for future PATH lookup. Relative executable paths containing
+a slash remain names for PATH lookup. Relative executable paths containing
 a slash and relative worktree paths resolve against the configuration directory.
 A leading `~/` expands only for these path settings; it stays literal in model
 names and other text. `model default` means no explicit model override. An explicit
 `agent ... model default` or `effort default` disables the corresponding global
 override for that provider. Omit provider-level lines to inherit global settings.
-Old files with explicit role selections retain those choices. Model/effort values
-are preparation settings in this delivery; native provider/model capability checks
-belong to the real adapters, not fake execution.
+Old files with explicit role selections retain those choices. Normal execution currently requires Codex for all roles. A missing unused Claude
+installation is allowed. Explicit models and efforts are passed to the CLI;
+`default` retains the provider default selector. Capability, policy, authentication
+and model failures never fall back to another provider or fake execution.
 
 Duplicate scalar settings use the final value. Agent settings resolve per provider
 and property; key mappings resolve per key. Unknown directives, properties, keys,
@@ -138,3 +139,12 @@ Existing user configuration files are never rewritten.
 The fixture harness explicitly selects managed worktree provisioning. Simulation
 keeps its no-Git-mutation contract. See [Start options](start-options.md) for initial
 dirty evidence, ownership and the narrow safe Cancel of prepared normal tasks.
+
+
+Normal Start records task consent unless `unattended_execution yes` already permits
+agents. It freezes the effective roles, model/effort selectors, timeout and native
+policies. The current native workflow limits concurrency to one and disables
+transport retries, even if larger general limits are configured. Simulation retains
+its separate retry scenarios. `resume_sessions yes` reuses only compatible native
+Lead/implementation sessions; reviews are always fresh. Restart never auto-runs
+native tasks. See [Codex support](codex-capabilities.md) for supported CLI/config layers.

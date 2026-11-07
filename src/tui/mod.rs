@@ -3,6 +3,8 @@ mod delete_dialog;
 mod execution_log;
 mod execution_view;
 mod live;
+mod production_view;
+mod snapshot_view;
 mod source;
 mod task_form;
 mod view;
@@ -44,6 +46,8 @@ struct App {
     fixture_execution: bool,
     logs: execution_log::View,
     histories: std::collections::HashMap<String, Vec<crate::core::models::Attempt>>,
+    executions: std::collections::HashMap<String, Vec<crate::core::execution::Execution>>,
+    review: snapshot_view::View,
     screen: Screen,
     column: usize,
     row: usize,
@@ -62,6 +66,8 @@ impl App {
             fixture_execution: false,
             logs: execution_log::View::default(),
             histories: std::collections::HashMap::new(),
+            executions: Default::default(),
+            review: Default::default(),
             screen: Screen::Board,
             column: 0,
             row: 0,
@@ -77,6 +83,8 @@ impl App {
             fixture_execution: paths.mode == crate::core::models::ExecutionMode::FixtureExecution,
             logs: execution_log::View::default(),
             histories: std::collections::HashMap::new(),
+            executions: Default::default(),
+            review: Default::default(),
             live: Some(Live::start(paths)),
             config: None,
             connected: false,
@@ -156,7 +164,7 @@ impl App {
                         && dialog.id == id
                         && let WorkflowAction::CheckoutStart(options) = &mut dialog.action
                     {
-                        options.preview = Some(preview);
+                        options.receive(preview);
                     }
                 }
                 Update::Result(ResponseBody::Log {
@@ -181,6 +189,16 @@ impl App {
                             text,
                         },
                     );
+                }
+                Update::Result(ResponseBody::ReviewPage { id, page }) => {
+                    let selected = self
+                        .selected()
+                        .and_then(|i| self.source.tasks[i].record.as_ref())
+                        .and_then(|t| snapshot_view::snapshot(t).map(|s| (t.id.as_str(), s)));
+                    self.review.accept(selected, id, page);
+                }
+                Update::Result(ResponseBody::Executions { id, executions }) => {
+                    self.executions.insert(id, executions);
                 }
                 Update::Result(ResponseBody::History { id, attempts }) => {
                     self.histories.insert(id, attempts);
@@ -229,6 +247,15 @@ impl App {
                         }
                     }
                     .into();
+                    if let Some(record) = self
+                        .selected()
+                        .and_then(|i| self.source.tasks[i].record.as_ref())
+                        && record.production.is_some()
+                        && let Some(crate::core::workflow::Phase::Blocked { reason, .. }) =
+                            record.workflow.as_ref().map(|w| &w.phase)
+                    {
+                        self.notice = reason.clone();
+                    }
                 }
             }
         }
@@ -281,8 +308,14 @@ impl App {
             && let Some(record) = self
                 .selected()
                 .and_then(|i| self.source.tasks[i].record.as_ref())
-            && let Err(error) = live.request(Operation::GetHistory {
-                id: record.id.clone(),
+            && let Err(error) = live.request(if record.production.is_some() {
+                Operation::GetExecutions {
+                    id: record.id.clone(),
+                }
+            } else {
+                Operation::GetHistory {
+                    id: record.id.clone(),
+                }
             })
         {
             self.notice = error.to_string();
@@ -460,6 +493,8 @@ impl App {
                 self.open_workflow(key);
             }
 
+            (Screen::Review, KeyCode::Char(']')) => self.request_review(true),
+            (Screen::Review, KeyCode::Char('[')) => self.request_review(false),
             (Screen::Details, KeyCode::Char('o') | KeyCode::Char('O') | KeyCode::Char(']')) => {
                 self.read_execution_log(key.code)
             }
@@ -540,13 +575,18 @@ impl App {
                 self.load_history();
             }
             (_, KeyCode::Char('r'))
-                if self
-                    .selected()
-                    .is_some_and(|i| self.source.tasks[i].status == Status::NeedsReview) =>
+                if self.selected().is_some_and(|i| {
+                    self.source.tasks[i].status == Status::NeedsReview
+                        || self.source.tasks[i]
+                            .record
+                            .as_ref()
+                            .is_some_and(|r| snapshot_view::snapshot(r).is_some())
+                }) =>
             {
                 self.screen = Screen::Review;
                 self.scroll = 0;
                 self.load_history();
+                self.request_review(false);
             }
             (Screen::Details | Screen::Review, KeyCode::Esc) => {
                 self.screen = Screen::Board;

@@ -174,6 +174,29 @@ impl BoardCache {
             task.agent = "None active";
             task.attention = "Pre-existing changes retained";
         }
+        if todo.production.is_some() {
+            task.agent = if todo.status == crate::core::models::TodoStatus::Running {
+                "Codex"
+            } else {
+                "None active"
+            };
+            task.activity = match todo.status {
+                crate::core::models::TodoStatus::NeedsReview => "Awaiting approval",
+                crate::core::models::TodoStatus::Completed => "Approved",
+                crate::core::models::TodoStatus::Cancelled => "Cancelled",
+                crate::core::models::TodoStatus::Blocked => "Human attention required",
+                _ => "Native workflow",
+            };
+            task.elapsed = format!(
+                "{}s",
+                todo.updated_at.saturating_sub(
+                    todo.workflow
+                        .as_ref()
+                        .map(|w| w.started_at)
+                        .unwrap_or(todo.created_at)
+                )
+            );
+        }
         task.record = Some(todo);
         if let Some(old) = self
             .tasks

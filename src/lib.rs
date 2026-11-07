@@ -29,7 +29,7 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
     match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: menda --demo | menda [--data-dir PATH] [ipc | config validate] | menda --simulate --data-dir PATH [ipc] | menda --fixture-execution --data-dir PATH [ipc]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. Changes are lost on exit.\nRun without --demo for persistent Todo preparation.\nDemo uses no database, daemon, or Git commands. Production provisions managed worktrees only after Start; no agents are launched."
+                "Usage: menda --demo | menda [--data-dir PATH] [ipc | config validate] | menda --simulate --data-dir PATH [ipc] | menda --fixture-execution --data-dir PATH [ipc]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. Changes are lost on exit.\nRun without --demo for persistent tasks and explicit Codex workflows.\nDemo uses no database, daemon, or Git commands. Start offers Current/New branch and requires agent authorization. Worktree is Coming soon."
             );
             ExitCode::SUCCESS
         }
@@ -96,7 +96,7 @@ pub fn daemon(args: impl IntoIterator<Item = String>) -> ExitCode {
     }
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "Usage: mendad [--data-dir ABSOLUTE_PATH] | mendad --simulate --data-dir ABSOLUTE_PATH | mendad --fixture-execution --data-dir ABSOLUTE_PATH\n\nForeground local Todo daemon; default data directory: ~/.menda.\nNo agents are launched; Start can provision managed worktrees. Use Ctrl-C or an IPC shutdown request to stop."
+            "Usage: mendad [--data-dir ABSOLUTE_PATH] | mendad --simulate --data-dir ABSOLUTE_PATH | mendad --fixture-execution --data-dir ABSOLUTE_PATH\n\nForeground local Todo daemon; default data directory: ~/.menda.\nAuthorized Start runs the configured Codex workflow. Use Ctrl-C or an IPC shutdown request to stop."
         );
         return ExitCode::SUCCESS;
     }

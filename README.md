@@ -2,11 +2,11 @@
 
 Local terminal supervision of autonomous coding tasks.
 
-Delivery tasks 01–06 provide a persistent Todo board, repository registration,
-configuration defaults, a local SQLite daemon, and an explicitly selected simulated
-workflow, plus durable checkout ownership after explicit Start.
-An explicit fixture mode also runs supervised local test subprocesses.
-Real agent execution is not implemented.
+Menda saves tasks in a local SQLite daemon and runs an authorized Codex workflow:
+Plan, Implement, independent Review, Lead assessment and human approval of a
+retained snapshot. Closing the frontend leaves the daemon running. Explicit
+simulation and local subprocess fixture modes use isolated application storage.
+Claude integration and the remaining MVP controls are still outside this release.
 The agreed scope and delivery sequence are documented in:
 
 - [MVP specification](/Users/jack/notes/menda/mvp-spec.md)
@@ -33,11 +33,18 @@ frontend reconnects after a daemon restart while preserving draft input.
 
 Normal Start offers Current branch (default) and New branch. Both use the selected
 checkout at its current HEAD and preserve staged, unstaged and untracked work.
-Worktree is visible as Coming soon and is disabled. The task stops as Blocked
-because real execution is not implemented. Details retain the starting commit
-and label initial changes as pre-existing work. A safely prepared task can Cancel
-to release its checkout without changing files or branches. See
-[Start options](docs/start-options.md) for isolated demonstrations and recovery limits.
+Worktree is visible as Coming soon and is disabled. Start shows resolved roles,
+models and sandbox policies. Use `Ctrl-A` to authorize agents unless the global
+setting already permits them, then Enter to Start. Plan, Review and assessment
+are read-only; implementation uses Codex workspace-write with no automatic
+permission escalation. One invocation runs at a time.
+
+Press Enter for a details modal, `h` for history, and `o` / `O` for bounded logs.
+At Needs review, press `r` to inspect the retained diff, original dirty context,
+verification and Lead rationale. `a` approves the displayed snapshot after source
+revalidation; `f` requests changes. `c` cancels while preserving files, branch and
+history. Approval never commits or merges. See [Start options](docs/start-options.md),
+[Codex support](docs/codex-capabilities.md) and [review snapshots](docs/review-snapshots.md).
 The normal form has no base-branch field; old workspace/base defaults cannot
 silently create a worktree or branch from main.
 
@@ -130,6 +137,7 @@ python3 tests/connection_terminal.py
 python3 tests/managed_terminal.py
 python3 tests/checkout_terminal.py
 python3 tests/fixture_terminal.py
+python3 tests/native_cancel_terminal.py
 ```
 
 This demonstration saves and edits a Todo, disconnects clients, restarts the
@@ -143,7 +151,7 @@ Validation commands:
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test
-cargo doc --no-deps
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps
 cargo build --bins
 python3 tests/demo_terminal.py
 python3 tests/ipc_demo.py
@@ -153,6 +161,7 @@ python3 tests/connection_terminal.py
 python3 tests/managed_terminal.py
 python3 tests/checkout_terminal.py
 python3 tests/fixture_terminal.py
+python3 tests/native_cancel_terminal.py
 ```
 
 The opt-in Python smoke test uses a Unix pseudo-terminal and temporary home and
@@ -166,10 +175,13 @@ atomic rollback, duplicate mutations, revisions, ordered replay, crash/restart,
 concurrent automatic startup, protocol compatibility, deletion confirmation and
 replay, private permissions, and
 async responsiveness while SQLite waits for a write lock. Unix-socket integration
-tests require permission to bind local sockets. No test uses the normal Menda database or launches a provider. Fixture setup
-creates temporary Git commits. Save and registration only inspect repository
-metadata; normal Start prepares the same checkout, while explicit fixture Start
-provisions a managed worktree. The production PTY
+tests require permission to bind local sockets. Tests use isolated application
+storage and disposable repositories, never the normal Menda database. Default
+checks select explicit native-envelope executables and do not launch a provider.
+The opt-in live commands below invoke actual Codex with existing authentication.
+Fixture setup creates temporary Git commits. Save and registration only inspect
+repository metadata; authorized normal Start runs in the same checkout, while
+explicit fixture Start provisions a managed worktree. The production PTY
 test checks that unstarted Todo source content, refs, and worktree
 listings remain unchanged.
 
@@ -178,3 +190,19 @@ in-process deterministic results, distinct attempt rows, immutable fake result
 artifacts, and explicit human gates. Tests cover missing verification, invalid
 transitions, duplicate Start, stale approval, feedback, clarification, bounded
 review/retry counters, interruption, isolation, and lack of automatic completion.
+
+
+Actual Codex acceptance is explicit and separate from deterministic fixtures:
+
+```sh
+MENDA_CODEX_LIVE=1 cargo test adapters::codex::tests::live_ -- --ignored --test-threads=1 --nocapture
+MENDA_CODEX_LIVE=1 python3 tests/codex_live_terminal.py --mode current
+MENDA_CODEX_LIVE=1 python3 tests/codex_live_terminal.py --mode new
+```
+
+These checks use disposable worktrees/checkouts and private app storage. The New
+TUI case closes during Implement and reconnects before review. Native live checks
+retain their printed evidence directories and never copy credentials. Without
+opt-in, native tests are ignored rather than reported as successful live runs.
+Interrupted native tasks keep ownership and require intervention; this increment
+does not add a general recovery override or automatic commit/merge.

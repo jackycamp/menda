@@ -32,6 +32,8 @@ pub(crate) struct Snapshot {
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Context {
+    #[serde(default)]
+    pub(crate) execution_evidence: Vec<super::provider::CommandEvidence>,
     pub(crate) title: String,
     pub(crate) objective: String,
     pub(crate) acceptance: String,

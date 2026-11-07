@@ -27,6 +27,8 @@ pub(crate) struct InitialChanges {
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Preview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution: Option<Box<Planned>>,
     pub(crate) directory: PathBuf,
     pub(crate) branch: String,
     pub(crate) commit: String,

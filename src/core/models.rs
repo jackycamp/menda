@@ -46,6 +46,8 @@ pub(crate) struct Project {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Todo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) production: Option<super::production::Production>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) checkout: Option<super::checkout::Checkout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution: Option<super::execution::Execution>,

@@ -10,6 +10,9 @@ pub(super) enum Action {
     Start { scenario: usize },
     CheckoutStart(super::checkout_view::Options),
     CancelCheckout,
+    CancelProduction,
+    NativeFeedback,
+    ApproveSnapshot { snapshot_id: String },
     FixtureStart { scenario: usize },
     CancelFixture,
     Feedback,
@@ -33,7 +36,7 @@ impl WorkflowDialog {
             area.height
                 .saturating_sub(2)
                 .min(if matches!(self.action, Action::CheckoutStart(_)) {
-                    28
+                    34
                 } else {
                     22
                 });
@@ -52,6 +55,9 @@ impl WorkflowDialog {
             Action::FixtureStart{scenario}=>format!("Start FIXTURE subprocess?\n\nScenario: {}\nTab/Shift-Tab selects a fixed fixture.\n\nThis provisions a real managed worktree, writes fixture files and logs, and runs a local fixture executable. No provider or coding agent runs. Success does not complete a production task.\n\nEnter: authorize fixture invocation",crate::core::execution::FixtureScenario::ALL[*scenario].name()),
             Action::CancelFixture=>"Cancel FIXTURE invocation?\n\nCancellation is durable before acknowledgment. The daemon stops its owned process group and retains files and logs. Uncertain termination stays blocked with ownership retained.\n\nEnter: Cancel fixture".into(),
             Action::CheckoutStart(options)=>options.body(),
+            Action::CancelProduction=>"Cancel this task?\n\nFiles, branch and logs are kept.\n\nEnter: Cancel task".into(),
+            Action::NativeFeedback=>format!("Request changes\nFeedback (required):\n{}█\n\nCtrl-S: submit",self.text),
+            Action::ApproveSnapshot{snapshot_id}=>format!("Approve snapshot {snapshot_id}?\n\nEnter: approve | Esc: keep reviewing"),
             Action::CancelCheckout=>"Cancel this task?\n\nRelease this checkout. Keep all files and the branch.\n\nEnter: Cancel task".into(),
             Action::Feedback => format!(
                 "Request changes to the simulated result.\nFeedback (required):\n{}█\n\nCtrl-S: submit and return to Task Lead assessment",
@@ -65,15 +71,27 @@ impl WorkflowDialog {
                 "Approve this SIMULATED review?\n\nReview token: {review_token}\n\nVerification: NOT RUN. No real source changes or checks exist. This approves only the labelled simulation and is not a real Git snapshot approval.\n\nEnter: approve simulation and move to Done"
             ),
         };
-        let text = format!(
-            "{}\n\n{body}\n\n{}\nEsc: keep task unchanged | Ctrl-C: quit",
-            self.title,
-            self.error.as_deref().unwrap_or(if self.pending {
-                "Waiting for daemon…"
-            } else {
-                ""
-            })
-        );
+        let text = if matches!(self.action, Action::CheckoutStart(_)) {
+            format!(
+                "{body}\n{}\nEsc: cancel",
+                self.error.as_deref().unwrap_or(if self.pending {
+                    "Waiting for daemon…"
+                } else {
+                    ""
+                })
+            )
+        } else {
+            format!(
+                "{}\n\n{body}\n\n{}\nEsc: keep task unchanged | Ctrl-C: quit",
+                self.title,
+                self.error.as_deref().unwrap_or(if self.pending {
+                    "Waiting for daemon…"
+                } else {
+                    ""
+                })
+            )
+        };
+        let start_title = format!("START OPTIONS | {}", self.title);
         frame.render_widget(
             Paragraph::new(text).wrap(Wrap { trim: false }).block(
                 Block::bordered()
@@ -84,8 +102,15 @@ impl WorkflowDialog {
                         ) {
                             "FIXTURE EXECUTION"
                         } else if matches!(self.action, Action::CheckoutStart(_)) {
-                            "START OPTIONS"
-                        } else if matches!(self.action, Action::CancelCheckout) {
+                            start_title.as_str()
+                        } else if matches!(self.action, Action::ApproveSnapshot { .. }) {
+                            "APPROVE SNAPSHOT"
+                        } else if matches!(self.action, Action::NativeFeedback) {
+                            "REQUEST CHANGES"
+                        } else if matches!(
+                            self.action,
+                            Action::CancelCheckout | Action::CancelProduction
+                        ) {
                             "CANCEL TASK"
                         } else {
                             "SIMULATION ONLY"

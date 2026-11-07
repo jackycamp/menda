@@ -67,6 +67,12 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         Screen::Board => {
             "Arrows/hjkl: select | Enter: details | n: new Todo | p: register repo | e: edit | d/Del: delete | s: Start/Resume | r: review | a: approve | f: feedback | q/Ctrl-C: quit"
         }
+        Screen::Workflow(_) if !app.simulation && !app.fixture_execution => {
+            "Enter: confirm | Ctrl-S: submit feedback | Esc: cancel"
+        }
+        Screen::Workflow(_) if app.fixture_execution => {
+            "FIXTURE: Enter: confirm | Tab: scenario | Esc: cancel"
+        }
         Screen::Workflow(_) => {
             "SIMULATION: Enter to Start/approve | Tab: scenario | Ctrl-S: submit feedback | Esc: cancel"
         }
@@ -106,6 +112,23 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
             }
             if let Some(index) = app.selected() {
                 let text = if app.source.tasks[index]
+                    .record
+                    .as_ref()
+                    .is_some_and(|r| r.production.is_some())
+                {
+                    let id = app.source.tasks[index]
+                        .record
+                        .as_ref()
+                        .map(|r| r.id.as_str())
+                        .unwrap_or("");
+                    super::production_view::details(
+                        &app.source.tasks[index],
+                        app.executions.get(id),
+                        &app.logs,
+                        matches!(app.screen, Screen::Review),
+                        &app.review,
+                    )
+                } else if app.source.tasks[index]
                     .record
                     .as_ref()
                     .is_some_and(|r| r.execution.is_some())
@@ -148,7 +171,17 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                     details(&app.source.tasks[index], &app.notice, app.live.is_none())
                 };
                 let block = Block::bordered().title(if matches!(app.screen, Screen::Review) {
-                    if app.simulation {
+                    if app.source.tasks[index]
+                        .record
+                        .as_ref()
+                        .is_some_and(|r| r.production.is_some())
+                    {
+                        if app.source.tasks[index].status == Status::NeedsReview {
+                            "Review | a: approve | f: request changes"
+                        } else {
+                            "Retained review"
+                        }
+                    } else if app.simulation {
                         "SIMULATED review | a: approve | f: request changes"
                     } else {
                         "Demo review | read only"

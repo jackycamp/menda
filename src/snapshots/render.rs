@@ -75,10 +75,13 @@ pub(super) fn report(snapshot: &Snapshot, initial: &Snapshot) -> Result<String, 
     );
     for (label, report) in [
         (
-            "Implementation verification",
+            "Implementation verification (agent report)",
             &context.implementation.verification,
         ),
-        ("Review verification", &context.review.verification),
+        (
+            "Review verification (agent report)",
+            &context.review.verification,
+        ),
     ] {
         let _ = writeln!(text, "\n{label}");
         for check in &report.checks {
@@ -95,6 +98,16 @@ pub(super) fn report(snapshot: &Snapshot, initial: &Snapshot) -> Result<String, 
         }
         for gap in &report.gaps {
             let _ = writeln!(text, "Gap: {gap}");
+        }
+    }
+    for evidence in &context.execution_evidence {
+        let _ = writeln!(
+            text,
+            "\nExecution evidence ({})\n{} | exit {:?}\n{}",
+            evidence.execution_id, evidence.command, evidence.exit_code, evidence.output
+        );
+        if evidence.output_truncated {
+            text.push_str("Output excerpt; full output is retained in the execution log.\n");
         }
     }
     for finding in &context.review.findings {

@@ -38,7 +38,7 @@ def main():
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(15)
                 stream.connect(str(data / "run/menda.sock"))
-                stream.sendall((json.dumps(dict(version=6, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)) + "\n").encode())
+                stream.sendall((json.dumps(dict(version=7, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)) + "\n").encode())
                 return json.loads(stream.makefile("rb").readline())
 
         def launch():

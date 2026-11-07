@@ -48,7 +48,7 @@ fn mutation(response: ResponseBody) -> Todo {
 fn save(store: &mut Store, repo: &Path, id: &str) -> Todo {
     mutation(
         store
-            .handle(&request(id, Operation::CreateTodo { draft: draft(repo) }))
+            .preparation_request(&request(id, Operation::CreateTodo { draft: draft(repo) }))
             .expect("save"),
     )
 }
@@ -89,9 +89,10 @@ fn commit(repo: &Path, message: &str) {
     );
 }
 fn start(store: &mut Store, task: &Todo, choice: Choice) -> Result<ResponseBody, Fault> {
-    store.handle(&request(
+    store.preparation_request(&request(
         "start",
         Operation::Start {
+            consent: false,
             id: task.id.clone(),
             expected_revision: task.revision,
             scenario: crate::core::workflow::Scenario::Happy,
@@ -227,9 +228,10 @@ fn new_branch_uses_current_head_and_same_checkout_preserving_staged_unstaged_and
     );
     assert_eq!(
         store
-            .handle(&request(
+            .preparation_request(&request(
                 "again",
                 Operation::Start {
+                    consent: false,
                     id: task.id,
                     expected_revision: saved.revision,
                     scenario: crate::core::workflow::Scenario::Happy,
@@ -303,6 +305,7 @@ fn canonical_checkout_aliases_conflict_but_a_separate_linked_checkout_can_be_res
     let alias_start = request(
         "alias-start",
         Operation::Start {
+            consent: false,
             id: other.id,
             expected_revision: other.revision,
             scenario: crate::core::workflow::Scenario::Happy,
@@ -311,7 +314,7 @@ fn canonical_checkout_aliases_conflict_but_a_separate_linked_checkout_can_be_res
     );
     assert_eq!(
         store
-            .handle(&alias_start)
+            .preparation_request(&alias_start)
             .expect_err("alias ownership")
             .code,
         "workspace_conflict"
@@ -332,9 +335,10 @@ fn canonical_checkout_aliases_conflict_but_a_separate_linked_checkout_can_be_res
     let linked_task = save(&mut store, &linked, "linked");
     let linked_task = mutation(
         store
-            .handle(&request(
+            .preparation_request(&request(
                 "linked-start",
                 Operation::Start {
+                    consent: false,
                     id: linked_task.id,
                     expected_revision: linked_task.revision,
                     scenario: crate::core::workflow::Scenario::Happy,
@@ -386,11 +390,11 @@ fn cancel_requires_persisted_completion_and_releases_without_touching_any_source
         },
     );
     let response = store
-        .handle(&cancel)
+        .preparation_request(&cancel)
         .expect("safe Cancel without Git operations");
     assert_eq!(mutation(response.clone()).status, TodoStatus::Cancelled);
     assert_eq!(counts(&store), 0);
-    assert_eq!(store.handle(&cancel).expect("retry"), response);
+    assert_eq!(store.preparation_request(&cancel).expect("retry"), response);
     assert_eq!(git(&repo, &["for-each-ref"]), refs);
     assert_eq!(
         crate::checkout::capture(&repo).expect("all contents retained"),
@@ -466,6 +470,7 @@ fn interrupted_new_intent_is_never_adopted_or_retried_even_when_branch_was_creat
                 .expect("intent");
             store.connection.execute("INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token) VALUES(?1,?2,?3,?4,?5)",params![task.id,serde_json::to_string(&observed.repository).expect("repo"),checkout.branch,checkout.workspace.path.to_string_lossy(),token]).expect("reserve");
             let operation = Operation::Start {
+                consent: false,
                 id: task.id.clone(),
                 expected_revision: 1,
                 scenario: crate::core::workflow::Scenario::Happy,
@@ -510,7 +515,7 @@ fn interrupted_new_intent_is_never_adopted_or_retried_even_when_branch_was_creat
         );
         assert_eq!(
             reopened
-                .handle(&request(
+                .preparation_request(&request(
                     "cancel",
                     Operation::Cancel {
                         id: task.id.clone(),
@@ -591,7 +596,10 @@ fn cancel_is_atomic_and_old_retries_cannot_release_the_next_owner() {
     );
     store.connection.execute_batch("CREATE TRIGGER fail_cancel BEFORE INSERT ON events WHEN NEW.event_type='CheckoutCancelled' BEGIN SELECT RAISE(ABORT,'cancel event failed'); END;").expect("inject cancel failure");
     assert_eq!(
-        store.handle(&cancel).expect_err("cancel rollback").code,
+        store
+            .preparation_request(&cancel)
+            .expect_err("cancel rollback")
+            .code,
         "storage_error"
     );
     assert_eq!(counts(&store), 1);
@@ -605,15 +613,18 @@ fn cancel_is_atomic_and_old_retries_cannot_release_the_next_owner() {
         .connection
         .execute_batch("DROP TRIGGER fail_cancel")
         .expect("remove fault");
-    let acknowledgement = store.handle(&cancel).expect("successful cancel");
+    let acknowledgement = store
+        .preparation_request(&cancel)
+        .expect("successful cancel");
     let cancelled = mutation(acknowledgement.clone());
     assert_eq!(cancelled.status, TodoStatus::Cancelled);
     assert_eq!(counts(&store), 0);
     let next = save(&mut store, &repo, "next-owner");
     store
-        .handle(&request(
+        .preparation_request(&request(
             "next-start",
             Operation::Start {
+                consent: false,
                 id: next.id.clone(),
                 expected_revision: next.revision,
                 scenario: crate::core::workflow::Scenario::Happy,
@@ -623,13 +634,15 @@ fn cancel_is_atomic_and_old_retries_cannot_release_the_next_owner() {
         .expect("next owner can prepare");
     assert_eq!(counts(&store), 1);
     assert_eq!(
-        store.handle(&cancel).expect("old acknowledgement"),
+        store
+            .preparation_request(&cancel)
+            .expect("old acknowledgement"),
         acknowledgement
     );
     assert_eq!(counts(&store), 1);
     assert_eq!(
         store
-            .handle(&request(
+            .preparation_request(&request(
                 "cancel-again",
                 Operation::Cancel {
                     id: task.id,
@@ -649,7 +662,7 @@ fn preparation_cancel_rejects_any_execution_history() {
     store.connection.execute("INSERT INTO attempts(id,workstream_id,step,pass,attempt_number,session_id,started_at) VALUES('history',?1,'\"plan\"',1,1,'test-history',1)",[&task.id]).expect("retained history fixture");
     assert_eq!(
         store
-            .handle(&request(
+            .preparation_request(&request(
                 "cancel",
                 Operation::Cancel {
                     id: task.id,
@@ -661,4 +674,125 @@ fn preparation_cancel_rejects_any_execution_history() {
         "checkout_uncertain"
     );
     assert_eq!(counts(&store), 1);
+}
+
+#[test]
+fn legacy_prepared_records_never_gain_native_execution_after_restart_or_start_retry() {
+    let (root, mut store, repo, task) = fixture();
+    let prepared = mutation(start(&mut store, &task, Choice::Current).expect("legacy preparation"));
+    assert!(prepared.production.is_none() && prepared.workflow.is_none());
+    drop(store);
+    let mut reopened = Store::open(&root.path().join("menda.db"))
+        .expect("restart with missing provider remains readable");
+    assert!(
+        reopened
+            .execution_job(None, crate::core::execution::Update::Inspect)
+            .expect("no native dispatch")
+            .is_none()
+    );
+    let response = reopened.handle(&request(
+        "authorized-retry-on-legacy",
+        Operation::Start {
+            consent: true,
+            id: task.id.clone(),
+            expected_revision: prepared.revision,
+            scenario: crate::core::workflow::Scenario::Happy,
+            choice: Choice::Current,
+        },
+    ));
+    assert_eq!(
+        response
+            .expect_err("preparation is not execution authorization")
+            .code,
+        "invalid_state"
+    );
+    let recovered = todo(&reopened.connection, &task.id).expect("retained preparation");
+    assert!(recovered.production.is_none() && recovered.workflow.is_none());
+    let count: i64 = reopened
+        .connection
+        .query_row("SELECT count(*) FROM executions", [], |r| r.get(0))
+        .expect("no invocations");
+    assert_eq!(count, 0);
+    assert_eq!(text(&repo, &["branch", "--show-current"]), "feature");
+}
+
+#[test]
+fn fresh_review_prompt_contains_selected_command_evidence_but_no_implementation_conversation() {
+    use crate::core::execution::{Execution, Phase, Spec};
+    use crate::core::outcomes::{Implementation, Plan, Verification};
+    let (root, mut store, repo, task) = fixture();
+    let mut prepared =
+        mutation(start(&mut store, &task, Choice::Current).expect("test preparation"));
+    let checkout = prepared.checkout.as_ref().expect("checkout");
+    let captured =
+        crate::snapshots::capture(&repo, &checkout.starting_commit).expect("source versions");
+    let initial =
+        crate::snapshots::retain(root.path(), &task.id, None, &captured).expect("initial");
+    let mut workflow = crate::core::workflow::Workflow::new_production(checkout.effective.clone());
+    workflow.plan = Some(Plan {
+        plan: vec!["Plan".into()],
+        acceptance_criteria: vec!["Tests pass".into()],
+        exclusions: vec!["No unrelated work".into()],
+        verification_requirements: vec!["Run tests".into()],
+        assignment: "Scoped assignment".into(),
+    });
+    workflow.implementation = Some(Implementation {
+        summary: "Visible implementation summary".into(),
+        files_changed: vec![],
+        verification: Verification {
+            checks: vec![],
+            gaps: vec!["Visible verification gap".into()],
+        },
+    });
+    prepared.workflow = Some(workflow);
+    let artifacts = root.path().join("selected-implementation-evidence");
+    fs::create_dir(&artifacts).expect("test log directory");
+    fs::write(artifacts.join("stdout.log"),format!("{}\n{}\n",serde_json::json!({"type":"item.completed","item":{"type":"agent_message","text":"PRIVATE IMPLEMENTATION CONVERSATION"}}),serde_json::json!({"type":"item.completed","item":{"type":"command_execution","command":"python3 -m unittest","exit_code":0,"aggregated_output":"Actual selected command output"}}))).expect("native event fixture");
+    prepared.execution = Some(Execution {
+        id: "implementation-evidence-id".into(),
+        workstream_id: task.id.clone(),
+        launch_token: "test-token".into(),
+        fixture: false,
+        scenario: None,
+        contract: Default::default(),
+        native_result: None,
+        spec: Spec {
+            executable: "/never-spawned".into(),
+            arguments: vec![],
+            directory: repo,
+            prompt: "PRIVATE IMPLEMENTATION PROMPT".into(),
+            timeout_seconds: 1,
+            output_limit: 1024,
+            artifacts,
+            permission: "test-only record".into(),
+        },
+        phase: Phase::Finished {
+            success: true,
+            stopped: true,
+            reason: "recorded".into(),
+            exit_code: Some(0),
+        },
+        process: None,
+        cancellation_requested: false,
+        intended_at: 1,
+        finished_at: Some(2),
+    });
+    let prompt = super::production::prompt::build(
+        &prepared,
+        crate::core::workflow::Step::Review,
+        &captured,
+        &initial,
+    )
+    .expect("fresh selected handoff");
+    for expected in [
+        "Scoped assignment",
+        "Visible implementation summary",
+        "Visible verification gap",
+        "Actual selected command output",
+        "implementation-evidence-id",
+    ] {
+        assert!(prompt.contains(expected), "missing handoff {expected}");
+    }
+    assert!(!prompt.contains("PRIVATE IMPLEMENTATION CONVERSATION"));
+    assert!(!prompt.contains("PRIVATE IMPLEMENTATION PROMPT"));
 }

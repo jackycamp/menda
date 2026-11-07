@@ -42,6 +42,8 @@ pub(crate) struct Contract {
     pub(crate) cli_version: String,
     pub(crate) policy: Policy,
     pub(crate) requested_session: Option<String>,
+    #[serde(default)]
+    pub(crate) source_fingerprint: Option<String>,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "provider", content = "contract", rename_all = "snake_case")]
@@ -55,4 +57,13 @@ pub(crate) enum ResultContract {
 pub(crate) struct NativeResult {
     pub(crate) session_id: String,
     pub(crate) outcome: Outcome,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct CommandEvidence {
+    pub(crate) execution_id: String,
+    pub(crate) command: String,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) output: String,
+    pub(crate) output_truncated: bool,
 }

@@ -305,6 +305,7 @@ fn retain_inner(
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+#[cfg(test)]
 pub(crate) fn read(snapshot: &Snapshot, blob: &str) -> Result<Vec<u8>, String> {
     verify_manifest(snapshot)?;
     blob_bytes(snapshot, blob)

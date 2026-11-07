@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 6;
+pub(crate) const VERSION: u32 = 7;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
@@ -64,6 +64,8 @@ pub(crate) enum Operation {
         id: String,
     },
     Start {
+        #[serde(default)]
+        consent: bool,
         #[serde(
             default,
             skip_serializing_if = "crate::core::checkout::Choice::is_current"
@@ -73,6 +75,17 @@ pub(crate) enum Operation {
         expected_revision: i64,
         #[serde(default)]
         scenario: crate::core::workflow::Scenario,
+    },
+    ReadSnapshot {
+        id: String,
+        snapshot_id: String,
+        offset: u64,
+        limit: u32,
+    },
+    ApproveSnapshot {
+        id: String,
+        expected_revision: i64,
+        snapshot_id: String,
     },
     RequestChanges {
         id: String,
@@ -129,7 +142,8 @@ impl Operation {
     pub(crate) fn is_mutation(&self) -> bool {
         matches!(
             self,
-            Self::StartFixture { .. }
+            Self::ApproveSnapshot { .. }
+                | Self::StartFixture { .. }
                 | Self::Cancel { .. }
                 | Self::CreateTodo { .. }
                 | Self::UpdateTodo { .. }
@@ -197,6 +211,10 @@ impl Response {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
+    ReviewPage {
+        id: String,
+        page: crate::core::snapshot::Page,
+    },
     StartOptions {
         id: String,
         preview: crate::core::checkout::Preview,

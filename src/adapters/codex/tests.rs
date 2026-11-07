@@ -300,6 +300,7 @@ fn invocation(
         fixture: false,
         scenario: None,
         contract: ResultContract::Codex(contract.clone()),
+        native_result: None,
         spec: Spec {
             executable: agent.command,
             arguments: arguments(&contract, workspace, &artifacts),

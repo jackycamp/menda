@@ -239,11 +239,11 @@ impl Drop for Daemon {
 }
 
 pub fn request(kind: &str, id: &str) -> Value {
-    json!({"version":6,"request_id":id,"kind":kind})
+    json!({"version":7,"request_id":id,"kind":kind})
 }
 
 pub fn create(daemon: &Daemon, id: &str) -> Value {
-    json!({"version":6,"request_id":id,"kind":"create_todo","draft": {
+    json!({"version":7,"request_id":id,"kind":"create_todo","draft": {
         "repo_path":daemon.repo_path(), "title":"Greeting", "objective":"Add a greeting and a test", "acceptance":"Tests pass"
     }})
 }

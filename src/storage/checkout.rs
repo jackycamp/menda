@@ -88,14 +88,15 @@ fn persist(
     task.revision += 1;
     task.updated_at = timestamp()?;
     transaction.execute(
-        "UPDATE todos SET status=?1,revision=?2,updated_at=?3,checkout=?4,planned=?5 WHERE id=?6",
+        "UPDATE todos SET status=?1,revision=?2,updated_at=?3,checkout=?4,planned=?5,workflow=?7,production=?8 WHERE id=?6",
         params![
             serde_json::to_value(task.status)?.as_str(),
             task.revision,
             task.updated_at,
             serde_json::to_string(&task.checkout)?,
             serde_json::to_string(&task.planned)?,
-            task.id
+            task.id,
+            serde_json::to_string(&task.workflow)?,serde_json::to_string(&task.production)?
         ],
     )?;
     let project = transaction.query_row(
@@ -116,6 +117,21 @@ fn persist(
 }
 impl Store {
     pub(super) fn start_checkout(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
+        self.start_checkout_mode(request, true)
+    }
+    #[cfg(test)]
+    pub(super) fn preparation_request(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
+        if matches!(request.operation, Operation::Start { .. }) {
+            self.start_checkout_mode(request, false)
+        } else {
+            self.handle(request)
+        }
+    }
+    fn start_checkout_mode(
+        &mut self,
+        request: &Request,
+        execute: bool,
+    ) -> Result<ResponseBody, Fault> {
         let operation = serde_json::to_string(&request.operation)?;
         let transaction = self
             .connection
@@ -129,6 +145,7 @@ impl Store {
             expected_revision,
             scenario,
             choice,
+            consent,
         } = &request.operation
         else {
             return Err(Fault::new(
@@ -174,16 +191,22 @@ impl Store {
         let observed = crate::checkout::inspect(&project.repo_path)?;
         super::reservations::reject_retained_lock(&transaction, &observed.git_directory)?;
         let branch = crate::checkout::validate_choice(&observed, choice)?;
+        let mut effective = self.config.planned(&project.repo_path, Some("current"))?;
+        effective.workspace_mode = WorkspaceMode::Existing;
+        effective.base_branch = observed.branch.clone();
+        effective.base_branch_issue = None;
+        effective.unattended_opt_in = *consent;
+        if execute {
+            effective.max_concurrent_agents = 1;
+            effective.max_process_retries = 0;
+            super::production::preflight(&effective, &observed.workspace.path)?;
+        }
         let token = Uuid::new_v4().to_string();
         // Canonical path and both native identities prevent aliases from obtaining another owner.
         transaction.execute("INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token,workspace_identity,git_directory_identity) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,serde_json::to_string(&observed.repository)?,branch,observed.workspace.path.to_string_lossy(),token,super::reservations::native_key(&observed.workspace),super::reservations::native_key(&observed.git_directory)])
             .map_err(|error|Fault::new("workspace_conflict",format!("another task owns this checkout or branch: {error}")))?;
         let initial = crate::checkout::capture(&observed.workspace.path)?;
         let baseline = crate::checkout::retain(&self.root, id, &token, &initial)?;
-        let mut effective = self.config.planned(&project.repo_path, Some("current"))?;
-        effective.workspace_mode = WorkspaceMode::Existing;
-        effective.base_branch = observed.branch.clone();
-        effective.base_branch_issue = None;
         let ready = choice.is_current();
         let checkout = Checkout {
             owner: id.clone(),
@@ -213,6 +236,9 @@ impl Store {
         task.planned = Some(effective);
         task.status = TodoStatus::Blocked;
         if ready {
+            if execute {
+                super::production::begin(&transaction, &self.root, &mut task)?;
+            }
             let response = persist(&transaction, &self.database_id, task, "CheckoutPrepared")?;
             cache(&transaction, request, &operation, &response)?;
             transaction.commit()?;
@@ -249,6 +275,19 @@ impl Store {
                 }
             }
         }
+        let prepared = execute
+            && task
+                .checkout
+                .as_ref()
+                .is_some_and(|c| matches!(c.state, State::Ready));
+        if prepared
+            && let Err(error) = super::production::begin(&transaction, &self.root, &mut task)
+            && let Some(checkout) = task.checkout.as_mut()
+        {
+            checkout.state = State::Blocked {
+                reason: error.message,
+            };
+        }
         let response = persist(
             &transaction,
             &self.database_id,
@@ -261,7 +300,7 @@ impl Store {
     }
     pub(super) fn reconcile_checkouts(&mut self) -> Result<(), Fault> {
         let ids = {
-            let mut statement=self.connection.prepare("SELECT id FROM todos WHERE checkout IS NOT NULL AND deleted_at IS NULL AND status!='cancelled'")?;
+            let mut statement=self.connection.prepare("SELECT id FROM todos WHERE checkout IS NOT NULL AND deleted_at IS NULL AND status NOT IN ('cancelled','completed') AND (production IS NULL OR production='null')")?;
             statement
                 .query_map([], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?

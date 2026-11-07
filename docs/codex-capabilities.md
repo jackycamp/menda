@@ -22,7 +22,9 @@ multi-agent work. Native execpolicy rules remain enabled. No command uses
 Project instructions and native rules still apply within the declared sandbox.
 Applicable project-root-to-cwd `.codex/config.toml` layers are rejected before
 execution, without reading their contents. User configuration is not a claim of
-complete isolation: managed system/cloud policy may further constrain capability.
+complete isolation: managed system/cloud policy may further constrain capability. Managed MCP
+integrations are outside the tested configuration scope; this is not a claim
+that all external tool configurations are hermetic.
 The adapter does not assume an empty MCP configuration table disables servers.
 
 New conversations must return a valid native `thread.started` identity. An exact
@@ -37,7 +39,7 @@ contradictory output or an unexpected resume identity fail without fallback.
 The runner retains bounded stdout/stderr logs, waits for stopped processes, and
 then validates native JSONL and the role result separately. A zero exit code is
 not a successful result. The final file must match the final native agent message.
-Role schemas require verification reports for implementation and review. Reports
+Role results are bounded to 32 KiB. Role schemas require verification reports for implementation and review. Reports
 can reference retained `stdout.log` or `stderr.log`; they do not turn unknown or
 skipped checks into passing checks. Workflow guards validate findings and the
 current review identity again before advancing.
@@ -94,3 +96,12 @@ The command and JSONL contracts are based on the official
 and [sandbox documentation](https://learn.chatgpt.com/docs/sandboxing), checked on
 6 November 2026. Installed help and the live probes establish the tested behavior;
 the documentation alone does not prove local authentication or policy enforcement.
+
+
+Production review receives selected native command records and the implementation
+report, not agent messages or the implementation conversation. Human snapshots
+retain requirements, reports and selected command output. Evidence excerpts are
+labelled when limited; the complete native logs remain retained. A model setting
+of `default` records the provider-default selector with the tested CLI version;
+it does not claim the probed model is forced. Explicit model/effort overrides are
+frozen and remain exact session compatibility keys.

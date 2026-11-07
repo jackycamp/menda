@@ -101,6 +101,8 @@ pub(crate) struct Execution {
     pub(crate) scenario: Option<FixtureScenario>,
     #[serde(default)]
     pub(crate) contract: super::provider::ResultContract,
+    #[serde(default)]
+    pub(crate) native_result: Option<super::provider::NativeResult>,
     pub(crate) spec: Spec,
     pub(crate) phase: Phase,
     pub(crate) process: Option<ProcessIdentity>,

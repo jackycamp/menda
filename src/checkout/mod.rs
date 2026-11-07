@@ -45,6 +45,7 @@ pub(crate) fn preview(path: &str) -> Result<Preview, Fault> {
     let observed = inspect(path)?;
     let status = baseline::status(&observed.workspace.path)?;
     Ok(Preview {
+        execution: None,
         directory: observed.workspace.path,
         branch: observed.branch,
         commit: observed.commit,

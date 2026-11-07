@@ -36,7 +36,7 @@ pub(super) fn prepare(
         .join("executions")
         .join(&id);
     let executable = std::env::current_exe().map_err(|e| Fault::new("execution", e.to_string()))?;
-    let execution=Execution { id:id.clone(),workstream_id:task.id.clone(),launch_token:token.clone(),fixture:true,scenario:Some(scenario),contract:Default::default(),
+    let execution=Execution { id:id.clone(),workstream_id:task.id.clone(),launch_token:token.clone(),fixture:true,scenario:Some(scenario),contract:Default::default(),native_result:None,
         spec:Spec { executable,arguments:vec!["--fixture-child".into(),scenario.name().into(),id.clone(),token.clone(),artifacts.join("fixture-result.json").to_string_lossy().into_owned()],directory:managed.path.clone(),prompt:serde_json::json!({"fixture":true,"execution_id":id,"objective":task.objective,"acceptance":task.acceptance}).to_string(),timeout_seconds:managed.effective.step_timeout_seconds,output_limit:1024*1024,artifacts,permission:"fixed local fixture process; no provider; process-group supervision is not a filesystem sandbox".into() },
         phase:Phase::LaunchIntended,process:None,cancellation_requested:false,intended_at:timestamp()?,finished_at:None };
     transaction.execute(
@@ -59,9 +59,19 @@ pub(super) fn load(connection: &Connection, id: &str) -> Result<Execution, Fault
 pub(super) fn history(connection: &Connection, id: &str) -> Result<Vec<Execution>, Fault> {
     let mut query = connection
         .prepare("SELECT record FROM executions WHERE workstream_id=?1 ORDER BY rowid")?;
-    let records = query
-        .query_map([id], |r| r.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut records = Vec::new();
+    let mut size = 0;
+    for row in query.query_map([id], |r| r.get::<_, String>(0))? {
+        let json = row?;
+        size += json.len();
+        if size > crate::ipc::protocol::MAX_RESPONSE / 2 {
+            return Err(Fault::new(
+                "history_limit",
+                "Execution history exceeds the bounded response limit; retained artifacts remain available",
+            ));
+        }
+        records.push(json);
+    }
     records
         .into_iter()
         .map(|s| serde_json::from_str(&s).map_err(Into::into))
@@ -174,29 +184,45 @@ impl Store {
             load(&self.connection, id)?
         } else {
             let json:Option<String>=self.connection.query_row("SELECT record FROM executions WHERE active=1 AND (json_extract(record,'$.phase.phase')='launch_intended' OR (json_extract(record,'$.phase.phase')='cancelling' AND json_type(record,'$.process')='null'))",[],|r|r.get(0)).optional()?;
-            let Some(json) = json else { return Ok(None) };
+            let Some(json) = json else {
+                return self.prepare_next_production();
+            };
             serde_json::from_str(&json)?
         };
         if matches!(update, Update::Inspect)
             && id.is_some()
             && matches!(execution.phase, Phase::LaunchIntended)
         {
-            let task = todo(&self.connection, &execution.workstream_id)?;
-            let managed = task
-                .managed
-                .as_ref()
-                .ok_or_else(|| Fault::new("workspace", "launch has no managed ownership"))?;
-            crate::worktrees::reconcile(managed)?;
-            if managed.owner != execution.workstream_id || managed.path != execution.spec.directory
-            {
-                return Err(Fault::new(
-                    "workspace",
-                    "launch specification does not match workspace owner",
-                ));
+            if matches!(
+                execution.contract,
+                crate::core::provider::ResultContract::Codex(_)
+            ) {
+                super::production::validate_launch(&self.connection, &execution)?;
+            } else {
+                let task = todo(&self.connection, &execution.workstream_id)?;
+                let managed = task
+                    .managed
+                    .as_ref()
+                    .ok_or_else(|| Fault::new("workspace", "launch has no managed ownership"))?;
+                crate::worktrees::reconcile(managed)?;
+                if managed.owner != execution.workstream_id
+                    || managed.path != execution.spec.directory
+                {
+                    return Err(Fault::new(
+                        "workspace",
+                        "launch specification does not match workspace owner",
+                    ));
+                }
             }
         }
         if matches!(update, Update::Inspect) {
             return Ok(Some(execution));
+        }
+        if matches!(
+            execution.contract,
+            crate::core::provider::ResultContract::Codex(_)
+        ) {
+            return self.native_update(execution, update);
         }
         let mut execution = execution;
         let transaction = self.connection.transaction()?;

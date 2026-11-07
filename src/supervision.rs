@@ -20,7 +20,7 @@ pub(crate) async fn run(
             Ok(Some(execution)) => execution,
             Ok(None) => continue,
             Err(error) => {
-                eprintln!("mendad: fixture dispatch blocked: {error}");
+                eprintln!("mendad: execution dispatch blocked: {error}");
                 continue;
             }
         };
@@ -93,6 +93,7 @@ pub(crate) async fn run(
             return;
         }
         let _ = changes.send(());
+        wake.notify_one();
         if *shutdown.borrow() {
             return;
         }

@@ -1,6 +1,6 @@
-# Todo daemon and IPC
+# Local daemon and IPC
 
-Tasks 03–06 connect the production board and task form to the durable Todo daemon.
+The production board and task form use the local durable daemon.
 `menda --demo` continues to use its isolated in-memory fixtures.
 
 Build both executables before using IPC:
@@ -12,7 +12,7 @@ cargo build --bins
 `mendad [--data-dir ABSOLUTE_PATH]` runs the daemon in the foreground. Without an
 override it uses `~/.menda`. The daemon creates private application directories,
 `menda.db`, a diagnostic PID file, and `run/menda.sock`. It stores no agent
-credentials and runs no agents. Saving and registering use read-only Git discovery. Normal Start prepares Current branch or New branch in the selected checkout; real execution stays disabled. Worktree is Coming soon. See [Start options](start-options.md).
+credentials and runs no agents. Saving and registering use read-only Git discovery. Normal Start prepares Current branch or New branch in the selected checkout; authorized Codex workflows use the selected checkout. Worktree is Coming soon. See [Start options](start-options.md).
 
 `menda [--data-dir ABSOLUTE_PATH] ipc` reads one newline-terminated JSON request
 from stdin, starts the sibling `mendad` executable if necessary, and prints JSON
@@ -36,13 +36,13 @@ disposable Git repository and preserves it throughout the demonstration.
 ## Requests
 
 Transport is newline-delimited UTF-8 JSON over a Unix domain socket. Protocol
-version 6 requires `version`, `request_id`, and `kind`. Request IDs contain 1 to
+version 7 requires `version`, `request_id`, and `kind`. Request IDs contain 1 to
 128 bytes without control characters. These examples use an isolated directory:
 
 ```sh
 menda_data_dir="$(mktemp -d /tmp/menda-ipc.XXXXXX)"
 target/debug/menda --data-dir "$menda_data_dir" ipc <<'JSON'
-{"version":6,"request_id":"create-example-1","kind":"create_todo","draft":{"repo_path":"/absolute/path/to/your/repository","title":"Add greeting","objective":"Add a greeting function and a test","acceptance":"The test passes"}}
+{"version":7,"request_id":"create-example-1","kind":"create_todo","draft":{"repo_path":"/absolute/path/to/your/repository","title":"Add greeting","objective":"Add a greeting function and a test","acceptance":"The test passes"}}
 JSON
 ```
 
@@ -61,10 +61,12 @@ Supported kinds:
 | `register_project` | `repo_path` | `project`, including registration and cursor |
 | `ping` | none | `pong`, including daemon PID and `preparation`/`simulation`/`fixture_execution` mode |
 | `get_history` | `id` | `history`, with task ID and chronological attempts |
-| `start` | `id`, `expected_revision`, optional `choice` | `mutation`; Current/New checkout preparation in normal mode, fake workflow in simulation |
-| `request_changes` | `id`, `expected_revision`, `feedback` | `mutation`; simulation mode only |
+| `start` | `id`, `expected_revision`, optional `choice`, `consent` | `mutation`; authorized Current/New native workflow in normal mode, fake workflow in simulation |
+| `request_changes` | `id`, `expected_revision`, `feedback` | `mutation`; native or simulated review feedback |
 | `respond` | `id`, `expected_revision`, `response` | `mutation`; records clarification, does not Resume |
 | `resume` | `id`, `expected_revision` | `mutation`; guarded simulation continuation |
+| `approve_snapshot` | `id`, `expected_revision`, `snapshot_id` | `mutation`; exact pending native snapshot approval; changed source invalidates and blocks |
+| `read_snapshot` | `id`, `snapshot_id`, `offset`, `limit` (1..16384) | `review_page`; retained text, next offset and EOF |
 | `approve` | `id`, `expected_revision`, `review_token` | `mutation`; explicit simulated approval |
 | `create_todo` | `draft` | `mutation`, including `change` and `cursor` |
 | `update_todo` | `id`, `expected_revision`, `draft` | `mutation` |
@@ -117,7 +119,7 @@ To stop the example daemon cleanly:
 
 ```sh
 target/debug/menda --data-dir "$menda_data_dir" ipc <<'JSON'
-{"version":6,"request_id":"stop-example-1","kind":"shutdown"}
+{"version":7,"request_id":"stop-example-1","kind":"shutdown"}
 JSON
 ```
 
@@ -321,3 +323,23 @@ provisioning. The protocol handshake rejects that pairing, even when `choice`
 is omitted. A failed handshake never starts a competing writer. Use the shutdown
 procedure above with the old matching client or its verified daemon PID. Tests
 never stop or restart the user's real application daemon.
+
+
+Protocol7 fences native Start authorization from prep-only clients. In normal
+mode, `consent:true` or a permitting global setting is required before any branch
+mutation. The frozen workflow is explicitly non-simulated. `get_executions` returns
+native attempts with actual session/results and retained artifact locations;
+`get_history` remains the simulation attempt API. Log pages name their execution
+and stream. Native history responses are bounded; oversized histories return a
+limit error while their artifacts remain retained.
+
+`approve_snapshot` names the pending retained ID and expected revision. It checks
+all task executions have proven stopped, checks the checkout owner/branch/native
+identities and revalidates HEAD/index/content. Approval decision, Done and release
+share one transaction. A source mismatch returns a Blocked mutation with an
+invalidation event; no approval or release occurs. Old snapshot text remains
+readable after source edits. Native `resume`/clarification recovery controls are
+not enabled here; interrupted work remains fenced. Cancel can release only a
+proven stopped owner. The normal-mode wire tag stays `preparation` for existing
+application-directory identity; it does not imply that authorized native work is
+simulated or disabled.

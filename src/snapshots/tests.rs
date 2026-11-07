@@ -291,6 +291,7 @@ fn retained_review_pages_keep_requirements_original_dirty_work_and_staged_only_c
         gaps: vec!["Read-only reviewer did not rerun tests".into()],
     };
     let context = crate::core::snapshot::Context {
+        execution_evidence: vec![],
         title: "Greeting task".into(),
         objective: "Add a greeting function".into(),
         acceptance: "Greeting test passes".into(),

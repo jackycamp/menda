@@ -15,6 +15,8 @@ impl App {
                 WorkflowAction::Start { .. }
                 | WorkflowAction::CheckoutStart(_)
                 | WorkflowAction::CancelCheckout
+                | WorkflowAction::CancelProduction
+                | WorkflowAction::ApproveSnapshot { .. }
                 | WorkflowAction::FixtureStart { .. }
                 | WorkflowAction::CancelFixture
                 | WorkflowAction::Approve { .. } => key.code == KeyCode::Enter,
@@ -25,6 +27,7 @@ impl App {
             if submit {
                 let operation = match &dialog.action {
                     WorkflowAction::Start { scenario } => Operation::Start {
+                        consent: false,
                         choice: Default::default(),
                         id: dialog.id.clone(),
                         expected_revision: dialog.revision,
@@ -40,6 +43,13 @@ impl App {
                         expected_revision: dialog.revision,
                     },
                     WorkflowAction::CheckoutStart(options) => {
+                        let consent = match options.consent() {
+                            Ok(consent) => consent,
+                            Err(message) => {
+                                dialog.error = Some(message.into());
+                                return;
+                            }
+                        };
                         let choice = match options.choice() {
                             Ok(choice) => choice,
                             Err(message) => {
@@ -48,12 +58,27 @@ impl App {
                             }
                         };
                         Operation::Start {
+                            consent,
                             id: dialog.id.clone(),
                             expected_revision: dialog.revision,
                             scenario: crate::core::workflow::Scenario::Happy,
                             choice,
                         }
                     }
+                    WorkflowAction::CancelProduction => Operation::Cancel {
+                        id: dialog.id.clone(),
+                        expected_revision: dialog.revision,
+                    },
+                    WorkflowAction::ApproveSnapshot { snapshot_id } => Operation::ApproveSnapshot {
+                        id: dialog.id.clone(),
+                        expected_revision: dialog.revision,
+                        snapshot_id: snapshot_id.clone(),
+                    },
+                    WorkflowAction::NativeFeedback => Operation::RequestChanges {
+                        id: dialog.id.clone(),
+                        expected_revision: dialog.revision,
+                        feedback: dialog.text.clone(),
+                    },
                     WorkflowAction::CancelCheckout => Operation::Cancel {
                         id: dialog.id.clone(),
                         expected_revision: dialog.revision,
@@ -105,7 +130,9 @@ impl App {
                         }
                         _ => {}
                     },
-                    WorkflowAction::Feedback | WorkflowAction::Clarification => match key.code {
+                    WorkflowAction::Feedback
+                    | WorkflowAction::Clarification
+                    | WorkflowAction::NativeFeedback => match key.code {
                         KeyCode::Backspace => {
                             dialog.text.pop();
                         }
@@ -188,6 +215,14 @@ impl App {
         }
     }
     fn open_checkout_control(&mut self, code: KeyCode) {
+        if self
+            .selected()
+            .and_then(|i| self.source.tasks[i].record.as_ref())
+            .is_some_and(|r| r.production.is_some())
+        {
+            self.open_native_control(code);
+            return;
+        }
         if self.live.is_none() {
             self.notice = "Demo does not prepare real checkouts.".into();
             return;

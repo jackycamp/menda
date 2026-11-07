@@ -4,6 +4,8 @@ mod checkout;
 mod execution;
 #[path = "managed.rs"]
 mod managed;
+#[path = "production/mod.rs"]
+mod production;
 #[path = "reservations.rs"]
 mod reservations;
 #[path = "simulation.rs"]
@@ -46,8 +48,8 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 8 {
-            bail!("unsupported database schema {version}; this daemon supports schema 8");
+        if version > 9 {
+            bail!("unsupported database schema {version}; this daemon supports schema 9");
         }
         if version != 0 {
             let saved_mode: Option<String> = connection
@@ -130,6 +132,11 @@ impl Store {
             transaction.execute_batch(include_str!("migration-8.sql"))?;
             transaction.commit()?;
         }
+        if version < 9 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migration-9.sql"))?;
+            transaction.commit()?;
+        }
         let saved_mode: Option<String> = connection
             .query_row(
                 "SELECT value FROM metadata WHERE key='execution_mode'",
@@ -180,6 +187,9 @@ impl Store {
             .map_err(|fault| anyhow::anyhow!("{}", fault.message))?;
         store
             .interrupt_executions()
+            .map_err(|f| anyhow::anyhow!("{}", f.message))?;
+        store
+            .interrupt_production()
             .map_err(|f| anyhow::anyhow!("{}", f.message))?;
         Ok(store)
     }
@@ -235,10 +245,7 @@ impl Store {
         }
         if matches!(
             request.operation,
-            Operation::RequestChanges { .. }
-                | Operation::Approve { .. }
-                | Operation::Respond { .. }
-                | Operation::Resume { .. }
+            Operation::Approve { .. } | Operation::Respond { .. } | Operation::Resume { .. }
         ) && self.mode != crate::core::models::ExecutionMode::Simulation
         {
             return Err(Fault::new(
@@ -247,6 +254,30 @@ impl Store {
             ));
         }
         let body = match &request.operation {
+            Operation::ReadSnapshot {
+                id,
+                snapshot_id,
+                offset,
+                limit,
+            } => {
+                let snapshot = snapshots::load(&transaction, id, snapshot_id)?;
+                ResponseBody::ReviewPage {
+                    id: id.clone(),
+                    page: crate::snapshots::review_page(&snapshot, *offset, *limit)
+                        .map_err(|reason| Fault::new("snapshot", reason))?,
+                }
+            }
+            Operation::ApproveSnapshot {
+                id,
+                expected_revision,
+                snapshot_id,
+            } => production::approve(
+                &transaction,
+                &self.database_id,
+                id,
+                *expected_revision,
+                snapshot_id,
+            )?,
             Operation::GetStartOptions { id } => {
                 if self.mode != crate::core::models::ExecutionMode::Preparation {
                     return Err(Fault::new(
@@ -260,9 +291,15 @@ impl Store {
                     [&task.project_id],
                     |row| row.get(0),
                 )?;
+                let mut preview = crate::checkout::preview(&repo)?;
+                let mut effective = self.config.planned(&repo, Some("current"))?;
+                effective.workspace_mode = crate::core::settings::WorkspaceMode::Existing;
+                effective.max_concurrent_agents = 1;
+                effective.max_process_retries = 0;
+                preview.execution = Some(Box::new(effective));
                 ResponseBody::StartOptions {
                     id: id.clone(),
-                    preview: crate::checkout::preview(&repo)?,
+                    preview,
                 }
             }
             Operation::StartFixture { .. } => {
@@ -276,7 +313,11 @@ impl Store {
                 expected_revision,
             } => {
                 if self.mode == crate::core::models::ExecutionMode::Preparation {
-                    checkout::cancel(&transaction, &self.database_id, id, *expected_revision)?
+                    if todo(&transaction, id)?.production.is_some() {
+                        production::cancel(&transaction, &self.database_id, id, *expected_revision)?
+                    } else {
+                        checkout::cancel(&transaction, &self.database_id, id, *expected_revision)?
+                    }
                 } else {
                     execution::cancel(
                         &transaction,
@@ -305,6 +346,7 @@ impl Store {
                 expected_revision,
                 scenario,
                 choice,
+                ..
             } => {
                 if self.mode != crate::core::models::ExecutionMode::Simulation
                     || !choice.is_current()
@@ -321,6 +363,19 @@ impl Store {
                     id,
                     *expected_revision,
                     *scenario,
+                )?
+            }
+            Operation::RequestChanges {
+                id,
+                expected_revision,
+                feedback,
+            } if self.mode == crate::core::models::ExecutionMode::Preparation => {
+                production::feedback(
+                    &transaction,
+                    &self.database_id,
+                    id,
+                    *expected_revision,
+                    feedback.clone(),
                 )?
             }
             Operation::RequestChanges {
@@ -557,6 +612,7 @@ fn create(
     let now = timestamp()?;
     let project = project(transaction, &draft.repo_path, now, config)?;
     let todo = Todo {
+        production: None,
         checkout: None,
         execution: None,
         managed: None,
@@ -726,12 +782,13 @@ fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
 }
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
-    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=todos.id),checkout FROM todos WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
+    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=todos.id ORDER BY rowid DESC LIMIT 1),checkout,production FROM todos WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
         .optional()?.ok_or_else(|| Fault::new("not_found", "Todo does not exist"))
 }
 
 fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
     Ok(Todo {
+        production: read_json(row, 14)?,
         managed: read_json(row, 11)?,
         execution: read_json(row, 12)?,
         checkout: read_json(row, 13)?,
@@ -806,7 +863,7 @@ fn bounded_rows<T: Serialize>(
 }
 
 fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
-    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=todos.id),checkout FROM todos WHERE deleted_at IS NULL ORDER BY rowid")?;
+    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=todos.id ORDER BY rowid DESC LIMIT 1),checkout,production FROM todos WHERE deleted_at IS NULL ORDER BY rowid")?;
     bounded_rows(statement.query_map([], read_todo)?)
 }
 

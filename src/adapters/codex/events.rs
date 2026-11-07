@@ -164,6 +164,9 @@ pub(super) fn decode(
     final_bytes: &[u8],
     contract: &Contract,
 ) -> Result<NativeResult, String> {
+    if final_bytes.len() > 32 * 1024 {
+        return Err("Native role result exceeds 32 KiB".into());
+    }
     if log.len() > 8 * 1024 * 1024 {
         return Err("Native JSONL log exceeds 8 MiB".into());
     }
@@ -185,7 +188,17 @@ pub(super) fn decode(
             .and_then(Value::as_str)
             .ok_or("Native event has no type")?
         {
-            "error" | "turn.failed" => return Err(format!("Codex native failure: {event}")),
+            "error" | "turn.failed" => {
+                let message = event
+                    .get("message")
+                    .or_else(|| event.pointer("/error/message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("native failure; inspect stdout.log");
+                return Err(format!(
+                    "Codex native failure: {}",
+                    message.chars().take(2048).collect::<String>()
+                ));
+            }
             "thread.started" => {
                 let id = event
                     .get("thread_id")

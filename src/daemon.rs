@@ -55,7 +55,7 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
         None
     };
     let (stop_sender, mut stop_receiver) = watch::channel(false);
-    let fixture_supervisor = if mode == crate::core::models::ExecutionMode::FixtureExecution {
+    let fixture_supervisor = if mode != crate::core::models::ExecutionMode::Simulation {
         Some(tokio::spawn(crate::supervision::run(
             database.clone(),
             wake.clone(),

@@ -85,6 +85,7 @@ pub(crate) fn contract(
         cli_version: version,
         policy,
         requested_session: resume.map(|s| s.id.clone()),
+        source_fingerprint: None,
     })
 }
 pub(crate) fn arguments(contract: &Contract, directory: &Path, artifacts: &Path) -> Vec<String> {
@@ -150,5 +151,44 @@ pub(crate) fn retained(execution: &Execution) -> Result<NativeResult, String> {
     )?)
     .map_err(|e| format!("Retained native result is invalid: {e}"))
 }
+/// Select command records only; native agent messages and conversation prompts stay private.
+pub(crate) fn verification_evidence(
+    execution: &Execution,
+) -> Result<Vec<crate::core::provider::CommandEvidence>, String> {
+    let bytes = events::read(
+        &execution.spec.artifacts.join("stdout.log"),
+        8 * 1024 * 1024,
+    )?;
+    let mut evidence = Vec::new();
+    for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+        if line.len() > 256 * 1024 {
+            return Err("Native command evidence event exceeded its bound".into());
+        }
+        let event: serde_json::Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
+        if event["type"] == "item.completed" && event["item"]["type"] == "command_execution" {
+            let item = &event["item"];
+            let output = item["aggregated_output"].as_str().unwrap_or("");
+            evidence.push(crate::core::provider::CommandEvidence {
+                execution_id: execution.id.clone(),
+                command: item["command"]
+                    .as_str()
+                    .unwrap_or("Command not reported")
+                    .chars()
+                    .take(1024)
+                    .collect(),
+                exit_code: item["exit_code"]
+                    .as_i64()
+                    .and_then(|code| i32::try_from(code).ok()),
+                output: output.chars().take(1024).collect(),
+                output_truncated: output.chars().count() > 1024,
+            });
+            if evidence.len() > 4 {
+                evidence.remove(0);
+            }
+        }
+    }
+    Ok(evidence)
+}
+
 #[cfg(test)]
 mod tests;

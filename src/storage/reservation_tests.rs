@@ -22,7 +22,7 @@ fn assert_keys(store: &Store, task: &Todo) {
 fn normal_start(store: &mut Store, repo: &Path) -> Result<ResponseBody, Fault> {
     let task = started(
         store
-            .handle(&request(
+            .preparation_request(&request(
                 "normal-create",
                 Operation::CreateTodo {
                     draft: TodoDraft {
@@ -36,9 +36,10 @@ fn normal_start(store: &mut Store, repo: &Path) -> Result<ResponseBody, Fault> {
             ))
             .expect("normal save"),
     );
-    store.handle(&request(
+    store.preparation_request(&request(
         "normal-start",
         Operation::Start {
+            consent: false,
             id: task.id,
             expected_revision: task.revision,
             scenario: crate::core::workflow::Scenario::Happy,
@@ -80,7 +81,7 @@ fn schema_six_migration_backfills_retained_managed_native_proof() {
     drop(store);
     let database = root.path().join("menda.db");
     let connection = rusqlite::Connection::open(&database).expect("legacy DB");
-    connection.execute_batch("DROP TABLE approval_decisions; DROP TABLE review_snapshots; DROP INDEX reserved_checkout_identity; DROP INDEX reserved_git_directory_identity; ALTER TABLE workspace_reservations DROP COLUMN workspace_identity; ALTER TABLE workspace_reservations DROP COLUMN git_directory_identity; ALTER TABLE todos DROP COLUMN checkout; PRAGMA user_version=6;").expect("schema six fixture");
+    connection.execute_batch("ALTER TABLE todos DROP COLUMN production; DROP INDEX one_execution_slot; CREATE UNIQUE INDEX one_fixture_slot ON executions(active) WHERE active=1; DROP TABLE approval_decisions; DROP TABLE review_snapshots; DROP INDEX reserved_checkout_identity; DROP INDEX reserved_git_directory_identity; ALTER TABLE workspace_reservations DROP COLUMN workspace_identity; ALTER TABLE workspace_reservations DROP COLUMN git_directory_identity; ALTER TABLE todos DROP COLUMN checkout; PRAGMA user_version=6;").expect("schema six fixture");
     drop(connection);
     let store = Store::open(&database).expect("migrate and backfill");
     assert_keys(&store, &prepared);
@@ -157,7 +158,7 @@ fn conflicting_legacy_native_claims_fail_startup_without_releasing_either_owner(
     let prepared = started(start(&mut store, &task).expect("managed Start"));
     let conflicting = started(
         store
-            .handle(&request(
+            .preparation_request(&request(
                 "conflicting-create",
                 Operation::CreateTodo {
                     draft: TodoDraft {
