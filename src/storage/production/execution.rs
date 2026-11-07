@@ -47,7 +47,15 @@ pub(super) fn prepare(
     let initial =
         super::super::snapshots::load(transaction, &task.id, &production.initial_snapshot)?;
     crate::snapshots::verify(&initial).map_err(fault)?;
-    let prompt = super::prompt::build(task, step, &captured, &initial)?;
+    let input = if step == Step::Review {
+        Some(
+            crate::snapshots::retain(root, &task.id, Some(initial.id.clone()), &captured)
+                .map_err(fault)?,
+        )
+    } else {
+        None
+    };
+    let prompt = super::prompt::build(task, step, &captured, &initial, input.as_ref())?;
     let role = match step {
         Step::Implement => &workflow.effective.implementation,
         Step::Review => &workflow.effective.review,

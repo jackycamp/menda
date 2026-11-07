@@ -52,3 +52,30 @@ pub(crate) struct Page {
     pub(crate) eof: bool,
     pub(crate) text: String,
 }
+
+/// Version deltas are shared by provider handoffs and retained human review.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub(crate) path: String,
+    pub(crate) before: Option<Entry>,
+    pub(crate) after: Option<Entry>,
+}
+pub(crate) fn changes(before: &[Entry], after: &[Entry]) -> Vec<Change> {
+    let before: std::collections::BTreeMap<_, _> =
+        before.iter().map(|e| (e.path.as_str(), e)).collect();
+    let after: std::collections::BTreeMap<_, _> =
+        after.iter().map(|e| (e.path.as_str(), e)).collect();
+    let paths: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let left = before.get(path).copied();
+            let right = after.get(path).copied();
+            (left != right).then(|| Change {
+                path: path.into(),
+                before: left.cloned(),
+                after: right.cloned(),
+            })
+        })
+        .collect()
+}

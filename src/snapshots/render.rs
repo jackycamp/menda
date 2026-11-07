@@ -1,7 +1,6 @@
 //! Human review reads retained versions, including staged content hidden by a combined diff.
 use super::{Snapshot, blob_bytes};
 use crate::core::snapshot::Entry;
-use std::collections::BTreeMap;
 use std::fmt::Write;
 const REPORT_LIMIT: usize = 64 * 1024 * 1024;
 fn change(
@@ -12,18 +11,13 @@ fn change(
     after: &Snapshot,
     right: &[Entry],
 ) -> Result<(), String> {
-    let left: BTreeMap<_, _> = left.iter().map(|e| (e.path.as_str(), e)).collect();
-    let right: BTreeMap<_, _> = right.iter().map(|e| (e.path.as_str(), e)).collect();
-    let paths: std::collections::BTreeSet<_> = left.keys().chain(right.keys()).copied().collect();
+    let changes = crate::core::snapshot::changes(left, right);
     let _ = writeln!(text, "\n{label}");
-    let mut count = 0;
-    for path in paths {
-        let original = left.get(path).copied();
-        let current = right.get(path).copied();
-        if original == current {
-            continue;
-        }
-        count += 1;
+    let count = changes.len();
+    for change in changes {
+        let path = &change.path;
+        let original = change.before.as_ref();
+        let current = change.after.as_ref();
         let _ = writeln!(
             text,
             "\n{path} | {} → {}",

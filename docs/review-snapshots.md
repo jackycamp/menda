@@ -8,7 +8,9 @@ from both the starting commit and the working file.
 Before the first provider invocation, Menda retains the complete supported initial
 state. This includes staged, unstaged and untracked bytes. Review shows original
 changes separately from task changes. Legacy preparation records with hashes alone
-do not become running tasks automatically.
+do not become running tasks automatically. Before each invocation, Menda compares
+the source with the last accepted stopped state. An unexpected edit blocks the
+next invocation and retains ownership.
 
 Snapshots include regular text and binary files, executable modes, deletions,
 symlink target bytes and empty new files. A rename can appear as deletion/addition.
@@ -27,6 +29,13 @@ Private artifacts use unique directories and exclusive file creation. Blob bytes
 have SHA-256 digests. Files and directories are synced before a database reference
 can be published. A partial artifact failure creates no pending review. Historical
 metadata is immutable; approval decisions change a separate state/decision record.
+
+Fresh provider review receives read-only initial and current snapshot references,
+including manifests and retained blob directories. A shared version comparison
+identifies task changes independently for HEAD, index, working and untracked
+files. Original untracked bytes remain available when the task overwrites them;
+Git does not need to contain those original bytes. The bounded handoff excludes
+the implementation conversation.
 
 The retained review includes the requirements, implementation summary and
 verification, reviewer findings and gaps, evidence references, disputes and the

@@ -721,6 +721,7 @@ fn fresh_review_prompt_contains_selected_command_evidence_but_no_implementation_
     use crate::core::execution::{Execution, Phase, Spec};
     use crate::core::outcomes::{Implementation, Plan, Verification};
     let (root, mut store, repo, task) = fixture();
+    fs::write(repo.join("user.txt"), b"original user bytes").expect("initial untracked");
     let mut prepared =
         mutation(start(&mut store, &task, Choice::Current).expect("test preparation"));
     let checkout = prepared.checkout.as_ref().expect("checkout");
@@ -728,6 +729,11 @@ fn fresh_review_prompt_contains_selected_command_evidence_but_no_implementation_
         crate::snapshots::capture(&repo, &checkout.starting_commit).expect("source versions");
     let initial =
         crate::snapshots::retain(root.path(), &task.id, None, &captured).expect("initial");
+    fs::write(repo.join("user.txt"), b"task changed untracked content").expect("task edit");
+    let current =
+        crate::snapshots::capture(&repo, &checkout.starting_commit).expect("current versions");
+    let input = crate::snapshots::retain(root.path(), &task.id, Some(initial.id.clone()), &current)
+        .expect("review input");
     let mut workflow = crate::core::workflow::Workflow::new_production(checkout.effective.clone());
     workflow.plan = Some(Plan {
         plan: vec!["Plan".into()],
@@ -780,8 +786,9 @@ fn fresh_review_prompt_contains_selected_command_evidence_but_no_implementation_
     let prompt = super::production::prompt::build(
         &prepared,
         crate::core::workflow::Step::Review,
-        &captured,
+        &current,
         &initial,
+        Some(&input),
     )
     .expect("fresh selected handoff");
     for expected in [
@@ -793,6 +800,36 @@ fn fresh_review_prompt_contains_selected_command_evidence_but_no_implementation_
     ] {
         assert!(prompt.contains(expected), "missing handoff {expected}");
     }
+    let handoff: serde_json::Value =
+        serde_json::from_str(prompt.split_once("\n\n").expect("structured handoff").1)
+            .expect("handoff JSON");
+    let requirements = &handoff["requirements"];
+    let archive = |key: &str| -> crate::core::snapshot::Snapshot {
+        let manifest = requirements[key]["manifest"]
+            .as_str()
+            .expect("manifest path");
+        serde_json::from_slice(&fs::read(manifest).expect("read-only retained manifest"))
+            .expect("canonical snapshot")
+    };
+    let original = archive("initial_snapshot");
+    let reviewed = archive("review_input_snapshot");
+    let change = requirements["task_delta"]["untracked"]
+        .as_array()
+        .expect("untracked delta")
+        .iter()
+        .find(|v| v["path"] == "user.txt")
+        .expect("overwritten untracked file");
+    let before = change["before"]["blob"].as_str().expect("original blob");
+    let after = change["after"]["blob"].as_str().expect("task blob");
+    assert_ne!(before, after);
+    assert_eq!(
+        crate::snapshots::read(&original, before).expect("retrieve original"),
+        b"original user bytes"
+    );
+    assert_eq!(
+        crate::snapshots::read(&reviewed, after).expect("retrieve task bytes"),
+        b"task changed untracked content"
+    );
     assert!(!prompt.contains("PRIVATE IMPLEMENTATION CONVERSATION"));
     assert!(!prompt.contains("PRIVATE IMPLEMENTATION PROMPT"));
 }
