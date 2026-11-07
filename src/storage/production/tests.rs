@@ -167,3 +167,71 @@ fn external_edit_after_implementation_blocks_review_without_adopting_the_edit() 
         1
     );
 }
+
+#[test]
+fn ancestor_sync_failure_never_publishes_an_initial_snapshot_reference() {
+    let (root, mut store, repo, task) = fixture();
+    crate::snapshots::fail_next_directory_sync(root.path());
+    let error = start(&mut store, &task)
+        .expect_err("ancestor durability is required before initial publication");
+    assert!(error.message.contains("ancestor sync failure"), "{error:?}");
+    let unchanged = todo(&store.connection, &task.id).expect("unchanged Todo");
+    assert_eq!(unchanged.status, crate::core::models::TodoStatus::Todo);
+    assert!(
+        unchanged.production.is_none()
+            && unchanged.workflow.is_none()
+            && unchanged.checkout.is_none()
+    );
+    for table in ["review_snapshots", "executions", "workspace_reservations"] {
+        let count: i64 = store
+            .connection
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .expect("unpublished records");
+        assert_eq!(count, 0, "no {table} after failed ancestor sync");
+    }
+    assert_eq!(
+        fs::read(repo.join("user.txt")).expect("original user content"),
+        b"original dirty bytes"
+    );
+}
+
+#[test]
+fn ancestor_sync_failure_never_publishes_a_pending_review_reference() {
+    let (root, mut store, _repo, task) = fixture();
+    start(&mut store, &task).expect("authorized Start");
+    complete(&mut store);
+    complete(&mut store);
+    complete(&mut store);
+    crate::snapshots::fail_next_directory_sync(root.path());
+    complete(&mut store);
+    let blocked = todo(&store.connection, &task.id).expect("blocked readiness");
+    assert_eq!(blocked.status, crate::core::models::TodoStatus::Blocked);
+    let production = blocked.production.expect("native state");
+    assert!(production.pending_snapshot.is_none() && production.review_snapshot.is_none());
+    let pending: i64 = store
+        .connection
+        .query_row(
+            "SELECT count(*) FROM review_snapshots WHERE state='pending'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("no published pending snapshot");
+    assert_eq!(pending, 0);
+    let initial: i64 = store
+        .connection
+        .query_row(
+            "SELECT count(*) FROM review_snapshots WHERE state='initial'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("retained initial");
+    assert_eq!(initial, 1);
+    assert_eq!(
+        store
+            .connection
+            .query_row("SELECT count(*) FROM workspace_reservations", [], |r| r
+                .get::<_, i64>(0))
+            .expect("retained owner"),
+        1
+    );
+}

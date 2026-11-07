@@ -295,12 +295,38 @@ fn retain_inner(
         &directory.join("manifest.json"),
         &serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?,
     )?;
-    for path in [&blob_root, &directory, &snapshots] {
-        File::open(path)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| e.to_string())?;
+    for path in [
+        &blob_root, &directory, &snapshots, &task_root, &artifacts, root,
+    ] {
+        sync_directory(path)?;
     }
     Ok(snapshot)
+}
+#[cfg(test)]
+thread_local! {static SYNC_FAILURE:std::cell::RefCell<Option<std::path::PathBuf>>=const {std::cell::RefCell::new(None)};}
+#[cfg(test)]
+pub(crate) fn fail_next_directory_sync(path: &Path) {
+    SYNC_FAILURE.with(|fault| *fault.borrow_mut() = Some(path.to_path_buf()));
+}
+fn sync_directory(path: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    if SYNC_FAILURE.with(|fault| {
+        let mut fault = fault.borrow_mut();
+        if fault.as_deref() == Some(path) {
+            fault.take();
+            true
+        } else {
+            false
+        }
+    }) {
+        return Err(format!(
+            "Injected snapshot ancestor sync failure: {}",
+            path.display()
+        ));
+    }
+    File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|e| format!("Snapshot directory sync failed: {}: {e}", path.display()))
 }
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
