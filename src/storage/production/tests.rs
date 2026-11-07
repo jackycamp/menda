@@ -238,7 +238,7 @@ fn ancestor_sync_failure_never_publishes_a_pending_review_reference() {
 
 #[test]
 fn deleting_queued_native_task_prevents_any_invocation_and_retains_initial_evidence() {
-    let (_root, mut store, repo, task) = fixture();
+    let (root, mut store, repo, task) = fixture();
     start(&mut store, &task).expect("authorized queued native task");
     let task = todo(&store.connection, &task.id).expect("queued");
     let initial = task
@@ -256,6 +256,10 @@ fn deleting_queued_native_task_prevents_any_invocation_and_retains_initial_evide
             },
         ))
         .expect("delete queued owner");
+    drop(store);
+    let mut store =
+        Store::open(&root.path().join("menda.db")).expect("restart skips deleted native queue");
+    assert!(todo(&store.connection, &task.id).is_err());
     assert!(matches!(
         store.dispatch().expect("no tombstone dispatch"),
         crate::core::execution::Dispatch::Idle
@@ -274,7 +278,7 @@ fn deleting_queued_native_task_prevents_any_invocation_and_retains_initial_evide
 
 #[test]
 fn deleting_stopped_native_review_retains_real_snapshots_logs_and_outcomes() {
-    let (_root, mut store, repo, task) = fixture();
+    let (root, mut store, repo, task) = fixture();
     start(&mut store, &task).expect("authorized explicit native fixture");
     for _ in 0..4 {
         complete(&mut store);
@@ -303,6 +307,10 @@ fn deleting_stopped_native_review_retains_real_snapshots_logs_and_outcomes() {
             },
         ))
         .expect("delete stopped native review");
+    drop(store);
+    let mut store =
+        Store::open(&root.path().join("menda.db")).expect("restart skips deleted native review");
+    assert!(todo(&store.connection, &task.id).is_err());
     crate::snapshots::verify(&snapshot).expect("retained immutable review");
     for execution in executions {
         assert!(execution.spec.artifacts.join("stdout.log").exists());
@@ -325,5 +333,75 @@ fn deleting_stopped_native_review_retains_real_snapshots_logs_and_outcomes() {
         store
             .dispatch()
             .is_ok_and(|next| matches!(next, crate::core::execution::Dispatch::Idle))
+    );
+}
+
+#[test]
+fn deleting_stopped_blocked_native_task_survives_restart_without_a_replacement() {
+    let (root, mut store, repo, task) = fixture();
+    fs::create_dir(root.path().join("artifacts")).expect("test scenario directory");
+    fs::set_permissions(
+        root.path().join("artifacts"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .expect("private test artifacts");
+    fs::write(root.path().join("artifacts/native-scenario"), "fail_plan")
+        .expect("explicit failing native-envelope scenario");
+    start(&mut store, &task).expect("authorized explicit native fixture");
+    let execution = store
+        .execution_job(None, Update::Inspect)
+        .expect("dispatch")
+        .expect("invocation");
+    let id = execution.id.clone();
+    let artifacts = execution.spec.artifacts.clone();
+    let outcome = crate::runner::run(execution, Default::default(), |update| {
+        store
+            .execution_job(Some(&id), update)
+            .map_err(|e| e.message)?
+            .ok_or_else(|| "execution missing".into())
+    });
+    assert!(!outcome.success && outcome.stopped, "{outcome:?}");
+    store
+        .execution_job(
+            Some(&id),
+            Update::Finished {
+                success: outcome.success,
+                stopped: outcome.stopped,
+                reason: outcome.reason,
+                exit_code: outcome.exit_code,
+            },
+        )
+        .expect("persist stopped failure");
+    let task = todo(&store.connection, &task.id).expect("blocked native task");
+    assert_eq!(task.status, crate::core::models::TodoStatus::Blocked);
+    store
+        .handle(&request(
+            "delete",
+            Operation::DeleteTodo {
+                id: task.id.clone(),
+                expected_revision: task.revision,
+            },
+        ))
+        .expect("delete stopped blocked native task");
+    drop(store);
+    let mut store = Store::open(&root.path().join("menda.db"))
+        .expect("native tombstone does not break startup");
+    assert!(todo(&store.connection, &task.id).is_err());
+    assert!(matches!(
+        store.dispatch().expect("no replacement"),
+        crate::core::execution::Dispatch::Idle
+    ));
+    let retained =
+        super::super::execution::history(&store.connection, &task.id).expect("retained audit");
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].id, id);
+    assert!(matches!(
+        retained[0].phase,
+        crate::core::execution::Phase::Finished { stopped: true, .. }
+    ));
+    assert!(artifacts.join("stdout.log").exists());
+    assert_eq!(
+        fs::read(repo.join("user.txt")).expect("original source"),
+        b"original dirty bytes"
     );
 }

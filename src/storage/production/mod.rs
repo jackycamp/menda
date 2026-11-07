@@ -297,7 +297,7 @@ impl Store {
     }
     pub(super) fn interrupt_production(&mut self) -> Result<(), Fault> {
         let ids = {
-            let mut statement=self.connection.prepare("SELECT id FROM todos WHERE json_type(production)='object' AND status NOT IN ('completed','cancelled')")?;
+            let mut statement=self.connection.prepare("SELECT id FROM todos WHERE deleted_at IS NULL AND json_type(production)='object' AND status NOT IN ('completed','cancelled')")?;
             statement
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?
