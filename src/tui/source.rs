@@ -73,10 +73,7 @@ impl BoardCache {
     }
 
     pub(super) fn delete_demo(&mut self, index: usize) -> Result<(), &'static str> {
-        let task = self.tasks.get(index).ok_or("Task no longer exists.")?;
-        if task.status != Status::Todo || task.step.is_some() || !task.history.is_empty() {
-            return Err("Only unstarted Todos can be deleted.");
-        }
+        self.tasks.get(index).ok_or("Task no longer exists.")?;
         self.tasks.remove(index);
         Ok(())
     }

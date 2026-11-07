@@ -1,5 +1,7 @@
 #[path = "checkout.rs"]
 mod checkout;
+#[path = "deletion.rs"]
+mod deletion;
 #[path = "execution.rs"]
 mod execution;
 #[path = "managed.rs"]
@@ -458,7 +460,7 @@ impl Store {
             Operation::DeleteTodo {
                 id,
                 expected_revision,
-            } => delete(&transaction, &self.database_id, id, *expected_revision)?,
+            } => deletion::delete(&transaction, &self.database_id, id, *expected_revision)?,
             Operation::UpdateTodo {
                 id,
                 expected_revision,
@@ -718,54 +720,6 @@ fn record_change(
     )?;
     Ok(ResponseBody::Mutation {
         change: Box::new(change),
-        cursor: cursor(transaction, database_id)?,
-    })
-}
-
-fn delete(
-    transaction: &Transaction<'_>,
-    database_id: &str,
-    id: &str,
-    expected_revision: i64,
-) -> Result<ResponseBody, Fault> {
-    let (revision, status) = transaction
-        .query_row(
-            "SELECT revision,status FROM todos WHERE id=?1 AND deleted_at IS NULL",
-            [id],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional()?
-        .ok_or_else(|| Fault::new("not_found", "Todo does not exist or was already deleted"))?;
-    if status != "todo" {
-        return Err(Fault::new(
-            "invalid_state",
-            "only unstarted Todo tasks can be deleted",
-        ));
-    }
-    if revision != expected_revision {
-        return Err(Fault::new(
-            "stale_revision",
-            "Todo changed; inspect its latest revision before deleting",
-        ));
-    }
-    let started:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE workstream_id=?1 AND event_type IN ('WorkstreamQueued','WorkflowStarted','StepStarted'))",[id],|row|row.get(0))?;
-    if started {
-        return Err(Fault::new(
-            "invalid_state",
-            "tasks with execution history cannot be deleted",
-        ));
-    }
-    let now = timestamp()?;
-    transaction.execute(
-        "UPDATE todos SET deleted_at=?1 WHERE id=?2",
-        params![now, id],
-    )?;
-    let payload = crate::ipc::protocol::EventPayload::Deleted {
-        deleted_todo_id: id.into(),
-    };
-    transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,'WorkstreamDeleted',?3,?4)",params![Uuid::new_v4().to_string(),id,now,serde_json::to_string(&payload)?])?;
-    Ok(ResponseBody::Deleted {
-        deleted_todo_id: id.into(),
         cursor: cursor(transaction, database_id)?,
     })
 }

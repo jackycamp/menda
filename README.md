@@ -21,10 +21,12 @@ cargo run --bin menda
 ```
 
 Press `p` to register a repository, then `n` to create a Todo.
-To delete an unstarted Todo, select it and press `d` or `Delete`. Confirm with
+To delete a task, select it and press `d` or `Delete`. Confirm with
 `y` / `Enter`, or keep it with `n` / `Esc`. Deletion works from the board and task
 details, updates other clients, and survives restart. Repository files and project
-registration stay intact; audit history is retained. You can also enter a
+registration stay intact; audit history is retained. Active tasks must finish or
+be cancelled before deletion. Tasks with uncertain execution or preparation stay
+visible for inspection. You can also enter a
 repository directly in the task form; Save registers it if needed. Relative repo
 paths resolve against the frontend’s working directory. Save persists the task
 without launching agents or creating task branches/worktrees. Close and reopen
@@ -97,7 +99,7 @@ time. Queued and paused are grey, blocked is red, running is purple, needs revie
 is amber, and done is green. Status labels remain visible alongside the colours.
 Titles use bold text and two rows; terminal font size is controlled by your
 terminal. Use the arrow keys or `hjkl` to select a column and card. Press `Enter` for details,
-`n` for a new Todo, `e` to edit a Todo, `d` / `Delete` to delete an unstarted Todo,
+`n` for a new Todo, `e` to edit a Todo, `d` / `Delete` to delete a task,
 and `r` on the seeded review task in In Progress to
 inspect the illustrative review. Press `Esc` to return to the board and `q` or
 `Ctrl-C` to quit. Columns follow the selection as the terminal narrows. Terminals

@@ -238,7 +238,7 @@ impl App {
                             .unwrap_or(0);
                     }
                     self.notice = if deleting {
-                        "Todo deleted. Repository files are unchanged."
+                        "Task deleted. Files and branches are kept."
                     } else {
                         if self.simulation {
                             "Simulation state saved in daemon."
@@ -396,7 +396,7 @@ impl App {
                             self.row = self
                                 .row
                                 .min(self.column_tasks(self.column).len().saturating_sub(1));
-                            self.notice = "Demo Todo deleted from memory.".into();
+                            self.notice = "Demo task deleted.".into();
                         }
                         Err(error) => dialog.error = Some(error.into()),
                     },
@@ -535,27 +535,20 @@ impl App {
             (Screen::Board | Screen::Details, KeyCode::Char('d') | KeyCode::Delete) => {
                 if let Some(index) = self.selected() {
                     let task = &self.source.tasks[index];
-                    if task.status != Status::Todo
-                        || task.step.is_some()
-                        || !task.history.is_empty()
-                    {
-                        self.notice = "Only unstarted Todo tasks can be deleted.".into();
-                    } else {
-                        let target = task
-                            .record
-                            .as_ref()
-                            .map(|r| Target::Persistent {
-                                id: r.id.clone(),
-                                revision: r.revision,
-                            })
-                            .unwrap_or(Target::Demo(index));
-                        self.screen = Screen::Delete(DeleteDialog {
-                            title: task.draft.title.clone(),
-                            target,
-                            pending: false,
-                            error: None,
-                        });
-                    }
+                    let target = task
+                        .record
+                        .as_ref()
+                        .map(|r| Target::Persistent {
+                            id: r.id.clone(),
+                            revision: r.revision,
+                        })
+                        .unwrap_or(Target::Demo(index));
+                    self.screen = Screen::Delete(DeleteDialog {
+                        title: task.draft.title.clone(),
+                        target,
+                        pending: false,
+                        error: None,
+                    });
                 }
             }
             (_, KeyCode::Char('e')) => {
@@ -904,7 +897,7 @@ mod deletion_tests {
     }
 
     #[test]
-    fn deletion_needs_confirmation_and_only_unstarted_todos_are_eligible() {
+    fn deletion_requires_confirmation_from_board_and_started_details() {
         let mut app = App::demo();
         let count = app.source.tasks.len();
         key(&mut app, KeyCode::Char('d'));
@@ -920,8 +913,15 @@ mod deletion_tests {
         key(&mut app, KeyCode::Right);
         key(&mut app, KeyCode::Down);
         key(&mut app, KeyCode::Char('d'));
-        assert!(matches!(app.screen, Screen::Board));
-        assert!(app.notice.contains("unstarted"));
+        assert!(matches!(app.screen, Screen::Delete(_)));
+        key(&mut app, KeyCode::Esc);
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.screen, Screen::Details));
+        key(&mut app, KeyCode::Char('d'));
+        assert!(matches!(app.screen, Screen::Delete(_)));
+        let count = app.source.tasks.len();
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.source.tasks.len(), count - 1);
     }
 }
 

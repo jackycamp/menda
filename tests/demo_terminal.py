@@ -40,9 +40,9 @@ def smoke(exit_key):
             terminal.send(b"\x1b")
             terminal.send("h")
             terminal.send("d")
-            terminal.wait(lambda screen: "Delete Todo?" in screen, "demo delete confirmation")
+            terminal.wait(lambda screen: "Delete task?" in screen, "demo delete confirmation")
             terminal.send("y")
-            terminal.wait(lambda screen: "Todo (1)" in screen and "Delete Todo?" not in screen, "deleted demo Todo")
+            terminal.wait(lambda screen: "Todo (1)" in screen and "Delete task?" not in screen, "deleted demo Todo")
             terminal.quit(exit_key)
             assert list(root.iterdir()) == [], "demo created application files"
         finally:

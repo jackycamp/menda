@@ -143,7 +143,7 @@ pub(super) fn todo_details(task: &Task) -> String {
         })
         .unwrap_or_default();
     format!(
-        "{}\nStatus: {}\nCheckout: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nStart on the Current branch or a New branch. Worktree: Coming soon.\n\n{}\n\ns: Start options | e: edit | d: delete unstarted Todo | Esc: board",
+        "{}\nStatus: {}\nCheckout: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nStart on the Current branch or a New branch. Worktree: Coming soon.\n\n{}\n\ns: Start options | e: edit | d: delete task | Esc: board",
         task.draft.title,
         task.status.label(),
         task.draft.repo,

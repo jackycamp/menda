@@ -637,3 +637,49 @@ fn metadata_created_before_checkout_completion_never_recovers_as_ready() {
 
 #[path = "reservation_tests.rs"]
 mod reservation_tests;
+
+#[test]
+fn deleting_completed_managed_preparation_keeps_workspace_branch_and_completion_receipt() {
+    let (_root, mut store, repo, task) = fixture();
+    let task = started(start(&mut store, &task).expect("managed preparation"));
+    let managed = task.managed.as_ref().expect("managed");
+    fs::write(managed.path.join("retained.txt"), "workspace user work").expect("dirty workspace");
+    let branch = text(&repo, &["rev-parse", &managed.branch]);
+    store
+        .handle(&request(
+            "delete",
+            Operation::DeleteTodo {
+                id: task.id.clone(),
+                expected_revision: task.revision,
+            },
+        ))
+        .expect("delete proven managed task");
+    assert_eq!(reservations(&store), 0);
+    assert_eq!(
+        fs::read_to_string(managed.path.join("retained.txt")).expect("kept dirty files"),
+        "workspace user work"
+    );
+    assert_eq!(text(&repo, &["rev-parse", &managed.branch]), branch);
+    assert!(crate::worktrees::reconcile(managed).is_ok());
+}
+
+#[test]
+fn deleting_incomplete_managed_intent_never_releases_ownership() {
+    let (_root, mut store, repo, task) = fixture();
+    pending_intent(&mut store, &repo, &task);
+    let task = todo(&store.connection, &task.id).expect("pending managed task");
+    assert_eq!(
+        store
+            .handle(&request(
+                "delete",
+                Operation::DeleteTodo {
+                    id: task.id.clone(),
+                    expected_revision: task.revision
+                }
+            ))
+            .expect_err("unproven managed completion")
+            .code,
+        "delete_uncertain"
+    );
+    assert_eq!(reservations(&store), 1);
+}

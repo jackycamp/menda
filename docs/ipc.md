@@ -94,14 +94,19 @@ revision returns `stale_revision`; get the latest record before preparing a new
 edit with a new request ID. Request records survive daemon restarts. Validation
 and failed writes are rolled back and do not reserve the ID.
 
-## Deleting an unstarted Todo
+## Deleting a task
 
 `delete_todo` requires the Todo ID and the revision the user inspected. The daemon
-rejects stale revisions, tasks outside Todo, and tasks with queued/started execution
-history. The delete request does not open the repository or change its files.
+rejects stale revisions and checks every retained invocation for confirmed stopped
+execution. Active tasks require Cancel first; interrupted or uncertain executions,
+unfinished simulation attempts and unproven preparation/ownership remain visible.
+Safely queued, stopped Blocked, NeedsReview, Cancelled and Completed tasks can be
+deleted. The delete request does not open the repository or change its files.
 
-A successful deletion commits a deletion marker, `WorkstreamDeleted` event, and
-request result atomically. List/get/snapshot operations omit deleted Todos. Project
+A successful deletion releases only the saved task owner/token reservation and
+invalidates pending snapshot approval. It commits these changes with the deletion
+marker, `WorkstreamDeleted` event and request result atomically. Branches, worktrees,
+files, logs and snapshots remain intact. List/get/snapshot operations omit deleted Todos. Project
 registration is retained. Rows and historical events remain in the private database
 for audit and foreign-key integrity; deletion is not a history purge, and there is
 no restore command yet. Retrying the same successful request returns its original

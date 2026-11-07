@@ -235,3 +235,95 @@ fn ancestor_sync_failure_never_publishes_a_pending_review_reference() {
         1
     );
 }
+
+#[test]
+fn deleting_queued_native_task_prevents_any_invocation_and_retains_initial_evidence() {
+    let (_root, mut store, repo, task) = fixture();
+    start(&mut store, &task).expect("authorized queued native task");
+    let task = todo(&store.connection, &task.id).expect("queued");
+    let initial = task
+        .production
+        .as_ref()
+        .expect("production")
+        .initial_snapshot
+        .clone();
+    store
+        .handle(&request(
+            "delete",
+            Operation::DeleteTodo {
+                id: task.id.clone(),
+                expected_revision: task.revision,
+            },
+        ))
+        .expect("delete queued owner");
+    assert!(matches!(
+        store.dispatch().expect("no tombstone dispatch"),
+        crate::core::execution::Dispatch::Idle
+    ));
+    let executions: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM executions", [], |r| r.get(0))
+        .expect("no launches");
+    assert_eq!(executions, 0);
+    assert!(super::super::snapshots::load(&store.connection, &task.id, &initial).is_ok());
+    assert_eq!(
+        fs::read(repo.join("user.txt")).expect("original source"),
+        b"original dirty bytes"
+    );
+}
+
+#[test]
+fn deleting_stopped_native_review_retains_real_snapshots_logs_and_outcomes() {
+    let (_root, mut store, repo, task) = fixture();
+    start(&mut store, &task).expect("authorized explicit native fixture");
+    for _ in 0..4 {
+        complete(&mut store);
+    }
+    let task = todo(&store.connection, &task.id).expect("ready for review");
+    assert_eq!(task.status, crate::core::models::TodoStatus::NeedsReview);
+    let pending = task
+        .production
+        .as_ref()
+        .expect("production")
+        .pending_snapshot
+        .as_ref()
+        .expect("pending")
+        .clone();
+    let snapshot = super::super::snapshots::load(&store.connection, &task.id, &pending)
+        .expect("retained review");
+    let executions = super::super::execution::history(&store.connection, &task.id)
+        .expect("actual stopped fixture outcomes");
+    assert_eq!(executions.len(), 4);
+    store
+        .handle(&request(
+            "delete",
+            Operation::DeleteTodo {
+                id: task.id.clone(),
+                expected_revision: task.revision,
+            },
+        ))
+        .expect("delete stopped native review");
+    crate::snapshots::verify(&snapshot).expect("retained immutable review");
+    for execution in executions {
+        assert!(execution.spec.artifacts.join("stdout.log").exists());
+        assert!(execution.native_result.is_some());
+    }
+    let state: String = store
+        .connection
+        .query_row(
+            "SELECT state FROM review_snapshots WHERE id=?1",
+            [&pending],
+            |r| r.get(0),
+        )
+        .expect("invalidated approval");
+    assert_eq!(state, "invalidated");
+    assert_eq!(
+        fs::read(repo.join("user.txt")).expect("original bytes"),
+        b"original dirty bytes"
+    );
+    assert!(
+        store
+            .dispatch()
+            .is_ok_and(|next| matches!(next, crate::core::execution::Dispatch::Idle))
+    );
+}

@@ -218,15 +218,15 @@ def main():
             saved(observer, "Reconnected greeting")
             assert call("get_todo", id=todo["id"])["todo"]["revision"] == 3
             second.send("d")
-            second.wait(lambda screen: "Delete Todo?" in screen, "delete confirmation")
+            second.wait(lambda screen: "Delete task?" in screen, "delete confirmation")
             second.send(b"\x1b")
             assert len(call("list_todos")["todos"]) == 1, "cancel must keep task"
             observer.send("\r")
             observer.wait(lambda screen: "Task details" in screen, "observer details before deletion")
             second.send("d")
-            second.wait(lambda screen: "Delete Todo?" in screen, "delete confirmation again")
+            second.wait(lambda screen: "Delete task?" in screen, "delete confirmation again")
             second.send("y")
-            second.wait(lambda screen: "Todo (0)" in screen and "Delete Todo?" not in screen, "deleted Todo removed from board")
+            second.wait(lambda screen: "Todo (0)" in screen and "Delete task?" not in screen, "deleted Todo removed from board")
             observer.wait(lambda screen: "Todo (0)" in screen and "Task details" not in screen, "remote deletion closes details")
             assert call("list_todos")["todos"] == []
             assert len(call("list_projects")["projects"]) == 1

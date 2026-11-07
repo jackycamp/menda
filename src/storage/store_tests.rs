@@ -490,7 +490,7 @@ fn deletion_survives_restart_and_retry_without_removing_history_or_project() {
 }
 
 #[test]
-fn stale_or_started_todos_cannot_be_deleted_and_write_failure_is_atomic() {
+fn stale_or_unproven_tasks_cannot_be_deleted_and_write_failure_is_atomic() {
     let directory = tempfile::tempdir().expect("fixture data");
     let mut store = Store::open(&directory.path().join("db")).expect("database");
     let ResponseBody::Mutation { change, .. } = store
@@ -556,7 +556,7 @@ fn stale_or_started_todos_cannot_be_deleted_and_write_failure_is_atomic() {
             .handle(&delete_request)
             .expect_err("started task")
             .code,
-        "invalid_state"
+        "delete_uncertain"
     );
     store
         .connection
@@ -568,7 +568,7 @@ fn stale_or_started_todos_cannot_be_deleted_and_write_failure_is_atomic() {
             .handle(&delete_request)
             .expect_err("historically started Todo")
             .code,
-        "invalid_state"
+        "delete_uncertain"
     );
     assert_eq!(
         store

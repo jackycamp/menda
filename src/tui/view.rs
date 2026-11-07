@@ -76,12 +76,12 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         Screen::Workflow(_) => {
             "SIMULATION: Enter to Start/approve | Tab: scenario | Ctrl-S: submit feedback | Esc: cancel"
         }
-        Screen::Delete(_) => "y/Enter: delete Todo | n/Esc: keep | q/Ctrl-C: quit",
+        Screen::Delete(_) => "y/Enter: delete task | n/Esc: keep | q/Ctrl-C: quit",
         Screen::Form(_) => {
             "Tab/Shift-Tab: field | Type: append | Backspace: delete | Ctrl-U: clear | Enter: newline in objective/notes | Ctrl-S: save | Esc: discard | Ctrl-C: quit"
         }
         Screen::Details | Screen::Review => {
-            "Up/Down/PgUp/PgDn: scroll | Home: top | e: edit Todo | d/Del: delete Todo | r: review | Esc: board | q/Ctrl-C: quit"
+            "Up/Down/PgUp/PgDn: scroll | Home: top | e: edit Todo | d/Del: delete task | r: review | Esc: board | q/Ctrl-C: quit"
         }
     };
     frame.render_widget(Paragraph::new(help).wrap(Wrap { trim: false }), footer);
@@ -452,7 +452,7 @@ fn details(task: &Task, notice: &str, demo: bool) -> String {
     text.push_str(&format!(
         "\nAvailable: {}\n{notice}\ns: confirm managed workspace provisioning. Agent execution, Pause, Resume, Cancel, and approval are deferred.\n",
         if task.status == Status::Todo {
-            "e: edit Todo; d/Del: delete Todo; Esc: board"
+            "e: edit Todo; d/Del: delete task; Esc: board"
         } else if task.status == Status::NeedsReview {
             "r: inspect fixture review; Esc: board"
         } else {
