@@ -273,7 +273,7 @@ fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
         writeln!(
             stream,
             "{}",
-            json!({"version":8,"request_id":request["request_id"],"mode":"preparation","kind":"pong","pid":123})
+            json!({"version":request["version"].as_u64().expect("client protocol")+1,"request_id":request["request_id"],"mode":"preparation","kind":"pong","pid":123})
         )
         .expect("incompatible reply");
     });
@@ -284,7 +284,13 @@ fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
     server.join().expect("fixture server completed");
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("incompatible daemon protocol (client 6, daemon 7)"));
+    let version = request("ping", "current-protocol")["version"]
+        .as_u64()
+        .expect("test protocol");
+    assert!(error.contains(&format!(
+        "incompatible daemon protocol (client {version}, daemon {})",
+        version + 1
+    )));
     assert!(error.contains("restart the existing mendad after building both binaries"));
     assert!(
         !daemon.directory.path().join("menda.db").exists(),

@@ -12,7 +12,7 @@ cargo build --bins
 `mendad [--data-dir ABSOLUTE_PATH]` runs the daemon in the foreground. Without an
 override it uses `~/.menda`. The daemon creates private application directories,
 `menda.db`, a diagnostic PID file, and `run/menda.sock`. It stores no agent
-credentials and runs no agents. Saving and registering use read-only Git discovery. Normal Start prepares Current branch or New branch in the selected checkout; authorized Codex workflows use the selected checkout. Worktree is Coming soon. See [Start options](start-options.md).
+credentials. Saving and registering use read-only Git discovery. Normal Start prepares Current branch or New branch in the selected checkout; authorized Codex workflows use the selected checkout. Worktree is Coming soon. See [Start options](start-options.md).
 
 `menda [--data-dir ABSOLUTE_PATH] ipc` reads one newline-terminated JSON request
 from stdin, starts the sibling `mendad` executable if necessary, and prints JSON

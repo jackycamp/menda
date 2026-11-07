@@ -290,19 +290,28 @@ fn production_never_dispatches_simulated_work_and_mode_mismatches_do_not_start_a
     let mut daemon = Daemon::new();
     std::fs::write(
         daemon.directory.path().join("menda.conf"),
-        "worktree_directory worktrees\n",
+        "worktree_directory worktrees\nagent codex command /missing/provider-trap\nagent claude command /missing/provider-trap\n",
     )
     .expect("isolated worktrees");
     daemon.start();
     let todo = saved(&daemon);
-    let provisioned = start(&daemon, &todo, "happy");
-    assert_eq!(provisioned["kind"], "mutation", "{provisioned}");
-    let managed = task(&daemon, &todo["id"]);
-    assert_eq!(managed["status"], "blocked");
-    assert_eq!(managed["checkout"]["state"]["phase"], "ready");
-    assert!(managed.get("managed").is_none());
-    assert!(managed.get("workflow").is_none());
+    let refused = start(&daemon, &todo, "happy");
+    assert_eq!(refused["code"], "consent_required", "{refused}");
+    let unchanged = task(&daemon, &todo["id"]);
+    assert_eq!(unchanged["status"], "todo");
+    for field in ["checkout", "managed", "workflow", "execution", "production"] {
+        assert!(
+            unchanged.get(field).is_none(),
+            "unauthorized Start created {field}"
+        );
+    }
     assert!(history(&daemon, &todo["id"]).is_empty());
+    let database = rusqlite::Connection::open(daemon.directory.path().join("menda.db"))
+        .expect("isolated database");
+    let count: i64 = database
+        .query_row("SELECT count(*) FROM executions", [], |row| row.get(0))
+        .expect("no provider invocations");
+    assert_eq!(count, 0);
     let pid = daemon.client().call(&request("ping", "pid"))["pid"].clone();
     daemon.simulation = true;
     let output = daemon
