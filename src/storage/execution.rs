@@ -175,6 +175,15 @@ pub(super) fn cancel(
     )
 }
 impl Store {
+    pub(crate) fn dispatch(&mut self) -> Result<crate::core::execution::Dispatch, Fault> {
+        let json:Option<String>=self.connection.query_row("SELECT record FROM executions WHERE active=1 AND (json_extract(record,'$.phase.phase')='launch_intended' OR (json_extract(record,'$.phase.phase')='cancelling' AND json_type(record,'$.process')='null'))",[],|r|r.get(0)).optional()?;
+        if let Some(json) = json {
+            return Ok(crate::core::execution::Dispatch::Launch(Box::new(
+                serde_json::from_str(&json)?,
+            )));
+        }
+        self.prepare_next_production()
+    }
     pub(crate) fn execution_job(
         &mut self,
         id: Option<&str>,
@@ -183,11 +192,11 @@ impl Store {
         let execution = if let Some(id) = id {
             load(&self.connection, id)?
         } else {
-            let json:Option<String>=self.connection.query_row("SELECT record FROM executions WHERE active=1 AND (json_extract(record,'$.phase.phase')='launch_intended' OR (json_extract(record,'$.phase.phase')='cancelling' AND json_type(record,'$.process')='null'))",[],|r|r.get(0)).optional()?;
-            let Some(json) = json else {
-                return self.prepare_next_production();
-            };
-            serde_json::from_str(&json)?
+            match self.dispatch()? {
+                crate::core::execution::Dispatch::Launch(execution) => *execution,
+                crate::core::execution::Dispatch::Idle
+                | crate::core::execution::Dispatch::Changed => return Ok(None),
+            }
         };
         if matches!(update, Update::Inspect)
             && id.is_some()

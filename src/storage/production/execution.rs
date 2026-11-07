@@ -32,6 +32,11 @@ pub(super) fn prepare(
         .ok_or_else(|| fault("Checkout missing"))?;
     let captured = crate::snapshots::capture(&checkout.workspace.path, &checkout.starting_commit)
         .map_err(fault)?;
+    if production.expected_fingerprint.as_ref() != Some(&captured.source.fingerprint) {
+        return Err(fault(
+            "Source changed at an invocation boundary; no provider was launched and ownership is retained",
+        ));
+    }
     if step == Step::Assess
         && production.review_fingerprint.as_ref() != Some(&captured.source.fingerprint)
     {
@@ -219,12 +224,13 @@ pub(super) fn finish(
         .workflow
         .as_mut()
         .ok_or_else(|| fault("Workflow missing"))?;
-    if let Err(reason) = workflow.finish(
+    match workflow.finish(
         &execution.id,
         result.outcome,
         uuid::Uuid::new_v4().to_string(),
     ) {
-        workflow.block(format!("Invalid native handoff: {reason}"));
+        Ok(()) => production.expected_fingerprint = Some(captured.source.fingerprint.clone()),
+        Err(reason) => workflow.block(format!("Invalid native handoff: {reason}")),
     }
     if contract.step == Step::Review
         && matches!(workflow.phase, Phase::Queued { step: Step::Assess })

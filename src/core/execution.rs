@@ -144,3 +144,11 @@ pub(crate) enum Update {
         exit_code: Option<i32>,
     },
 }
+
+/// Dispatch distinguishes an idle queue from a committed state change that needs publication.
+#[derive(Debug)]
+pub(crate) enum Dispatch {
+    Idle,
+    Changed,
+    Launch(Box<Execution>),
+}

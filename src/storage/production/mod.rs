@@ -64,6 +64,7 @@ pub(super) fn begin(
     task.workflow = Some(workflow);
     task.production = Some(Production {
         initial_snapshot: initial.id,
+        expected_fingerprint: Some(captured.source.fingerprint),
         pending_snapshot: None,
         approved_snapshot: None,
         review_snapshot: None,
@@ -189,9 +190,11 @@ pub(super) fn validate_launch(connection: &Connection, execution: &Execution) ->
     Ok(())
 }
 impl Store {
-    pub(super) fn prepare_next_production(&mut self) -> Result<Option<Execution>, Fault> {
+    pub(super) fn prepare_next_production(
+        &mut self,
+    ) -> Result<crate::core::execution::Dispatch, Fault> {
         if self.mode != crate::core::models::ExecutionMode::Preparation {
-            return Ok(None);
+            return Ok(crate::core::execution::Dispatch::Idle);
         }
         let transaction = self.connection.transaction()?;
         let busy: bool = transaction.query_row(
@@ -200,10 +203,12 @@ impl Store {
             |r| r.get(0),
         )?;
         if busy {
-            return Ok(None);
+            return Ok(crate::core::execution::Dispatch::Idle);
         }
         let id:Option<String>=transaction.query_row("SELECT id FROM todos WHERE deleted_at IS NULL AND status='queued' AND json_type(production)='object' AND json_extract(workflow,'$.phase.state')='queued' ORDER BY created_at,rowid LIMIT 1",[],|r|r.get(0)).optional()?;
-        let Some(id) = id else { return Ok(None) };
+        let Some(id) = id else {
+            return Ok(crate::core::execution::Dispatch::Idle);
+        };
         let mut task = todo(&transaction, &id)?;
         let execution = execution::prepare(&transaction, &self.root, &mut task);
         match execution {
@@ -215,7 +220,9 @@ impl Store {
                     "NativeInvocationIntended",
                 )?;
                 transaction.commit()?;
-                Ok(Some(execution))
+                Ok(crate::core::execution::Dispatch::Launch(Box::new(
+                    execution,
+                )))
             }
             Err(error) => {
                 task.workflow
@@ -230,7 +237,7 @@ impl Store {
                     "NativeDispatchBlocked",
                 )?;
                 transaction.commit()?;
-                Ok(None)
+                Ok(crate::core::execution::Dispatch::Changed)
             }
         }
     }
@@ -322,3 +329,6 @@ impl Store {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

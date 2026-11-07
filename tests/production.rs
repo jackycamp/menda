@@ -394,3 +394,109 @@ fn normal_daemon_ownership_and_ipc_clients_preserve_the_native_boundary() {
     );
     assert_eq!(count(&daemon, "executions"), 0);
 }
+
+#[test]
+fn a_blocked_queued_task_is_published_and_does_not_strand_later_work() {
+    for mutation in ["branch", "untracked"] {
+        let daemon = fixture("slow");
+        let first = save(&daemon);
+        start(&daemon, &first, false);
+        let running = wait(&daemon, &first["id"], |t| {
+            t["execution"]["contract"]["contract"]["step"] == "implement"
+                && Path::new(&daemon.repo_path())
+                    .join("native-running")
+                    .exists()
+        });
+        let mut tasks = Vec::new();
+        let mut repos = Vec::new();
+        for label in ["blocked", "later"] {
+            let repo = daemon.directory.path().join(label);
+            fs::create_dir(&repo).expect("independent repository");
+            let repo = repo.to_str().expect("repo path");
+            git(repo, &["init", "--quiet", "--initial-branch=main"]);
+            git(
+                repo,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    "base",
+                ],
+            );
+            fs::write(Path::new(repo).join("user.txt"), b"original user content")
+                .expect("original dirty source");
+            let saved=daemon.client().call(&json!({"version":7,"kind":"create_todo","request_id":format!("save-{label}"),"draft":{"repo_path":repo,"title":label,"objective":"Add a greeting and a test","acceptance":"Tests pass"}}));
+            let task = saved["change"]["todo"].clone();
+            let queued=daemon.client_with_timeout(Duration::from_secs(10)).call(&json!({"version":7,"kind":"start","request_id":format!("start-{label}"),"id":task["id"],"expected_revision":task["revision"],"consent":true}));
+            assert_eq!(queued["change"]["todo"]["status"], "queued", "{queued}");
+            tasks.push(task);
+            repos.push(repo.to_owned());
+        }
+        let mut subscriber = daemon.client_with_timeout(Duration::from_secs(30));
+        assert_eq!(
+            subscriber.call(
+                &json!({"version":7,"kind":"subscribe","request_id":"observe-queue","after":null})
+            )["kind"],
+            "snapshot"
+        );
+        if mutation == "branch" {
+            git(&repos[0], &["branch", "-m", "external-branch"]);
+        } else {
+            fs::write(
+                Path::new(&repos[0]).join("user.txt"),
+                b"external edit while queued",
+            )
+            .expect("outside edit");
+        }
+        fs::write(
+            daemon.directory.path().join("artifacts/native-scenario"),
+            "happy",
+        )
+        .expect("future test invocations complete normally");
+        let cancelled=daemon.client().call(&json!({"version":7,"kind":"cancel","request_id":"release-first-slot","id":first["id"],"expected_revision":running["revision"]}));
+        assert_eq!(cancelled["change"]["todo"]["status"], "cancelling");
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut blocked_seen = false;
+        let mut ready_seen = false;
+        while !blocked_seen || !ready_seen {
+            assert!(
+                Instant::now() < deadline,
+                "queue/subscription progress: blocked={blocked_seen}, later_ready={ready_seen}"
+            );
+            let frame = subscriber.receive();
+            for event in frame["events"].as_array().expect("event batch") {
+                let task = &event["payload"]["todo"];
+                if task["id"] == tasks[0]["id"] && task["status"] == "blocked" {
+                    blocked_seen = true;
+                }
+                if task["id"] == tasks[1]["id"] && task["status"] == "needs_review" {
+                    ready_seen = true;
+                }
+            }
+        }
+        let blocked = get(&daemon, &tasks[0]["id"]);
+        assert_eq!(blocked["status"], "blocked");
+        let later = get(&daemon, &tasks[1]["id"]);
+        assert_eq!(later["status"], "needs_review");
+        let database = rusqlite::Connection::open(daemon.directory.path().join("menda.db"))
+            .expect("isolated DB");
+        let invocations: i64 = database
+            .query_row(
+                "SELECT count(*) FROM executions WHERE workstream_id=?1",
+                [tasks[0]["id"].as_str().expect("task ID")],
+                |r| r.get(0),
+            )
+            .expect("blocked task history");
+        assert_eq!(invocations, 0, "changed queued task never launches Plan");
+        assert_eq!(
+            count(&daemon, "workspace_reservations"),
+            2,
+            "blocked and review owners remain reserved"
+        );
+    }
+}

@@ -1,5 +1,5 @@
 //! Daemon-owned fixture dispatch. The SQLite actor never waits for subprocess lifetime.
-use crate::core::execution::Update;
+use crate::core::execution::{Dispatch, Update};
 use crate::storage::Database;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -16,9 +16,17 @@ pub(crate) async fn run(
         if *shutdown.borrow() {
             return;
         }
-        let execution = match database.execution(None, Update::Inspect).await {
-            Ok(Some(execution)) => execution,
-            Ok(None) => continue,
+        let execution = match database.dispatch().await {
+            Ok(Dispatch::Launch(execution)) => {
+                let _ = changes.send(());
+                *execution
+            }
+            Ok(Dispatch::Changed) => {
+                let _ = changes.send(());
+                wake.notify_one();
+                continue;
+            }
+            Ok(Dispatch::Idle) => continue,
             Err(error) => {
                 eprintln!("mendad: execution dispatch blocked: {error}");
                 continue;

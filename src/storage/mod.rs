@@ -15,6 +15,7 @@ use store::Store;
 const DATABASE_QUEUE: usize = 32;
 
 enum Job {
+    Dispatch(oneshot::Sender<Result<crate::core::execution::Dispatch, crate::ipc::Fault>>),
     Request(Request, oneshot::Sender<Response>),
     Execution {
         id: Option<String>,
@@ -50,6 +51,9 @@ impl Database {
             };
             while let Some(job) = receiver.blocking_recv() {
                 match job {
+                    Job::Dispatch(response) => {
+                        let _ = response.send(store.dispatch());
+                    }
                     Job::Request(request, response) => {
                         let body = store.handle(&request).unwrap_or_else(Into::into);
                         let _ = response.send(Response::new(request.request_id, body));
@@ -73,6 +77,16 @@ impl Database {
         Ok((Self { sender }, worker))
     }
 
+    pub(crate) async fn dispatch(&self) -> Result<crate::core::execution::Dispatch> {
+        let (sender, receiver) = oneshot::channel();
+        self.sender
+            .send(Job::Dispatch(sender))
+            .await
+            .context("database worker unavailable")?;
+        receiver
+            .await?
+            .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))
+    }
     pub(crate) async fn execution(
         &self,
         id: Option<&str>,

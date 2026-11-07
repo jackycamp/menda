@@ -1,0 +1,169 @@
+use super::super::{Store, todo};
+use crate::core::execution::{Execution, Update};
+use crate::ipc::{Operation, Request, ResponseBody, Todo, TodoDraft};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+fn git(repo: &Path, args: &[&str]) {
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .status()
+            .expect("fixture Git")
+            .success()
+    );
+}
+fn request(id: &str, operation: Operation) -> Request {
+    Request {
+        version: crate::ipc::VERSION,
+        request_id: id.into(),
+        operation,
+    }
+}
+fn fixture() -> (tempfile::TempDir, Store, PathBuf, Todo) {
+    let root = tempfile::tempdir().expect("isolated native storage fixture");
+    let repo = root.path().join("repo");
+    fs::create_dir(&repo).expect("repo");
+    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+    );
+    fs::write(repo.join("user.txt"), b"original dirty bytes").expect("dirty source");
+    let executable = root.path().join("explicit-native-fixture.py");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native_codex_fixture.py"),
+        &executable,
+    )
+    .expect("selected fixture executable");
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).expect("executable");
+    fs::write(
+        root.path().join("menda.conf"),
+        format!(
+            "agent codex command {}\nstep_timeout_seconds 20\n",
+            executable.display()
+        ),
+    )
+    .expect("fixture configuration");
+    let mut store = Store::open(&root.path().join("menda.db")).expect("store");
+    let ResponseBody::Mutation { change, .. } = store
+        .handle(&request(
+            "save",
+            Operation::CreateTodo {
+                draft: TodoDraft {
+                    repo_path: repo.to_string_lossy().into_owned(),
+                    base_branch: None,
+                    title: "Greeting".into(),
+                    objective: "Add a greeting and a test".into(),
+                    acceptance: "Tests pass".into(),
+                },
+            },
+        ))
+        .expect("save")
+    else {
+        panic!("mutation")
+    };
+    (root, store, repo, change.todo)
+}
+fn start(store: &mut Store, task: &Todo) -> Result<ResponseBody, crate::ipc::Fault> {
+    store.handle(&request(
+        "start",
+        Operation::Start {
+            consent: true,
+            choice: Default::default(),
+            id: task.id.clone(),
+            expected_revision: task.revision,
+            scenario: Default::default(),
+        },
+    ))
+}
+fn complete(store: &mut Store) -> Execution {
+    let execution = store
+        .execution_job(None, Update::Inspect)
+        .expect("dispatch")
+        .expect("queued invocation");
+    let id = execution.id.clone();
+    let outcome = crate::runner::run(execution, Default::default(), |update| {
+        store
+            .execution_job(Some(&id), update)
+            .map_err(|e| e.message)?
+            .ok_or_else(|| "execution missing".into())
+    });
+    assert!(outcome.success && outcome.stopped, "{outcome:?}");
+    store
+        .execution_job(
+            Some(&id),
+            Update::Finished {
+                success: outcome.success,
+                stopped: outcome.stopped,
+                reason: outcome.reason,
+                exit_code: outcome.exit_code,
+            },
+        )
+        .expect("persist safely stopped result")
+        .expect("execution")
+}
+#[test]
+fn external_edit_after_implementation_blocks_review_without_adopting_the_edit() {
+    let (_root, mut store, repo, task) = fixture();
+    start(&mut store, &task).expect("authorized Start");
+    let initial = todo(&store.connection, &task.id)
+        .expect("initial")
+        .production
+        .expect("native state")
+        .expected_fingerprint;
+    complete(&mut store);
+    complete(&mut store);
+    let accepted = todo(&store.connection, &task.id)
+        .expect("implemented")
+        .production
+        .expect("native state")
+        .expected_fingerprint;
+    assert_ne!(
+        initial, accepted,
+        "implementation changes are accepted only after its validated stopped finish"
+    );
+    fs::write(repo.join("user.txt"), b"external edit between steps").expect("external editor");
+    assert!(matches!(
+        store.dispatch().expect("blocked boundary"),
+        crate::core::execution::Dispatch::Changed
+    ));
+    let blocked = todo(&store.connection, &task.id).expect("blocked task");
+    assert_eq!(blocked.status, crate::core::models::TodoStatus::Blocked);
+    assert_eq!(
+        blocked
+            .production
+            .expect("native state")
+            .expected_fingerprint,
+        accepted
+    );
+    let count: i64 = store
+        .connection
+        .query_row(
+            "SELECT count(*) FROM executions WHERE workstream_id=?1",
+            [task.id],
+            |r| r.get(0),
+        )
+        .expect("history");
+    assert_eq!(count, 2, "Review was not launched");
+    assert_eq!(
+        store
+            .connection
+            .query_row("SELECT count(*) FROM workspace_reservations", [], |r| r
+                .get::<_, i64>(0))
+            .expect("reservation"),
+        1
+    );
+}
