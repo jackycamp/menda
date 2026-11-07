@@ -1,5 +1,5 @@
 //! One concrete subprocess supervisor with bounded raw pipes and runtime-owned process groups.
-mod artifacts;
+pub(crate) mod artifacts;
 mod process;
 pub(crate) use artifacts::log;
 
@@ -119,15 +119,47 @@ fn execute(
         stdout = None;
         stderr = None;
     }
+    let native = matches!(
+        execution.contract,
+        crate::core::provider::ResultContract::Codex(_)
+    );
+    let first_signal = if native { Signal::INT } else { Signal::TERM };
+    let grace = if native {
+        Duration::from_secs(2)
+    } else {
+        GRACE
+    };
+    let stop_limit = if native {
+        Duration::from_secs(5)
+    } else {
+        STOP_LIMIT
+    };
     let started = Instant::now();
     let deadline = started + Duration::from_secs(u64::from(execution.spec.timeout_seconds));
     let mut prompt_offset = 0;
     let mut total = 0;
     let mut stop_started = None;
     let mut killed = false;
+    let mut terminated = !native;
     let mut status = None;
     let mut stopped = false;
+    let mut descendants = process::Descendants::default();
+    let mut next_observation = Instant::now();
     loop {
+        if native
+            && (Instant::now() >= next_observation
+                || stop.load(Ordering::SeqCst) != 0
+                || stop_started.is_some())
+        {
+            match descendants.observe(&child) {
+                Ok(_) => {}
+                Err(error) => {
+                    reason
+                        .get_or_insert(format!("native descendant observation uncertain: {error}"));
+                }
+            }
+            next_observation = Instant::now() + Duration::from_millis(100);
+        }
         if stop.load(Ordering::SeqCst) != 0 && reason.is_none() {
             reason = Some(
                 if stop.load(Ordering::SeqCst) == CANCEL {
@@ -188,13 +220,16 @@ fn execute(
             match process::live_members(child.id()) {
                 Ok(members) if members.is_empty() => {
                     // An unreaped leader still anchors group identity while proving no live members.
-                    if stdout.is_none() && stderr.is_none() {
+                    if stdout.is_none()
+                        && stderr.is_none()
+                        && (!native || descendants.observe(&child).unwrap_or(false))
+                    {
                         stopped = true;
                         status = child.wait().ok();
                         break;
                     }
                     reason.get_or_insert(
-                        "pipes remain open after group exit; descendant ownership uncertain".into(),
+                        "pipes or native descendants remain after group exit; descendant ownership uncertain".into(),
                     );
                 }
                 Ok(_) => {
@@ -209,18 +244,25 @@ fn execute(
         }
         if reason.is_some() && stop_started.is_none() {
             stop_started = Some(Instant::now());
-            if let Err(error) = process::signal(&child, Signal::TERM) {
-                reason = Some(format!("group TERM failed: {error}"));
+            if let Err(error) = process::signal(&child, first_signal) {
+                reason = Some(format!("group initial stop signal failed: {error}"));
             }
         }
         if let Some(stopping) = stop_started {
-            if stopping.elapsed() >= GRACE && !killed {
+            if native && stopping.elapsed() >= grace && !terminated {
+                terminated = true;
+                if let Err(error) = process::signal(&child, Signal::TERM) {
+                    reason = Some(format!("group TERM failed: {error}"));
+                }
+            }
+            let kill_after = grace + if native { GRACE } else { Duration::ZERO };
+            if stopping.elapsed() >= kill_after && !killed {
                 killed = true;
                 if let Err(error) = process::signal(&child, Signal::KILL) {
                     reason = Some(format!("group KILL failed: {error}"));
                 }
             }
-            if stopping.elapsed() >= STOP_LIMIT {
+            if stopping.elapsed() >= stop_limit {
                 if exited {
                     status = child.wait().ok();
                 }
@@ -252,12 +294,33 @@ fn execute(
     if reason.is_none() && prompt_offset != execution.spec.prompt.len() {
         reason = Some("child exited before full prompt input".into());
     }
-    if reason.is_none()
-        && let Err(error) = artifacts::validate(execution)
-    {
-        reason = Some(error);
+    if reason.is_none() {
+        let validation = match &execution.contract {
+            crate::core::provider::ResultContract::Fixture => artifacts::validate(execution),
+            crate::core::provider::ResultContract::Codex(contract) => {
+                crate::adapters::codex::validate(execution, contract).and_then(|result| {
+                    let mut file =
+                        artifacts::create(&execution.spec.artifacts.join("validated-result.json"))?;
+                    serde_json::to_writer(&mut file, &result).map_err(|e| e.to_string())?;
+                    file.sync_all().map_err(|e| e.to_string())
+                })
+            }
+        };
+        if let Err(error) = validation {
+            reason = Some(error);
+        }
     }
-    Ok(Outcome{success:reason.is_none(),stopped,reason:reason.unwrap_or_else(||"fixture process finished; evidence validated; no provider work or production completion".into()),exit_code})
+    let success_reason = if execution.fixture {
+        "fixture process finished; evidence validated; no provider work or production completion"
+    } else {
+        "Codex turn finished; native identity and role result validated"
+    };
+    Ok(Outcome {
+        success: reason.is_none(),
+        stopped,
+        reason: reason.unwrap_or_else(|| success_reason.into()),
+        exit_code,
+    })
 }
 fn drain<T: Read>(
     pipe: &mut Option<T>,

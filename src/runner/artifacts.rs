@@ -6,7 +6,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-pub(super) fn create(path: &Path) -> Result<File, String> {
+pub(crate) fn create(path: &Path) -> Result<File, String> {
     OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -42,6 +42,10 @@ pub(super) fn prepare(execution: &Execution) -> Result<(File, File), String> {
             return Err("artifact directory is not private and owned".into());
         }
     }
+    crate::adapters::codex::prepare(execution)?;
+    let mut specification = create(&path.join("invocation.json"))?;
+    serde_json::to_writer(&mut specification, execution).map_err(|e| e.to_string())?;
+    specification.sync_all().map_err(|e| e.to_string())?;
     let mut prompt = create(&path.join("prompt.json"))?;
     prompt
         .write_all(execution.spec.prompt.as_bytes())

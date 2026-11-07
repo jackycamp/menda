@@ -22,7 +22,8 @@ printf '{"fixture":true,"execution_id":"%s","launch_token":"%s","summary":"verif
         workstream_id: "task".into(),
         launch_token: "token".into(),
         fixture: true,
-        scenario: FixtureScenario::Happy,
+        scenario: Some(FixtureScenario::Happy),
+        contract: Default::default(),
         spec: Spec {
             executable: "/bin/sh".into(),
             arguments: vec![
@@ -107,4 +108,70 @@ fn retained_log_failure_prevents_spawn_and_never_follows_an_artifact_directory_a
         0
     );
     assert!(!execution.spec.directory.join("argv.txt").exists());
+}
+
+#[test]
+fn native_descendant_outside_the_leader_group_keeps_termination_uncertain() {
+    let root = tempfile::tempdir().expect("isolated native-lifetime fixture");
+    let mut execution = specification(root.path());
+    let child_pid = root.path().join("child.pid");
+    let ticks = root.path().join("ticks");
+    let script = root.path().join("separate-group.py");
+    fs::write(&script,r#"import os,pathlib,subprocess,sys,time
+child=subprocess.Popen([sys.executable,'-c',"import signal,time; signal.signal(signal.SIGINT,signal.SIG_IGN); time.sleep(60)"],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+pathlib.Path(sys.argv[1]).write_text(str(child.pid))
+while True: time.sleep(.1)
+"#).expect("test-owned provider script");
+    let agent = crate::config::Config::defaults(root.path()).codex;
+    let identity = crate::worktrees::identity(&execution.spec.directory).expect("fixture identity");
+    execution.contract = crate::core::provider::ResultContract::Codex(
+        crate::adapters::codex::contract(
+            "task",
+            crate::core::workflow::Step::Implement,
+            agent,
+            &identity,
+            "codex-cli 0.166.0".into(),
+            None,
+        )
+        .expect("test contract"),
+    );
+    execution.fixture = false;
+    execution.scenario = None;
+    execution.spec.executable = "python3".into();
+    execution.spec.arguments = vec![
+        script.to_string_lossy().into_owned(),
+        child_pid.to_string_lossy().into_owned(),
+        ticks.to_string_lossy().into_owned(),
+    ];
+    let stop = Arc::new(AtomicU8::new(0));
+    let runner_stop = stop.clone();
+    let worker = std::thread::spawn(move || {
+        let mut observed = execution.clone();
+        run(execution, runner_stop, |update| {
+            apply(&mut observed, update)
+        })
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !child_pid.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    stop.store(CANCEL, std::sync::atomic::Ordering::SeqCst);
+    let outcome = worker.join().expect("runner completion");
+    let pid = fs::read_to_string(child_pid)
+        .expect("test-owned child marker")
+        .parse::<i32>()
+        .expect("child PID");
+    let pid = rustix::process::Pid::from_raw(pid).expect("child PID");
+    let live = rustix::process::test_kill_process(pid).is_ok();
+    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    assert!(
+        live,
+        "fixture must retain a child outside the signalled leader group"
+    );
+    assert!(
+        !outcome.stopped,
+        "unconfirmed native descendant must retain ownership: {outcome:?}"
+    );
+    assert!(!outcome.success);
 }

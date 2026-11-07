@@ -27,7 +27,7 @@ fn workflow(scenario: Scenario, limit: u32) -> Workflow {
         unattended_default: false,
         unattended_opt_in: false,
     };
-    Workflow::new(
+    Workflow::new_simulated(
         effective,
         scenario,
         "sim-lead".into(),

@@ -18,7 +18,7 @@ pub(super) fn details(task: &Task, logs: &super::execution_log::View) -> String 
         task.draft.title,
         task.status.label(),
         execution.id,
-        execution.scenario.name(),
+        execution.scenario.map(|s| s.name()).unwrap_or("native"),
         execution.phase,
         execution.cancellation_requested,
         execution.spec.directory.display(),

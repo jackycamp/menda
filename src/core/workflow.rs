@@ -99,6 +99,7 @@ pub(crate) struct Workflow {
     pub(crate) process_retries_used: u32,
     pub(crate) invocation_count: u32,
     pub(crate) clarified: bool,
+    /// Simulation labels only; native conversation identities belong to provider records.
     pub(crate) lead_session_id: String,
     pub(crate) implementation_session_id: String,
     pub(crate) plan: Option<Plan>,
@@ -111,7 +112,7 @@ pub(crate) struct Workflow {
     pub(crate) clarification_history: Vec<String>,
 }
 impl Workflow {
-    pub(crate) fn new(
+    pub(crate) fn new_simulated(
         effective: Planned,
         scenario: Scenario,
         lead_session_id: String,
@@ -141,6 +142,12 @@ impl Workflow {
             clarification_history: vec![],
         }
     }
+    pub(crate) fn new_production(effective: Planned) -> Self {
+        let mut workflow =
+            Self::new_simulated(effective, Scenario::Happy, String::new(), String::new());
+        workflow.simulated = false;
+        workflow
+    }
     pub(crate) fn status(&self) -> TodoStatus {
         match self.phase {
             Phase::Queued { .. } => TodoStatus::Queued,
@@ -153,7 +160,8 @@ impl Workflow {
     pub(crate) fn validate_version(&self) -> Result<(), String> {
         if self.identifier != "implement-review"
             || self.version != WORKFLOW_VERSION
-            || !self.simulated
+            || (!self.simulated
+                && (!self.lead_session_id.is_empty() || !self.implementation_session_id.is_empty()))
         {
             return Err("incompatible workflow; explicit migration required".into());
         }
@@ -226,6 +234,12 @@ impl Workflow {
                 };
             }
             Outcome::SafeProcessFailure { reason } => {
+                if !self.simulated {
+                    self.block(format!(
+                        "Native process failed; side effects require inspection: {reason}"
+                    ));
+                    return Ok(());
+                }
                 if self.process_retries_used >= self.effective.max_process_retries {
                     self.block(format!("Process retry budget exhausted: {reason}"));
                 } else {
@@ -408,6 +422,10 @@ impl Workflow {
         Ok(())
     }
     pub(crate) fn interrupt(&mut self) {
+        if !self.simulated {
+            self.block("Execution interrupted; manual intervention required".into());
+            return;
+        }
         let step = match self.phase {
             Phase::Queued { step } | Phase::Running { step, .. } => Some(step),
             _ => None,

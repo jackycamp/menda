@@ -60,6 +60,35 @@ pub(crate) fn bytes_input(root: &Path, args: &[&str], input: &[u8]) -> Result<Ve
 }
 
 fn run_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, Fault> {
+    let mut command = Command::new("git");
+    command
+        .args([
+            "--no-pager",
+            "--no-optional-locks",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-C",
+        ])
+        .arg(root)
+        .args(args);
+    for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("GIT_"))
+    {
+        command.env_remove(key);
+    }
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    capture(command, input)
+}
+
+/// Execute a bounded native capability command without shell expansion.
+pub(crate) fn native(root: &Path, executable: &Path, args: &[&str]) -> Result<Vec<u8>, Fault> {
+    let mut command = Command::new(executable);
+    command.args(args).current_dir(root);
+    capture(command, None)
+}
+
+fn capture(mut command: Command, input: Option<&[u8]>) -> Result<Vec<u8>, Fault> {
     // A regular private file gives the child EOF without a post-spawn pipe write.
     // A stalled reader therefore cannot prevent the process deadline from running.
     let mut input_file = if let Some(bytes) = input {
@@ -75,19 +104,7 @@ fn run_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>
     };
     let out = Capture::new()?;
     let err = Capture::new()?;
-    let mut command = Command::new("git");
     command
-        .args([
-            "--no-pager",
-            "--no-optional-locks",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-            "-C",
-        ])
-        .arg(root)
-        .args(args)
         .stdin(if let Some(capture) = input_file.as_mut() {
             Stdio::from(capture.file.try_clone().map_err(io_fault)?)
         } else {
@@ -95,11 +112,6 @@ fn run_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>
         })
         .stdout(out.file.try_clone().map_err(io_fault)?)
         .stderr(err.file.try_clone().map_err(io_fault)?);
-    for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("GIT_"))
-    {
-        command.env_remove(key);
-    }
-    command.env("GIT_TERMINAL_PROMPT", "0");
     let deadline = Instant::now() + TIME_LIMIT;
     let mut child = command.spawn().map_err(io_fault)?;
     let status = loop {
@@ -128,8 +140,7 @@ fn run_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>
         return Err(Fault::new(
             "git",
             format!(
-                "Git {:?} failed: {}",
-                args.first(),
+                "Native command failed: {}",
                 String::from_utf8_lossy(&err.bytes()?).trim()
             ),
         ));

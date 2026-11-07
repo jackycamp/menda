@@ -98,7 +98,9 @@ pub(crate) struct Execution {
     pub(crate) workstream_id: String,
     pub(crate) launch_token: String,
     pub(crate) fixture: bool,
-    pub(crate) scenario: FixtureScenario,
+    pub(crate) scenario: Option<FixtureScenario>,
+    #[serde(default)]
+    pub(crate) contract: super::provider::ResultContract,
     pub(crate) spec: Spec,
     pub(crate) phase: Phase,
     pub(crate) process: Option<ProcessIdentity>,
