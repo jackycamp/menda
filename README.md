@@ -41,7 +41,10 @@ setting already permits them, then Enter to Start. Plan, Review and assessment
 are read-only; implementation uses Codex workspace-write with no automatic
 permission escalation. One invocation runs at a time.
 
-Press Enter for a details modal, `h` for history, and `o` / `O` for bounded logs.
+Press Enter for the task graph. Arrow keys select a node; Esc returns to the board.
+Results shows plain PR and branch rows. PR shows `—` because Menda does not yet
+store PR links. Open is disabled; `o` does not launch or resume an agent.
+See [the task graph](docs/task-graph.md) for controls and limits.
 At Needs review, press `r` to inspect the retained diff, original dirty context,
 verification and Lead rationale. `a` approves the displayed snapshot after source
 revalidation; `f` requests changes. `c` cancels while preserving files, branch and
@@ -114,10 +117,11 @@ Use `Tab` / `Shift-Tab` to move between fields. Type to append text, `Backspace`
 to delete, and `Ctrl-U` to clear a field. `Enter` adds a newline to the objective
 or acceptance criteria. `Ctrl-S` saves a Todo; `Esc` discards unsaved edits.
 Repository path, title, and objective must contain non-whitespace text. Each task
-stores its repository path in memory and shows it on its card and in details.
+stores its repository path in memory and shows it on its card.
 Seeded paths such as `/demo/menda` are illustrative; paths are not opened or
-validated as Git repositories. Details and review scroll with arrow keys or
-Page Up / Page Down; `Home` returns to the top.
+validated as Git repositories. In the task graph, arrow keys select recorded
+steps. The retained review scrolls with arrow keys or Page Up / Page Down;
+`Home` returns to the top of the review.
 
 In demo mode, tasks, elapsed times, activity, history, diffs, and verification
 results are fixtures. Demo changes are lost on exit. The demo reads and writes no application data,
