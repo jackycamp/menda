@@ -5,7 +5,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Block, Clear, Paragraph, Wrap},
 };
 
 use super::{App, KeyCode};
@@ -173,6 +173,36 @@ pub(super) fn branch(task: &Task) -> &str {
         .unwrap_or("—")
 }
 
+fn blocked_reason(task: &Task) -> Option<&str> {
+    if task.status != crate::model::Status::Blocked {
+        return None;
+    }
+    let Some(record) = &task.record else {
+        return Some(task.attention);
+    };
+    if let Some(Phase::Blocked { reason, .. }) =
+        record.workflow.as_ref().map(|workflow| &workflow.phase)
+    {
+        return Some(reason);
+    }
+    if let Some(crate::core::checkout::State::Blocked { reason }) =
+        record.checkout.as_ref().map(|checkout| &checkout.state)
+    {
+        return Some(reason);
+    }
+    if let Some(crate::core::workspace::State::Blocked { reason }) =
+        record.managed.as_ref().map(|managed| &managed.state)
+    {
+        return Some(reason);
+    }
+    match record.execution.as_ref().map(|execution| &execution.phase) {
+        Some(ExecutionPhase::Interrupted { reason } | ExecutionPhase::Finished { reason, .. }) => {
+            Some(reason)
+        }
+        _ => None,
+    }
+}
+
 impl App {
     fn task_graph(&self) -> Graph {
         let Some(task) = self.selected().and_then(|i| self.source.tasks.get(i)) else {
@@ -206,7 +236,11 @@ pub(super) fn render(frame: &mut Frame, body: Rect, app: &mut App) {
     let Some(index) = app.selected() else { return };
     let task = &app.source.tasks[index];
     let width = body.width.saturating_sub(4).min(100);
-    let height = body.height.saturating_sub(2).min(30);
+    let height = if body.height < 14 {
+        body.height
+    } else {
+        body.height.saturating_sub(2).min(30)
+    };
     let modal = Rect::new(
         body.x + (body.width - width) / 2,
         body.y + (body.height - height) / 2,
@@ -245,23 +279,40 @@ pub(super) fn render(frame: &mut Frame, body: Rect, app: &mut App) {
         ]),
     ];
     frame.render_widget(Paragraph::new(lines.to_vec()), inner);
-    // Keep results visible while the selected node determines the graph viewport.
-    let results_height = inner.height.saturating_sub(3).min(3);
+    let reason = blocked_reason(task);
+    let attention = Paragraph::new(reason.unwrap_or("")).wrap(Wrap { trim: false });
+    let attention_height = if reason.is_some() {
+        attention
+            .line_count(inner.width)
+            .min(usize::from(inner.height.saturating_sub(6)))
+            .min(3) as u16
+    } else {
+        0
+    };
+    let results_text = Paragraph::new(format!("Results:\nPR: —\nBranch: {}", branch(task)))
+        .wrap(Wrap { trim: false });
+    // Reserve the selected graph node and all three result labels at compact sizes.
+    let results_height = results_text.line_count(inner.width).min(usize::from(
+        inner.height.saturating_sub(3 + attention_height),
+    )) as u16;
     let results = Rect::new(
         inner.x,
         inner.bottom() - results_height,
         inner.width,
         results_height,
     );
+    frame.render_widget(results_text, results);
     frame.render_widget(
-        Paragraph::new(format!("Results:\nPR: —\nBranch: {}", branch(task))),
-        results,
+        attention,
+        Rect::new(inner.x, inner.y + 2, inner.width, attention_height),
     );
     let graph_area = Rect::new(
         inner.x,
-        inner.y + 2,
+        inner.y + 2 + attention_height,
         inner.width,
-        inner.height.saturating_sub(2 + results_height),
+        inner
+            .height
+            .saturating_sub(2 + attention_height + results_height),
     );
     draw_graph(frame, graph_area, &graph, selected);
 }

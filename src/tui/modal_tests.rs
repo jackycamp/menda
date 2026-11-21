@@ -108,6 +108,12 @@ fn graph_navigation_preserves_board_selection_and_results_during_resize() {
         terminal
             .draw(|frame| view::render(frame, &mut app))
             .expect("resized graph");
+        if width >= 20 {
+            let text = buffer_text(&terminal);
+            for label in ["Results:", "PR: —", "Branch: —", "Open", "Esc"] {
+                assert!(text.contains(label), "{width}x{height} must retain {label}");
+            }
+        }
     }
     assert!(buffer_text(&terminal).contains("Results:"));
     press(&mut app, KeyCode::Esc);

@@ -5,7 +5,9 @@ to the board with the same task selected.
 
 The graph shows recorded execution steps and transitions. Repeated steps share a
 node, so revision and retry paths can form cycles. Node status comes from the
-latest recorded visit. Opening a Todo does not create workflow steps or start an
+latest recorded visit. Blocked tasks show their saved reason. The existing
+clarification response dialog shows the saved question before you answer.
+Opening a Todo does not create workflow steps or start an
 agent. The daemon still runs the existing workflow.
 
 Results contains two plain rows. PR shows `—` because Menda does not yet store PR

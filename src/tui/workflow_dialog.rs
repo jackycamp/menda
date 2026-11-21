@@ -16,7 +16,7 @@ pub(super) enum Action {
     FixtureStart { scenario: usize },
     CancelFixture,
     Feedback,
-    Clarification,
+    Clarification { question: String },
     Approve { review_token: String },
 }
 #[derive(Debug)]
@@ -63,8 +63,8 @@ impl WorkflowDialog {
                 "Request changes to the simulated result.\nFeedback (required):\n{}█\n\nCtrl-S: submit and return to Task Lead assessment",
                 self.text
             ),
-            Action::Clarification => format!(
-                "Submit a clarification response.\nResponse (required):\n{}█\n\nCtrl-S: record response; then s: Resume explicitly",
+            Action::Clarification { question } => format!(
+                "{question}\n\nResponse (required):\n{}█\n\nCtrl-S: record response; then s: Resume explicitly",
                 self.text
             ),
             Action::Approve { review_token } => format!(

@@ -40,7 +40,13 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
     let [header, body, footer] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(1),
-        Constraint::Length(4),
+        Constraint::Length(
+            if matches!(app.screen, Screen::Details) && area.height < 24 {
+                1
+            } else {
+                4
+            },
+        ),
     ])
     .areas(area);
     frame.render_widget(
@@ -80,6 +86,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         Screen::Form(_) => {
             "Tab/Shift-Tab: field | Type: append | Backspace: delete | Ctrl-U: clear | Enter: newline in objective/notes | Ctrl-S: save | Esc: discard | Ctrl-C: quit"
         }
+        Screen::Details if area.width < 48 => "↑↓ move  Esc back",
         Screen::Details => "Arrows: move | o: Open | Esc: back",
         Screen::Review => {
             "Up/Down/PgUp/PgDn: scroll | Home: top | e: edit Todo | d/Del: delete task | r: review | Esc: board | q/Ctrl-C: quit"

@@ -114,9 +114,12 @@ def main():
             terminal.wait(lambda screen: "Needs clarification" in screen, "clarification scenario")
             terminal.send("\r")
             blocked = await_task(second["id"], "blocked")
-            assert blocked["workflow"]["phase"]["requested_information"]
+            question = blocked["workflow"]["phase"]["requested_information"]
+            assert question
+            terminal.send("\r")
+            terminal.wait(lambda screen: "Results:" in screen and blocked["workflow"]["phase"]["reason"] in screen, "saved block reason in graph")
             terminal.send("f")
-            terminal.wait(lambda screen: "Response (required)" in screen, "clarification dialog")
+            terminal.wait(lambda screen: "Response (required)" in screen and question in screen, "saved clarification question before response")
             terminal.send("Use Hello")
             terminal.send(b"\x13")
             terminal.wait(lambda screen: "Response (required)" not in screen, "recorded response")

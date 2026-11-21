@@ -275,6 +275,74 @@ fn retained_checkout_branch_remains_visible_after_completion() {
         preparation_completed_at: Some(1),
     });
     assert_eq!(branch(&task), "feature/greeting");
+    let long_branch = format!("feature/{}end-of-branch", "segment-".repeat(8));
+    task.record
+        .as_mut()
+        .expect("record")
+        .checkout
+        .as_mut()
+        .expect("checkout")
+        .branch = long_branch.clone();
+    let mut app = App::demo();
+    app.source.tasks = vec![task];
+    app.column = 2;
+    app.screen = crate::tui::Screen::Details;
+    for (width, height) in [(80, 24), (40, 15)] {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                .expect("terminal");
+        terminal
+            .draw(|frame| crate::tui::view::render(frame, &mut app))
+            .expect("wrapped branch");
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        let joined_rows: String = (0..height)
+            .map(|y| {
+                (3..width - 3)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
+            })
+            .collect();
+        assert!(
+            text.contains("Branch:") && joined_rows.contains(&long_branch),
+            "{width}x{height} must wrap the saved branch: {joined_rows}"
+        );
+    }
+    app.source.tasks[0].status = Status::Blocked;
+    app.source.tasks[0]
+        .record
+        .as_mut()
+        .expect("record")
+        .checkout
+        .as_mut()
+        .expect("checkout")
+        .state = State::Blocked {
+        reason: "The checkout identity changed".into(),
+    };
+    app.column = 1;
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("terminal");
+    terminal
+        .draw(|frame| crate::tui::view::render(frame, &mut app))
+        .expect("blocked checkout graph");
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(
+        text.contains("The checkout identity changed"),
+        "a non-workflow block must retain its reason"
+    );
 }
 
 #[test]
@@ -360,4 +428,86 @@ fn late_history_keeps_the_selected_step_identity() {
     );
     app.move_graph(KeyCode::Up);
     assert_eq!(app.graph_node, Some(Step::Plan));
+}
+
+#[test]
+fn blocked_graph_and_response_dialog_retain_the_saved_reason_and_question() {
+    use crate::tui::{Screen, view};
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    let mut task = task();
+    let mut workflow = Workflow::new_simulated(
+        planned(),
+        Scenario::Clarification,
+        "fake-lead".into(),
+        "fake-implementation".into(),
+    );
+    workflow.phase = Phase::Blocked {
+        reason: "The greeting needs clarification".into(),
+        requested_information: Some("Which greeting should the test expect?".into()),
+        continuation: Some(Step::Plan),
+        response: None,
+        recoverable: true,
+    };
+    task.status = Status::Blocked;
+    let record = task.record.as_mut().expect("record");
+    record.status = crate::core::models::TodoStatus::Blocked;
+    record.workflow = Some(workflow);
+    let mut app = App::demo();
+    app.simulation = true;
+    app.source.tasks = vec![task];
+    app.column = 1;
+    app.screen = Screen::Details;
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("terminal");
+    terminal
+        .draw(|frame| view::render(frame, &mut app))
+        .expect("blocked graph");
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("The greeting needs clarification"));
+    app.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
+    terminal
+        .draw(|frame| view::render(frame, &mut app))
+        .expect("clarification dialog");
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("Which greeting should the test expect?"));
+    assert!(text.contains("Response (required)"));
+    if let Some(Phase::Blocked {
+        requested_information,
+        ..
+    }) = app.source.tasks[0]
+        .record
+        .as_mut()
+        .and_then(|record| record.workflow.as_mut())
+        .map(|workflow| &mut workflow.phase)
+    {
+        *requested_information = None;
+    }
+    app.screen = Screen::Details;
+    app.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
+    terminal
+        .draw(|frame| view::render(frame, &mut app))
+        .expect("reason fallback dialog");
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(
+        text.contains("The greeting needs clarification"),
+        "missing question must fall back to the saved reason"
+    );
 }

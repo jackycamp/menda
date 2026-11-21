@@ -88,7 +88,7 @@ impl App {
                         expected_revision: dialog.revision,
                         feedback: dialog.text.clone(),
                     },
-                    WorkflowAction::Clarification => Operation::Respond {
+                    WorkflowAction::Clarification { .. } => Operation::Respond {
                         id: dialog.id.clone(),
                         expected_revision: dialog.revision,
                         response: dialog.text.clone(),
@@ -131,7 +131,7 @@ impl App {
                         _ => {}
                     },
                     WorkflowAction::Feedback
-                    | WorkflowAction::Clarification
+                    | WorkflowAction::Clarification { .. }
                     | WorkflowAction::NativeFeedback => match key.code {
                         KeyCode::Backspace => {
                             dialog.text.pop();
@@ -197,7 +197,23 @@ impl App {
                 KeyCode::Char('f')
                     if record.status == crate::ipc::protocol::TodoStatus::Blocked =>
                 {
-                    Some(WorkflowAction::Clarification)
+                    record
+                        .workflow
+                        .as_ref()
+                        .and_then(|workflow| match &workflow.phase {
+                            crate::core::workflow::Phase::Blocked {
+                                reason,
+                                requested_information,
+                                ..
+                            } => Some(WorkflowAction::Clarification {
+                                question: requested_information
+                                    .as_deref()
+                                    .filter(|question| !question.trim().is_empty())
+                                    .unwrap_or(reason)
+                                    .to_owned(),
+                            }),
+                            _ => None,
+                        })
                 }
                 _ => None,
             };
