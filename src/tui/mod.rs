@@ -1,12 +1,11 @@
 mod checkout_view;
 mod delete_dialog;
-mod execution_log;
-mod execution_view;
 mod live;
 mod production_view;
 mod snapshot_view;
 mod source;
 mod task_form;
+mod task_graph;
 mod view;
 mod workflow_controls;
 mod workflow_dialog;
@@ -44,7 +43,7 @@ struct App {
     connected: bool,
     simulation: bool,
     fixture_execution: bool,
-    logs: execution_log::View,
+    graph_node: Option<crate::core::workflow::Step>,
     histories: std::collections::HashMap<String, Vec<crate::core::models::Attempt>>,
     executions: std::collections::HashMap<String, Vec<crate::core::execution::Execution>>,
     review: snapshot_view::View,
@@ -64,7 +63,7 @@ impl App {
             connected: true,
             simulation: false,
             fixture_execution: false,
-            logs: execution_log::View::default(),
+            graph_node: None,
             histories: std::collections::HashMap::new(),
             executions: Default::default(),
             review: Default::default(),
@@ -81,7 +80,7 @@ impl App {
             source: BoardCache::default(),
             simulation: paths.mode == crate::core::models::ExecutionMode::Simulation,
             fixture_execution: paths.mode == crate::core::models::ExecutionMode::FixtureExecution,
-            logs: execution_log::View::default(),
+            graph_node: None,
             histories: std::collections::HashMap::new(),
             executions: Default::default(),
             review: Default::default(),
@@ -167,29 +166,6 @@ impl App {
                         options.receive(preview);
                     }
                 }
-                Update::Result(ResponseBody::Log {
-                    execution_id,
-                    stream,
-                    offset,
-                    next_offset,
-                    text,
-                }) => {
-                    let selected = self
-                        .selected()
-                        .and_then(|index| self.source.tasks[index].record.as_ref())
-                        .and_then(|record| record.execution.as_ref())
-                        .map(|execution| execution.id.as_str());
-                    self.logs.accept(
-                        selected,
-                        execution_log::Page {
-                            execution_id,
-                            stream,
-                            offset,
-                            next_offset,
-                            text,
-                        },
-                    );
-                }
                 Update::Result(ResponseBody::ReviewPage { id, page }) => {
                     let selected = self
                         .selected()
@@ -263,6 +239,10 @@ impl App {
     }
 
     fn apply(&mut self, body: ResponseBody) {
+        let revision = self
+            .selected()
+            .and_then(|i| self.source.tasks[i].record.as_ref())
+            .map(|r| r.revision);
         let selected = self
             .selected()
             .and_then(|i| self.source.tasks[i].record.as_ref().map(|r| r.id.clone()));
@@ -301,6 +281,15 @@ impl App {
         self.row = self
             .row
             .min(self.column_tasks(self.column).len().saturating_sub(1));
+        if matches!(self.screen, Screen::Details)
+            && revision
+                != self
+                    .selected()
+                    .and_then(|i| self.source.tasks[i].record.as_ref())
+                    .map(|r| r.revision)
+        {
+            self.load_history();
+        }
     }
 
     fn load_history(&mut self) {
@@ -495,9 +484,10 @@ impl App {
 
             (Screen::Review, KeyCode::Char(']')) => self.request_review(true),
             (Screen::Review, KeyCode::Char('[')) => self.request_review(false),
-            (Screen::Details, KeyCode::Char('o') | KeyCode::Char('O') | KeyCode::Char(']')) => {
-                self.read_execution_log(key.code)
+            (Screen::Details, KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right) => {
+                self.move_graph(key.code);
             }
+            (Screen::Details, KeyCode::Char('o')) => {}
             (Screen::Details | Screen::Review, KeyCode::Char('h')) => self.load_history(),
             (Screen::Board, KeyCode::Left | KeyCode::Char('h')) => {
                 self.column = self.column.saturating_sub(1);
@@ -564,6 +554,7 @@ impl App {
             }
             (Screen::Board, KeyCode::Enter) if self.selected().is_some() => {
                 self.screen = Screen::Details;
+                self.graph_node = None;
                 self.scroll = 0;
                 self.load_history();
             }
@@ -585,19 +576,15 @@ impl App {
                 self.screen = Screen::Board;
                 self.scroll = 0;
             }
-            (Screen::Details | Screen::Review, KeyCode::Down | KeyCode::Char('j')) => {
+            (Screen::Review, KeyCode::Down | KeyCode::Char('j')) => {
                 self.scroll = self.scroll.saturating_add(1)
             }
-            (Screen::Details | Screen::Review, KeyCode::Up | KeyCode::Char('k')) => {
+            (Screen::Review, KeyCode::Up | KeyCode::Char('k')) => {
                 self.scroll = self.scroll.saturating_sub(1)
             }
-            (Screen::Details | Screen::Review, KeyCode::PageDown) => {
-                self.scroll = self.scroll.saturating_add(10)
-            }
-            (Screen::Details | Screen::Review, KeyCode::PageUp) => {
-                self.scroll = self.scroll.saturating_sub(10)
-            }
-            (Screen::Details | Screen::Review, KeyCode::Home) => self.scroll = 0,
+            (Screen::Review, KeyCode::PageDown) => self.scroll = self.scroll.saturating_add(10),
+            (Screen::Review, KeyCode::PageUp) => self.scroll = self.scroll.saturating_sub(10),
+            (Screen::Review, KeyCode::Home) => self.scroll = 0,
             _ => {}
         }
         false

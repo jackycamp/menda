@@ -619,12 +619,13 @@ fn metadata_created_before_checkout_completion_never_recovers_as_ready() {
     let mut reopened = Store::open(&directory.path().join("menda.db")).expect("restart");
     let blocked = todo(&reopened.connection, &task.id).expect("blocked");
     let recovered = blocked.managed.as_ref().expect("managed intent");
-    assert!(matches!(recovered.state, State::Blocked { .. }));
-    assert!(
-        recovered.reason().contains("completion receipt"),
-        "{}",
-        recovered.reason()
-    );
+    let State::Blocked { reason } = &recovered.state else {
+        panic!(
+            "incomplete checkout must remain blocked: {:?}",
+            recovered.state
+        );
+    };
+    assert!(reason.contains("completion receipt"), "{reason}");
     assert_eq!(reservations(&reopened), 1);
     let replay = started(start(&mut reopened, &task).expect("replay fenced intent"));
     assert_eq!(replay.managed, blocked.managed);

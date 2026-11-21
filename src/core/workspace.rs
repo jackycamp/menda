@@ -35,16 +35,6 @@ pub(crate) enum State {
     Blocked { reason: String },
 }
 
-impl Managed {
-    pub(crate) fn reason(&self) -> &str {
-        match &self.state {
-            State::Intent => "Workspace provisioning intent recorded",
-            State::Ready => "Workspace ready; real execution is not implemented",
-            State::Blocked { reason } => reason,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Owned {
     pub(crate) workspace: Identity,

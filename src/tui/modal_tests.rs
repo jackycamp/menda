@@ -51,66 +51,81 @@ fn details_overlay_keeps_board_visible_and_escape_preserves_selection() {
 }
 
 #[test]
-fn details_scroll_is_clamped_to_the_modal_after_resizing() {
+fn graph_navigation_preserves_board_selection_and_results_during_resize() {
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
     let mut app = App::demo();
-    let index = app.selected().expect("selected task");
-    app.source.tasks[index].draft.objective =
-        (0..80).map(|n| format!("Objective line {n}\n")).collect();
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Down);
+    let selected = app.selected();
     press(&mut app, KeyCode::Enter);
-    for _ in 0..200 {
-        press(&mut app, KeyCode::PageDown);
-    }
     terminal
         .draw(|frame| view::render(frame, &mut app))
-        .expect("scrolled modal");
-    let footer: String = (20..24)
-        .flat_map(|y| (0..80).map(move |x| (x, y)))
-        .map(|position| terminal.backend().buffer()[position].symbol())
-        .collect();
-    assert!(footer.contains("Up/Down/PgUp/PgDn: scroll"));
-    assert!(
-        footer.contains("Esc: board"),
-        "modal must leave dismissal controls visible"
+        .expect("graph modal");
+    let text = buffer_text(&terminal);
+    for label in [
+        "Add greeting function",
+        "Running",
+        "Plan",
+        "Implement",
+        "Open",
+        "Results:",
+        "PR: —",
+        "Branch: —",
+    ] {
+        assert!(text.contains(label), "graph modal must show {label}");
+    }
+    for removed in [
+        "Current pass",
+        "Execution history",
+        "Logs /",
+        "Objective",
+        "stdout",
+    ] {
+        assert!(!text.contains(removed), "graph modal must omit {removed}");
+    }
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.graph_node, Some(crate::core::workflow::Step::Implement));
+    assert_eq!(app.selected(), selected);
+    press(&mut app, KeyCode::Char('o'));
+    assert!(matches!(app.screen, Screen::Details));
+    assert_eq!(
+        app.graph_node,
+        Some(crate::core::workflow::Step::Implement),
+        "disabled Open must not change selection or launch work"
     );
-    let narrow_scroll = app.scroll;
-    assert!(narrow_scroll > 0 && narrow_scroll < u16::MAX);
-    let text: String = terminal
+    for code in [
+        KeyCode::Char('['),
+        KeyCode::Char(']'),
+        KeyCode::Char('/'),
+        KeyCode::PageDown,
+    ] {
+        press(&mut app, code);
+    }
+    assert_eq!(app.graph_node, Some(crate::core::workflow::Step::Implement));
+    for (width, height) in [(40, 15), (20, 14), (12, 5), (140, 40)] {
+        terminal.backend_mut().resize(width, height);
+        terminal.autoresize().expect("resize");
+        terminal
+            .draw(|frame| view::render(frame, &mut app))
+            .expect("resized graph");
+    }
+    assert!(buffer_text(&terminal).contains("Results:"));
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.screen, Screen::Board));
+    assert_eq!(app.selected(), selected);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.graph_node, None,
+        "reopening resets only graph selection"
+    );
+}
+
+fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+    terminal
         .backend()
         .buffer()
         .content
         .iter()
         .map(|cell| cell.symbol())
-        .collect();
-    assert!(
-        text.contains("confirm managed"),
-        "last content line remains reachable"
-    );
-    terminal.backend_mut().resize(140, 40);
-    terminal.autoresize().expect("larger terminal");
-    terminal
-        .draw(|frame| view::render(frame, &mut app))
-        .expect("resized modal");
-    assert!(
-        app.scroll < narrow_scroll,
-        "larger modal clamps the previous bottom offset"
-    );
-    press(&mut app, KeyCode::Home);
-    assert_eq!(app.scroll, 0);
-    terminal.backend_mut().resize(20, 14);
-    terminal.autoresize().expect("narrow terminal");
-    terminal
-        .draw(|frame| view::render(frame, &mut app))
-        .expect("narrow modal");
-    let buffer = terminal.backend().buffer();
-    assert_eq!(buffer[(2, 3)].symbol(), "┌");
-    assert_eq!(buffer[(17, 8)].symbol(), "┘");
-    terminal.backend_mut().resize(12, 5);
-    terminal.autoresize().expect("tiny terminal");
-    terminal
-        .draw(|frame| view::render(frame, &mut app))
-        .expect("tiny fallback");
-    press(&mut app, KeyCode::Esc);
-    assert!(matches!(app.screen, Screen::Board));
-    assert_eq!(app.scroll, 0);
+        .collect()
 }

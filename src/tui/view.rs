@@ -3,11 +3,11 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Paragraph, Wrap},
 };
 
 use super::{App, COLUMNS, Screen};
-use crate::model::{STEPS, Status, Task};
+use crate::model::{Status, Task};
 
 pub(super) const ACCENT: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
 
@@ -80,7 +80,8 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         Screen::Form(_) => {
             "Tab/Shift-Tab: field | Type: append | Backspace: delete | Ctrl-U: clear | Enter: newline in objective/notes | Ctrl-S: save | Esc: discard | Ctrl-C: quit"
         }
-        Screen::Details | Screen::Review => {
+        Screen::Details => "Arrows: move | o: Open | Esc: back",
+        Screen::Review => {
             "Up/Down/PgUp/PgDn: scroll | Home: top | e: edit Todo | d/Del: delete task | r: review | Esc: board | q/Ctrl-C: quit"
         }
     };
@@ -106,34 +107,18 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
             };
             form.render(frame, area, app.live.is_none(), &preview);
         }
-        Screen::Details | Screen::Review => {
-            if matches!(app.screen, Screen::Details) {
-                board(frame, body, app);
-            }
+        Screen::Details => {
+            board(frame, body, app);
+            super::task_graph::render(frame, body, app);
+        }
+        Screen::Review => {
             if let Some(index) = app.selected() {
                 let text = if app.source.tasks[index]
                     .record
                     .as_ref()
                     .is_some_and(|r| r.production.is_some())
                 {
-                    let id = app.source.tasks[index]
-                        .record
-                        .as_ref()
-                        .map(|r| r.id.as_str())
-                        .unwrap_or("");
-                    super::production_view::details(
-                        &app.source.tasks[index],
-                        app.executions.get(id),
-                        &app.logs,
-                        matches!(app.screen, Screen::Review),
-                        &app.review,
-                    )
-                } else if app.source.tasks[index]
-                    .record
-                    .as_ref()
-                    .is_some_and(|r| r.execution.is_some())
-                {
-                    super::execution_view::details(&app.source.tasks[index], &app.logs)
+                    super::production_view::review(&app.source.tasks[index], &app.review)
                 } else if app.source.tasks[index]
                     .record
                     .as_ref()
@@ -150,27 +135,10 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                         history,
                         matches!(app.screen, Screen::Review),
                     )
-                } else if matches!(app.screen, Screen::Review) {
-                    review(&app.source.tasks[index])
-                } else if app.source.tasks[index]
-                    .record
-                    .as_ref()
-                    .is_some_and(|r| r.checkout.is_some())
-                {
-                    super::checkout_view::details(&app.source.tasks[index])
-                } else if app.live.is_some()
-                    && !app.simulation
-                    && !app.fixture_execution
-                    && app.source.tasks[index]
-                        .record
-                        .as_ref()
-                        .is_some_and(|r| r.managed.is_none())
-                {
-                    super::checkout_view::todo_details(&app.source.tasks[index])
                 } else {
-                    details(&app.source.tasks[index], &app.notice, app.live.is_none())
+                    review(&app.source.tasks[index])
                 };
-                let block = Block::bordered().title(if matches!(app.screen, Screen::Review) {
+                let block = Block::bordered().title(
                     if app.source.tasks[index]
                         .record
                         .as_ref()
@@ -185,32 +153,9 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                         "SIMULATED review | a: approve | f: request changes"
                     } else {
                         "Demo review | read only"
-                    }
-                } else {
-                    if app.live.is_none() {
-                        "Demo details | read only progress"
-                    } else {
-                        if app.simulation {
-                            "SIMULATION | progress and attempts (h: refresh)"
-                        } else {
-                            "Task details | read only progress"
-                        }
-                    }
-                });
-                let content_area = if matches!(app.screen, Screen::Details) {
-                    let width = body.width.saturating_sub(4).min(100);
-                    let height = body.height.saturating_sub(2).min(30);
-                    let modal = Rect::new(
-                        body.x + (body.width - width) / 2,
-                        body.y + (body.height - height) / 2,
-                        width,
-                        height,
-                    );
-                    frame.render_widget(Clear, modal);
-                    modal
-                } else {
-                    body
-                };
+                    },
+                );
+                let content_area = body;
                 let inner = block.inner(content_area);
                 let status = app.source.tasks[index].status;
                 let text = Text::from(
@@ -342,124 +287,6 @@ fn card(frame: &mut Frame, area: Rect, task: &Task, selected: bool) {
         ]),
         metadata,
     );
-}
-
-fn details(task: &Task, notice: &str, demo: bool) -> String {
-    if task.record.as_ref().is_some_and(|r| r.managed.is_some()) {
-        return super::workflow_controls::managed_details(task);
-    }
-    let draft = &task.draft;
-    let mut text = format!(
-        "{}\nStatus: {}\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nWorkspace: {}\nBase branch: auto (fixture default)\nRoles/models: configured defaults (preview only)\nWorkflow: implement-review v1 (fixed)\nAgent: {}\nActivity: {}\nElapsed: {}\nAttention: {}\n\nProgress (latest fixture pass; read only)\n",
-        draft.title,
-        task.status.label(),
-        draft.repo,
-        draft.objective,
-        optional(&draft.acceptance),
-        if task.status == Status::Todo {
-            "Not created; planned managed worktree"
-        } else {
-            "Demo workspace label; no path is accessed"
-        },
-        task.agent,
-        task.activity,
-        task.elapsed,
-        task.attention,
-    );
-    if let Some(planned) = task.record.as_ref().and_then(|r| r.planned.as_ref()) {
-        text = format!(
-            "{}\nStatus: {}\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nWorkspace: {} (not created)\nBase choice: {} -> {}\n{}\nImplementation: {} / {}\nReview: {} / {}\nLead: {} / {}\nTimeout: {}s | Process retries: {} | Review iterations: {}\nUnattended preference: {} | Task opt-in: no (requires Start)\nPlanned defaults; execution settings will resolve at Start.\n\nProgress (not started)\n",
-            draft.title,
-            task.status.label(),
-            draft.repo,
-            draft.objective,
-            optional(&draft.acceptance),
-            planned.workspace_mode,
-            planned.base_branch_choice,
-            planned.base_branch,
-            planned
-                .base_branch_issue
-                .as_deref()
-                .unwrap_or("Base branch is available"),
-            planned.implementation.provider,
-            planned
-                .implementation
-                .agent
-                .model
-                .as_deref()
-                .unwrap_or("provider default"),
-            planned.review.provider,
-            planned
-                .review
-                .agent
-                .model
-                .as_deref()
-                .unwrap_or("provider default"),
-            planned.lead.provider,
-            planned
-                .lead
-                .agent
-                .model
-                .as_deref()
-                .unwrap_or("provider default"),
-            planned.step_timeout_seconds,
-            planned.max_process_retries,
-            planned.max_review_iterations,
-            planned.unattended_default
-        );
-    } else if !demo {
-        text = format!(
-            "{}\nStatus: Todo\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nLegacy Todo: edit and save to register its repository and resolve planned defaults.\n\nProgress (not started)\n",
-            draft.title,
-            draft.repo,
-            draft.objective,
-            optional(&draft.acceptance)
-        );
-    }
-    if let Some(planned) = task.record.as_ref().and_then(|r| r.planned.as_ref()) {
-        text.push_str(&format!("Planned effort: Lead {:?}, implementation {:?}, review {:?} (None means provider default)\n",planned.lead.agent.effort,planned.implementation.agent.effort,planned.review.agent.effort));
-    }
-    for (index, step) in STEPS.iter().enumerate() {
-        let marker = match task.step {
-            _ if task.status == Status::Completed => "[done]",
-            Some(current) if index < current => "[done]",
-            Some(current) if index == current => "[current]",
-            _ => "[pending]",
-        };
-        text.push_str(&format!("{marker} {step}\n"));
-    }
-    text.push_str(if demo {
-        "\nExecution history (static fixtures; no processes)\n"
-    } else {
-        "\nExecution history\n"
-    });
-    if task.history.is_empty() {
-        text.push_str("No executions. Saved Todo only.\n");
-    }
-    for entry in &task.history {
-        text.push_str(&format!("{entry}\n"));
-    }
-    text.push_str("\nLogs / structured outputs / changes\n");
-    if task.status == Status::NeedsReview {
-        text.push_str("Review 1: fixture snapshot demo-review-1. Press r to inspect.\n");
-    } else {
-        text.push_str(if demo {
-            "No captured logs or real artifacts. Displayed activity is static demo data.\n"
-        } else {
-            "No executions, logs, or changes. Todo preparation only.\n"
-        });
-    }
-    text.push_str(&format!(
-        "\nAvailable: {}\n{notice}\ns: confirm managed workspace provisioning. Agent execution, Pause, Resume, Cancel, and approval are deferred.\n",
-        if task.status == Status::Todo {
-            "e: edit Todo; d/Del: delete task; Esc: board"
-        } else if task.status == Status::NeedsReview {
-            "r: inspect fixture review; Esc: board"
-        } else {
-            "Esc: board"
-        }
-    ));
-    text
 }
 
 fn optional(value: &str) -> &str {

@@ -275,30 +275,6 @@ impl App {
     }
 }
 
-pub(super) fn managed_details(task: &crate::model::Task) -> String {
-    let Some(record) = &task.record else {
-        return String::new();
-    };
-    let Some(managed) = &record.managed else {
-        return String::new();
-    };
-    format!(
-        "{}\nStatus: {}\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nManaged workspace\n{}\nBranch: {}\nBase branch: {}\nStarting commit: {}\nOwner: {}\nProvisioning: {:?}\n\n{}\n\nEsc: board",
-        task.draft.title,
-        task.status.label(),
-        task.draft.repo,
-        task.draft.objective,
-        task.draft.acceptance,
-        managed.path.display(),
-        managed.branch,
-        managed.base_branch,
-        managed.base_commit,
-        managed.owner,
-        managed.state,
-        managed.reason()
-    )
-}
-
 impl App {
     fn open_fixture_control(&mut self, code: KeyCode) {
         let Some(record) = self
@@ -328,35 +304,5 @@ impl App {
             pending: false,
             error: None,
         });
-    }
-    pub(super) fn read_execution_log(&mut self, code: KeyCode) {
-        let Some(execution) = self
-            .selected()
-            .and_then(|i| self.source.tasks[i].record.as_ref())
-            .and_then(|r| r.execution.as_ref())
-        else {
-            return;
-        };
-        let stream = if code == KeyCode::Char('O') {
-            crate::core::execution::LogStream::Stderr
-        } else {
-            crate::core::execution::LogStream::Stdout
-        };
-        let offset = if code == KeyCode::Char(']') {
-            self.logs.stdout_offset(&execution.id)
-        } else {
-            0
-        };
-        let request = super::execution_log::Request {
-            execution_id: execution.id.clone(),
-            stream,
-            offset,
-        };
-        if let Some(live) = &self.live {
-            match live.request(request.operation()) {
-                Ok(()) => self.logs.requested(request),
-                Err(error) => self.notice = error.to_string(),
-            }
-        }
     }
 }
