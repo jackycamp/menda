@@ -1,7 +1,7 @@
 mod checkout_view;
 mod delete_dialog;
+mod exec_view;
 mod live;
-mod production_view;
 mod snapshot_view;
 mod source;
 mod task_form;
@@ -77,7 +77,7 @@ impl App {
         }
     }
 
-    fn production(paths: crate::paths::AppPaths) -> Self {
+    fn live(paths: crate::paths::AppPaths) -> Self {
         Self {
             source: BoardCache::default(),
             simulation: paths.mode == crate::core::models::ExecutionMode::Simulation,
@@ -229,7 +229,7 @@ impl App {
                     if let Some(record) = self
                         .selected()
                         .and_then(|i| self.source.tasks[i].record.as_ref())
-                        && record.production.is_some()
+                        && record.exec.is_some()
                         && let Some(crate::core::workflow::Phase::Blocked { reason, .. }) =
                             record.workflow.as_ref().map(|w| &w.phase)
                     {
@@ -300,7 +300,7 @@ impl App {
             && let Some(record) = self
                 .selected()
                 .and_then(|i| self.source.tasks[i].record.as_ref())
-            && let Err(error) = live.request(if record.production.is_some() {
+            && let Err(error) = live.request(if record.exec.is_some() {
                 Operation::GetExecutions {
                     id: record.id.clone(),
                 }
@@ -598,7 +598,7 @@ pub(crate) fn run_demo() -> io::Result<()> {
     run(App::demo())
 }
 pub(crate) fn run_live(paths: crate::paths::AppPaths) -> io::Result<()> {
-    run(App::production(paths))
+    run(App::live(paths))
 }
 
 fn run(mut app: App) -> io::Result<()> {

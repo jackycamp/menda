@@ -83,7 +83,7 @@ fn release(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
             Some(managed.token.as_str())
         }
         (None, None)
-            if task.production.is_none()
+            if task.exec.is_none()
                 && task
                     .workflow
                     .as_ref()

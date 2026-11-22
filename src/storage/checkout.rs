@@ -96,7 +96,7 @@ fn persist(
             serde_json::to_string(&task.checkout)?,
             serde_json::to_string(&task.planned)?,
             task.id,
-            serde_json::to_string(&task.workflow)?,serde_json::to_string(&task.production)?
+            serde_json::to_string(&task.workflow)?,serde_json::to_string(&task.exec)?
         ],
     )?;
     let project = transaction.query_row(
@@ -199,7 +199,7 @@ impl Store {
         if execute {
             effective.max_concurrent_agents = 1;
             effective.max_process_retries = 0;
-            super::production::preflight(&effective, &observed.workspace.path)?;
+            super::exec::preflight(&effective, &observed.workspace.path)?;
         }
         let token = Uuid::new_v4().to_string();
         // Canonical path and both native identities prevent aliases from obtaining another owner.
@@ -237,7 +237,7 @@ impl Store {
         task.status = TodoStatus::Blocked;
         if ready {
             if execute {
-                super::production::begin(&transaction, &self.root, &mut task)?;
+                super::exec::begin(&transaction, &self.root, &mut task)?;
             }
             let response = persist(&transaction, &self.database_id, task, "CheckoutPrepared")?;
             cache(&transaction, request, &operation, &response)?;
@@ -281,7 +281,7 @@ impl Store {
                 .as_ref()
                 .is_some_and(|c| matches!(c.state, State::Ready));
         if prepared
-            && let Err(error) = super::production::begin(&transaction, &self.root, &mut task)
+            && let Err(error) = super::exec::begin(&transaction, &self.root, &mut task)
             && let Some(checkout) = task.checkout.as_mut()
         {
             checkout.state = State::Blocked {

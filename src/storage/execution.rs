@@ -182,7 +182,7 @@ impl Store {
                 serde_json::from_str(&json)?,
             )));
         }
-        self.prepare_next_production()
+        self.prepare_next_exec()
     }
     pub(crate) fn execution_job(
         &mut self,
@@ -206,7 +206,7 @@ impl Store {
                 execution.contract,
                 crate::core::provider::ResultContract::Codex(_)
             ) {
-                super::production::validate_launch(&self.connection, &execution)?;
+                super::exec::validate_launch(&self.connection, &execution)?;
             } else {
                 let task = todo(&self.connection, &execution.workstream_id)?;
                 let managed = task

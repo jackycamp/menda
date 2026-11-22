@@ -142,7 +142,7 @@ impl Workflow {
             clarification_history: vec![],
         }
     }
-    pub(crate) fn new_production(effective: Planned) -> Self {
+    pub(crate) fn new_exec(effective: Planned) -> Self {
         let mut workflow =
             Self::new_simulated(effective, Scenario::Happy, String::new(), String::new());
         workflow.simulated = false;

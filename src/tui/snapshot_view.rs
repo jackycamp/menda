@@ -7,7 +7,7 @@ pub(super) struct View {
     page: Option<(String, Page)>,
 }
 pub(super) fn snapshot(task: &Todo) -> Option<&str> {
-    let p = task.production.as_ref()?;
+    let p = task.exec.as_ref()?;
     p.approved_snapshot
         .as_deref()
         .or(p.pending_snapshot.as_deref())

@@ -1,8 +1,8 @@
-//! Production state links native sessions and immutable human checkpoints without simulated identities.
+//! Execution state links native sessions and immutable human checkpoints without simulated identities.
 use super::provider::Session;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Production {
+pub(crate) struct Exec {
     pub(crate) initial_snapshot: String,
     #[serde(default)]
     pub(crate) expected_fingerprint: Option<String>,

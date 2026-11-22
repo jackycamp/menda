@@ -171,7 +171,7 @@ impl BoardCache {
             task.agent = "None active";
             task.attention = "Pre-existing changes retained";
         }
-        if todo.production.is_some() {
+        if todo.exec.is_some() {
             task.agent = if todo.status == crate::core::models::TodoStatus::Running {
                 "Codex"
             } else {

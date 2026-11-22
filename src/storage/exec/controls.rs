@@ -12,7 +12,7 @@ fn task(transaction: &Transaction<'_>, id: &str, revision: i64) -> Result<crate:
             "Task changed; inspect the latest revision",
         ));
     }
-    if task.production.is_none() {
+    if task.exec.is_none() {
         return Err(fault("Task has no authorized native workflow"));
     }
     Ok(task)
@@ -25,13 +25,13 @@ pub(in super::super) fn approve(
     snapshot_id: &str,
 ) -> Result<ResponseBody, Fault> {
     let mut task = task(transaction, id, revision)?;
-    let production = task
-        .production
+    let exec = task
+        .exec
         .as_ref()
         .ok_or_else(|| fault("Native workflow missing"))?;
     if task.status != TodoStatus::NeedsReview
-        || production.pending_snapshot.as_deref() != Some(snapshot_id)
-        || production.cancellation_requested
+        || exec.pending_snapshot.as_deref() != Some(snapshot_id)
+        || exec.cancellation_requested
     {
         return Err(Fault::new(
             "stale_snapshot",
@@ -67,7 +67,7 @@ pub(in super::super) fn approve(
         Ok(())
     })();
     super::super::snapshots::decision(transaction, id, snapshot_id, valid.is_ok())?;
-    task.production
+    task.exec
         .as_mut()
         .ok_or_else(|| fault("Native state missing"))?
         .pending_snapshot = None;
@@ -78,7 +78,7 @@ pub(in super::super) fn approve(
                 .ok_or_else(|| fault("Workflow missing"))?
                 .approve(snapshot_id)
                 .map_err(fault)?;
-            task.production
+            task.exec
                 .as_mut()
                 .ok_or_else(|| fault("Native state missing"))?
                 .approved_snapshot = Some(snapshot_id.into());
@@ -106,12 +106,12 @@ pub(in super::super) fn cancel(
     if matches!(task.status, TodoStatus::Completed | TodoStatus::Cancelled) {
         return Err(fault("This task is final"));
     }
-    task.production
+    task.exec
         .as_mut()
         .ok_or_else(|| fault("Native state missing"))?
         .cancellation_requested = true;
     let pending = task
-        .production
+        .exec
         .as_mut()
         .ok_or_else(|| fault("Native state missing"))?
         .pending_snapshot
@@ -163,7 +163,7 @@ pub(in super::super) fn feedback(
 ) -> Result<ResponseBody, Fault> {
     let mut task = task(transaction, id, revision)?;
     let pending = task
-        .production
+        .exec
         .as_ref()
         .and_then(|p| p.pending_snapshot.clone())
         .ok_or_else(|| fault("No pending review"))?;
@@ -173,7 +173,7 @@ pub(in super::super) fn feedback(
         .request_changes(feedback)
         .map_err(fault)?;
     super::super::snapshots::decision(transaction, id, &pending, false)?;
-    task.production
+    task.exec
         .as_mut()
         .ok_or_else(|| fault("Native state missing"))?
         .pending_snapshot = None;

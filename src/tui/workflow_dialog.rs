@@ -10,7 +10,7 @@ pub(super) enum Action {
     Start { scenario: usize },
     CheckoutStart(super::checkout_view::Options),
     CancelCheckout,
-    CancelProduction,
+    CancelExec,
     NativeFeedback,
     ApproveSnapshot { snapshot_id: String },
     FixtureStart { scenario: usize },
@@ -55,7 +55,7 @@ impl WorkflowDialog {
             Action::FixtureStart{scenario}=>format!("Start FIXTURE subprocess?\n\nScenario: {}\nTab/Shift-Tab selects a fixed fixture.\n\nThis provisions a real managed worktree, writes fixture files and logs, and runs a local fixture executable. No provider or coding agent runs. Success does not complete a production task.\n\nEnter: authorize fixture invocation",crate::core::execution::FixtureScenario::ALL[*scenario].name()),
             Action::CancelFixture=>"Cancel FIXTURE invocation?\n\nCancellation is durable before acknowledgment. The daemon stops its owned process group and retains files and logs. Uncertain termination stays blocked with ownership retained.\n\nEnter: Cancel fixture".into(),
             Action::CheckoutStart(options)=>options.body(),
-            Action::CancelProduction=>"Cancel this task?\n\nFiles, branch and logs are kept.\n\nEnter: Cancel task".into(),
+            Action::CancelExec=>"Cancel this task?\n\nFiles, branch and logs are kept.\n\nEnter: Cancel task".into(),
             Action::NativeFeedback=>format!("Request changes\nFeedback (required):\n{}█\n\nCtrl-S: submit",self.text),
             Action::ApproveSnapshot{snapshot_id}=>format!("Approve snapshot {snapshot_id}?\n\nEnter: approve | Esc: keep reviewing"),
             Action::CancelCheckout=>"Cancel this task?\n\nRelease this checkout. Keep all files and the branch.\n\nEnter: Cancel task".into(),
@@ -107,10 +107,8 @@ impl WorkflowDialog {
                             "APPROVE SNAPSHOT"
                         } else if matches!(self.action, Action::NativeFeedback) {
                             "REQUEST CHANGES"
-                        } else if matches!(
-                            self.action,
-                            Action::CancelCheckout | Action::CancelProduction
-                        ) {
+                        } else if matches!(self.action, Action::CancelCheckout | Action::CancelExec)
+                        {
                             "CANCEL TASK"
                         } else {
                             "SIMULATION ONLY"

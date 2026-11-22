@@ -57,7 +57,7 @@ impl Graph {
         let mut graph = Self::default();
         let mut previous = None;
         if let Some(record) = &task.record {
-            if record.production.is_some() {
+            if record.exec.is_some() {
                 let mut visits: Vec<_> = executions.iter().collect();
                 if let Some(current) = &record.execution {
                     if let Some(index) = visits

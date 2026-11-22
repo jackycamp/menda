@@ -121,14 +121,14 @@ fn external_edit_after_implementation_blocks_review_without_adopting_the_edit() 
     start(&mut store, &task).expect("authorized Start");
     let initial = todo(&store.connection, &task.id)
         .expect("initial")
-        .production
+        .exec
         .expect("native state")
         .expected_fingerprint;
     complete(&mut store);
     complete(&mut store);
     let accepted = todo(&store.connection, &task.id)
         .expect("implemented")
-        .production
+        .exec
         .expect("native state")
         .expected_fingerprint;
     assert_ne!(
@@ -143,10 +143,7 @@ fn external_edit_after_implementation_blocks_review_without_adopting_the_edit() 
     let blocked = todo(&store.connection, &task.id).expect("blocked task");
     assert_eq!(blocked.status, crate::core::models::TodoStatus::Blocked);
     assert_eq!(
-        blocked
-            .production
-            .expect("native state")
-            .expected_fingerprint,
+        blocked.exec.expect("native state").expected_fingerprint,
         accepted
     );
     let count: i64 = store
@@ -178,9 +175,7 @@ fn ancestor_sync_failure_never_publishes_an_initial_snapshot_reference() {
     let unchanged = todo(&store.connection, &task.id).expect("unchanged Todo");
     assert_eq!(unchanged.status, crate::core::models::TodoStatus::Todo);
     assert!(
-        unchanged.production.is_none()
-            && unchanged.workflow.is_none()
-            && unchanged.checkout.is_none()
+        unchanged.exec.is_none() && unchanged.workflow.is_none() && unchanged.checkout.is_none()
     );
     for table in ["review_snapshots", "executions", "workspace_reservations"] {
         let count: i64 = store
@@ -206,8 +201,8 @@ fn ancestor_sync_failure_never_publishes_a_pending_review_reference() {
     complete(&mut store);
     let blocked = todo(&store.connection, &task.id).expect("blocked readiness");
     assert_eq!(blocked.status, crate::core::models::TodoStatus::Blocked);
-    let production = blocked.production.expect("native state");
-    assert!(production.pending_snapshot.is_none() && production.review_snapshot.is_none());
+    let exec = blocked.exec.expect("native state");
+    assert!(exec.pending_snapshot.is_none() && exec.review_snapshot.is_none());
     let pending: i64 = store
         .connection
         .query_row(
@@ -242,7 +237,7 @@ fn deleting_queued_native_task_prevents_any_invocation_and_retains_initial_evide
     start(&mut store, &task).expect("authorized queued native task");
     let task = todo(&store.connection, &task.id).expect("queued");
     let initial = task
-        .production
+        .exec
         .as_ref()
         .expect("production")
         .initial_snapshot
@@ -286,7 +281,7 @@ fn deleting_stopped_native_review_retains_real_snapshots_logs_and_outcomes() {
     let task = todo(&store.connection, &task.id).expect("ready for review");
     assert_eq!(task.status, crate::core::models::TodoStatus::NeedsReview);
     let pending = task
-        .production
+        .exec
         .as_ref()
         .expect("production")
         .pending_snapshot

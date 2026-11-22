@@ -137,9 +137,9 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                 let text = if app.source.tasks[index]
                     .record
                     .as_ref()
-                    .is_some_and(|r| r.production.is_some())
+                    .is_some_and(|r| r.exec.is_some())
                 {
-                    super::production_view::review(&app.source.tasks[index], &app.review)
+                    super::exec_view::review(&app.source.tasks[index], &app.review)
                 } else if app.source.tasks[index]
                     .record
                     .as_ref()
@@ -163,7 +163,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                     if app.source.tasks[index]
                         .record
                         .as_ref()
-                        .is_some_and(|r| r.production.is_some())
+                        .is_some_and(|r| r.exec.is_some())
                     {
                         if app.source.tasks[index].status == Status::NeedsReview {
                             "Review | a: approve | f: request changes"

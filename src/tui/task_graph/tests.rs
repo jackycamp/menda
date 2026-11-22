@@ -1,7 +1,7 @@
 use super::*;
 use crate::core::{
+    exec::Exec,
     outcomes::Outcome,
-    production::Production,
     provider::{Contract, NativeResult, Policy},
     settings::{Planned, Role, WorkspaceMode},
     workflow::{Scenario, Workflow},
@@ -52,7 +52,7 @@ fn planned() -> Planned {
 
 fn native_task() -> Task {
     let mut task = task();
-    task.record.as_mut().expect("record").production = Some(Production {
+    task.record.as_mut().expect("record").exec = Some(Exec {
         initial_snapshot: "initial".into(),
         expected_fingerprint: None,
         pending_snapshot: None,

@@ -19,11 +19,11 @@ pub(super) fn prepare(
     let Phase::Queued { step } = workflow.phase else {
         return Err(fault("Native task is not queued"));
     };
-    let production = task
-        .production
+    let exec = task
+        .exec
         .as_ref()
         .ok_or_else(|| fault("Production state missing"))?;
-    if production.cancellation_requested {
+    if exec.cancellation_requested {
         return Err(fault("Cancellation prevents dispatch"));
     }
     let checkout = task
@@ -32,20 +32,19 @@ pub(super) fn prepare(
         .ok_or_else(|| fault("Checkout missing"))?;
     let captured = crate::snapshots::capture(&checkout.workspace.path, &checkout.starting_commit)
         .map_err(fault)?;
-    if production.expected_fingerprint.as_ref() != Some(&captured.source.fingerprint) {
+    if exec.expected_fingerprint.as_ref() != Some(&captured.source.fingerprint) {
         return Err(fault(
             "Source changed at an invocation boundary; no provider was launched and ownership is retained",
         ));
     }
     if step == Step::Assess
-        && production.review_fingerprint.as_ref() != Some(&captured.source.fingerprint)
+        && exec.review_fingerprint.as_ref() != Some(&captured.source.fingerprint)
     {
         return Err(fault(
             "Source changed since automated review; a fresh review is required",
         ));
     }
-    let initial =
-        super::super::snapshots::load(transaction, &task.id, &production.initial_snapshot)?;
+    let initial = super::super::snapshots::load(transaction, &task.id, &exec.initial_snapshot)?;
     crate::snapshots::verify(&initial).map_err(fault)?;
     let input = if step == Step::Review {
         Some(
@@ -62,7 +61,7 @@ pub(super) fn prepare(
         _ => &workflow.effective.lead,
     };
     let resume = if workflow.effective.resume_sessions && step != Step::Review {
-        production.sessions.iter().rev().find(|s| match step {
+        exec.sessions.iter().rev().find(|s| match step {
             Step::Plan | Step::Assess => matches!(s.step, Step::Plan | Step::Assess),
             _ => s.step == step,
         })
@@ -148,10 +147,7 @@ pub(super) fn finish(
     };
     let (success, stopped, reason) = (*success, *stopped, reason.clone());
     let cancelled = execution.cancellation_requested
-        || task
-            .production
-            .as_ref()
-            .is_some_and(|p| p.cancellation_requested);
+        || task.exec.as_ref().is_some_and(|p| p.cancellation_requested);
     if !stopped || cancelled || !success {
         task.workflow
             .as_mut()
@@ -211,11 +207,11 @@ pub(super) fn finish(
         task.status = TodoStatus::Blocked;
         return Ok(());
     }
-    let production = task
-        .production
+    let exec = task
+        .exec
         .as_mut()
         .ok_or_else(|| fault("Production state missing"))?;
-    production.sessions.push(Session {
+    exec.sessions.push(Session {
         id: result.session_id,
         task: task.id.clone(),
         step: contract.step,
@@ -237,17 +233,17 @@ pub(super) fn finish(
         result.outcome,
         uuid::Uuid::new_v4().to_string(),
     ) {
-        Ok(()) => production.expected_fingerprint = Some(captured.source.fingerprint.clone()),
+        Ok(()) => exec.expected_fingerprint = Some(captured.source.fingerprint.clone()),
         Err(reason) => workflow.block(format!("Invalid native handoff: {reason}")),
     }
     if contract.step == Step::Review
         && matches!(workflow.phase, Phase::Queued { step: Step::Assess })
     {
-        production.review_fingerprint = Some(captured.source.fingerprint.clone());
+        exec.review_fingerprint = Some(captured.source.fingerprint.clone());
     }
     if matches!(workflow.phase, Phase::NeedsReview { .. }) {
         let readiness = (|| -> Result<_, Fault> {
-            if production.review_fingerprint.as_ref() != Some(&captured.source.fingerprint) {
+            if exec.review_fingerprint.as_ref() != Some(&captured.source.fingerprint) {
                 return Err(fault(
                     "Source differs from the automated review; readiness is blocked",
                 ));
@@ -261,7 +257,7 @@ pub(super) fn finish(
                 return Err(fault("An invocation may still modify the checkout"));
             }
             let initial =
-                super::super::snapshots::load(transaction, &task.id, &production.initial_snapshot)?;
+                super::super::snapshots::load(transaction, &task.id, &exec.initial_snapshot)?;
             let implementation_execution:String=transaction.query_row("SELECT id FROM executions WHERE workstream_id=?1 AND json_extract(record,'$.contract.contract.step')='implement' ORDER BY rowid DESC LIMIT 1",[&task.id],|r|r.get(0))?;
             let implementation_record =
                 super::super::execution::load(transaction, &implementation_execution)?;
@@ -312,8 +308,8 @@ pub(super) fn finish(
                 workflow.phase = Phase::NeedsReview {
                     review_token: snapshot.id.clone(),
                 };
-                production.pending_snapshot = Some(snapshot.id.clone());
-                production.review_snapshot = Some(snapshot.id);
+                exec.pending_snapshot = Some(snapshot.id.clone());
+                exec.review_snapshot = Some(snapshot.id);
             }
             Err(error) => workflow.block(error.message),
         }

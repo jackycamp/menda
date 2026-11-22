@@ -680,7 +680,7 @@ fn preparation_cancel_rejects_any_execution_history() {
 fn legacy_prepared_records_never_gain_native_execution_after_restart_or_start_retry() {
     let (root, mut store, repo, task) = fixture();
     let prepared = mutation(start(&mut store, &task, Choice::Current).expect("legacy preparation"));
-    assert!(prepared.production.is_none() && prepared.workflow.is_none());
+    assert!(prepared.exec.is_none() && prepared.workflow.is_none());
     drop(store);
     let mut reopened = Store::open(&root.path().join("menda.db"))
         .expect("restart with missing provider remains readable");
@@ -707,7 +707,7 @@ fn legacy_prepared_records_never_gain_native_execution_after_restart_or_start_re
         "invalid_state"
     );
     let recovered = todo(&reopened.connection, &task.id).expect("retained preparation");
-    assert!(recovered.production.is_none() && recovered.workflow.is_none());
+    assert!(recovered.exec.is_none() && recovered.workflow.is_none());
     let count: i64 = reopened
         .connection
         .query_row("SELECT count(*) FROM executions", [], |r| r.get(0))
@@ -734,7 +734,7 @@ fn fresh_review_prompt_contains_selected_command_evidence_but_no_implementation_
         crate::snapshots::capture(&repo, &checkout.starting_commit).expect("current versions");
     let input = crate::snapshots::retain(root.path(), &task.id, Some(initial.id.clone()), &current)
         .expect("review input");
-    let mut workflow = crate::core::workflow::Workflow::new_production(checkout.effective.clone());
+    let mut workflow = crate::core::workflow::Workflow::new_exec(checkout.effective.clone());
     workflow.plan = Some(Plan {
         plan: vec!["Plan".into()],
         acceptance_criteria: vec!["Tests pass".into()],
@@ -783,7 +783,7 @@ fn fresh_review_prompt_contains_selected_command_evidence_but_no_implementation_
         intended_at: 1,
         finished_at: Some(2),
     });
-    let prompt = super::production::prompt::build(
+    let prompt = super::exec::prompt::build(
         &prepared,
         crate::core::workflow::Step::Review,
         &current,

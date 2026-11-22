@@ -2,12 +2,12 @@
 mod checkout;
 #[path = "deletion.rs"]
 mod deletion;
+#[path = "exec/mod.rs"]
+mod exec;
 #[path = "execution.rs"]
 mod execution;
 #[path = "managed.rs"]
 mod managed;
-#[path = "production/mod.rs"]
-mod production;
 #[path = "reservations.rs"]
 mod reservations;
 #[path = "simulation.rs"]
@@ -191,7 +191,7 @@ impl Store {
             .interrupt_executions()
             .map_err(|f| anyhow::anyhow!("{}", f.message))?;
         store
-            .interrupt_production()
+            .interrupt_exec()
             .map_err(|f| anyhow::anyhow!("{}", f.message))?;
         Ok(store)
     }
@@ -273,7 +273,7 @@ impl Store {
                 id,
                 expected_revision,
                 snapshot_id,
-            } => production::approve(
+            } => exec::approve(
                 &transaction,
                 &self.database_id,
                 id,
@@ -315,8 +315,8 @@ impl Store {
                 expected_revision,
             } => {
                 if self.mode == crate::core::models::ExecutionMode::Preparation {
-                    if todo(&transaction, id)?.production.is_some() {
-                        production::cancel(&transaction, &self.database_id, id, *expected_revision)?
+                    if todo(&transaction, id)?.exec.is_some() {
+                        exec::cancel(&transaction, &self.database_id, id, *expected_revision)?
                     } else {
                         checkout::cancel(&transaction, &self.database_id, id, *expected_revision)?
                     }
@@ -371,15 +371,13 @@ impl Store {
                 id,
                 expected_revision,
                 feedback,
-            } if self.mode == crate::core::models::ExecutionMode::Preparation => {
-                production::feedback(
-                    &transaction,
-                    &self.database_id,
-                    id,
-                    *expected_revision,
-                    feedback.clone(),
-                )?
-            }
+            } if self.mode == crate::core::models::ExecutionMode::Preparation => exec::feedback(
+                &transaction,
+                &self.database_id,
+                id,
+                *expected_revision,
+                feedback.clone(),
+            )?,
             Operation::RequestChanges {
                 id,
                 expected_revision,
@@ -614,7 +612,7 @@ fn create(
     let now = timestamp()?;
     let project = project(transaction, &draft.repo_path, now, config)?;
     let todo = Todo {
-        production: None,
+        exec: None,
         checkout: None,
         execution: None,
         managed: None,
@@ -742,7 +740,7 @@ fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
 
 fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
     Ok(Todo {
-        production: read_json(row, 14)?,
+        exec: read_json(row, 14)?,
         managed: read_json(row, 11)?,
         execution: read_json(row, 12)?,
         checkout: read_json(row, 13)?,

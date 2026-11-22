@@ -15,7 +15,7 @@ impl App {
                 WorkflowAction::Start { .. }
                 | WorkflowAction::CheckoutStart(_)
                 | WorkflowAction::CancelCheckout
-                | WorkflowAction::CancelProduction
+                | WorkflowAction::CancelExec
                 | WorkflowAction::ApproveSnapshot { .. }
                 | WorkflowAction::FixtureStart { .. }
                 | WorkflowAction::CancelFixture
@@ -65,7 +65,7 @@ impl App {
                             choice,
                         }
                     }
-                    WorkflowAction::CancelProduction => Operation::Cancel {
+                    WorkflowAction::CancelExec => Operation::Cancel {
                         id: dialog.id.clone(),
                         expected_revision: dialog.revision,
                     },
@@ -234,7 +234,7 @@ impl App {
         if self
             .selected()
             .and_then(|i| self.source.tasks[i].record.as_ref())
-            .is_some_and(|r| r.production.is_some())
+            .is_some_and(|r| r.exec.is_some())
         {
             self.open_native_control(code);
             return;

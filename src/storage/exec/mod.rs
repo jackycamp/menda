@@ -4,9 +4,9 @@ pub(super) use controls::{approve, cancel, feedback};
 mod execution;
 pub(super) mod prompt;
 use super::{Store, read_project, record_change, timestamp, todo};
+use crate::core::exec::Exec;
 use crate::core::execution::Execution;
 use crate::core::models::TodoStatus;
-use crate::core::production::Production;
 use crate::core::settings::{Planned, Provider};
 use crate::core::workflow::{Phase, Step, Workflow};
 use crate::ipc::{Change, Fault, ResponseBody, Todo};
@@ -59,10 +59,10 @@ pub(super) fn begin(
         .map_err(fault)?;
     let initial = crate::snapshots::retain(root, &task.id, None, &captured).map_err(fault)?;
     super::snapshots::record(transaction, &initial, "initial")?;
-    let mut workflow = Workflow::new_production(checkout.effective.clone());
+    let mut workflow = Workflow::new_exec(checkout.effective.clone());
     workflow.started_at = timestamp()?;
     task.workflow = Some(workflow);
-    task.production = Some(Production {
+    task.exec = Some(Exec {
         initial_snapshot: initial.id,
         expected_fingerprint: Some(captured.source.fingerprint),
         pending_snapshot: None,
@@ -136,7 +136,7 @@ fn persist(
 ) -> Result<ResponseBody, Fault> {
     task.revision += 1;
     task.updated_at = timestamp()?;
-    transaction.execute("UPDATE todos SET status=?1,revision=?2,updated_at=?3,workflow=?4,production=?5 WHERE id=?6",params![serde_json::to_value(task.status)?.as_str(),task.revision,task.updated_at,serde_json::to_string(&task.workflow)?,serde_json::to_string(&task.production)?,task.id])?;
+    transaction.execute("UPDATE todos SET status=?1,revision=?2,updated_at=?3,workflow=?4,production=?5 WHERE id=?6",params![serde_json::to_value(task.status)?.as_str(),task.revision,task.updated_at,serde_json::to_string(&task.workflow)?,serde_json::to_string(&task.exec)?,task.id])?;
     let project = transaction.query_row(
         "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
         [&task.project_id],
@@ -190,9 +190,7 @@ pub(super) fn validate_launch(connection: &Connection, execution: &Execution) ->
     Ok(())
 }
 impl Store {
-    pub(super) fn prepare_next_production(
-        &mut self,
-    ) -> Result<crate::core::execution::Dispatch, Fault> {
+    pub(super) fn prepare_next_exec(&mut self) -> Result<crate::core::execution::Dispatch, Fault> {
         if self.mode != crate::core::models::ExecutionMode::Preparation {
             return Ok(crate::core::execution::Dispatch::Idle);
         }
@@ -295,7 +293,7 @@ impl Store {
         transaction.commit()?;
         Ok(Some(execution))
     }
-    pub(super) fn interrupt_production(&mut self) -> Result<(), Fault> {
+    pub(super) fn interrupt_exec(&mut self) -> Result<(), Fault> {
         let ids = {
             let mut statement=self.connection.prepare("SELECT id FROM todos WHERE deleted_at IS NULL AND json_type(production)='object' AND status NOT IN ('completed','cancelled')")?;
             statement

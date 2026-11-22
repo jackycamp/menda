@@ -9,12 +9,12 @@ impl App {
         else {
             return;
         };
-        let Some(production) = record.production.as_ref() else {
+        let Some(exec) = record.exec.as_ref() else {
             return;
         };
         let action = match code {
             KeyCode::Char('a') if record.status == crate::core::models::TodoStatus::NeedsReview => {
-                let Some(snapshot) = production.pending_snapshot.as_ref() else {
+                let Some(snapshot) = exec.pending_snapshot.as_ref() else {
                     return;
                 };
                 if self.review.page(record).is_none() {
@@ -35,7 +35,7 @@ impl App {
                         | crate::core::models::TodoStatus::Cancelled
                 ) =>
             {
-                Some(WorkflowAction::CancelProduction)
+                Some(WorkflowAction::CancelExec)
             }
             _ => None,
         };
