@@ -4,7 +4,7 @@ use ratatui::{
     Frame,
     layout::Rect,
     style::{Color, Style},
-    text::{Line, Span},
+    text::Line,
     widgets::{Block, Clear, Paragraph, Wrap},
 };
 
@@ -17,6 +17,8 @@ use crate::core::{
     workflow::{Phase, Step},
 };
 use crate::model::Task;
+
+mod layout;
 
 #[derive(Debug)]
 struct Node {
@@ -223,11 +225,7 @@ impl App {
             .iter()
             .position(|node| node.step == self.graph_node)
             .unwrap_or(0);
-        let next = match code {
-            KeyCode::Up | KeyCode::Left => index.saturating_sub(1),
-            KeyCode::Down | KeyCode::Right => (index + 1).min(graph.nodes.len().saturating_sub(1)),
-            _ => index,
-        };
+        let next = layout::move_selection(self.graph_area, &graph, index, code);
         self.graph_node = graph.nodes.get(next).and_then(|node| node.step);
     }
 }
@@ -236,10 +234,10 @@ pub(super) fn render(frame: &mut Frame, body: Rect, app: &mut App) {
     let Some(index) = app.selected() else { return };
     let task = &app.source.tasks[index];
     let width = body.width.saturating_sub(4).min(100);
-    let height = if body.height < 14 {
+    let height = if body.height <= 22 {
         body.height
     } else {
-        body.height.saturating_sub(2).min(30)
+        body.height.saturating_sub(2).min(26)
     };
     let modal = Rect::new(
         body.x + (body.width - width) / 2,
@@ -257,7 +255,21 @@ pub(super) fn render(frame: &mut Frame, body: Rect, app: &mut App) {
         "Task details"
     };
     let block = Block::bordered().title(label);
-    let inner = block.inner(modal);
+    let bordered = block.inner(modal);
+    let horizontal = if bordered.width >= 50 {
+        2
+    } else if bordered.width >= 24 {
+        1
+    } else {
+        0
+    };
+    let vertical = u16::from(bordered.height >= 22);
+    let inner = Rect::new(
+        bordered.x + horizontal,
+        bordered.y + vertical,
+        bordered.width.saturating_sub(horizontal * 2),
+        bordered.height.saturating_sub(vertical * 2),
+    );
     frame.render_widget(Clear, modal);
     frame.render_widget(block, modal);
     if inner.height == 0 || inner.width == 0 {
@@ -270,21 +282,42 @@ pub(super) fn render(frame: &mut Frame, body: Rect, app: &mut App) {
         .position(|node| node.step == app.graph_node)
         .unwrap_or(0);
     app.graph_node = graph.nodes[selected].step;
-    let lines = [
-        Line::styled(task.draft.title.as_str(), super::view::ACCENT),
-        Line::from(vec![
-            Span::raw(task.status.label()),
-            Span::raw("  "),
-            Span::styled("Open", Style::new().fg(Color::DarkGray)),
-        ]),
-    ];
-    frame.render_widget(Paragraph::new(lines.to_vec()), inner);
+    let open_row = if inner.width < 24 { 0 } else { 1 };
+    let title_width = if open_row == 0 {
+        inner.width.saturating_sub(6)
+    } else {
+        inner.width
+    };
+    frame.render_widget(
+        Paragraph::new(Line::styled(task.draft.title.as_str(), super::view::ACCENT)),
+        Rect::new(inner.x, inner.y, title_width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new(task.status.label()),
+        Rect::new(
+            inner.x,
+            inner.y + 1,
+            inner
+                .width
+                .saturating_sub(if open_row == 1 { 6 } else { 0 }),
+            1,
+        ),
+    );
+    frame.render_widget(
+        Paragraph::new("Open").style(Style::new().fg(Color::DarkGray)),
+        Rect::new(
+            inner.right().saturating_sub(4),
+            inner.y + open_row,
+            4.min(inner.width),
+            1,
+        ),
+    );
     let reason = blocked_reason(task);
     let attention = Paragraph::new(reason.unwrap_or("")).wrap(Wrap { trim: false });
     let attention_height = if reason.is_some() {
         attention
             .line_count(inner.width)
-            .min(usize::from(inner.height.saturating_sub(6)))
+            .min(usize::from(inner.height.saturating_sub(9)))
             .min(3) as u16
     } else {
         0
@@ -293,7 +326,7 @@ pub(super) fn render(frame: &mut Frame, body: Rect, app: &mut App) {
         .wrap(Wrap { trim: false });
     // Reserve the selected graph node and all three result labels at compact sizes.
     let results_height = results_text.line_count(inner.width).min(usize::from(
-        inner.height.saturating_sub(3 + attention_height),
+        inner.height.saturating_sub(6 + attention_height),
     )) as u16;
     let results = Rect::new(
         inner.x,
@@ -306,114 +339,22 @@ pub(super) fn render(frame: &mut Frame, body: Rect, app: &mut App) {
         attention,
         Rect::new(inner.x, inner.y + 2, inner.width, attention_height),
     );
+    let gap = u16::from(
+        inner
+            .height
+            .saturating_sub(2 + attention_height + results_height)
+            >= 6,
+    );
     let graph_area = Rect::new(
         inner.x,
-        inner.y + 2 + attention_height,
+        inner.y + 2 + attention_height + gap,
         inner.width,
         inner
             .height
-            .saturating_sub(2 + attention_height + results_height),
+            .saturating_sub(2 + attention_height + results_height + gap * 2),
     );
-    draw_graph(frame, graph_area, &graph, selected);
-}
-
-fn draw_graph(frame: &mut Frame, area: Rect, graph: &Graph, selected: usize) {
-    if area.height == 0 || area.width == 0 {
-        return;
-    }
-    let spacing = if area.height >= graph.nodes.len() as u16 * 3 {
-        3
-    } else {
-        2
-    };
-    let capacity = usize::from(area.height.div_ceil(spacing)).max(1);
-    let first = selected.saturating_sub(capacity - 1);
-    let visible = &graph.nodes[first..graph.nodes.len().min(first + capacity)];
-    let routes: Vec<_> = graph
-        .edges
-        .iter()
-        .filter(|(from, to)| from != to && *to != from + 1)
-        .copied()
-        .collect();
-    let gutter = (routes.len() as u16 * 2 + 2).min(area.width / 3);
-    let label_width = graph
-        .nodes
-        .iter()
-        .map(|node| node.label.len() + node.status.len() + 7)
-        .max()
-        .unwrap_or(1) as u16;
-    let node_width = label_width.min(area.width.saturating_sub(gutter)).max(1);
-    let center = area.x + node_width / 2;
-    for (slot, node) in visible.iter().enumerate() {
-        let index = first + slot;
-        let y = area.y + slot as u16 * spacing;
-        let style = if index == selected {
-            super::view::ACCENT
-        } else {
-            Style::default()
-        };
-        frame.render_widget(
-            Paragraph::new(format!(
-                "{} [{} · {}]{}",
-                if index == selected { "›" } else { " " },
-                node.label,
-                node.status,
-                if graph.edges.contains(&(index, index)) {
-                    " ↺"
-                } else {
-                    ""
-                }
-            ))
-            .style(style),
-            Rect::new(area.x, y, node_width, 1),
-        );
-        if graph.edges.contains(&(index, index + 1)) {
-            for offset in 1..spacing {
-                if y + offset < area.bottom() {
-                    frame.render_widget(
-                        Paragraph::new(if offset == spacing - 1 { "↓" } else { "│" }),
-                        Rect::new(center, y + offset, 1, 1),
-                    );
-                }
-            }
-        }
-    }
-    for (lane, &(from, to)) in routes.iter().enumerate() {
-        if from < first
-            || to < first
-            || from >= first + visible.len()
-            || to >= first + visible.len()
-        {
-            continue;
-        }
-        let x = (area.right().saturating_sub(1 + lane as u16 * 2)).max(area.x + node_width);
-        if x >= area.right() {
-            continue;
-        }
-        let from_y = area.y + (from - first) as u16 * spacing;
-        let to_y = area.y + (to - first) as u16 * spacing;
-        for y in from_y.min(to_y)..=from_y.max(to_y) {
-            frame.render_widget(Paragraph::new("│"), Rect::new(x, y, 1, 1));
-        }
-        for y in [from_y, to_y] {
-            frame.render_widget(
-                Paragraph::new("─".repeat(usize::from(x - area.x - node_width + 1))),
-                Rect::new(area.x + node_width, y, x - area.x - node_width + 1, 1),
-            );
-        }
-        frame.render_widget(
-            Paragraph::new("←"),
-            Rect::new(area.x + node_width, to_y, 1, 1),
-        );
-        frame.render_widget(
-            Paragraph::new(if from_y < to_y { "┐" } else { "┘" }),
-            Rect::new(x, from_y, 1, 1),
-        );
-        frame.render_widget(
-            Paragraph::new(if from_y < to_y { "┘" } else { "┐" }),
-            Rect::new(x, to_y, 1, 1),
-        );
-    }
+    app.graph_area = graph_area;
+    layout::render(frame, graph_area, &graph, selected);
 }
 
 #[cfg(test)]

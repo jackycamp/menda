@@ -93,7 +93,7 @@ def main():
             assert revised["workflow"]["feedback_history"] == ["Include an empty-name example"]
             assert revised["workflow"]["phase"]["review_token"] != ready["workflow"]["phase"]["review_token"]
             terminal.send("\r")
-            terminal.wait(lambda screen: "Results:" in screen and "Assess findings" in screen and "←" in screen, "recorded revision cycle in task graph")
+            terminal.wait(lambda screen: "Results:" in screen and "Assess findings" in screen and "↑" in screen, "recorded revision cycle in task graph")
             assert "PR: —" in terminal.screen() and "Branch: —" in terminal.screen()
             assert "Current pass" not in terminal.screen() and "Chronological execution" not in terminal.screen()
             terminal.send(b"\x1b[B")

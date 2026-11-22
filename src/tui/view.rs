@@ -38,15 +38,19 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         return;
     }
     let [header, body, footer] = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Min(1),
         Constraint::Length(
-            if matches!(app.screen, Screen::Details) && area.height < 24 {
+            if matches!(app.screen, Screen::Details) && area.height < 18 {
                 1
             } else {
-                4
+                2
             },
         ),
+        Constraint::Min(1),
+        Constraint::Length(if matches!(app.screen, Screen::Details) {
+            1
+        } else {
+            4
+        }),
     ])
     .areas(area);
     frame.render_widget(
@@ -116,6 +120,16 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         }
         Screen::Details => {
             board(frame, body, app);
+            for y in body.y..body.bottom() {
+                for x in body.x..body.right() {
+                    frame.buffer_mut()[(x, y)].set_style(
+                        Style::new()
+                            .fg(Color::DarkGray)
+                            .add_modifier(Modifier::DIM)
+                            .remove_modifier(Modifier::BOLD),
+                    );
+                }
+            }
             super::task_graph::render(frame, body, app);
         }
         Screen::Review => {
