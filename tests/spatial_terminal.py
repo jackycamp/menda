@@ -86,6 +86,7 @@ def main():
                 return None
             second.wait(lambda screen:visible_tile(second) is not None,'second frontend tile before move')
             old_visible=visible_tile(second)
+            camera_before=second.screen().splitlines()[2]
             task_target={'kind':'task','id':saved['id']};old=position(task_target)
             first.send('-'*24);first.send('g');first.send(b'\x1b[C');first.send('g')
             deadline=time.monotonic()+8
@@ -97,7 +98,6 @@ def main():
             assert changed['x']==old['x']+5
             second.wait(lambda screen:visible_tile(second)==(old_visible[0]+1,old_visible[1]),'second frontend receives the saved placement')
             assert call('get_todo',id=saved['id'])['todo']==ready,'moving layout changed task lifecycle'
-            second.send('ll');camera_before=second.screen().splitlines()[2]
             second.drain(.5)
             assert second.screen().splitlines()[2]==camera_before,'remote layout moved another camera'
             first.send('g');first.send('l');first.send(b'\x1b')
@@ -121,7 +121,7 @@ def main():
             if args.capture:
                 (args.capture/'history.json').write_text(json.dumps(history,indent=2))
                 (args.capture/'manifest.json').write_text(json.dumps({'evidence':'Captured PTY cells, not a native terminal screenshot','term':args.term,'binary_sha256':hashlib.sha256(BINARY.read_bytes()).hexdigest(),'task_id':saved['id'],'history_visits':len(history),'mode':'simulation','providers_invoked':False},indent=2))
-            print(f'Surveyor PTY passed ({args.term}): stored visits, fine zoom, output, move/cancel, two clients, restart, lifecycle preservation, repository isolation, terminal restoration')
+            print(f'Surveyor PTY passed ({args.term}): stored visits, captured zoom frames, output, move/cancel, two clients, restart, lifecycle preservation, repository isolation, terminal restoration')
         finally:
             for terminal in terminals:terminal.close()
             if (data/'run/menda.sock').exists():

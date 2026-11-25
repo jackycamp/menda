@@ -1,6 +1,9 @@
 //! A single camera transform for islands, tasks, nodes, and routes.
 use ratatui::layout::Rect;
 
+// Saved project origin plus task-local position, with room to pan around edge cards.
+const CAMERA_EXTENT: f64 = 2.0 * crate::core::layout::MAX_COORDINATE as f64 + 10_000.0;
+
 #[derive(Clone, Debug)]
 pub(in crate::tui) struct Camera {
     pub x: f64,
@@ -31,8 +34,8 @@ impl Camera {
         self.zoom = (self.zoom + delta).clamp(-24, 40);
     }
     pub fn pan(&mut self, dx: i32, dy: i32) {
-        self.x = (self.x + f64::from(dx) * 3.0 / self.scale()).clamp(-1_000_000.0, 1_000_000.0);
-        self.y = (self.y + f64::from(dy) * 6.0 / self.scale()).clamp(-1_000_000.0, 1_000_000.0);
+        self.x = (self.x + f64::from(dx) * 3.0 / self.scale()).clamp(-CAMERA_EXTENT, CAMERA_EXTENT);
+        self.y = (self.y + f64::from(dy) * 6.0 / self.scale()).clamp(-CAMERA_EXTENT, CAMERA_EXTENT);
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -80,5 +83,24 @@ mod tests {
             camera.zoom(-1);
         }
         assert_eq!(camera.point(area, 106.0, -12.0), original);
+    }
+}
+
+#[cfg(test)]
+mod extremes {
+    use super::*;
+    #[test]
+    fn focused_world_extremes_can_pan_both_directions_without_jumping() {
+        for world in [-2_000_000.0, 2_000_000.0] {
+            let mut camera = Camera {
+                x: world,
+                y: world,
+                zoom: 8,
+            };
+            camera.pan(1, 1);
+            assert_eq!((camera.x, camera.y), (world + 12.0, world + 24.0));
+            camera.pan(-1, -1);
+            assert_eq!((camera.x, camera.y), (world, world));
+        }
     }
 }

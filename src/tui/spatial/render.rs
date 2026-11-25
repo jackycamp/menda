@@ -18,7 +18,8 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::Paragraph,
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 const DIM: Style = Style::new().fg(Color::DarkGray);
 const ACTIVE: Style = Style::new().fg(Color::Green);
@@ -352,14 +353,8 @@ fn graph_in_tile(
         .saturating_sub(paint.clip.y)
         .max(0);
     let width = ((b.w - 6 - (count - 1) * 2) / count).max(5);
-    let detailed = width >= 18 && b.h >= 20;
-    let height = if detailed {
-        9
-    } else if width >= 12 {
-        4
-    } else {
-        3
-    };
+    let height = (b.h / 3).clamp(3, 9);
+    let detailed = width >= 18 && height >= 8;
     let center = b.x + b.w / 2;
     let top = b.y + b.h / 2 - height / 2 - if height == 3 { 1 } else { 0 };
     let start = center - (count * width + (count - 1) * 2) / 2;
@@ -570,19 +565,27 @@ pub(super) fn wrap_excerpt(text: &str, width: usize, rows: usize) -> Vec<String>
                 output.push(String::new());
             }
         }
-        for char in word.chars() {
-            let cells = char.width().unwrap_or(0);
+        for grapheme in word.graphemes(true) {
+            let cells = grapheme.width();
+            if cells > width {
+                continue;
+            }
             if output.last().expect("line exists").width() + cells > width {
                 output.push(String::new());
             }
-            output.last_mut().expect("line exists").push(char);
+            output.last_mut().expect("line exists").push_str(grapheme);
         }
     }
     if output.len() > rows {
         output.truncate(rows);
         let last = output.last_mut().expect("positive row count");
         while last.width() >= width {
-            last.pop();
+            let index = last
+                .grapheme_indices(true)
+                .next_back()
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            last.truncate(index);
         }
         last.push('…');
     }
@@ -595,3 +598,7 @@ pub(in crate::tui) fn short_line(text: &str, width: usize) -> String {
         .next()
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "render_tests.rs"]
+mod tests;

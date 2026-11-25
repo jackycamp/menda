@@ -4,6 +4,19 @@ use crate::core::{
     preview::{self, Preview, Source},
 };
 use serde_json::Value;
+use std::{
+    collections::HashMap,
+    io::Read,
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+};
+
+struct Cached {
+    observation: super::artifacts::Observation,
+    preview: Preview,
+}
+type CacheKey = (String, String, PathBuf, Option<i64>);
+static CACHE: OnceLock<Mutex<HashMap<CacheKey, Cached>>> = OnceLock::new();
 
 pub(crate) fn read(execution: &Execution) -> Preview {
     let mut result = Preview {
@@ -13,22 +26,56 @@ pub(crate) fn read(execution: &Execution) -> Preview {
             .native_result
             .as_ref()
             .map(|v| v.session_id.clone()),
+        finished_at: execution.finished_at,
         source: Source::Unavailable,
         text: "No retained assistant message is available.".into(),
     };
-    if let Ok(bytes) = super::artifacts::preview_log(execution) {
-        let (session, message) = decode(&bytes);
-        if result.session_id.is_none() {
-            result.session_id = session;
-        }
-        if let Some(text) = message {
-            result.source = Source::AssistantMessage;
-            result.text = text;
-        }
-    }
+    // Validated terminal results are immutable and require no log reads.
     if let Some(native) = &execution.native_result {
         result.source = Source::LastResult;
         result.text = preview::summary(&native.outcome);
+        return result;
+    }
+    if let Ok((file, observation)) = super::artifacts::preview_file(execution) {
+        let key = (
+            execution.workstream_id.clone(),
+            execution.id.clone(),
+            execution.spec.artifacts.clone(),
+            execution.finished_at,
+        );
+        let cache = CACHE.get_or_init(Mutex::default);
+        if let Ok(cache) = cache.lock()
+            && let Some(cached) = cache
+                .get(&key)
+                .filter(|cached| cached.observation == observation)
+        {
+            return cached.preview.clone();
+        }
+        let mut bytes = Vec::new();
+        let limit = execution.spec.output_limit.min(8 * 1024 * 1024);
+        if file.take(limit + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= limit {
+            let (session, message) = decode(&bytes);
+            // Text without a retained thread identity cannot establish a session observation.
+            if let (Some(session), Some(text)) = (session.clone(), message) {
+                result.source = Source::AssistantMessage;
+                result.text = text;
+                result.session_id = Some(session);
+            } else {
+                result.session_id = session;
+            }
+            if let Ok(mut cache) = cache.lock() {
+                if cache.len() >= 64 {
+                    cache.clear();
+                }
+                cache.insert(
+                    key,
+                    Cached {
+                        observation,
+                        preview: result.clone(),
+                    },
+                );
+            }
+        }
     }
     result
 }
@@ -78,3 +125,7 @@ mod tests {
         assert_eq!(decode(b"bad\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"{\\\"status\\\":\\\"success\\\"}\"}}\n").1,None);
     }
 }
+
+#[cfg(test)]
+#[path = "preview_tests.rs"]
+mod artifact_tests;

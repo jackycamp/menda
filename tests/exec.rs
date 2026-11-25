@@ -521,17 +521,9 @@ fn retained_native_output_preview_uses_validated_results_and_checks_task_ownersh
         preview["preview"]["session_id"],
         execution["native_result"]["session_id"]
     );
-    assert!(
-        !preview["preview"]["text"]
-            .as_str()
-            .expect("readable text")
-            .is_empty()
-    );
-    assert!(
-        !preview["preview"]["text"]
-            .as_str()
-            .expect("readable text")
-            .starts_with('{')
+    assert_eq!(
+        preview["preview"]["text"],
+        "Greeting and verification satisfy the requirements"
     );
     let other = daemon.client().call(&create(&daemon, "other-task"));
     let unowned=daemon.client().call(&json!({"version":8,"kind":"read_preview","request_id":"unowned","id":other["change"]["todo"]["id"],"execution_id":execution["id"]}));

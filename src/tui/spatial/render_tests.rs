@@ -1,0 +1,286 @@
+use super::*;
+use crate::core::{
+    models::{Attempt, AttemptResult},
+    settings::{Planned, Role, WorkspaceMode},
+    workflow::{Scenario, Workflow},
+};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+fn app() -> App {
+    let mut app = App::demo();
+    app.source.tasks.truncate(1);
+    let task = &mut app.source.tasks[0];
+    task.draft.title = "Recorded task".into();
+    let mut record:crate::ipc::Todo=serde_json::from_value(serde_json::json!({"id":"task","project_id":"project","title":"Recorded task","objective":"truthful recorded visits","acceptance":"","status":"blocked","revision":3,"created_at":1,"updated_at":1})).expect("saved task");
+    let config = crate::config::Config::defaults(std::path::Path::new("/unused"));
+    let role = Role {
+        provider: config.default_agent,
+        agent: config.agent(config.default_agent),
+    };
+    record.workflow = Some(Workflow::new_simulated(
+        Planned {
+            workspace_mode: WorkspaceMode::Existing,
+            worktree_directory: "/unused".into(),
+            base_branch_choice: "current".into(),
+            base_branch: "main".into(),
+            base_branch_issue: None,
+            implementation: role.clone(),
+            review: role.clone(),
+            lead: role,
+            max_concurrent_agents: 1,
+            max_review_iterations: 2,
+            max_process_retries: 1,
+            step_timeout_seconds: 10,
+            resume_sessions: false,
+            unattended_default: false,
+            unattended_opt_in: false,
+        },
+        Scenario::Happy,
+        "recorded-lead".into(),
+        "recorded-worker".into(),
+    ));
+    task.record = Some(record);
+    app.source.projects = vec![
+        crate::ipc::Project {
+            id: "project".into(),
+            name: "First repo".into(),
+            repo_path: "/first".into(),
+            created_at: 1,
+            registration: None,
+        },
+        crate::ipc::Project {
+            id: "other".into(),
+            name: "Second repo".into(),
+            repo_path: "/second".into(),
+            created_at: 1,
+            registration: None,
+        },
+    ];
+    app.source.placements = vec![
+        Placement {
+            target: Target::Project {
+                id: "project".into(),
+            },
+            x: 0,
+            y: 0,
+            revision: 1,
+        },
+        Placement {
+            target: Target::Project { id: "other".into() },
+            x: 520,
+            y: 320,
+            revision: 1,
+        },
+        Placement {
+            target: Target::Task { id: "task".into() },
+            x: 0,
+            y: 0,
+            revision: 1,
+        },
+    ];
+    app.histories.insert(
+        "task".into(),
+        [Step::Plan, Step::Implement, Step::Review, Step::Implement]
+            .into_iter()
+            .enumerate()
+            .map(|(i, step)| Attempt {
+                id: i.to_string(),
+                step,
+                pass: 1,
+                attempt_number: 1,
+                session_id: format!("recorded-{i}"),
+                started_at: 1,
+                finished_at: Some(2),
+                result: Some(AttemptResult::Interrupted),
+                artifact_path: None,
+            })
+            .collect(),
+    );
+    app.spatial.selection = Some("task".into());
+    app.spatial.initialized = true;
+    app.spatial.camera.x = 12.0;
+    app.spatial.camera.y = 8.0;
+    app
+}
+fn frame(app: &mut App, w: u16, h: u16) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("terminal");
+    terminal
+        .draw(|f| render(f, Rect::new(0, 0, w, h), app))
+        .expect("map frame");
+    terminal.backend().buffer().clone()
+}
+fn corners(buffer: &Buffer, color: Color, symbol: &str) -> Vec<(u16, u16)> {
+    (0..buffer.area.height)
+        .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| buffer[(x, y)].symbol() == symbol && buffer[(x, y)].fg == color)
+        .collect()
+}
+struct Geometry {
+    width: u16,
+    height: u16,
+    nodes: Vec<(u16, u16)>,
+}
+#[test]
+fn recorded_graph_grows_in_place_through_adjacent_zoom_and_reverse_after_resize() {
+    for (w, h) in [(180, 90), (140, 72)] {
+        let mut app = app();
+        let graph = scene::task_graph(&app, &app.source.tasks[0]);
+        assert_eq!(graph.edges, vec![(0, 1), (1, 2), (2, 1)]);
+        let mut previous: Option<Geometry> = None;
+        let mut frames = Vec::new();
+        for zoom in 18..=24 {
+            app.spatial.camera.zoom = zoom;
+            let buffer = frame(&mut app, w, h);
+            let top = corners(&buffer, Color::Cyan, "┌");
+            let bottom = corners(&buffer, Color::Cyan, "┘");
+            assert_eq!(top.len(), 1);
+            assert_eq!(bottom.len(), 1);
+            let (left, up) = top[0];
+            let (right, down) = bottom[0];
+            let expected_x = f64::from((w - 24) / 2) - 12.0 * app.spatial.camera.scale();
+            assert!(
+                ((f64::from(left + right) + 1.0) / 2.0 - expected_x).abs() <= 1.0,
+                "off-center world anchor moved"
+            );
+            let nodes = corners(&buffer, Color::Green, "┌");
+            assert_eq!(nodes.len(), 3, "actual recorded roles visible");
+            if let Some(old) = previous {
+                assert!(right - left >= old.width && down - up >= old.height);
+                for (new, old) in nodes.iter().zip(old.nodes) {
+                    assert!((i32::from(new.0) - i32::from(old.0)).abs() <= 5);
+                    assert!((i32::from(new.1) - i32::from(old.1)).abs() <= 2);
+                }
+            }
+            previous = Some(Geometry {
+                width: right - left,
+                height: down - up,
+                nodes,
+            });
+            assert_eq!(app.spatial.selection.as_deref(), Some("task"));
+            assert_eq!((app.spatial.camera.x, app.spatial.camera.y), (12.0, 8.0));
+            assert!(
+                corners(&buffer, Color::DarkGray, "┘")
+                    .iter()
+                    .any(|&(x, _)| x < w - 24),
+                "recorded feedback route has a corner"
+            );
+            assert!(
+                buffer
+                    .content
+                    .iter()
+                    .enumerate()
+                    .any(|(i, c)| i % usize::from(w) >= usize::from(w - 24) && c.symbol() == "#"),
+                "reserved minimap contains repos"
+            );
+            frames.push(buffer);
+        }
+        for (zoom, expected) in (18..=24).rev().zip(frames.iter().rev()) {
+            app.spatial.camera.zoom = zoom;
+            assert_eq!(
+                &frame(&mut app, w, h),
+                expected,
+                "reverse zoom restores rendered cells"
+            );
+        }
+    }
+}
+#[test]
+fn wrapped_unicode_preserves_whole_graphemes() {
+    assert_eq!(
+        wrap_excerpt("e\u{301} 👩‍💻 界", 2, 4),
+        vec!["e\u{301}", "👩‍💻", "界"]
+    );
+    assert_eq!(wrap_excerpt("👩‍💻abc", 3, 1), vec!["👩‍💻…"]);
+}
+#[test]
+fn accepted_extreme_placements_render_a_small_viewport() {
+    let mut app = app();
+    app.source.placements[0].x = 1_000_000;
+    app.source.placements[0].y = 1_000_000;
+    app.source.placements[2].x = 1_000_000;
+    app.source.placements[2].y = 1_000_000;
+    app.spatial.camera.zoom = 8;
+    app.spatial.focus(&app.source, "task");
+    assert_eq!(
+        (app.spatial.camera.x, app.spatial.camera.y),
+        (2_000_000.0, 2_000_000.0)
+    );
+    app.spatial.camera.pan(1, 1);
+    assert_eq!(
+        (app.spatial.camera.x, app.spatial.camera.y),
+        (2_000_012.0, 2_000_024.0)
+    );
+    app.spatial.camera.zoom = 40;
+    let buffer = frame(&mut app, 80, 24);
+    assert_eq!(buffer.content.len(), 80 * 24);
+}
+
+#[test]
+fn remote_layout_cancels_grab_rejects_old_ack_and_does_not_restore_deleted_tiles() {
+    use crate::ipc::{
+        Cursor, ResponseBody,
+        protocol::{Event, EventPayload},
+    };
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = app();
+    app.spatial.camera.zoom = 8;
+    let camera = (
+        app.spatial.camera.x,
+        app.spatial.camera.y,
+        app.spatial.camera.zoom,
+    );
+    app.spatial_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+    assert!(app.spatial.grab.is_some());
+    let old = app.source.placements[2].clone();
+    let mut newer = old.clone();
+    newer.x += 20;
+    newer.revision += 1;
+    let cursor = Cursor {
+        database_id: "test".into(),
+        sequence: 2,
+    };
+    app.apply(ResponseBody::Events {
+        more: false,
+        events: vec![Event {
+            sequence: 2,
+            id: "layout-event".into(),
+            workstream_id: None,
+            event_type: "MapPositionChanged".into(),
+            timestamp: 2,
+            payload: EventPayload::Layout {
+                placement: newer.clone(),
+            },
+        }],
+        cursor: cursor.clone(),
+    });
+    assert!(app.spatial.grab.is_none());
+    assert!(app.notice.contains("changed remotely"));
+    app.apply(ResponseBody::Layout {
+        placement: old.clone(),
+        cursor: cursor.clone(),
+    });
+    assert_eq!(
+        app.source
+            .placements
+            .iter()
+            .find(|p| p.target == old.target),
+        Some(&newer)
+    );
+    assert_eq!(
+        (
+            app.spatial.camera.x,
+            app.spatial.camera.y,
+            app.spatial.camera.zoom
+        ),
+        camera
+    );
+    app.apply(ResponseBody::Deleted {
+        deleted_todo_id: "task".into(),
+        cursor: cursor.clone(),
+    });
+    app.apply(ResponseBody::Layout {
+        placement: newer,
+        cursor,
+    });
+    assert!(app.source.placements.iter().all(|p| p.target != old.target));
+    assert!(app.selected().is_none());
+}

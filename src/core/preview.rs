@@ -1,6 +1,7 @@
 //! Bounded, readable observations of retained agent output; never execution authority.
 use super::outcomes::Outcome;
 use serde::{Deserialize, Serialize};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +24,8 @@ pub(crate) struct Preview {
     pub(crate) task_id: String,
     pub(crate) execution_id: String,
     pub(crate) session_id: Option<String>,
+    #[serde(default)]
+    pub(crate) finished_at: Option<i64>,
     pub(crate) source: Source,
     pub(crate) text: String,
 }
@@ -51,15 +54,23 @@ pub(crate) fn excerpt(text: &str) -> String {
         {
             clean.push(c);
         }
-        if clean.chars().count() > 512 {
-            return clean
-                .chars()
-                .take(511)
-                .chain(std::iter::once('…'))
-                .collect();
-        }
     }
-    clean.split_whitespace().collect::<Vec<_>>().join(" ")
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= 512 {
+        return clean;
+    }
+    let mut bounded = String::new();
+    let mut length = 0;
+    for grapheme in clean.graphemes(true) {
+        let count = grapheme.chars().count();
+        if length + count > 511 {
+            break;
+        }
+        bounded.push_str(grapheme);
+        length += count;
+    }
+    bounded.push('…');
+    bounded
 }
 pub(crate) fn summary(outcome: &Outcome) -> String {
     excerpt(&match outcome {

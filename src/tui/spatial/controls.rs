@@ -44,6 +44,13 @@ impl State {
             self.pending_focus = None;
         }
     }
+    fn preview_is_current(&self, id: &str, finished_at: Option<i64>) -> bool {
+        finished_at.is_some()
+            && self
+                .previews
+                .get(id)
+                .is_some_and(|p| p.finished_at == finished_at)
+    }
     pub fn accept(&mut self, body: &ResponseBody) {
         if let ResponseBody::Preview { preview } = body {
             self.previews
@@ -227,7 +234,7 @@ impl App {
         true
     }
     pub(in crate::tui) fn spatial_tick(&mut self) -> bool {
-        if self.live.is_none() {
+        if self.live.is_none() || !matches!(self.screen, Screen::Map | Screen::Details) {
             return false;
         }
         if self
@@ -284,6 +291,12 @@ impl App {
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
                     for execution in executions.iter().rev().take(4) {
+                        if self
+                            .spatial
+                            .preview_is_current(&execution.id, execution.finished_at)
+                        {
+                            continue;
+                        }
                         let _ = live.request(Operation::ReadPreview {
                             id: record.id.clone(),
                             execution_id: execution.id.clone(),
@@ -293,5 +306,43 @@ impl App {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn terminal_execution_requires_a_final_preview_after_a_running_observation() {
+        let mut state = State::default();
+        let mut preview = Preview {
+            task_id: "task".into(),
+            execution_id: "execution".into(),
+            session_id: None,
+            finished_at: None,
+            source: crate::core::preview::Source::Unavailable,
+            text: "No complete message".into(),
+        };
+        state.accept(&ResponseBody::Preview {
+            preview: preview.clone(),
+        });
+        assert!(
+            !state.preview_is_current("execution", None),
+            "active logs remain observable"
+        );
+        assert!(
+            !state.preview_is_current("execution", Some(12)),
+            "completion requires a final fetch"
+        );
+        preview.finished_at = Some(12);
+        state.accept(&ResponseBody::Preview { preview });
+        assert!(
+            state.preview_is_current("execution", Some(12)),
+            "terminal failures are cached too"
+        );
+        assert!(
+            !state.preview_is_current("execution", Some(13)),
+            "a different observation is never reused"
+        );
     }
 }

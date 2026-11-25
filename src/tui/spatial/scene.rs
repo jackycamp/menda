@@ -62,11 +62,21 @@ impl Scene {
                 let project = format!("demo:{}", task.draft.repo);
                 if !scene.islands.iter().any(|p| p.id == project) {
                     let n = scene.islands.len();
+                    let saved = source.placements.iter().find(|p| {
+                        p.target
+                            == Target::Project {
+                                id: project.clone(),
+                            }
+                    });
                     scene.islands.push(Island {
                         id: project.clone(),
                         name: task.draft.repo.rsplit('/').next().unwrap_or("Demo").into(),
-                        x: (n % 3) as f64 * 520.0,
-                        y: (n / 3) as f64 * 320.0,
+                        x: saved
+                            .map(|p| f64::from(p.x))
+                            .unwrap_or((n % 3) as f64 * 520.0),
+                        y: saved
+                            .map(|p| f64::from(p.y))
+                            .unwrap_or((n / 3) as f64 * 320.0),
                         left: -50.0,
                         top: -40.0,
                         width: 340.0,
@@ -78,7 +88,21 @@ impl Scene {
                     .iter()
                     .filter(|tile| tile.project == project)
                     .count();
-                (project, (n % 3) as f64 * 110.0, (n / 3) as f64 * 80.0)
+                let saved = source.placements.iter().find(|p| {
+                    p.target
+                        == Target::Task {
+                            id: task.key().into(),
+                        }
+                });
+                (
+                    project,
+                    saved
+                        .map(|p| f64::from(p.x))
+                        .unwrap_or((n % 3) as f64 * 110.0),
+                    saved
+                        .map(|p| f64::from(p.y))
+                        .unwrap_or((n / 3) as f64 * 80.0),
+                )
             };
             let Some(island) = scene.islands.iter_mut().find(|p| p.id == project) else {
                 continue;
@@ -90,9 +114,6 @@ impl Scene {
                 x: island.x + x,
                 y: island.y + y,
             });
-        }
-        for placement in &source.placements {
-            scene.placement(placement);
         }
         scene.resize_islands();
         scene
