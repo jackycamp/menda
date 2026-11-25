@@ -134,7 +134,7 @@ def main(mode="new", live=False, close_during=False, cancel=False):
                 while (data / "run/menda.sock").exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
             terminal = launch()
-            terminal.send("l\r")
+            terminal.send(b"\x1b[H\r")  # Focus the saved task before opening details.
             terminal.wait(lambda screen: "Task details" in screen, "reconnected native details")
             terminal.send("h")
             terminal.wait(lambda screen: "Assess findings" in screen, "retained native history")

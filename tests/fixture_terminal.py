@@ -87,7 +87,7 @@ def main():
             terminal.quit()
             assert call("get_todo", id=active["id"])["todo"]["execution"]["id"] == execution_id
             terminal = launch()
-            terminal.send("l\r")
+            terminal.send(b"\x1b[H\r")  # Focus the saved task before opening details.
             terminal.wait(lambda screen: "FIXTURE EXECUTION" in screen and "Results:" in screen and "Running" in screen, "reconnected task graph")
             terminal.send("o")
             terminal.send("j")
