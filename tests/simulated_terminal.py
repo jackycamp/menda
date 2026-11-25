@@ -38,7 +38,7 @@ def main():
         terminal = Terminal(root, repo, data, simulation=True)
 
         def call(kind, **fields):
-            message = dict(version=4, kind=kind, request_id=f"check-{time.monotonic_ns()}", **fields)
+            message = dict(version=7, kind=kind, request_id=f"check-{time.monotonic_ns()}", **fields)
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(5)
                 stream.connect(str(data / "run/menda.sock"))
@@ -92,6 +92,14 @@ def main():
             assert revised["workflow"]["revision_round"] == 1
             assert revised["workflow"]["feedback_history"] == ["Include an empty-name example"]
             assert revised["workflow"]["phase"]["review_token"] != ready["workflow"]["phase"]["review_token"]
+            terminal.send("\r")
+            terminal.wait(lambda screen: "Results:" in screen and "Assess findings" in screen and "↑" in screen, "recorded revision cycle in task graph")
+            assert "PR: —" in terminal.screen() and "Branch: —" in terminal.screen()
+            assert "Current pass" not in terminal.screen() and "Chronological execution" not in terminal.screen()
+            terminal.send(b"\x1b[B")
+            terminal.send("o")
+            terminal.wait(lambda screen: "Results:" in screen, "disabled Open preserves task graph")
+            terminal.send(b"\x1b")
             terminal.send("a")
             terminal.wait(lambda screen: "Approve this SIMULATED review?" in screen, "approval dialog")
             terminal.send("\r")
@@ -106,9 +114,12 @@ def main():
             terminal.wait(lambda screen: "Needs clarification" in screen, "clarification scenario")
             terminal.send("\r")
             blocked = await_task(second["id"], "blocked")
-            assert blocked["workflow"]["phase"]["requested_information"]
+            question = blocked["workflow"]["phase"]["requested_information"]
+            assert question
+            terminal.send("\r")
+            terminal.wait(lambda screen: "Results:" in screen and blocked["workflow"]["phase"]["reason"] in screen, "saved block reason in graph")
             terminal.send("f")
-            terminal.wait(lambda screen: "Response (required)" in screen, "clarification dialog")
+            terminal.wait(lambda screen: "Response (required)" in screen and question in screen, "saved clarification question before response")
             terminal.send("Use Hello")
             terminal.send(b"\x13")
             terminal.wait(lambda screen: "Response (required)" not in screen, "recorded response")

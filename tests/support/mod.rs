@@ -39,6 +39,7 @@ pub struct Daemon {
     pub directory: tempfile::TempDir,
     children: Vec<Child>,
     pub simulation: bool,
+    pub fixture_execution: bool,
 }
 
 impl Daemon {
@@ -74,6 +75,7 @@ impl Daemon {
             directory,
             children: vec![],
             simulation: false,
+            fixture_execution: false,
         }
     }
     pub fn repo_path(&self) -> String {
@@ -98,6 +100,9 @@ impl Daemon {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mendad"));
         if self.simulation {
             command.arg("--simulate");
+        }
+        if self.fixture_execution {
+            command.arg("--fixture-execution");
         }
         self.children.push(
             command
@@ -127,12 +132,15 @@ impl Daemon {
         }
     }
     pub fn client(&self) -> Client {
+        self.client_with_timeout(Duration::from_secs(3))
+    }
+    pub fn client_with_timeout(&self, response_timeout: Duration) -> Client {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match UnixStream::connect(self.socket()) {
                 Ok(stream) => {
                     stream
-                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .set_read_timeout(Some(response_timeout))
                         .expect("read timeout");
                     stream
                         .set_write_timeout(Some(Duration::from_secs(3)))
@@ -185,6 +193,9 @@ impl Daemon {
         if self.simulation {
             command.arg("--simulate");
         }
+        if self.fixture_execution {
+            command.arg("--fixture-execution");
+        }
         let mut child = command
             .arg("--data-dir")
             .arg(self.directory.path())
@@ -228,11 +239,11 @@ impl Drop for Daemon {
 }
 
 pub fn request(kind: &str, id: &str) -> Value {
-    json!({"version":4,"request_id":id,"kind":kind})
+    json!({"version":7,"request_id":id,"kind":kind})
 }
 
 pub fn create(daemon: &Daemon, id: &str) -> Value {
-    json!({"version":4,"request_id":id,"kind":"create_todo","draft": {
+    json!({"version":7,"request_id":id,"kind":"create_todo","draft": {
         "repo_path":daemon.repo_path(), "title":"Greeting", "objective":"Add a greeting and a test", "acceptance":"Tests pass"
     }})
 }

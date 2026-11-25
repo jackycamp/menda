@@ -15,7 +15,14 @@ use store::Store;
 const DATABASE_QUEUE: usize = 32;
 
 enum Job {
+    Dispatch(oneshot::Sender<Result<crate::core::execution::Dispatch, crate::ipc::Fault>>),
     Request(Request, oneshot::Sender<Response>),
+    Execution {
+        id: Option<String>,
+        update: crate::core::execution::Update,
+        response:
+            oneshot::Sender<Result<Option<crate::core::execution::Execution>, crate::ipc::Fault>>,
+    },
     Tick(oneshot::Sender<Result<Option<crate::ipc::ResponseBody>, crate::ipc::Fault>>),
 }
 
@@ -44,9 +51,19 @@ impl Database {
             };
             while let Some(job) = receiver.blocking_recv() {
                 match job {
+                    Job::Dispatch(response) => {
+                        let _ = response.send(store.dispatch());
+                    }
                     Job::Request(request, response) => {
                         let body = store.handle(&request).unwrap_or_else(Into::into);
                         let _ = response.send(Response::new(request.request_id, body));
+                    }
+                    Job::Execution {
+                        id,
+                        update,
+                        response,
+                    } => {
+                        let _ = response.send(store.execution_job(id.as_deref(), update));
                     }
                     Job::Tick(response) => {
                         let _ = response.send(store.tick());
@@ -60,6 +77,34 @@ impl Database {
         Ok((Self { sender }, worker))
     }
 
+    pub(crate) async fn dispatch(&self) -> Result<crate::core::execution::Dispatch> {
+        let (sender, receiver) = oneshot::channel();
+        self.sender
+            .send(Job::Dispatch(sender))
+            .await
+            .context("database worker unavailable")?;
+        receiver
+            .await?
+            .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))
+    }
+    pub(crate) async fn execution(
+        &self,
+        id: Option<&str>,
+        update: crate::core::execution::Update,
+    ) -> Result<Option<crate::core::execution::Execution>> {
+        let (response, receiver) = oneshot::channel();
+        self.sender
+            .send(Job::Execution {
+                id: id.map(str::to_owned),
+                update,
+                response,
+            })
+            .await
+            .context("database worker unavailable")?;
+        receiver
+            .await?
+            .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))
+    }
     pub(crate) async fn tick(&self) -> Result<Option<crate::ipc::ResponseBody>> {
         let (sender, receiver) = oneshot::channel();
         self.sender

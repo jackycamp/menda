@@ -1,0 +1,180 @@
+//! Task removal retains files and audit records and releases only proven stopped ownership.
+use super::{cursor, timestamp, todo};
+use crate::core::execution::{Execution, Phase};
+use crate::ipc::{Fault, ResponseBody, Todo};
+use rusqlite::{OptionalExtension, Transaction, params};
+
+fn uncertain(message: &str) -> Fault {
+    Fault::new("delete_uncertain", message)
+}
+fn stopped(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
+    let mut statement =
+        transaction.prepare("SELECT record,active FROM executions WHERE workstream_id=?1")?;
+    for row in statement.query_map([&task.id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+    })? {
+        let (json, active) = row?;
+        let execution: Execution = serde_json::from_str(&json)?;
+        if execution.workstream_id != task.id {
+            return Err(uncertain(
+                "Execution ownership differs from this task. Keep it for inspection.",
+            ));
+        }
+        match execution.phase {
+            Phase::Finished { stopped: true, .. } if !active => {}
+            Phase::LaunchIntended | Phase::Running | Phase::Cancelling => {
+                return Err(Fault::new(
+                    "delete_active",
+                    "Cancel this task first. Delete is available after its execution stops.",
+                ));
+            }
+            _ => {
+                return Err(uncertain(
+                    "Execution termination is unproven. The task and its ownership must be kept; inspect its blocked reason.",
+                ));
+            }
+        }
+    }
+    let unexplained: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE workstream_id=?1 AND event_type IN ('StepStarted','WorkflowStarted')) AND NOT EXISTS(SELECT 1 FROM executions WHERE workstream_id=?1) AND NOT EXISTS(SELECT 1 FROM attempts WHERE workstream_id=?1)", [&task.id], |r| r.get(0))?;
+    if unexplained {
+        return Err(uncertain(
+            "Execution history has no confirmed stopped record. Keep this task for inspection.",
+        ));
+    }
+    let unfinished: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attempts WHERE workstream_id=?1 AND (finished_at IS NULL OR result IS NULL))",
+        [&task.id],
+        |r| r.get(0),
+    )?;
+    if unfinished
+        || matches!(
+            task.workflow.as_ref().map(|w| &w.phase),
+            Some(crate::core::workflow::Phase::Running { .. })
+        )
+    {
+        return Err(Fault::new(
+            "delete_active",
+            "Cancel or wait for this task to stop before deleting it.",
+        ));
+    }
+    if task.status == crate::ipc::protocol::TodoStatus::Running
+        || task.status == crate::ipc::protocol::TodoStatus::Cancelling
+    {
+        return Err(uncertain(
+            "The task has no confirmed stopped state. Keep it until execution termination is confirmed.",
+        ));
+    }
+    Ok(())
+}
+fn release(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
+    let token = match (&task.checkout, &task.managed) {
+        (Some(checkout), None)
+            if checkout.owner == task.id
+                && checkout.preparation_completed_at.is_some()
+                && !matches!(checkout.state, crate::core::checkout::State::Intent) =>
+        {
+            Some(checkout.token.as_str())
+        }
+        (None, Some(managed))
+            if managed.owner == task.id
+                && managed.owned.is_some()
+                && !matches!(managed.state, crate::core::workspace::State::Intent) =>
+        {
+            Some(managed.token.as_str())
+        }
+        (None, None)
+            if task.exec.is_none()
+                && task
+                    .workflow
+                    .as_ref()
+                    .is_none_or(|workflow| workflow.simulated)
+                && task.execution.is_none() =>
+        {
+            None
+        }
+        _ => {
+            return Err(uncertain(
+                "Checkout preparation or workspace ownership is unproven. The task and reservation must be kept for inspection.",
+            ));
+        }
+    };
+    let saved: Option<String> = transaction
+        .query_row(
+            "SELECT token FROM workspace_reservations WHERE workstream_id=?1",
+            [&task.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(saved) = saved {
+        if token != Some(saved.as_str()) {
+            return Err(uncertain(
+                "The workspace reservation differs from the saved task owner. No reservation was released.",
+            ));
+        }
+        let changed = transaction.execute(
+            "DELETE FROM workspace_reservations WHERE workstream_id=?1 AND token=?2",
+            params![task.id, saved],
+        )?;
+        if changed != 1 {
+            return Err(uncertain(
+                "The workspace reservation changed. No reservation was released.",
+            ));
+        }
+    } else if token.is_some()
+        && !matches!(
+            task.status,
+            crate::ipc::protocol::TodoStatus::Completed
+                | crate::ipc::protocol::TodoStatus::Cancelled
+        )
+    {
+        return Err(uncertain(
+            "The task's workspace reservation is missing. Ownership must be inspected before deletion.",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn delete(
+    transaction: &Transaction<'_>,
+    database_id: &str,
+    id: &str,
+    expected_revision: i64,
+) -> Result<ResponseBody, Fault> {
+    let task = todo(transaction, id)?;
+    if task.revision != expected_revision {
+        return Err(Fault::new(
+            "stale_revision",
+            "Task changed; inspect its latest revision before deleting",
+        ));
+    }
+    stopped(transaction, &task)?;
+    release(transaction, &task)?;
+    let pending = {
+        let mut statement = transaction.prepare(
+            "SELECT id FROM review_snapshots WHERE workstream_id=?1 AND state='pending'",
+        )?;
+        statement
+            .query_map([id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for snapshot in pending {
+        super::snapshots::decision(transaction, id, &snapshot, false)?;
+    }
+    let now = timestamp()?;
+    transaction.execute(
+        "UPDATE todos SET deleted_at=?1 WHERE id=?2",
+        params![now, id],
+    )?;
+    let payload = crate::ipc::protocol::EventPayload::Deleted {
+        deleted_todo_id: id.into(),
+    };
+    transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,'WorkstreamDeleted',?3,?4)", params![uuid::Uuid::new_v4().to_string(), id, now, serde_json::to_string(&payload)?])?;
+    Ok(ResponseBody::Deleted {
+        deleted_todo_id: id.into(),
+        cursor: cursor(transaction, database_id)?,
+    })
+}
+
+#[cfg(test)]
+#[path = "deletion_tests.rs"]
+mod tests;

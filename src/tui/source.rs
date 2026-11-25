@@ -73,10 +73,7 @@ impl BoardCache {
     }
 
     pub(super) fn delete_demo(&mut self, index: usize) -> Result<(), &'static str> {
-        let task = self.tasks.get(index).ok_or("Task no longer exists.")?;
-        if task.status != Status::Todo || task.step.is_some() || !task.history.is_empty() {
-            return Err("Only unstarted Todos can be deleted.");
-        }
+        self.tasks.get(index).ok_or("Task no longer exists.")?;
         self.tasks.remove(index);
         Ok(())
     }
@@ -120,6 +117,8 @@ impl BoardCache {
             crate::ipc::protocol::TodoStatus::Blocked => Status::Blocked,
             crate::ipc::protocol::TodoStatus::NeedsReview => Status::NeedsReview,
             crate::ipc::protocol::TodoStatus::Completed => Status::Completed,
+            crate::ipc::protocol::TodoStatus::Cancelling => Status::Cancelling,
+            crate::ipc::protocol::TodoStatus::Cancelled => Status::Cancelled,
         };
         if let Some(workflow) = &todo.workflow {
             use crate::core::workflow::Phase;
@@ -152,6 +151,47 @@ impl BoardCache {
             task.elapsed = format!(
                 "{}s (simulated)",
                 todo.updated_at.saturating_sub(workflow.started_at)
+            );
+        }
+        if todo.managed.is_some() {
+            task.agent = "None active";
+            task.activity = "Managed workspace reserved; execution unavailable";
+            task.attention = "Human attention required";
+        }
+        if todo.execution.is_some() {
+            task.activity = "Fixture subprocess supervision";
+            task.agent = if todo.status == crate::ipc::protocol::TodoStatus::Running {
+                "Local fixture executable"
+            } else {
+                "None active"
+            };
+        }
+        if todo.checkout.is_some() {
+            task.activity = "Checkout prepared; execution unavailable";
+            task.agent = "None active";
+            task.attention = "Pre-existing changes retained";
+        }
+        if todo.exec.is_some() {
+            task.agent = if todo.status == crate::core::models::TodoStatus::Running {
+                "Codex"
+            } else {
+                "None active"
+            };
+            task.activity = match todo.status {
+                crate::core::models::TodoStatus::NeedsReview => "Awaiting approval",
+                crate::core::models::TodoStatus::Completed => "Approved",
+                crate::core::models::TodoStatus::Cancelled => "Cancelled",
+                crate::core::models::TodoStatus::Blocked => "Human attention required",
+                _ => "Native workflow",
+            };
+            task.elapsed = format!(
+                "{}s",
+                todo.updated_at.saturating_sub(
+                    todo.workflow
+                        .as_ref()
+                        .map(|w| w.started_at)
+                        .unwrap_or(todo.created_at)
+                )
             );
         }
         task.record = Some(todo);

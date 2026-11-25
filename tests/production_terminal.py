@@ -21,7 +21,7 @@ BINARY = Path(__file__).resolve().parents[1] / "target/debug/menda"
 
 
 class Terminal:
-    def __init__(self, root, repo, data, demo=False, simulation=False):
+    def __init__(self, root, repo, data, demo=False, simulation=False, fixture_execution=False, native_auth=False):
         self.master, self.slave = pty.openpty()
         self.before = termios.tcgetattr(self.slave)
         self.width, self.height = 110, 38
@@ -32,9 +32,9 @@ class Terminal:
         self.pending = ""
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.process = subprocess.Popen(
-            ([str(BINARY), "--demo"] if demo else ([str(BINARY), "--simulate", "--data-dir", str(data)] if simulation else [str(BINARY), "--data-dir", str(data)])), stdin=self.slave,
+            ([str(BINARY), "--demo"] if demo else ([str(BINARY), "--simulate", "--data-dir", str(data)] if simulation else ([str(BINARY), "--fixture-execution", "--data-dir", str(data)] if fixture_execution else [str(BINARY), "--data-dir", str(data)]))), stdin=self.slave,
             stdout=self.slave, stderr=self.slave, cwd=repo,
-            env=dict(os.environ, TERM="xterm-256color", HOME=str(root / "home")),
+            env=dict(os.environ, TERM="xterm-256color", HOME=os.environ.get("HOME", str(root / "home")) if native_auth else str(root / "home")),
         )
 
     def screen(self):
@@ -143,7 +143,7 @@ def main():
         terminals = []
 
         def call(kind, **fields):
-            request = dict(version=4, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)
+            request = dict(version=7, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(5)
                 stream.connect(str(data / "run/menda.sock"))
@@ -171,6 +171,7 @@ def main():
             assert len(call("list_projects")["projects"]) == 1
             first.send("n")
             first.wait(lambda screen: "New Todo" in screen, "task modal")
+            assert "Base branch" not in first.screen(), "normal Todo form must not expose the obsolete base field"
             for text in ("\tPersisted greeting", "\tAdd a greeting function and a test", "\tThe test passes"):
                 first.send(text)
             first.send(b"\x13")
@@ -217,15 +218,15 @@ def main():
             saved(observer, "Reconnected greeting")
             assert call("get_todo", id=todo["id"])["todo"]["revision"] == 3
             second.send("d")
-            second.wait(lambda screen: "Delete Todo?" in screen, "delete confirmation")
+            second.wait(lambda screen: "Delete task?" in screen, "delete confirmation")
             second.send(b"\x1b")
             assert len(call("list_todos")["todos"]) == 1, "cancel must keep task"
             observer.send("\r")
             observer.wait(lambda screen: "Task details" in screen, "observer details before deletion")
             second.send("d")
-            second.wait(lambda screen: "Delete Todo?" in screen, "delete confirmation again")
+            second.wait(lambda screen: "Delete task?" in screen, "delete confirmation again")
             second.send("y")
-            second.wait(lambda screen: "Todo (0)" in screen and "Delete Todo?" not in screen, "deleted Todo removed from board")
+            second.wait(lambda screen: "Todo (0)" in screen and "Delete task?" not in screen, "deleted Todo removed from board")
             observer.wait(lambda screen: "Todo (0)" in screen and "Task details" not in screen, "remote deletion closes details")
             assert call("list_todos")["todos"] == []
             assert len(call("list_projects")["projects"]) == 1

@@ -124,7 +124,7 @@ impl TaskForm {
         .areas(inner);
         let heights = if self.repository_only {
             vec![3_u16]
-        } else if demo {
+        } else if self.values.len() == 4 {
             let objective = (fields.height.saturating_sub(6) / 2).max(5);
             vec![
                 3,
@@ -185,5 +185,45 @@ impl TaskForm {
                 .wrap(Wrap { trim: false }),
             help,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+    #[test]
+    fn normal_four_field_form_renders_without_a_legacy_base_field() {
+        for (width, height) in [(80, 24), (110, 38)] {
+            let form = TaskForm::new(Draft::default(), None);
+            let mut terminal =
+                Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+            terminal
+                .draw(|frame| {
+                    form.render(
+                        frame,
+                        frame.area(),
+                        false,
+                        "Current branch is the Start default",
+                    )
+                })
+                .expect("normal form");
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            for label in [
+                "Repository path",
+                "Title",
+                "Objective",
+                "Acceptance criteria",
+            ] {
+                assert!(text.contains(label), "{width}x{height}: missing {label}");
+            }
+            assert!(!text.contains("Base branch"));
+        }
     }
 }

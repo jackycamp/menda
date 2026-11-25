@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 4;
+pub(crate) const VERSION: u32 = 7;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
@@ -41,11 +41,51 @@ pub(crate) enum EventPayload {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
+    StartFixture {
+        id: String,
+        expected_revision: i64,
+        #[serde(default)]
+        scenario: crate::core::execution::FixtureScenario,
+    },
+    Cancel {
+        id: String,
+        expected_revision: i64,
+    },
+    GetExecutions {
+        id: String,
+    },
+    ReadLog {
+        execution_id: String,
+        stream: crate::core::execution::LogStream,
+        offset: u64,
+        limit: u32,
+    },
+    GetStartOptions {
+        id: String,
+    },
     Start {
+        #[serde(default)]
+        consent: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "crate::core::checkout::Choice::is_current"
+        )]
+        choice: crate::core::checkout::Choice,
         id: String,
         expected_revision: i64,
         #[serde(default)]
         scenario: crate::core::workflow::Scenario,
+    },
+    ReadSnapshot {
+        id: String,
+        snapshot_id: String,
+        offset: u64,
+        limit: u32,
+    },
+    ApproveSnapshot {
+        id: String,
+        expected_revision: i64,
+        snapshot_id: String,
     },
     RequestChanges {
         id: String,
@@ -102,7 +142,10 @@ impl Operation {
     pub(crate) fn is_mutation(&self) -> bool {
         matches!(
             self,
-            Self::CreateTodo { .. }
+            Self::ApproveSnapshot { .. }
+                | Self::StartFixture { .. }
+                | Self::Cancel { .. }
+                | Self::CreateTodo { .. }
                 | Self::UpdateTodo { .. }
                 | Self::DeleteTodo { .. }
                 | Self::RegisterProject { .. }
@@ -168,6 +211,25 @@ impl Response {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
+    ReviewPage {
+        id: String,
+        page: crate::core::snapshot::Page,
+    },
+    StartOptions {
+        id: String,
+        preview: crate::core::checkout::Preview,
+    },
+    Executions {
+        id: String,
+        executions: Vec<crate::core::execution::Execution>,
+    },
+    Log {
+        execution_id: String,
+        stream: crate::core::execution::LogStream,
+        offset: u64,
+        next_offset: u64,
+        text: String,
+    },
     Deleted {
         deleted_todo_id: String,
         cursor: Cursor,

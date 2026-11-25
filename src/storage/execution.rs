@@ -1,0 +1,325 @@
+//! Durable subprocess intent, cancellation precedence, result persistence, and restart fencing.
+use super::{Store, read_project, record_change, timestamp, todo};
+use crate::core::execution::{Execution, FixtureScenario, Phase, Spec, Update};
+use crate::core::models::{ExecutionMode, TodoStatus};
+use crate::ipc::{Change, Fault, ResponseBody, Todo};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use uuid::Uuid;
+
+pub(super) fn prepare(
+    transaction: &Transaction<'_>,
+    task: &mut Todo,
+    root: &std::path::Path,
+    scenario: FixtureScenario,
+) -> Result<(), Fault> {
+    let busy: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM executions WHERE active=1)",
+        [],
+        |r| r.get(0),
+    )?;
+    if busy {
+        return Err(Fault::new(
+            "capacity",
+            "one fixture invocation is already active or uncertain",
+        ));
+    }
+    let managed = task
+        .managed
+        .as_ref()
+        .ok_or_else(|| Fault::new("workspace", "managed workspace missing"))?;
+    crate::worktrees::reconcile(managed)?;
+    let id = Uuid::new_v4().to_string();
+    let token = Uuid::new_v4().to_string();
+    let artifacts = root
+        .join("artifacts")
+        .join(&task.id)
+        .join("executions")
+        .join(&id);
+    let executable = std::env::current_exe().map_err(|e| Fault::new("execution", e.to_string()))?;
+    let execution=Execution { id:id.clone(),workstream_id:task.id.clone(),launch_token:token.clone(),fixture:true,scenario:Some(scenario),contract:Default::default(),native_result:None,
+        spec:Spec { executable,arguments:vec!["--fixture-child".into(),scenario.name().into(),id.clone(),token.clone(),artifacts.join("fixture-result.json").to_string_lossy().into_owned()],directory:managed.path.clone(),prompt:serde_json::json!({"fixture":true,"execution_id":id,"objective":task.objective,"acceptance":task.acceptance}).to_string(),timeout_seconds:managed.effective.step_timeout_seconds,output_limit:1024*1024,artifacts,permission:"fixed local fixture process; no provider; process-group supervision is not a filesystem sandbox".into() },
+        phase:Phase::LaunchIntended,process:None,cancellation_requested:false,intended_at:timestamp()?,finished_at:None };
+    transaction.execute(
+        "INSERT INTO executions(id,workstream_id,record,active) VALUES(?1,?2,?3,1)",
+        params![execution.id, task.id, serde_json::to_string(&execution)?],
+    )?;
+    task.execution = Some(execution);
+    task.status = TodoStatus::Queued;
+    Ok(())
+}
+pub(super) fn load(connection: &Connection, id: &str) -> Result<Execution, Fault> {
+    let json: String = connection
+        .query_row("SELECT record FROM executions WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .ok_or_else(|| Fault::new("not_found", "execution does not exist"))?;
+    Ok(serde_json::from_str(&json)?)
+}
+pub(super) fn history(connection: &Connection, id: &str) -> Result<Vec<Execution>, Fault> {
+    let mut query = connection
+        .prepare("SELECT record FROM executions WHERE workstream_id=?1 ORDER BY rowid")?;
+    let mut records = Vec::new();
+    let mut size = 0;
+    for row in query.query_map([id], |r| r.get::<_, String>(0))? {
+        let json = row?;
+        size += json.len();
+        if size > crate::ipc::protocol::MAX_RESPONSE / 2 {
+            return Err(Fault::new(
+                "history_limit",
+                "Execution history exceeds the bounded response limit; retained artifacts remain available",
+            ));
+        }
+        records.push(json);
+    }
+    records
+        .into_iter()
+        .map(|s| serde_json::from_str(&s).map_err(Into::into))
+        .collect()
+}
+fn persist(
+    transaction: &Transaction<'_>,
+    database: &str,
+    execution: &Execution,
+    status: TodoStatus,
+    kind: &str,
+) -> Result<ResponseBody, Fault> {
+    let mut task = todo(transaction, &execution.workstream_id)?;
+    task.status = status;
+    task.revision += 1;
+    task.updated_at = timestamp()?;
+    task.execution = Some(execution.clone());
+    transaction.execute(
+        "UPDATE executions SET record=?1,active=?2 WHERE id=?3",
+        params![
+            serde_json::to_string(execution)?,
+            !matches!(execution.phase, Phase::Finished { stopped: true, .. }),
+            execution.id
+        ],
+    )?;
+    transaction.execute(
+        "UPDATE todos SET status=?1,revision=?2,updated_at=?3 WHERE id=?4",
+        params![
+            serde_json::to_value(status)?.as_str(),
+            task.revision,
+            task.updated_at,
+            task.id
+        ],
+    )?;
+    let project = transaction.query_row(
+        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
+        [&task.project_id],
+        read_project,
+    )?;
+    record_change(
+        transaction,
+        database,
+        kind,
+        Change {
+            project,
+            todo: task,
+        },
+        timestamp()?,
+    )
+}
+pub(super) fn cancel(
+    transaction: &Transaction<'_>,
+    database: &str,
+    id: &str,
+    revision: i64,
+    mode: ExecutionMode,
+) -> Result<ResponseBody, Fault> {
+    if mode != ExecutionMode::FixtureExecution {
+        return Err(Fault::new(
+            "execution_disabled",
+            "Cancel applies only to explicit fixture execution in this delivery",
+        ));
+    }
+    let task = todo(transaction, id)?;
+    if task.revision != revision {
+        return Err(Fault::new(
+            "stale_revision",
+            "task changed; inspect the latest state before Cancel",
+        ));
+    }
+    let mut execution = task
+        .execution
+        .ok_or_else(|| Fault::new("invalid_state", "task has no fixture invocation"))?;
+    if task.status == TodoStatus::Cancelled || execution.cancellation_requested {
+        return Err(Fault::new(
+            "invalid_state",
+            "cancellation is already recorded",
+        ));
+    }
+    execution.cancellation_requested = true;
+    let status = match execution.phase {
+        Phase::Finished { stopped: true, .. } => {
+            transaction.execute(
+                "DELETE FROM workspace_reservations WHERE workstream_id=?1",
+                [id],
+            )?;
+            TodoStatus::Cancelled
+        }
+        Phase::Interrupted { .. } | Phase::Finished { stopped: false, .. } => TodoStatus::Blocked,
+        _ => {
+            execution.phase = Phase::Cancelling;
+            TodoStatus::Cancelling
+        }
+    };
+    persist(
+        transaction,
+        database,
+        &execution,
+        status,
+        "CancellationRequested",
+    )
+}
+impl Store {
+    pub(crate) fn dispatch(&mut self) -> Result<crate::core::execution::Dispatch, Fault> {
+        let json:Option<String>=self.connection.query_row("SELECT record FROM executions WHERE active=1 AND (json_extract(record,'$.phase.phase')='launch_intended' OR (json_extract(record,'$.phase.phase')='cancelling' AND json_type(record,'$.process')='null'))",[],|r|r.get(0)).optional()?;
+        if let Some(json) = json {
+            return Ok(crate::core::execution::Dispatch::Launch(Box::new(
+                serde_json::from_str(&json)?,
+            )));
+        }
+        self.prepare_next_exec()
+    }
+    pub(crate) fn execution_job(
+        &mut self,
+        id: Option<&str>,
+        update: Update,
+    ) -> Result<Option<Execution>, Fault> {
+        let execution = if let Some(id) = id {
+            load(&self.connection, id)?
+        } else {
+            match self.dispatch()? {
+                crate::core::execution::Dispatch::Launch(execution) => *execution,
+                crate::core::execution::Dispatch::Idle
+                | crate::core::execution::Dispatch::Changed => return Ok(None),
+            }
+        };
+        if matches!(update, Update::Inspect)
+            && id.is_some()
+            && matches!(execution.phase, Phase::LaunchIntended)
+        {
+            if matches!(
+                execution.contract,
+                crate::core::provider::ResultContract::Codex(_)
+            ) {
+                super::exec::validate_launch(&self.connection, &execution)?;
+            } else {
+                let task = todo(&self.connection, &execution.workstream_id)?;
+                let managed = task
+                    .managed
+                    .as_ref()
+                    .ok_or_else(|| Fault::new("workspace", "launch has no managed ownership"))?;
+                crate::worktrees::reconcile(managed)?;
+                if managed.owner != execution.workstream_id
+                    || managed.path != execution.spec.directory
+                {
+                    return Err(Fault::new(
+                        "workspace",
+                        "launch specification does not match workspace owner",
+                    ));
+                }
+            }
+        }
+        if matches!(update, Update::Inspect) {
+            return Ok(Some(execution));
+        }
+        if matches!(
+            execution.contract,
+            crate::core::provider::ResultContract::Codex(_)
+        ) {
+            return self.native_update(execution, update);
+        }
+        let mut execution = execution;
+        let transaction = self.connection.transaction()?;
+        let (status, kind) = match update {
+            Update::Started(process) => {
+                execution.process = Some(process);
+                if execution.cancellation_requested {
+                    execution.phase = Phase::Cancelling;
+                    (TodoStatus::Cancelling, "ExecutionSpawnedCancelling")
+                } else {
+                    execution.phase = Phase::Running;
+                    (TodoStatus::Running, "ExecutionStarted")
+                }
+            }
+            Update::Finished {
+                success,
+                stopped,
+                mut reason,
+                exit_code,
+            } => {
+                if execution.cancellation_requested {
+                    reason = format!("Cancellation requested. {reason}");
+                }
+                execution.phase = Phase::Finished {
+                    success: success && !execution.cancellation_requested,
+                    stopped,
+                    reason,
+                    exit_code,
+                };
+                execution.finished_at = Some(timestamp()?);
+                let cancelled = execution.cancellation_requested && stopped;
+                if cancelled {
+                    transaction.execute(
+                        "DELETE FROM workspace_reservations WHERE workstream_id=?1",
+                        [&execution.workstream_id],
+                    )?;
+                }
+                (
+                    if cancelled {
+                        TodoStatus::Cancelled
+                    } else {
+                        TodoStatus::Blocked
+                    },
+                    "ExecutionFinished",
+                )
+            }
+            Update::Inspect => unreachable!("inspection returned before transaction"),
+        };
+        persist(&transaction, &self.database_id, &execution, status, kind)?;
+        transaction.commit()?;
+        Ok(Some(execution))
+    }
+    pub(super) fn interrupt_executions(&mut self) -> Result<(), Fault> {
+        let records = {
+            let mut stmt = self
+                .connection
+                .prepare("SELECT record FROM executions WHERE active=1")?;
+            stmt.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for record in records {
+            let mut execution: Execution = serde_json::from_str(&record)?;
+            let observation = execution
+                .process
+                .as_ref()
+                .map(|p| match rustix::process::Pid::from_raw(p.pid as i32) {
+                    Some(pid) => format!(
+                        "recorded leader currently observable: {}",
+                        rustix::process::test_kill_process(pid).is_ok()
+                    ),
+                    None => "invalid recorded PID".into(),
+                })
+                .unwrap_or_else(|| "spawn ownership metadata absent".into());
+            execution.phase = Phase::Interrupted {
+                reason: format!(
+                    "Restart fenced execution; {observation}. Descendants and partial side effects are uncertain. No signals or replacement; Resume disabled; reservation retained."
+                ),
+            };
+            let transaction = self.connection.transaction()?;
+            persist(
+                &transaction,
+                &self.database_id,
+                &execution,
+                TodoStatus::Blocked,
+                "ExecutionInterrupted",
+            )?;
+            transaction.commit()?;
+        }
+        Ok(())
+    }
+}

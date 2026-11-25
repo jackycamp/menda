@@ -89,7 +89,7 @@ pub(super) fn start(
         return Err(Fault::new("base_branch", issue));
     }
     todo.planned = Some(effective.clone());
-    todo.workflow = Some(Workflow::new(
+    todo.workflow = Some(Workflow::new_simulated(
         effective,
         scenario,
         format!("sim-lead-{}", Uuid::new_v4()),

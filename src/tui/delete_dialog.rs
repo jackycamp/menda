@@ -33,9 +33,9 @@ impl DeleteDialog {
             "{}\n\n{}\n\n{}",
             self.title,
             if demo {
-                "Remove this unstarted Todo from the demo?"
+                "Remove this task from the demo?"
             } else {
-                "Delete this unstarted Todo? Repository files and project registration are kept."
+                "Delete this task? Files, branches and history are kept."
             },
             self.error.as_deref().unwrap_or(if self.pending {
                 "Deleting through daemon…"
@@ -47,9 +47,9 @@ impl DeleteDialog {
             Paragraph::new(text).wrap(Wrap { trim: false }).block(
                 Block::bordered()
                     .title(if demo {
-                        "Demo | Delete Todo?"
+                        "Demo | Delete task?"
                     } else {
-                        "Delete Todo?"
+                        "Delete task?"
                     })
                     .border_style(super::view::ACCENT),
             ),

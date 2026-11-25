@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use super::{App, COLUMNS, Screen};
-use crate::model::{STEPS, Status, Task};
+use crate::model::{Status, Task};
 
 pub(super) const ACCENT: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
 
@@ -16,6 +16,7 @@ fn status_style(status: Status) -> Style {
         Status::Todo => Color::Reset,
         Status::Queued | Status::Paused => Color::Gray,
         Status::Blocked => Color::Red,
+        Status::Cancelling | Status::Cancelled => Color::Gray,
         Status::Running => Color::Rgb(168, 85, 247),
         Status::NeedsReview => Color::Rgb(245, 158, 11),
         Status::Completed => Color::Green,
@@ -37,9 +38,19 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         return;
     }
     let [header, body, footer] = Layout::vertical([
-        Constraint::Length(2),
+        Constraint::Length(
+            if matches!(app.screen, Screen::Details) && area.height < 18 {
+                1
+            } else {
+                2
+            },
+        ),
         Constraint::Min(1),
-        Constraint::Length(4),
+        Constraint::Length(if matches!(app.screen, Screen::Details) {
+            1
+        } else {
+            4
+        }),
     ])
     .areas(area);
     frame.render_widget(
@@ -51,6 +62,8 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
             } else {
                 "Menda | SIMULATION | reconnecting; input retained"
             }
+        } else if app.fixture_execution {
+            "Menda | FIXTURE EXECUTION | real local subprocess; no provider"
         } else if app.connected {
             "Menda | Connected | durable Todo preparation"
         } else {
@@ -64,15 +77,23 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         Screen::Board => {
             "Arrows/hjkl: select | Enter: details | n: new Todo | p: register repo | e: edit | d/Del: delete | s: Start/Resume | r: review | a: approve | f: feedback | q/Ctrl-C: quit"
         }
+        Screen::Workflow(_) if !app.simulation && !app.fixture_execution => {
+            "Enter: confirm | Ctrl-S: submit feedback | Esc: cancel"
+        }
+        Screen::Workflow(_) if app.fixture_execution => {
+            "FIXTURE: Enter: confirm | Tab: scenario | Esc: cancel"
+        }
         Screen::Workflow(_) => {
             "SIMULATION: Enter to Start/approve | Tab: scenario | Ctrl-S: submit feedback | Esc: cancel"
         }
-        Screen::Delete(_) => "y/Enter: delete Todo | n/Esc: keep | q/Ctrl-C: quit",
+        Screen::Delete(_) => "y/Enter: delete task | n/Esc: keep | q/Ctrl-C: quit",
         Screen::Form(_) => {
             "Tab/Shift-Tab: field | Type: append | Backspace: delete | Ctrl-U: clear | Enter: newline in objective/notes | Ctrl-S: save | Esc: discard | Ctrl-C: quit"
         }
-        Screen::Details | Screen::Review => {
-            "Up/Down/PgUp/PgDn: scroll | Home: top | e: edit Todo | d/Del: delete Todo | r: review | Esc: board | q/Ctrl-C: quit"
+        Screen::Details if area.width < 48 => "↑↓ move  Esc back",
+        Screen::Details => "Arrows: move | o: Open | Esc: back",
+        Screen::Review => {
+            "Up/Down/PgUp/PgDn: scroll | Home: top | e: edit Todo | d/Del: delete task | r: review | Esc: board | q/Ctrl-C: quit"
         }
     };
     frame.render_widget(Paragraph::new(help).wrap(Wrap { trim: false }), footer);
@@ -90,11 +111,36 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
             board(frame, body, app);
             let preview=app.config.as_ref().map(|c|format!("Workspace: {} | Roles: {}/{}/{}\nBase: {} | Save grants no execution permission",c.default_workspace_mode,c.default_agent,c.review_agent,c.lead_agent,c.default_base_branch))
                 .unwrap_or_else(||if app.live.is_none() {"* Required. Demo repo path; not opened or validated.".into()} else {"Waiting for daemon defaults; input stays editable.".into()});
+            let preview = if app.live.is_some() && !app.simulation && !app.fixture_execution {
+                "Start options: Current branch (default), New branch; Worktree Coming soon.".into()
+            } else {
+                preview
+            };
             form.render(frame, area, app.live.is_none(), &preview);
         }
-        Screen::Details | Screen::Review => {
+        Screen::Details => {
+            board(frame, body, app);
+            for y in body.y..body.bottom() {
+                for x in body.x..body.right() {
+                    frame.buffer_mut()[(x, y)].set_style(
+                        Style::new()
+                            .fg(Color::DarkGray)
+                            .add_modifier(Modifier::DIM)
+                            .remove_modifier(Modifier::BOLD),
+                    );
+                }
+            }
+            super::task_graph::render(frame, body, app);
+        }
+        Screen::Review => {
             if let Some(index) = app.selected() {
                 let text = if app.source.tasks[index]
+                    .record
+                    .as_ref()
+                    .is_some_and(|r| r.exec.is_some())
+                {
+                    super::exec_view::review(&app.source.tasks[index], &app.review)
+                } else if app.source.tasks[index]
                     .record
                     .as_ref()
                     .is_some_and(|r| r.workflow.is_some())
@@ -110,29 +156,28 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                         history,
                         matches!(app.screen, Screen::Review),
                     )
-                } else if matches!(app.screen, Screen::Review) {
-                    review(&app.source.tasks[index])
                 } else {
-                    details(&app.source.tasks[index], &app.notice, app.live.is_none())
+                    review(&app.source.tasks[index])
                 };
-                let block = Block::bordered().title(if matches!(app.screen, Screen::Review) {
-                    if app.simulation {
+                let block = Block::bordered().title(
+                    if app.source.tasks[index]
+                        .record
+                        .as_ref()
+                        .is_some_and(|r| r.exec.is_some())
+                    {
+                        if app.source.tasks[index].status == Status::NeedsReview {
+                            "Review | a: approve | f: request changes"
+                        } else {
+                            "Retained review"
+                        }
+                    } else if app.simulation {
                         "SIMULATED review | a: approve | f: request changes"
                     } else {
                         "Demo review | read only"
-                    }
-                } else {
-                    if app.live.is_none() {
-                        "Demo details | read only progress"
-                    } else {
-                        if app.simulation {
-                            "SIMULATION | progress and attempts (h: refresh)"
-                        } else {
-                            "Task details | read only progress"
-                        }
-                    }
-                });
-                let inner = block.inner(body);
+                    },
+                );
+                let content_area = body;
+                let inner = block.inner(content_area);
                 let status = app.source.tasks[index].status;
                 let text = Text::from(
                     text.lines()
@@ -151,7 +196,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                     .saturating_sub(usize::from(inner.height))
                     .min(usize::from(u16::MAX)) as u16;
                 app.scroll = app.scroll.min(max_scroll);
-                frame.render_widget(paragraph.block(block).scroll((app.scroll, 0)), body);
+                frame.render_widget(paragraph.block(block).scroll((app.scroll, 0)), content_area);
             }
         }
     }
@@ -263,121 +308,6 @@ fn card(frame: &mut Frame, area: Rect, task: &Task, selected: bool) {
         ]),
         metadata,
     );
-}
-
-fn details(task: &Task, notice: &str, demo: bool) -> String {
-    let draft = &task.draft;
-    let mut text = format!(
-        "{}\nStatus: {}\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nWorkspace: {}\nBase branch: auto (fixture default)\nRoles/models: configured defaults (preview only)\nWorkflow: implement-review v1 (fixed)\nAgent: {}\nActivity: {}\nElapsed: {}\nAttention: {}\n\nProgress (latest fixture pass; read only)\n",
-        draft.title,
-        task.status.label(),
-        draft.repo,
-        draft.objective,
-        optional(&draft.acceptance),
-        if task.status == Status::Todo {
-            "Not created; planned managed worktree"
-        } else {
-            "Demo workspace label; no path is accessed"
-        },
-        task.agent,
-        task.activity,
-        task.elapsed,
-        task.attention,
-    );
-    if let Some(planned) = task.record.as_ref().and_then(|r| r.planned.as_ref()) {
-        text = format!(
-            "{}\nStatus: {}\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nWorkspace: {} (not created)\nBase choice: {} -> {}\n{}\nImplementation: {} / {}\nReview: {} / {}\nLead: {} / {}\nTimeout: {}s | Process retries: {} | Review iterations: {}\nUnattended preference: {} | Task opt-in: no (requires Start)\nPlanned defaults; execution settings will resolve at Start.\n\nProgress (not started)\n",
-            draft.title,
-            task.status.label(),
-            draft.repo,
-            draft.objective,
-            optional(&draft.acceptance),
-            planned.workspace_mode,
-            planned.base_branch_choice,
-            planned.base_branch,
-            planned
-                .base_branch_issue
-                .as_deref()
-                .unwrap_or("Base branch is available"),
-            planned.implementation.provider,
-            planned
-                .implementation
-                .agent
-                .model
-                .as_deref()
-                .unwrap_or("provider default"),
-            planned.review.provider,
-            planned
-                .review
-                .agent
-                .model
-                .as_deref()
-                .unwrap_or("provider default"),
-            planned.lead.provider,
-            planned
-                .lead
-                .agent
-                .model
-                .as_deref()
-                .unwrap_or("provider default"),
-            planned.step_timeout_seconds,
-            planned.max_process_retries,
-            planned.max_review_iterations,
-            planned.unattended_default
-        );
-    } else if !demo {
-        text = format!(
-            "{}\nStatus: Todo\nRepo: {}\n\nObjective\n{}\n\nAcceptance criteria\n{}\n\nLegacy Todo: edit and save to register its repository and resolve planned defaults.\n\nProgress (not started)\n",
-            draft.title,
-            draft.repo,
-            draft.objective,
-            optional(&draft.acceptance)
-        );
-    }
-    if let Some(planned) = task.record.as_ref().and_then(|r| r.planned.as_ref()) {
-        text.push_str(&format!("Planned effort: Lead {:?}, implementation {:?}, review {:?} (None means provider default)\n",planned.lead.agent.effort,planned.implementation.agent.effort,planned.review.agent.effort));
-    }
-    for (index, step) in STEPS.iter().enumerate() {
-        let marker = match task.step {
-            _ if task.status == Status::Completed => "[done]",
-            Some(current) if index < current => "[done]",
-            Some(current) if index == current => "[current]",
-            _ => "[pending]",
-        };
-        text.push_str(&format!("{marker} {step}\n"));
-    }
-    text.push_str(if demo {
-        "\nExecution history (static fixtures; no processes)\n"
-    } else {
-        "\nExecution history\n"
-    });
-    if task.history.is_empty() {
-        text.push_str("No executions. Saved Todo only.\n");
-    }
-    for entry in &task.history {
-        text.push_str(&format!("{entry}\n"));
-    }
-    text.push_str("\nLogs / structured outputs / changes\n");
-    if task.status == Status::NeedsReview {
-        text.push_str("Review 1: fixture snapshot demo-review-1. Press r to inspect.\n");
-    } else {
-        text.push_str(if demo {
-            "No captured logs or real artifacts. Displayed activity is static demo data.\n"
-        } else {
-            "No executions, logs, or changes. Todo preparation only.\n"
-        });
-    }
-    text.push_str(&format!(
-        "\nAvailable: {}\n{notice}\nStart, Pause, Resume, Cancel, and approval are deferred.\n",
-        if task.status == Status::Todo {
-            "e: edit Todo; d/Del: delete Todo; Esc: board"
-        } else if task.status == Status::NeedsReview {
-            "r: inspect fixture review; Esc: board"
-        } else {
-            "Esc: board"
-        }
-    ));
-    text
 }
 
 fn optional(value: &str) -> &str {

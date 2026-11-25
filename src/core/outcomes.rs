@@ -2,11 +2,13 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Verification {
     pub(crate) checks: Vec<Check>,
     pub(crate) gaps: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Check {
     pub(crate) command: String,
     pub(crate) working_directory: String,
@@ -24,6 +26,7 @@ pub(crate) enum CheckStatus {
     Unknown,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Plan {
     pub(crate) plan: Vec<String>,
     pub(crate) acceptance_criteria: Vec<String>,
@@ -32,12 +35,14 @@ pub(crate) struct Plan {
     pub(crate) assignment: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Implementation {
     pub(crate) summary: String,
     pub(crate) files_changed: Vec<String>,
     pub(crate) verification: Verification,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Finding {
     pub(crate) id: String,
     pub(crate) description: String,
@@ -49,6 +54,7 @@ pub(crate) enum Verdict {
     ChangesRequested,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Review {
     pub(crate) verdict: Verdict,
     pub(crate) summary: String,
@@ -63,11 +69,13 @@ pub(crate) enum Action {
     ReadyForHuman,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Dispute {
     pub(crate) finding_id: String,
     pub(crate) rationale: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Assessment {
     pub(crate) action: Action,
     pub(crate) reason: String,

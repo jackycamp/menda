@@ -1,8 +1,13 @@
+mod checkout_view;
 mod delete_dialog;
+mod exec_view;
 mod live;
+mod snapshot_view;
 mod source;
 mod task_form;
+mod task_graph;
 mod view;
+mod workflow_controls;
 mod workflow_dialog;
 mod workflow_view;
 
@@ -37,7 +42,12 @@ struct App {
     config: Option<crate::config::Config>,
     connected: bool,
     simulation: bool,
+    fixture_execution: bool,
+    graph_node: Option<crate::core::workflow::Step>,
+    graph_area: ratatui::layout::Rect,
     histories: std::collections::HashMap<String, Vec<crate::core::models::Attempt>>,
+    executions: std::collections::HashMap<String, Vec<crate::core::execution::Execution>>,
+    review: snapshot_view::View,
     screen: Screen,
     column: usize,
     row: usize,
@@ -53,7 +63,12 @@ impl App {
             config: None,
             connected: true,
             simulation: false,
+            fixture_execution: false,
+            graph_node: None,
+            graph_area: ratatui::layout::Rect::default(),
             histories: std::collections::HashMap::new(),
+            executions: Default::default(),
+            review: Default::default(),
             screen: Screen::Board,
             column: 0,
             row: 0,
@@ -62,11 +77,16 @@ impl App {
         }
     }
 
-    fn production(paths: crate::paths::AppPaths) -> Self {
+    fn live(paths: crate::paths::AppPaths) -> Self {
         Self {
             source: BoardCache::default(),
             simulation: paths.mode == crate::core::models::ExecutionMode::Simulation,
+            fixture_execution: paths.mode == crate::core::models::ExecutionMode::FixtureExecution,
+            graph_node: None,
+            graph_area: ratatui::layout::Rect::default(),
             histories: std::collections::HashMap::new(),
+            executions: Default::default(),
+            review: Default::default(),
             live: Some(Live::start(paths)),
             config: None,
             connected: false,
@@ -90,7 +110,9 @@ impl App {
                 .map(|p| p.base_branch_choice.clone())
                 .or_else(|| self.config.as_ref().map(|c| c.default_base_branch.clone()))
                 .unwrap_or_else(|| "auto".into());
-            form.values.push(base);
+            if self.simulation || self.fixture_execution {
+                form.values.push(base);
+            }
         }
         form
     }
@@ -139,6 +161,24 @@ impl App {
                         _ => {}
                     }
                 }
+                Update::Result(ResponseBody::StartOptions { id, preview }) => {
+                    if let Screen::Workflow(dialog) = &mut self.screen
+                        && dialog.id == id
+                        && let WorkflowAction::CheckoutStart(options) = &mut dialog.action
+                    {
+                        options.receive(preview);
+                    }
+                }
+                Update::Result(ResponseBody::ReviewPage { id, page }) => {
+                    let selected = self
+                        .selected()
+                        .and_then(|i| self.source.tasks[i].record.as_ref())
+                        .and_then(|t| snapshot_view::snapshot(t).map(|s| (t.id.as_str(), s)));
+                    self.review.accept(selected, id, page);
+                }
+                Update::Result(ResponseBody::Executions { id, executions }) => {
+                    self.executions.insert(id, executions);
+                }
                 Update::Result(ResponseBody::History { id, attempts }) => {
                     self.histories.insert(id, attempts);
                 }
@@ -177,15 +217,24 @@ impl App {
                             .unwrap_or(0);
                     }
                     self.notice = if deleting {
-                        "Todo deleted. Repository files are unchanged."
+                        "Task deleted. Files and branches are kept."
                     } else {
                         if self.simulation {
                             "Simulation state saved in daemon."
                         } else {
-                            "Saved in daemon. Todo only; no execution started."
+                            "Task saved."
                         }
                     }
                     .into();
+                    if let Some(record) = self
+                        .selected()
+                        .and_then(|i| self.source.tasks[i].record.as_ref())
+                        && record.exec.is_some()
+                        && let Some(crate::core::workflow::Phase::Blocked { reason, .. }) =
+                            record.workflow.as_ref().map(|w| &w.phase)
+                    {
+                        self.notice = reason.clone();
+                    }
                 }
             }
         }
@@ -193,6 +242,10 @@ impl App {
     }
 
     fn apply(&mut self, body: ResponseBody) {
+        let revision = self
+            .selected()
+            .and_then(|i| self.source.tasks[i].record.as_ref())
+            .map(|r| r.revision);
         let selected = self
             .selected()
             .and_then(|i| self.source.tasks[i].record.as_ref().map(|r| r.id.clone()));
@@ -231,6 +284,15 @@ impl App {
         self.row = self
             .row
             .min(self.column_tasks(self.column).len().saturating_sub(1));
+        if matches!(self.screen, Screen::Details)
+            && revision
+                != self
+                    .selected()
+                    .and_then(|i| self.source.tasks[i].record.as_ref())
+                    .map(|r| r.revision)
+        {
+            self.load_history();
+        }
     }
 
     fn load_history(&mut self) {
@@ -238,8 +300,14 @@ impl App {
             && let Some(record) = self
                 .selected()
                 .and_then(|i| self.source.tasks[i].record.as_ref())
-            && let Err(error) = live.request(Operation::GetHistory {
-                id: record.id.clone(),
+            && let Err(error) = live.request(if record.exec.is_some() {
+                Operation::GetExecutions {
+                    id: record.id.clone(),
+                }
+            } else {
+                Operation::GetHistory {
+                    id: record.id.clone(),
+                }
             })
         {
             self.notice = error.to_string();
@@ -291,80 +359,8 @@ impl App {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return true;
         }
-        if let Screen::Workflow(dialog) = &mut self.screen {
-            if key.code == KeyCode::Esc && !dialog.pending {
-                self.screen = Screen::Board;
-                return false;
-            }
-            if dialog.pending {
-                return false;
-            }
-            let submit = match dialog.action {
-                WorkflowAction::Start { .. } | WorkflowAction::Approve { .. } => {
-                    key.code == KeyCode::Enter
-                }
-                _ => {
-                    key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL)
-                }
-            };
-            if submit {
-                let operation = match &dialog.action {
-                    WorkflowAction::Start { scenario } => Operation::Start {
-                        id: dialog.id.clone(),
-                        expected_revision: dialog.revision,
-                        scenario: crate::core::workflow::Scenario::ALL[*scenario],
-                    },
-                    WorkflowAction::Feedback => Operation::RequestChanges {
-                        id: dialog.id.clone(),
-                        expected_revision: dialog.revision,
-                        feedback: dialog.text.clone(),
-                    },
-                    WorkflowAction::Clarification => Operation::Respond {
-                        id: dialog.id.clone(),
-                        expected_revision: dialog.revision,
-                        response: dialog.text.clone(),
-                    },
-                    WorkflowAction::Approve { review_token } => Operation::Approve {
-                        id: dialog.id.clone(),
-                        expected_revision: dialog.revision,
-                        review_token: review_token.clone(),
-                    },
-                };
-                if let Some(live) = &self.live {
-                    match live.request(operation) {
-                        Ok(()) => dialog.pending = true,
-                        Err(error) => dialog.error = Some(error.to_string()),
-                    }
-                }
-            } else {
-                match &mut dialog.action {
-                    WorkflowAction::Start { scenario } => match key.code {
-                        KeyCode::Tab | KeyCode::Down => {
-                            *scenario = (*scenario + 1) % crate::core::workflow::Scenario::ALL.len()
-                        }
-                        KeyCode::BackTab | KeyCode::Up => {
-                            *scenario = (*scenario + crate::core::workflow::Scenario::ALL.len() - 1)
-                                % crate::core::workflow::Scenario::ALL.len()
-                        }
-                        _ => {}
-                    },
-                    WorkflowAction::Feedback | WorkflowAction::Clarification => match key.code {
-                        KeyCode::Backspace => {
-                            dialog.text.pop();
-                        }
-                        KeyCode::Enter => dialog.text.push('\n'),
-                        KeyCode::Char(c)
-                            if !key
-                                .modifiers
-                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                        {
-                            dialog.text.push(c)
-                        }
-                        _ => {}
-                    },
-                    _ => {}
-                }
-            }
+        if matches!(self.screen, Screen::Workflow(_)) {
+            self.workflow_dialog_key(key);
             return false;
         }
         if let Screen::Delete(dialog) = &mut self.screen {
@@ -392,7 +388,7 @@ impl App {
                             self.row = self
                                 .row
                                 .min(self.column_tasks(self.column).len().saturating_sub(1));
-                            self.notice = "Demo Todo deleted from memory.".into();
+                            self.notice = "Demo task deleted.".into();
                         }
                         Err(error) => dialog.error = Some(error.into()),
                     },
@@ -484,68 +480,17 @@ impl App {
         match (&self.screen, key.code) {
             (
                 Screen::Board | Screen::Details | Screen::Review,
-                KeyCode::Char('s') | KeyCode::Char('a') | KeyCode::Char('f'),
+                KeyCode::Char('s') | KeyCode::Char('a') | KeyCode::Char('f') | KeyCode::Char('c'),
             ) => {
-                if !self.simulation {
-                    self.notice="Real execution is not implemented. Use --simulate --data-dir with an isolated directory.".into();
-                    return false;
-                }
-                if let Some(record) = self
-                    .selected()
-                    .and_then(|i| self.source.tasks[i].record.as_ref())
-                {
-                    let action = match key.code {
-                        KeyCode::Char('s') if record.workflow.is_none() => {
-                            Some(WorkflowAction::Start { scenario: 0 })
-                        }
-                        KeyCode::Char('s')
-                            if record.status == crate::ipc::protocol::TodoStatus::Blocked =>
-                        {
-                            if let Some(live) = &self.live
-                                && let Err(error) = live.request(Operation::Resume {
-                                    id: record.id.clone(),
-                                    expected_revision: record.revision,
-                                })
-                            {
-                                self.notice = error.to_string();
-                            }
-                            None
-                        }
-                        KeyCode::Char('a') => {
-                            record.workflow.as_ref().and_then(|wf| match &wf.phase {
-                                crate::core::workflow::Phase::NeedsReview { review_token } => {
-                                    Some(WorkflowAction::Approve {
-                                        review_token: review_token.clone(),
-                                    })
-                                }
-                                _ => None,
-                            })
-                        }
-                        KeyCode::Char('f')
-                            if record.status == crate::ipc::protocol::TodoStatus::NeedsReview =>
-                        {
-                            Some(WorkflowAction::Feedback)
-                        }
-                        KeyCode::Char('f')
-                            if record.status == crate::ipc::protocol::TodoStatus::Blocked =>
-                        {
-                            Some(WorkflowAction::Clarification)
-                        }
-                        _ => None,
-                    };
-                    if let Some(action) = action {
-                        self.screen = Screen::Workflow(WorkflowDialog {
-                            id: record.id.clone(),
-                            revision: record.revision,
-                            title: record.title.clone(),
-                            action,
-                            text: String::new(),
-                            pending: false,
-                            error: None,
-                        });
-                    }
-                }
+                self.open_workflow(key);
             }
+
+            (Screen::Review, KeyCode::Char(']')) => self.request_review(true),
+            (Screen::Review, KeyCode::Char('[')) => self.request_review(false),
+            (Screen::Details, KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right) => {
+                self.move_graph(key.code);
+            }
+            (Screen::Details, KeyCode::Char('o')) => {}
             (Screen::Details | Screen::Review, KeyCode::Char('h')) => self.load_history(),
             (Screen::Board, KeyCode::Left | KeyCode::Char('h')) => {
                 self.column = self.column.saturating_sub(1);
@@ -583,27 +528,20 @@ impl App {
             (Screen::Board | Screen::Details, KeyCode::Char('d') | KeyCode::Delete) => {
                 if let Some(index) = self.selected() {
                     let task = &self.source.tasks[index];
-                    if task.status != Status::Todo
-                        || task.step.is_some()
-                        || !task.history.is_empty()
-                    {
-                        self.notice = "Only unstarted Todo tasks can be deleted.".into();
-                    } else {
-                        let target = task
-                            .record
-                            .as_ref()
-                            .map(|r| Target::Persistent {
-                                id: r.id.clone(),
-                                revision: r.revision,
-                            })
-                            .unwrap_or(Target::Demo(index));
-                        self.screen = Screen::Delete(DeleteDialog {
-                            title: task.draft.title.clone(),
-                            target,
-                            pending: false,
-                            error: None,
-                        });
-                    }
+                    let target = task
+                        .record
+                        .as_ref()
+                        .map(|r| Target::Persistent {
+                            id: r.id.clone(),
+                            revision: r.revision,
+                        })
+                        .unwrap_or(Target::Demo(index));
+                    self.screen = Screen::Delete(DeleteDialog {
+                        title: task.draft.title.clone(),
+                        target,
+                        pending: false,
+                        error: None,
+                    });
                 }
             }
             (_, KeyCode::Char('e')) => {
@@ -613,41 +551,43 @@ impl App {
                             self.form(self.source.tasks[index].draft.clone(), Some(index)),
                         );
                     } else {
-                        self.notice = "Only Todo tasks can be edited. Execution controls are not implemented.".into();
+                        self.notice = "Only Todo tasks can be edited.".into();
                     }
                 }
             }
             (Screen::Board, KeyCode::Enter) if self.selected().is_some() => {
                 self.screen = Screen::Details;
+                self.graph_node = None;
                 self.scroll = 0;
                 self.load_history();
             }
             (_, KeyCode::Char('r'))
-                if self
-                    .selected()
-                    .is_some_and(|i| self.source.tasks[i].status == Status::NeedsReview) =>
+                if self.selected().is_some_and(|i| {
+                    self.source.tasks[i].status == Status::NeedsReview
+                        || self.source.tasks[i]
+                            .record
+                            .as_ref()
+                            .is_some_and(|r| snapshot_view::snapshot(r).is_some())
+                }) =>
             {
                 self.screen = Screen::Review;
                 self.scroll = 0;
                 self.load_history();
+                self.request_review(false);
             }
             (Screen::Details | Screen::Review, KeyCode::Esc) => {
                 self.screen = Screen::Board;
                 self.scroll = 0;
             }
-            (Screen::Details | Screen::Review, KeyCode::Down | KeyCode::Char('j')) => {
+            (Screen::Review, KeyCode::Down | KeyCode::Char('j')) => {
                 self.scroll = self.scroll.saturating_add(1)
             }
-            (Screen::Details | Screen::Review, KeyCode::Up | KeyCode::Char('k')) => {
+            (Screen::Review, KeyCode::Up | KeyCode::Char('k')) => {
                 self.scroll = self.scroll.saturating_sub(1)
             }
-            (Screen::Details | Screen::Review, KeyCode::PageDown) => {
-                self.scroll = self.scroll.saturating_add(10)
-            }
-            (Screen::Details | Screen::Review, KeyCode::PageUp) => {
-                self.scroll = self.scroll.saturating_sub(10)
-            }
-            (Screen::Details | Screen::Review, KeyCode::Home) => self.scroll = 0,
+            (Screen::Review, KeyCode::PageDown) => self.scroll = self.scroll.saturating_add(10),
+            (Screen::Review, KeyCode::PageUp) => self.scroll = self.scroll.saturating_sub(10),
+            (Screen::Review, KeyCode::Home) => self.scroll = 0,
             _ => {}
         }
         false
@@ -658,7 +598,7 @@ pub(crate) fn run_demo() -> io::Result<()> {
     run(App::demo())
 }
 pub(crate) fn run_live(paths: crate::paths::AppPaths) -> io::Result<()> {
-    run(App::production(paths))
+    run(App::live(paths))
 }
 
 fn run(mut app: App) -> io::Result<()> {
@@ -947,7 +887,7 @@ mod deletion_tests {
     }
 
     #[test]
-    fn deletion_needs_confirmation_and_only_unstarted_todos_are_eligible() {
+    fn deletion_requires_confirmation_from_board_and_started_details() {
         let mut app = App::demo();
         let count = app.source.tasks.len();
         key(&mut app, KeyCode::Char('d'));
@@ -963,7 +903,17 @@ mod deletion_tests {
         key(&mut app, KeyCode::Right);
         key(&mut app, KeyCode::Down);
         key(&mut app, KeyCode::Char('d'));
-        assert!(matches!(app.screen, Screen::Board));
-        assert!(app.notice.contains("unstarted"));
+        assert!(matches!(app.screen, Screen::Delete(_)));
+        key(&mut app, KeyCode::Esc);
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.screen, Screen::Details));
+        key(&mut app, KeyCode::Char('d'));
+        assert!(matches!(app.screen, Screen::Delete(_)));
+        let count = app.source.tasks.len();
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.source.tasks.len(), count - 1);
     }
 }
+
+#[cfg(test)]
+mod modal_tests;

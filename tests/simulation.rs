@@ -14,14 +14,14 @@ fn simulated(config: &str) -> Daemon {
 fn task(daemon: &Daemon, id: &Value) -> Value {
     daemon
         .client()
-        .call(&json!({"version":4,"request_id":"read","kind":"get_todo","id":id}))["todo"]
+        .call(&json!({"version":7,"request_id":"read","kind":"get_todo","id":id}))["todo"]
         .clone()
 }
 fn saved(daemon: &Daemon) -> Value {
     daemon.client().call(&create(daemon, "create"))["change"]["todo"].clone()
 }
 fn start(daemon: &Daemon, todo: &Value, scenario: &str) -> Value {
-    daemon.client().call(&json!({"version":4,"request_id":"start","kind":"start","id":todo["id"],"expected_revision":todo["revision"],"scenario":scenario}))
+    daemon.client().call(&json!({"version":7,"request_id":"start","kind":"start","id":todo["id"],"expected_revision":todo["revision"],"scenario":scenario}))
 }
 fn wait(daemon: &Daemon, id: &Value, status: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -37,13 +37,13 @@ fn wait(daemon: &Daemon, id: &Value, status: &str) -> Value {
 fn history(daemon: &Daemon, id: &Value) -> Vec<Value> {
     daemon
         .client()
-        .call(&json!({"version":4,"request_id":"history","kind":"get_history","id":id}))["attempts"]
+        .call(&json!({"version":7,"request_id":"history","kind":"get_history","id":id}))["attempts"]
         .as_array()
         .expect("history")
         .clone()
 }
 fn act(daemon: &Daemon, todo: &Value, kind: &str, fields: Value) -> Value {
-    let mut value = json!({"version":4,"request_id":format!("action-{}",uuid::Uuid::new_v4()),"kind":kind,"id":todo["id"],"expected_revision":todo["revision"]});
+    let mut value = json!({"version":7,"request_id":format!("action-{}",uuid::Uuid::new_v4()),"kind":kind,"id":todo["id"],"expected_revision":todo["revision"]});
     value
         .as_object_mut()
         .expect("request")
@@ -67,7 +67,7 @@ fn happy_simulation_waits_for_approval_and_uses_separate_durable_attempts() {
     assert_eq!(started["kind"], "mutation");
     assert_eq!(started["change"]["todo"]["workflow"]["simulated"], true);
     let ready = wait(&daemon, &todo["id"], "needs_review");
-    assert_eq!(daemon.client().call(&json!({"version":4,"request_id":"start","kind":"start","id":todo["id"],"expected_revision":todo["revision"],"scenario":"happy"})),started);
+    assert_eq!(daemon.client().call(&json!({"version":7,"request_id":"start","kind":"start","id":todo["id"],"expected_revision":todo["revision"],"scenario":"happy"})),started);
     assert_eq!(
         act(&daemon, &ready, "start", json!({"scenario":"happy"}))["code"],
         "invalid_state"
@@ -288,10 +288,30 @@ fn crash_records_interrupted_attempt_and_requires_manual_resume() {
 #[test]
 fn production_never_dispatches_simulated_work_and_mode_mismatches_do_not_start_another_writer() {
     let mut daemon = Daemon::new();
+    std::fs::write(
+        daemon.directory.path().join("menda.conf"),
+        "worktree_directory worktrees\nagent codex command /missing/provider-trap\nagent claude command /missing/provider-trap\n",
+    )
+    .expect("isolated worktrees");
     daemon.start();
     let todo = saved(&daemon);
-    assert_eq!(start(&daemon, &todo, "happy")["code"], "execution_disabled");
-    assert_eq!(task(&daemon, &todo["id"])["status"], "todo");
+    let refused = start(&daemon, &todo, "happy");
+    assert_eq!(refused["code"], "consent_required", "{refused}");
+    let unchanged = task(&daemon, &todo["id"]);
+    assert_eq!(unchanged["status"], "todo");
+    for field in ["checkout", "managed", "workflow", "execution", "production"] {
+        assert!(
+            unchanged.get(field).is_none(),
+            "unauthorized Start created {field}"
+        );
+    }
+    assert!(history(&daemon, &todo["id"]).is_empty());
+    let database = rusqlite::Connection::open(daemon.directory.path().join("menda.db"))
+        .expect("isolated database");
+    let count: i64 = database
+        .query_row("SELECT count(*) FROM executions", [], |row| row.get(0))
+        .expect("no provider invocations");
+    assert_eq!(count, 0);
     let pid = daemon.client().call(&request("ping", "pid"))["pid"].clone();
     daemon.simulation = true;
     let output = daemon
