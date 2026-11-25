@@ -51,7 +51,8 @@ def main():
             terminal.send("n")
             terminal.wait(lambda screen: "New Todo" in screen, "task form")
             terminal.send("\x15" + str(repo) + "\t" + title + "\tRetain workspace files\tKeep evidence\x13")
-            terminal.wait(lambda screen: "New Todo" not in screen and title in screen, "saved task")
+            terminal.wait(lambda screen: "New Todo" not in screen and "SELECTED TASK" in screen and title[:15] in screen, "saved task")
+            assert [task["title"] for task in call("list_todos")["todos"]] == [title], "saved full title"
         try:
             terminal = launch()
             save("Active deletion")
@@ -81,7 +82,7 @@ def main():
             terminal.send("d")
             terminal.wait(lambda screen: "Delete task?" in screen, "delete from started details")
             terminal.send("\r")
-            terminal.wait(lambda screen: "Delete task?" not in screen and "Surveyor" in screen and "Active deletion" not in screen, "cancelled task removed")
+            terminal.wait(lambda screen: "Delete task?" not in screen and "Surveyor" in screen and "Active deletion" not in screen and "SELECTED TASK" not in screen, "cancelled task removed")
             terminal.send("\r")
             terminal.drain(.1)
             assert "Results:" not in terminal.screen(), "deleted task reopened"
@@ -98,7 +99,7 @@ def main():
             terminal.send("d")
             terminal.wait(lambda screen: "Delete task?" in screen, "blocked deletion on board")
             terminal.send("\r")
-            terminal.wait(lambda screen: "Delete task?" not in screen and "Surveyor" in screen and "Stopped blocked deletion" not in screen, "blocked deleted directly")
+            terminal.wait(lambda screen: "Delete task?" not in screen and "Surveyor" in screen and "Stopped blocked" not in screen and "SELECTED TASK" not in screen, "blocked deleted directly")
             terminal.send("\r")
             terminal.drain(.1)
             assert "Results:" not in terminal.screen(), "deleted task reopened"
