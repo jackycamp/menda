@@ -9,10 +9,10 @@ fn press(app: &mut App, code: KeyCode) {
 fn details_overlay_keeps_board_visible_and_escape_preserves_selection() {
     let mut terminal = Terminal::new(TestBackend::new(140, 40)).expect("test terminal");
     let mut app = App::demo();
-    press(&mut app, KeyCode::Right);
-    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
     let selected = app.selected();
-    let selection = (app.column, app.row);
+    let selection = app.spatial.selection.clone();
     terminal
         .draw(|frame| view::render(frame, &mut app))
         .expect("board");
@@ -47,8 +47,8 @@ fn details_overlay_keeps_board_visible_and_escape_preserves_selection() {
         }
     }
     press(&mut app, KeyCode::Esc);
-    assert!(matches!(app.screen, Screen::Board));
-    assert_eq!((app.column, app.row), selection);
+    assert!(matches!(app.screen, Screen::Map));
+    assert_eq!(app.spatial.selection, selection);
     assert_eq!(app.selected(), selected);
     terminal
         .draw(|frame| view::render(frame, &mut app))
@@ -60,8 +60,8 @@ fn details_overlay_keeps_board_visible_and_escape_preserves_selection() {
 fn graph_navigation_preserves_board_selection_and_results_during_resize() {
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
     let mut app = App::demo();
-    press(&mut app, KeyCode::Right);
-    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
     let selected = app.selected();
     press(&mut app, KeyCode::Enter);
     terminal
@@ -123,12 +123,13 @@ fn graph_navigation_preserves_board_selection_and_results_during_resize() {
     }
     assert!(buffer_text(&terminal).contains("Results:"));
     press(&mut app, KeyCode::Esc);
-    assert!(matches!(app.screen, Screen::Board));
+    assert!(matches!(app.screen, Screen::Map));
     assert_eq!(app.selected(), selected);
     press(&mut app, KeyCode::Enter);
     assert_eq!(
-        app.graph_node, None,
-        "reopening resets only graph selection"
+        app.graph_node,
+        Some(crate::core::workflow::Step::Implement),
+        "reopening keeps the inspected graph node"
     );
 }
 
@@ -147,7 +148,7 @@ fn task_graph_uses_the_expected_spatial_layout_in_actual_terminal_frames() {
     for (width, height) in [(110, 38), (140, 40), (80, 24)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
         let mut app = App::demo();
-        app.column = 2;
+        app.spatial.selection = Some(app.source.tasks[6].key().to_owned());
         press(&mut app, KeyCode::Enter);
         terminal
             .draw(|frame| view::render(frame, &mut app))

@@ -21,7 +21,7 @@ BINARY = Path(__file__).resolve().parents[1] / "target/debug/menda"
 
 
 class Terminal:
-    def __init__(self, root, repo, data, demo=False, simulation=False, fixture_execution=False, native_auth=False):
+    def __init__(self, root, repo, data, demo=False, simulation=False, fixture_execution=False, native_auth=False, term_name="xterm-256color"):
         self.master, self.slave = pty.openpty()
         self.before = termios.tcgetattr(self.slave)
         self.width, self.height = 110, 38
@@ -34,7 +34,7 @@ class Terminal:
         self.process = subprocess.Popen(
             ([str(BINARY), "--demo"] if demo else ([str(BINARY), "--simulate", "--data-dir", str(data)] if simulation else ([str(BINARY), "--fixture-execution", "--data-dir", str(data)] if fixture_execution else [str(BINARY), "--data-dir", str(data)]))), stdin=self.slave,
             stdout=self.slave, stderr=self.slave, cwd=repo,
-            env=dict(os.environ, TERM="xterm-256color", HOME=os.environ.get("HOME", str(root / "home")) if native_auth else str(root / "home")),
+            env=dict(os.environ, TERM=term_name, HOME=os.environ.get("HOME", str(root / "home")) if native_auth else str(root / "home")),
         )
 
     def screen(self):
@@ -100,6 +100,8 @@ class Terminal:
 
     def resize(self, width, height):
         self.drain()
+        if (width,height)==(self.width,self.height):
+            return
         self.width, self.height = width, height
         self.grid = [[" "] * width for _ in range(height)]
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
@@ -143,7 +145,7 @@ def main():
         terminals = []
 
         def call(kind, **fields):
-            request = dict(version=7, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)
+            request = dict(version=8, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(5)
                 stream.connect(str(data / "run/menda.sock"))
@@ -226,8 +228,8 @@ def main():
             second.send("d")
             second.wait(lambda screen: "Delete task?" in screen, "delete confirmation again")
             second.send("y")
-            second.wait(lambda screen: "Todo (0)" in screen and "Delete task?" not in screen, "deleted Todo removed from board")
-            observer.wait(lambda screen: "Todo (0)" in screen and "Task details" not in screen, "remote deletion closes details")
+            second.wait(lambda screen: "Surveyor" in screen and "Reconnected greeting" not in screen and "Delete task?" not in screen, "deleted Todo removed from board")
+            observer.wait(lambda screen: "Surveyor" in screen and "Reconnected greeting" not in screen and "Task details" not in screen, "remote deletion closes details")
             assert call("list_todos")["todos"] == []
             assert len(call("list_projects")["projects"]) == 1
             second.quit()
@@ -237,7 +239,7 @@ def main():
             while (data / "run/menda.sock").exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
             reopened = start()
-            reopened.wait(lambda screen: "Todo (0)" in screen, "deletion survives reopen and restart")
+            reopened.wait(lambda screen: "Surveyor" in screen and "Reconnected greeting" not in screen, "deletion survives reopen and restart")
             reopened.quit()
             assert git("for-each-ref", "--format=%(refname) %(objectname)") == refs
             assert git("worktree", "list", "--porcelain") == worktrees

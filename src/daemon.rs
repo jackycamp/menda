@@ -191,6 +191,38 @@ async fn connection(
                 let _ = stop.send(true);
                 return Ok(());
             }
+            Operation::ReadPreview {
+                ref id,
+                ref execution_id,
+            } => {
+                let read = crate::ipc::Request {
+                    version: crate::ipc::VERSION,
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    operation: Operation::GetExecutions { id: id.clone() },
+                };
+                let records = database.request(read).await?;
+                let body = match records.body {
+                    ResponseBody::Executions { executions, .. } => {
+                        if let Some(execution) = executions
+                            .into_iter()
+                            .find(|value| value.id == *execution_id)
+                        {
+                            match tokio::task::spawn_blocking(move || {
+                                crate::runner::preview::read(&execution)
+                            })
+                            .await
+                            {
+                                Ok(preview) => ResponseBody::Preview { preview },
+                                Err(error) => Fault::new("preview", error.to_string()).into(),
+                            }
+                        } else {
+                            Fault::new("not_found", "execution does not belong to this task").into()
+                        }
+                    }
+                    other => other,
+                };
+                write_response(&mut writer, &Response::new(request.request_id, body)).await?;
+            }
             Operation::ReadLog {
                 ref execution_id,
                 stream,

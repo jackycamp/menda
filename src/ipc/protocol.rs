@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 7;
+pub(crate) const VERSION: u32 = 8;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
@@ -33,14 +33,32 @@ pub(crate) struct Event {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub(crate) enum EventPayload {
-    Deleted { deleted_todo_id: String },
+    Layout {
+        placement: crate::core::layout::Placement,
+    },
+    Deleted {
+        deleted_todo_id: String,
+    },
     Todo(Box<Change>),
-    Project { project: Project },
+    Project {
+        project: Project,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
+    GetLayout,
+    MoveLayout {
+        target: crate::core::layout::Target,
+        expected_revision: i64,
+        x: i32,
+        y: i32,
+    },
+    ReadPreview {
+        id: String,
+        execution_id: String,
+    },
     StartFixture {
         id: String,
         expected_revision: i64,
@@ -142,7 +160,8 @@ impl Operation {
     pub(crate) fn is_mutation(&self) -> bool {
         matches!(
             self,
-            Self::ApproveSnapshot { .. }
+            Self::MoveLayout { .. }
+                | Self::ApproveSnapshot { .. }
                 | Self::StartFixture { .. }
                 | Self::Cancel { .. }
                 | Self::CreateTodo { .. }
@@ -211,6 +230,16 @@ impl Response {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
+    Placements {
+        placements: Vec<crate::core::layout::Placement>,
+    },
+    Layout {
+        placement: crate::core::layout::Placement,
+        cursor: Cursor,
+    },
+    Preview {
+        preview: crate::core::preview::Preview,
+    },
     ReviewPage {
         id: String,
         page: crate::core::snapshot::Page,
@@ -263,6 +292,7 @@ pub(crate) enum ResponseBody {
         projects: Vec<Project>,
     },
     Snapshot {
+        placements: Vec<crate::core::layout::Placement>,
         projects: Vec<Project>,
         todos: Vec<Todo>,
         cursor: Cursor,

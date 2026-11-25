@@ -1,7 +1,7 @@
 use super::*;
 use crate::ipc::VERSION;
 
-fn draft(directory: &std::path::Path) -> TodoDraft {
+pub(super) fn draft(directory: &std::path::Path) -> TodoDraft {
     let repo = directory.join("repo");
     if !repo.exists() {
         std::fs::create_dir_all(&repo).expect("fixture repo");
@@ -44,7 +44,7 @@ fn draft(directory: &std::path::Path) -> TodoDraft {
     }
 }
 
-fn request(id: &str, operation: Operation) -> Request {
+pub(super) fn request(id: &str, operation: Operation) -> Request {
     Request {
         version: VERSION,
         request_id: id.into(),

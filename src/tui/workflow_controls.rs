@@ -5,7 +5,7 @@ impl App {
     pub(super) fn workflow_dialog_key(&mut self, key: KeyEvent) {
         if let Screen::Workflow(dialog) = &mut self.screen {
             if key.code == KeyCode::Esc && !dialog.pending {
-                self.screen = Screen::Board;
+                self.screen = Screen::Map;
                 return;
             }
             if dialog.pending {

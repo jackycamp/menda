@@ -38,7 +38,7 @@ def main():
         terminal = Terminal(root, repo, data, simulation=True)
 
         def call(kind, **fields):
-            message = dict(version=7, kind=kind, request_id=f"check-{time.monotonic_ns()}", **fields)
+            message = dict(version=8, kind=kind, request_id=f"check-{time.monotonic_ns()}", **fields)
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(5)
                 stream.connect(str(data / "run/menda.sock"))
@@ -104,7 +104,7 @@ def main():
             terminal.wait(lambda screen: "Approve this SIMULATED review?" in screen, "approval dialog")
             terminal.send("\r")
             await_task(first["id"], "completed")
-            terminal.wait(lambda screen: "Done (1)" in screen, "Done after explicit approval")
+            terminal.wait(lambda screen: "Done" in screen, "Done after explicit approval")
             terminal.send("h")
             terminal.send("h")  # Return from Done to Todo column.
             second = create("Clarify greeting")

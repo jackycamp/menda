@@ -168,3 +168,14 @@ fn private_directory(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Bound native preview reads by the retained log quota and reuse private-file checks.
+pub(crate) fn preview_log(execution: &Execution) -> Result<Vec<u8>, String> {
+    for path in execution.spec.artifacts.ancestors().take(4) {
+        private_directory(path)?;
+    }
+    read(
+        &execution.spec.artifacts.join("stdout.log"),
+        execution.spec.output_limit.min(8 * 1024 * 1024),
+    )
+}

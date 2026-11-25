@@ -6,6 +6,8 @@ mod deletion;
 mod exec;
 #[path = "execution.rs"]
 mod execution;
+#[path = "layout.rs"]
+mod layout;
 #[path = "managed.rs"]
 mod managed;
 #[path = "reservations.rs"]
@@ -50,8 +52,8 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 9 {
-            bail!("unsupported database schema {version}; this daemon supports schema 9");
+        if version > 10 {
+            bail!("unsupported database schema {version}; this daemon supports schema 10");
         }
         if version != 0 {
             let saved_mode: Option<String> = connection
@@ -137,6 +139,11 @@ impl Store {
         if version < 9 {
             let transaction = connection.transaction()?;
             transaction.execute_batch(include_str!("migration-9.sql"))?;
+            transaction.commit()?;
+        }
+        if version < 10 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migration-10.sql"))?;
             transaction.commit()?;
         }
         let saved_mode: Option<String> = connection
@@ -256,6 +263,28 @@ impl Store {
             ));
         }
         let body = match &request.operation {
+            Operation::GetLayout => ResponseBody::Placements {
+                placements: layout::list(&transaction)?,
+            },
+            Operation::MoveLayout {
+                target,
+                expected_revision,
+                x,
+                y,
+            } => layout::move_entity(
+                &transaction,
+                &self.database_id,
+                target,
+                *expected_revision,
+                *x,
+                *y,
+            )?,
+            Operation::ReadPreview { .. } => {
+                return Err(Fault::new(
+                    "internal_error",
+                    "preview requires daemon file worker",
+                ));
+            }
             Operation::ReadSnapshot {
                 id,
                 snapshot_id,
@@ -574,6 +603,7 @@ fn project(
             serde_json::to_string(&project.registration)?
         ],
     )?;
+    layout::initialize_project(transaction, &project.id)?;
     Ok(project)
 }
 
@@ -635,6 +665,7 @@ fn create(
     };
     transaction.execute("INSERT INTO todos(id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![todo.id, todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.created_at, todo.updated_at,serde_json::to_string(&todo.planned)?])?;
+    layout::initialize_task(transaction, &todo.id, &todo.project_id)?;
     record_change(
         transaction,
         database_id,
@@ -827,6 +858,7 @@ fn projects(connection: &Connection) -> Result<Vec<Project>, Fault> {
 
 fn snapshot(connection: &Connection, database_id: &str) -> Result<ResponseBody, Fault> {
     Ok(ResponseBody::Snapshot {
+        placements: layout::list(connection)?,
         projects: projects(connection)?,
         todos: todos(connection)?,
         cursor: cursor(connection, database_id)?,
@@ -879,3 +911,7 @@ mod execution_tests;
 #[cfg(test)]
 #[path = "checkout_tests.rs"]
 mod checkout_tests;
+
+#[cfg(test)]
+#[path = "layout_tests.rs"]
+mod layout_tests;

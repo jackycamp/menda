@@ -54,6 +54,7 @@ pub(crate) fn fixtures() -> Vec<Task> {
         ),
     ] {
         tasks.push(Task {
+            demo_id: uuid::Uuid::new_v4().to_string(),
             record: None,
             draft: Draft {
                 repo: "/demo/menda".into(),

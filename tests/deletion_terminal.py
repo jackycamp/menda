@@ -32,7 +32,7 @@ def main():
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(15)
                 stream.connect(str(data / "run/menda.sock"))
-                stream.sendall((json.dumps(dict(version=7, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)) + "\n").encode())
+                stream.sendall((json.dumps(dict(version=8, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)) + "\n").encode())
                 return json.loads(stream.makefile("rb").readline())
         def launch():
             terminal = Terminal(root, repo, data, fixture_execution=True)
@@ -59,7 +59,7 @@ def main():
             terminal.wait(lambda screen: "Start FIXTURE subprocess?" in screen, "fixture Start")
             terminal.send("\t\t\r")
             active = task_status("running")
-            terminal.wait(lambda screen: "Status: Running" in screen, "running event applied")
+            terminal.wait(lambda screen: "Running" in screen, "running event applied")
             terminal.send("d")
             terminal.wait(lambda screen: "Delete task?" in screen, "active task confirmation on board")
             terminal.send("\r")
@@ -81,7 +81,7 @@ def main():
             terminal.send("d")
             terminal.wait(lambda screen: "Delete task?" in screen, "delete from started details")
             terminal.send("\r")
-            terminal.wait(lambda screen: "Delete task?" not in screen and "In Progress (0)" in screen, "cancelled task removed")
+            terminal.wait(lambda screen: "Delete task?" not in screen and "Surveyor" in screen and "SELECTED TASK" in screen, "cancelled task removed")
             assert call("list_todos")["todos"] == []
             assert workspace.exists() and artifacts.joinpath("stdout.log").exists()
             save("Stopped blocked deletion")
@@ -91,11 +91,11 @@ def main():
             blocked = task_status("blocked")
             assert blocked["execution"]["phase"]["stopped"]
             blocked_workspace = Path(blocked["managed"]["path"])
-            terminal.wait(lambda screen: "Status: Blocked" in screen, "stopped event applied")
+            terminal.wait(lambda screen: "Blocked" in screen, "stopped event applied")
             terminal.send("d")
             terminal.wait(lambda screen: "Delete task?" in screen, "blocked deletion on board")
             terminal.send("\r")
-            terminal.wait(lambda screen: "Delete task?" not in screen and "In Progress (0)" in screen, "blocked deleted directly")
+            terminal.wait(lambda screen: "Delete task?" not in screen and "Surveyor" in screen and "SELECTED TASK" in screen, "blocked deleted directly")
             assert call("list_todos")["todos"] == []
             assert blocked_workspace.joinpath("fixture-output.txt").exists()
             assert (repo / "original.txt").read_bytes() == b"original dirty bytes\0\xff"

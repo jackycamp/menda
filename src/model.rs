@@ -63,6 +63,7 @@ pub(crate) const STEPS: [&str; 6] = [
 
 #[derive(Debug)]
 pub(crate) struct Task {
+    pub(crate) demo_id: String,
     pub(crate) record: Option<crate::ipc::Todo>,
     pub(crate) draft: Draft,
     pub(crate) status: Status,
@@ -76,8 +77,15 @@ pub(crate) struct Task {
 }
 
 impl Task {
+    pub(crate) fn key(&self) -> &str {
+        self.record
+            .as_ref()
+            .map(|record| record.id.as_str())
+            .unwrap_or(&self.demo_id)
+    }
     pub(crate) fn todo(draft: Draft) -> Self {
         Self {
+            demo_id: uuid::Uuid::new_v4().to_string(),
             record: None,
             draft,
             status: Status::Todo,

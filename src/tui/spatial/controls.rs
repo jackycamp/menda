@@ -1,0 +1,297 @@
+//! Local camera and tentative movement; only placing a tile sends a daemon mutation.
+use super::super::{App, Screen};
+use super::{geometry::Camera, scene::Scene};
+use crate::core::layout::{MAX_COORDINATE, Placement, Target};
+use crate::core::preview::Preview;
+use crate::ipc::{Operation, ResponseBody};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+#[derive(Debug)]
+pub(in crate::tui) struct Grab {
+    pub original: Placement,
+    pub preview: Placement,
+}
+#[derive(Debug, Default)]
+pub(in crate::tui) struct State {
+    pub camera: Camera,
+    pub selection: Option<String>,
+    pub last_focus: Option<String>,
+    pub initialized: bool,
+    pub grab: Option<Grab>,
+    pub pending_move: Option<Target>,
+    pub pending_focus: Option<String>,
+    pub previews: HashMap<String, Preview>,
+    pub last_poll: Option<Instant>,
+    pub history_revision: HashMap<String, i64>,
+}
+impl State {
+    pub(super) fn scene(&self, source: &super::super::source::TaskCache) -> Scene {
+        let mut scene = Scene::new(source);
+        if let Some(grab) = &self.grab {
+            scene.placement(&grab.preview);
+        }
+        scene
+    }
+    pub fn focus(&mut self, source: &super::super::source::TaskCache, id: &str) {
+        self.selection = Some(id.into());
+        self.last_focus = Some(id.into());
+        self.pending_focus = Some(id.into());
+        if let Some(tile) = Scene::new(source).tiles.iter().find(|tile| tile.key == id) {
+            self.camera.x = tile.x;
+            self.camera.y = tile.y;
+            self.pending_focus = None;
+        }
+    }
+    pub fn accept(&mut self, body: &ResponseBody) {
+        if let ResponseBody::Preview { preview } = body {
+            self.previews
+                .insert(preview.execution_id.clone(), preview.clone());
+        }
+    }
+    pub fn reconcile(&mut self, source: &super::super::source::TaskCache) -> Option<&'static str> {
+        if let Some(id) = self.pending_focus.clone() {
+            self.focus(source, &id);
+        }
+        if self
+            .last_focus
+            .as_ref()
+            .is_some_and(|id| !source.tasks.iter().any(|task| task.key() == id))
+        {
+            self.last_focus = None;
+        }
+        self.previews.retain(|_, preview| {
+            source
+                .tasks
+                .iter()
+                .any(|task| task.key() == preview.task_id)
+        });
+        if let Some(grab) = &self.grab {
+            let current = source
+                .placements
+                .iter()
+                .find(|p| p.target == grab.original.target);
+            if current.is_none_or(|p| p.revision != grab.original.revision) {
+                self.grab = None;
+                return Some("The map changed remotely. The tentative move was cancelled.");
+            }
+        }
+        None
+    }
+}
+impl App {
+    pub(in crate::tui) fn spatial_key(&mut self, key: KeyEvent) -> bool {
+        if !matches!(self.screen, Screen::Map) {
+            return false;
+        }
+        let direction = match key.code {
+            KeyCode::Left | KeyCode::Char('h') => (-1, 0),
+            KeyCode::Right | KeyCode::Char('l') => (1, 0),
+            KeyCode::Up | KeyCode::Char('k') => (0, -1),
+            KeyCode::Down | KeyCode::Char('j') => (0, 1),
+            _ => (0, 0),
+        };
+        if direction != (0, 0) {
+            self.spatial.initialized = true;
+            if let Some(grab) = &mut self.spatial.grab {
+                grab.preview.x =
+                    (grab.preview.x + direction.0 * 5).clamp(-MAX_COORDINATE, MAX_COORDINATE);
+                grab.preview.y =
+                    (grab.preview.y + direction.1 * 5).clamp(-MAX_COORDINATE, MAX_COORDINATE);
+            } else {
+                self.spatial.camera.pan(direction.0, direction.1);
+                let scene = self.spatial.scene(&self.source);
+                self.spatial.selection = scene
+                    .nearest_task(self.spatial.camera.x, self.spatial.camera.y)
+                    .filter(|t| {
+                        (t.x - self.spatial.camera.x).abs() <= 48.0
+                            && (t.y - self.spatial.camera.y).abs() <= 30.0
+                    })
+                    .map(|t| t.key.clone());
+                if self.spatial.selection.is_some() {
+                    self.spatial.last_focus = self.spatial.selection.clone();
+                }
+            }
+            return true;
+        }
+        match key.code {
+            KeyCode::Char('+' | '=') if self.spatial.grab.is_none() => {
+                self.spatial.initialized = true;
+                self.spatial.camera.zoom(1)
+            }
+            KeyCode::Char('-' | '_') if self.spatial.grab.is_none() => {
+                self.spatial.initialized = true;
+                self.spatial.camera.zoom(-1)
+            }
+            KeyCode::Esc if self.spatial.grab.is_some() => {
+                self.spatial.grab = None;
+                self.notice = "Map move cancelled.".into();
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
+                let count = self.source.tasks.len();
+                if count > 0 {
+                    let old = self.selected().unwrap_or(0);
+                    let reverse =
+                        key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
+                    let next = if reverse {
+                        (old + count - 1) % count
+                    } else {
+                        (old + 1) % count
+                    };
+                    self.spatial
+                        .focus(&self.source, self.source.tasks[next].key());
+                    self.spatial.camera.zoom = self.spatial.camera.zoom.max(8);
+                }
+            }
+            KeyCode::Home => {
+                if let Some(id) = self
+                    .spatial
+                    .selection
+                    .clone()
+                    .or_else(|| self.spatial.last_focus.clone())
+                {
+                    self.spatial.focus(&self.source, &id);
+                    self.spatial.camera.zoom = self.spatial.camera.zoom.max(8);
+                }
+            }
+            KeyCode::Char('g') => {
+                if self.spatial.pending_move.is_some() {
+                    self.notice = "Waiting for the saved map move.".into();
+                    return true;
+                }
+                if let Some(grab) = self.spatial.grab.take() {
+                    if let Some(live) = &self.live {
+                        let target = grab.preview.target.clone();
+                        match live.request(Operation::MoveLayout {
+                            target: target.clone(),
+                            expected_revision: grab.original.revision,
+                            x: grab.preview.x,
+                            y: grab.preview.y,
+                        }) {
+                            Ok(()) => {
+                                self.spatial.pending_move = Some(target);
+                                self.notice = "Saving map position…".into();
+                            }
+                            Err(error) => {
+                                self.spatial.grab = Some(grab);
+                                self.notice = error.to_string();
+                            }
+                        }
+                    } else {
+                        let mut placement = grab.preview;
+                        placement.revision += 1;
+                        self.source.apply(ResponseBody::Layout {
+                            placement,
+                            cursor: crate::ipc::Cursor {
+                                database_id: "demo".into(),
+                                sequence: 0,
+                            },
+                        });
+                        self.notice = "Demo position changed in memory.".into();
+                    }
+                } else {
+                    let scene = self.spatial.scene(&self.source);
+                    let target = if self.spatial.camera.scale() < 0.25 {
+                        scene
+                            .nearest_project(self.spatial.camera.x, self.spatial.camera.y)
+                            .map(|p| Target::Project { id: p.id.clone() })
+                    } else {
+                        self.spatial
+                            .selection
+                            .as_ref()
+                            .map(|id| Target::Task { id: id.clone() })
+                    };
+                    if let Some(target) = target {
+                        if let Some(original) = self
+                            .source
+                            .placements
+                            .iter()
+                            .find(|p| p.target == target)
+                            .cloned()
+                        {
+                            self.spatial.grab = Some(Grab {
+                                preview: original.clone(),
+                                original,
+                            });
+                            self.notice = "Moving tile: arrows move, g places, Esc cancels.".into();
+                        } else {
+                            self.notice =
+                                "Map position is loading. Try again after connecting.".into();
+                        }
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+    pub(in crate::tui) fn spatial_tick(&mut self) -> bool {
+        if self.live.is_none() {
+            return false;
+        }
+        if self
+            .spatial
+            .last_poll
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            return false;
+        }
+        self.spatial.last_poll = Some(Instant::now());
+        let Some(live) = &self.live else {
+            return false;
+        };
+        if self.source.projects.iter().any(|p| {
+            !self
+                .source
+                .placements
+                .iter()
+                .any(|v| v.target == Target::Project { id: p.id.clone() })
+        }) || self.source.tasks.iter().any(|task| {
+            !self.source.placements.iter().any(|v| {
+                v.target
+                    == Target::Task {
+                        id: task.key().into(),
+                    }
+            })
+        }) {
+            let _ = live.request(Operation::GetLayout);
+        }
+        if let Some(index) = self.selected() {
+            let task = &self.source.tasks[index];
+            if let Some(record) = &task.record {
+                if self.spatial.history_revision.get(&record.id) != Some(&record.revision)
+                    && live
+                        .request(if record.exec.is_some() {
+                            Operation::GetExecutions {
+                                id: record.id.clone(),
+                            }
+                        } else {
+                            Operation::GetHistory {
+                                id: record.id.clone(),
+                            }
+                        })
+                        .is_ok()
+                {
+                    self.spatial
+                        .history_revision
+                        .insert(record.id.clone(), record.revision);
+                }
+                if self.spatial.camera.scale() >= 0.65 {
+                    let executions = self
+                        .executions
+                        .get(&record.id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    for execution in executions.iter().rev().take(4) {
+                        let _ = live.request(Operation::ReadPreview {
+                            id: record.id.clone(),
+                            execution_id: execution.id.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        true
+    }
+}

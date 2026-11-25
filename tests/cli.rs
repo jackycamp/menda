@@ -89,7 +89,7 @@ fn simulation_requires_explicit_isolated_data_and_never_opens_the_normal_directo
     use std::io::Write;
     writeln!(
         child.stdin.take().expect("stdin"),
-        "{{\"version\":7,\"kind\":\"ping\",\"request_id\":\"check\"}}"
+        "{{\"version\":8,\"kind\":\"ping\",\"request_id\":\"check\"}}"
     )
     .expect("ping request");
     let output = child.wait_with_output().expect("rejected normal directory");

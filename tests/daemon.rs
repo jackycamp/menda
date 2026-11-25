@@ -51,7 +51,7 @@ fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
     daemon.start();
     let mut subscriber = daemon.client();
     let initial =
-        subscriber.call(&json!({"version":7,"request_id":"watch","kind":"subscribe","after":null}));
+        subscriber.call(&json!({"version":8,"request_id":"watch","kind":"subscribe","after":null}));
     assert_eq!(initial["kind"], "snapshot");
     let create_response = daemon.client().call(&create(&daemon, "create"));
     let first = subscriber.receive();
@@ -59,7 +59,7 @@ fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
     assert_eq!(first["events"][0]["payload"], create_response["change"]);
     assert_eq!(first["cursor"], create_response["cursor"]);
     drop(subscriber);
-    let edit = json!({"version":7,"request_id":"edit","kind":"update_todo", "id":create_response["change"]["todo"]["id"],"expected_revision":1,"draft":{
+    let edit = json!({"version":8,"request_id":"edit","kind":"update_todo", "id":create_response["change"]["todo"]["id"],"expected_revision":1,"draft":{
         "repo_path":daemon.repo_path(),"title":"Edited greeting","objective":"Add a greeting and a test","acceptance":"Tests still pass"
     }});
     let edited = daemon.client().call(&edit);
@@ -70,14 +70,14 @@ fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
         "duplicate edit returns original result"
     );
     let replay = daemon.client().call(
-        &json!({"version":7,"request_id":"reconnect","kind":"subscribe","after":first["cursor"]}),
+        &json!({"version":8,"request_id":"reconnect","kind":"subscribe","after":first["cursor"]}),
     );
     assert_eq!(replay["events"].as_array().expect("replay events").len(), 1);
     assert_eq!(replay["events"][0]["event_type"], "WorkstreamUpdated");
     assert_eq!(replay["events"][0]["payload"], edited["change"]);
     assert_eq!(replay["cursor"], edited["cursor"]);
     assert_eq!(replay["more"], false);
-    let reset = daemon.client().call(&json!({"version":7,"request_id":"reset","kind":"subscribe","after":{"database_id":"other-database","sequence":999}}));
+    let reset = daemon.client().call(&json!({"version":8,"request_id":"reset","kind":"subscribe","after":{"database_id":"other-database","sequence":999}}));
     assert_eq!(reset["kind"], "snapshot");
     assert_eq!(reset["todos"][0], edited["change"]["todo"]);
     daemon.stop();
@@ -139,7 +139,7 @@ fn protocol_errors_bad_frames_and_stale_edits_do_not_mutate_state() {
     bad_version["version"] = json!(99);
     assert_eq!(client.call(&bad_version)["code"], "incompatible_version");
     assert_eq!(
-        client.call(&json!({"version":7,"request_id":"start","kind":"start"}))["code"],
+        client.call(&json!({"version":8,"request_id":"start","kind":"start"}))["code"],
         "invalid_request"
     );
     let mut bad_draft = create(&daemon, "invalid");
@@ -367,7 +367,7 @@ fn repository_registration_resolves_aliases_and_defaults_without_execution_readi
     std::os::unix::fs::symlink(repo.join("nested"), &alias).expect("repository alias");
     daemon.start();
     let register =
-        json!({"version":7,"request_id":"register","kind":"register_project","repo_path":alias});
+        json!({"version":8,"request_id":"register","kind":"register_project","repo_path":alias});
     let registered = daemon.client().call(&register);
     assert_eq!(registered["kind"], "project");
     assert_eq!(registered["project"]["repo_path"], daemon.repo_path());
@@ -416,7 +416,7 @@ fn repository_registration_resolves_aliases_and_defaults_without_execution_readi
     let initial = json!({"database_id":snapshot["cursor"]["database_id"],"sequence":0});
     let replay = daemon
         .client()
-        .call(&json!({"version":7,"request_id":"events","kind":"subscribe","after":initial}));
+        .call(&json!({"version":8,"request_id":"events","kind":"subscribe","after":initial}));
     assert_eq!(replay["events"][0]["event_type"], "ProjectRegistered");
     assert_eq!(replay["events"][0]["workstream_id"], Value::Null);
     assert_eq!(replay["events"][1]["event_type"], "WorkstreamCreated");
@@ -436,7 +436,7 @@ fn deletion_is_broadcast_replayed_and_durable_with_stale_confirmation_protection
         .call(&create(&daemon, "create-delete-target"));
     let id = saved["change"]["todo"]["id"].clone();
     let mut subscriber = daemon.client();
-    subscriber.call(&json!({"version":7,"request_id":"watch-delete","kind":"subscribe","after":saved["cursor"]}));
+    subscriber.call(&json!({"version":8,"request_id":"watch-delete","kind":"subscribe","after":saved["cursor"]}));
     let mut edited = create(&daemon, "edit-before-delete");
     edited["kind"] = json!("update_todo");
     edited["id"] = id.clone();
@@ -446,7 +446,7 @@ fn deletion_is_broadcast_replayed_and_durable_with_stale_confirmation_protection
     assert_eq!(edited["change"]["todo"]["revision"], 2);
     let update_event = subscriber.receive();
     assert_eq!(update_event["events"][0]["event_type"], "WorkstreamUpdated");
-    let mut deletion = json!({"version":7,"request_id":"delete-target","kind":"delete_todo","id":id,"expected_revision":1});
+    let mut deletion = json!({"version":8,"request_id":"delete-target","kind":"delete_todo","id":id,"expected_revision":1});
     assert_eq!(daemon.client().call(&deletion)["code"], "stale_revision");
     deletion["expected_revision"] = json!(2);
     let deleted = daemon.client().call(&deletion);
@@ -469,7 +469,7 @@ fn deletion_is_broadcast_replayed_and_durable_with_stale_confirmation_protection
     assert_eq!(
         daemon
             .client()
-            .call(&json!({"version":7,"request_id":"get-deleted","kind":"get_todo","id":id}))["code"],
+            .call(&json!({"version":8,"request_id":"get-deleted","kind":"get_todo","id":id}))["code"],
         "not_found"
     );
     let snapshot = daemon.client().call(&request("snapshot", "after-delete"));
@@ -479,7 +479,7 @@ fn deletion_is_broadcast_replayed_and_durable_with_stale_confirmation_protection
     daemon.stop();
     daemon.start();
     assert_eq!(daemon.client().call(&deletion), deleted);
-    let replay=daemon.client().call(&json!({"version":7,"request_id":"replay-delete","kind":"subscribe","after":edited["cursor"]}));
+    let replay=daemon.client().call(&json!({"version":8,"request_id":"replay-delete","kind":"subscribe","after":edited["cursor"]}));
     assert_eq!(replay["events"].as_array().expect("events").len(), 1);
     assert_eq!(replay["events"][0]["payload"]["deleted_todo_id"], id);
     assert!(
@@ -507,12 +507,12 @@ fn failed_start_finalization_still_publishes_committed_intent_to_subscribers() {
     let task = &saved["change"]["todo"];
     let mut subscriber = daemon.client();
     let initial =
-        subscriber.call(&json!({"version":7,"request_id":"watch","kind":"subscribe","after":null}));
+        subscriber.call(&json!({"version":8,"request_id":"watch","kind":"subscribe","after":null}));
     assert_eq!(initial["todos"][0]["status"], "todo");
     let connection = rusqlite::Connection::open(daemon.directory.path().join("menda.db"))
         .expect("fixture database");
     connection.execute_batch("CREATE TRIGGER fail_finish BEFORE INSERT ON events WHEN NEW.event_type='ExecutionLaunchIntended' BEGIN SELECT RAISE(ABORT,'interrupted finalization'); END;").expect("inject final transaction failure");
-    let response = daemon.client().call(&json!({"version":7,"request_id":"start","kind":"start_fixture","id":task["id"],"expected_revision":task["revision"]}));
+    let response = daemon.client().call(&json!({"version":8,"request_id":"start","kind":"start_fixture","id":task["id"],"expected_revision":task["revision"]}));
     assert_eq!(response["code"], "storage_error");
     let event = subscriber.receive();
     assert_eq!(event["kind"], "events");
@@ -525,7 +525,7 @@ fn failed_start_finalization_still_publishes_committed_intent_to_subscribers() {
     assert_eq!(observed["managed"]["state"]["stage"], "intent");
     let authoritative = daemon
         .client()
-        .call(&json!({"version":7,"request_id":"get","kind":"get_todo","id":task["id"]}));
+        .call(&json!({"version":8,"request_id":"get","kind":"get_todo","id":task["id"]}));
     assert_eq!(
         observed, &authoritative["todo"],
         "subscriber must receive the committed authoritative state despite failed finalization"

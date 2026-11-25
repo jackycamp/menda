@@ -62,7 +62,7 @@ def main(mode="new", live=False, close_during=False, cancel=False):
         with socket.socket(socket.AF_UNIX) as stream:
             stream.settimeout(30)
             stream.connect(str(data / "run/menda.sock"))
-            stream.sendall((json.dumps(dict(version=7, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)) + "\n").encode())
+            stream.sendall((json.dumps(dict(version=8, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)) + "\n").encode())
             reply = json.loads(stream.makefile("rb").readline())
             return reply
 
@@ -94,7 +94,7 @@ def main(mode="new", live=False, close_during=False, cancel=False):
         objective = "Add a greeting function and a test. Use Python standard library only. Create greeting.py and test_greeting.py. Preserve the existing tracked and untracked original files."
         acceptance = "python3 -m unittest -v passes. greeting('Ada') returns 'Hello, Ada!'. Original staged, unstaged and untracked bytes are unchanged."
         terminal.send(str(repo) + "\tGreeting task\t" + objective + "\t" + acceptance + "\x13")
-        terminal.wait(lambda screen: "Todo (1)" in screen and "New Todo" not in screen, "saved Todo")
+        terminal.wait(lambda screen: "Surveyor" in screen and "New Todo" not in screen, "saved Todo")
         saved = call("list_todos")["todos"][0]
         assert "workflow" not in saved and "execution" not in saved
         terminal.send("s")
@@ -110,7 +110,7 @@ def main(mode="new", live=False, close_during=False, cancel=False):
         terminal.send("\x01")
         terminal.wait(lambda screen: "[x] Allow unattended agents" in screen, "explicit task consent")
         terminal.send("\r")
-        terminal.wait(lambda screen: "START OPTIONS" not in screen and "In Progress (1)" in screen, "started workflow")
+        terminal.wait(lambda screen: "START OPTIONS" not in screen and "Running" in screen, "started workflow")
         terminal.send("\r")
         terminal.wait(lambda screen: "Task details" in screen, "native details modal")
         task = wait_task(saved["id"], lambda t: t.get("execution", {}).get("contract", {}).get("contract", {}).get("step") == "implement" and t["execution"]["phase"]["phase"] == "running")
@@ -154,7 +154,7 @@ def main(mode="new", live=False, close_during=False, cancel=False):
             terminal.send("a")
             terminal.wait(lambda screen: "APPROVE SNAPSHOT" in screen and snapshot_id in screen, "exact snapshot approval")
             terminal.send("\r")
-            terminal.wait(lambda screen: "Done (1)" in screen, "approved Done")
+            terminal.wait(lambda screen: "Done" in screen, "approved Done")
             task = call("get_todo", id=saved["id"])["todo"]
             assert task["status"] == "completed" and task["production"]["approved_snapshot"] == snapshot_id
             subprocess.run(["python3", "-B", "-m", "unittest", "-v"], cwd=repo, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
