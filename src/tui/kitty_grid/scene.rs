@@ -14,6 +14,8 @@ pub(super) enum TaskState {
     Blocked,
 }
 
+pub(super) const BRANCH_TASK: (i32, i32) = (0, 0);
+
 const TASK_STATES: [((i32, i32), TaskState); 6] = [
     ((0, 0), TaskState::Running),
     ((1, 0), TaskState::Running),

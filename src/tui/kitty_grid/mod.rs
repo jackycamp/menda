@@ -1,5 +1,6 @@
 //! Pixel-grid checkpoint for the large demo in direct Kitty windows.
 mod atlas;
+mod detail;
 mod display;
 mod ink;
 mod input;

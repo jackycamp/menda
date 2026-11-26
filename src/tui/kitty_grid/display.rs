@@ -564,6 +564,37 @@ mod tests {
     }
 
     #[test]
+    fn crossing_into_detail_hides_pulse_without_upload_and_keeps_an_atlas_title() {
+        let view = Viewport {
+            rows: 32,
+            cols: 100,
+            width: 800,
+            height: 496,
+        };
+        let mut display = Display::default();
+        let overview = render(&mut display, view, Camera::default());
+        assert_eq!(overview.matches("a=p,i=370296,").count(), 3);
+        let detail = render(
+            &mut display,
+            view,
+            Camera {
+                zoom: 12.0,
+                ..Camera::default()
+            },
+        );
+        assert_eq!(detail.matches("a=d,d=i,i=370296,").count(), 3);
+        assert!(!detail.contains("a=p,i=370296,") && !detail.contains("_Ga=t"));
+        assert!(detail.contains("Atlas"));
+        assert!(display.labels[0].unwrap().row < view.rows / 2);
+        let mut idle = Vec::new();
+        display.pulse.tick(&mut idle, 3).unwrap();
+        assert!(idle.is_empty());
+        let returned = render(&mut display, view, Camera::default());
+        assert_eq!(returned.matches("a=p,i=370296,").count(), 3);
+        assert!(!returned.contains("_Ga=t"));
+    }
+
+    #[test]
     fn fractional_zoom_uses_placements_across_the_full_range() {
         let view = Viewport {
             rows: 12,

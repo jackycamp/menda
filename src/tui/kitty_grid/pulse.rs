@@ -60,7 +60,13 @@ impl Pulse {
         phase: usize,
     ) -> io::Result<()> {
         let positions: Vec<_> = running_tasks()
-            .map(|cell| project(view, frame, cell))
+            .map(|cell| {
+                if frame.detail() {
+                    None
+                } else {
+                    project(view, frame, cell)
+                }
+            })
             .collect();
         for (i, &position) in positions.iter().enumerate() {
             let previous = self.positions.get(i).copied().flatten();

@@ -1,5 +1,6 @@
 //! Retained grid and patch textures share the same source pixel lattice per zoom band.
-use super::island::{self, Bounds};
+use super::detail::Mode;
+use super::island::{self, Bounds, Style};
 use super::packing::{self, Packing};
 use super::scene::{COUNT, TERRITORIES};
 use std::io;
@@ -170,8 +171,11 @@ impl Sheet {
                             size,
                             origin,
                             &band.changed,
-                            band.period,
-                            band.stroke,
+                            Style {
+                                period: band.period,
+                                stroke: band.stroke,
+                                mode: band.mode,
+                            },
                         );
                     }
                 }
@@ -188,6 +192,7 @@ struct Band {
     changed: [Bounds; COUNT],
     apron: [usize; 2],
     stroke: f64,
+    mode: Mode,
 }
 
 impl Band {
@@ -216,6 +221,8 @@ impl Band {
             ));
         }
         let stroke = 1.35 * px_per_radius / radius;
+        let min_vertical = period[1] as f64 / (2.0 * ratio);
+        let mode = Mode::from_min_radius([min_radius, min_vertical]);
         let changed = TERRITORIES
             .each_ref()
             .map(|territory| island::stroke_bounds(period, stroke, territory));
@@ -228,6 +235,7 @@ impl Band {
             changed,
             apron,
             stroke,
+            mode,
         })
     }
 
@@ -327,6 +335,10 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    pub fn detail(&self) -> bool {
+        self.band.mode == Mode::Detail
+    }
+
     pub fn shows(&self, territory: usize) -> bool {
         self.covers[territory].is_some()
     }
@@ -408,6 +420,20 @@ mod tests {
 
     const ORDINARY: ([u32; 2], [u16; 2]) = ([800, 496], [100, 31]);
     const WIDE: ([u32; 2], [u16; 2]) = ([1872, 1040], [234, 65]);
+
+    #[test]
+    fn detail_starts_at_the_first_readable_band_on_regular_and_retina_views() {
+        for (view, cells) in [ORDINARY, WIDE, ([3744, 2080], [234, 65])] {
+            let sheet = Sheet::new(view, cells).unwrap();
+            for (zoom, detail) in [(-12.0, false), (11.99, false), (12.0, true), (28.0, true)] {
+                let frame = sheet.frame(Camera {
+                    zoom,
+                    ..Camera::default()
+                });
+                assert_eq!(frame.detail(), detail, "view {view:?}, zoom {zoom}");
+            }
+        }
+    }
 
     #[test]
     fn compact_views_fit_retained_textures_at_every_zoom_band() {

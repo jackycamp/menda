@@ -1,4 +1,5 @@
 //! Draw shared-edge territory masks for the direct Kitty demo.
+use super::detail::{self, Mode};
 use super::ink::{self, Line};
 use super::scene::{COUNT, TERRITORIES, TaskState, Territory, task_state};
 use crate::tui::spatial::{HEX_DIRECTIONS, HEX_VERTICES};
@@ -19,6 +20,13 @@ fn owner(cell: (i32, i32)) -> Option<usize> {
 
 static PROJECT_STATES: LazyLock<[TaskState; COUNT]> =
     LazyLock::new(|| TERRITORIES.each_ref().map(Territory::status));
+
+#[derive(Clone, Copy)]
+pub(super) struct Style {
+    pub period: [usize; 2],
+    pub stroke: f64,
+    pub mode: Mode,
+}
 
 pub(super) type Bounds = [[i64; 2]; 2];
 
@@ -66,7 +74,16 @@ pub(super) fn stroke_bounds(period: [usize; 2], stroke: f64, territory: &Territo
 }
 
 pub(super) fn tile(period: [usize; 2], stroke: f64) -> Vec<u8> {
-    mask(period, stroke, [0, 0], period, |_| None)
+    mask(
+        Style {
+            period,
+            stroke,
+            mode: Mode::Overview,
+        },
+        [0, 0],
+        period,
+        |_| None,
+    )
 }
 
 /// Replace every changed region this stored patch touches. This also makes
@@ -77,8 +94,7 @@ pub(super) fn replace(
     size: [usize; 2],
     origin: [i64; 2],
     changes: &[Bounds; COUNT],
-    period: [usize; 2],
-    stroke: f64,
+    style: Style,
 ) {
     for change in changes {
         let first = [0, 1].map(|i| change[i][0].max(origin[i]));
@@ -87,7 +103,7 @@ pub(super) fn replace(
             continue;
         }
         let size = [0, 1].map(|i| (last[i] - first[i]) as usize);
-        let local = mask(period, stroke, first, size, owner);
+        let local = mask(style, first, size, owner);
         let offset = (first[0] - origin[0]) as usize + (first[1] - origin[1]) as usize * stride;
         for (y, row) in local.chunks_exact(size[0]).enumerate() {
             let start = offset + y * stride;
@@ -97,8 +113,11 @@ pub(super) fn replace(
 }
 
 fn mask(
-    period: [usize; 2],
-    stroke: f64,
+    Style {
+        period,
+        stroke,
+        mode,
+    }: Style,
     origin: [i64; 2],
     [width, height]: [usize; 2],
     owner: impl Fn((i32, i32)) -> Option<usize>,
@@ -115,23 +134,44 @@ fn mask(
         let r_max = (axial(1, origin[1] + height as i64) - f64::from(q) / 2.0).ceil() as i32 + 3;
         for r in r_min..=r_max {
             let points = source_points(q, r, period);
-            if owner((q, r)).is_some() {
-                paint_cell(
-                    &mut pixels,
-                    width,
-                    origin,
-                    period,
-                    (q, r),
-                    task_state((q, r)),
-                );
+            let occupied = owner((q, r)).is_some();
+            let overlaps = points[0].0 >= origin[0] as f64
+                && points[3].0 < origin[0] as f64 + width as f64
+                && points[1].1 >= origin[1] as f64
+                && points[4].1 < origin[1] as f64 + height as f64;
+            if occupied && overlaps {
+                let state = task_state((q, r));
+                match mode {
+                    Mode::Overview => paint_cell(&mut pixels, width, origin, period, (q, r), state),
+                    Mode::Detail => {
+                        detail::paint(&mut pixels, width, origin, period, stroke, (q, r), state)
+                    }
+                }
             }
             for side in 0..3 {
-                edges.push(([points[side], points[side + 1]], edge(q, r, side, &owner)));
+                let ink = match mode {
+                    Mode::Overview => edge(q, r, side, &owner),
+                    Mode::Detail => {
+                        let (dq, dr) = HEX_DIRECTIONS[side];
+                        if occupied && owner((q + dq, r + dr)).is_some() {
+                            continue;
+                        }
+                        Line::Grid
+                    }
+                };
+                edges.push(([points[side], points[side + 1]], ink));
             }
         }
     }
     for (points, ink) in edges {
-        line(&mut pixels, width, origin, points, stroke, ink);
+        let weight = if ink == Line::Seam {
+            stroke * 0.72
+        } else {
+            stroke
+        };
+        line(&mut pixels, width, origin, points, weight, |coverage| {
+            ink.sample(coverage)
+        });
     }
     pixels
 }
@@ -191,19 +231,14 @@ fn paint_pause(
     }
 }
 
-fn line(
+pub(super) fn line(
     pixels: &mut [u8],
     width: usize,
     [ox, oy]: [i64; 2],
     [a, b]: [(f64, f64); 2],
     stroke: f64,
-    ink: Line,
+    sample: impl Fn(f64) -> u8,
 ) {
-    let stroke = if ink == Line::Seam {
-        stroke * 0.72
-    } else {
-        stroke
-    };
     let reach = (stroke + 1.0) / 2.0;
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let length_sq = dx * dx + dy * dy;
@@ -217,10 +252,16 @@ fn line(
                 (ox + x as i64) as f64 + 0.5 - a.0,
                 (oy + y as i64) as f64 + 0.5 - a.1,
             );
-            let t = ((px * dx + py * dy) / length_sq).clamp(0.0, 1.0);
+            let t = if length_sq > 0.0 {
+                ((px * dx + py * dy) / length_sq).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             let distance = (px - t * dx).hypot(py - t * dy);
-            let sample = ink.sample((reach - distance).clamp(0.0, 1.0));
-            ink::plot(&mut pixels[y * width + x], sample);
+            ink::plot(
+                &mut pixels[y * width + x],
+                sample((reach - distance).clamp(0.0, 1.0)),
+            );
         }
     }
 }
@@ -263,8 +304,11 @@ mod tests {
         let py = 52;
         let width = 3 * px;
         let patch = mask(
-            [px, py],
-            1.35,
+            Style {
+                period: [px, py],
+                stroke: 1.35,
+                mode: Mode::Overview,
+            },
             [-(px as i64), -(py as i64)],
             [width, 3 * py],
             owner,
@@ -308,7 +352,16 @@ mod tests {
     fn task_fills_and_project_outline_use_independent_status_colors() {
         let [width, height] = [180, 140];
         let [left, top] = [240, 100];
-        let pixels = mask([90, 52], 1.35, [left, top], [width, height], owner);
+        let pixels = mask(
+            Style {
+                period: [90, 52],
+                stroke: 1.35,
+                mode: Mode::Overview,
+            },
+            [left, top],
+            [width, height],
+            owner,
+        );
         let foreground = [221; 3];
         let palette = ink::Palette::Tasks(foreground);
         for ((q, r), expected) in [

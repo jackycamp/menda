@@ -125,11 +125,38 @@ impl Outline {
 }
 
 pub(super) fn position(frame: &Frame, territory: usize) -> Option<Point> {
+    if frame.detail() {
+        return detail_title(frame, territory);
+    }
     OUTLINES[territory].position(
         TERRITORIES[territory].name.len(),
         |axis, cell| frame.world(axis, cell),
         |axis, world| frame.cell(axis, world),
     )
+}
+
+fn detail_title(frame: &Frame, territory: usize) -> Option<Point> {
+    let project = &TERRITORIES[territory];
+    let (q, r) = *project.cells.first()?;
+    let ry = 3.0_f64.sqrt() / 2.0;
+    let cx = f64::from(q) * 1.5;
+    let cy = f64::from(2 * r + q) * ry;
+    let letters = project.name.len() as f64;
+    let col = (frame.cell(0, cx) - letters / 2.0).round();
+    let row = (frame.cell(1, cy - 0.665 * ry) - 0.5).round();
+    for row in [row, row - 1.0, row + 1.0] {
+        let top = (frame.world(1, row) - cy) / ry;
+        let bottom = (frame.world(1, row + 1.0) - cy) / ry;
+        let half_width = 0.88 + top / 2.0;
+        if top >= -0.85
+            && bottom <= -0.48
+            && frame.world(0, col) >= cx - half_width
+            && frame.world(0, col + letters) <= cx + half_width
+        {
+            return Some((row, col));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
