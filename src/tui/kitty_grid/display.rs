@@ -153,6 +153,12 @@ impl Display {
 
         // All strips and the label must change in the same terminal update.
         out.write_all(b"\x1b[?2026h")?;
+        if let Some((previous, _)) = self.marker
+            && previous.rows < view.rows
+        {
+            // Kitty retains alternate-screen text on its old row when it grows.
+            write!(out, "\x1b[{};1H\x1b[2K", previous.rows)?;
+        }
         if let Some(old) = self.visible {
             old.remove_stale(out, visible)?;
         }
@@ -472,5 +478,28 @@ mod tests {
         assert!(swap.contains("\x1b_Ga=d,d=i,i=370291,p=1,q=2\x1b\\"));
         assert!(swap.ends_with("\x1b[?2026l"));
         assert!(!draw(view).contains("_Ga=t"));
+    }
+
+    #[test]
+    fn growing_view_erases_old_footer_before_writing_the_map_label() {
+        let view = Viewport {
+            rows: 20,
+            cols: 32,
+            width: 256,
+            height: 304,
+        };
+        let mut display = Display::default();
+        render(&mut display, view, Camera::default());
+        let taller = Viewport {
+            rows: 40,
+            height: 624,
+            ..view
+        };
+        let frame = render(&mut display, taller, Camera::default());
+        let (_, update) = frame.split_once("\x1b[?2026h").unwrap();
+        let (_, after_erase) = update.split_once("\x1b[20;1H\x1b[2K").unwrap();
+        let (_, after_label) = after_erase.split_once("Atlas").unwrap();
+        assert!(after_label.contains("\x1b[40;1H\x1b[2K"));
+        assert!(after_label.ends_with("\x1b[?2026l"));
     }
 }
