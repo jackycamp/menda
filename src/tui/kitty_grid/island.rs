@@ -1,5 +1,6 @@
 //! Draw shared-edge territory masks for the direct Kitty demo.
-use super::scene::{COUNT, TERRITORIES, Territory};
+use super::ink::{self, Line};
+use super::scene::{COUNT, TERRITORIES, TaskState, Territory, task_state};
 use crate::tui::spatial::{HEX_DIRECTIONS, HEX_VERTICES};
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -16,8 +17,8 @@ fn owner(cell: (i32, i32)) -> Option<usize> {
     OWNERS.get(&cell).copied()
 }
 
-const EMPTY: u8 = 51;
-const OUTLINE: u8 = 210;
+static PROJECT_STATES: LazyLock<[TaskState; COUNT]> =
+    LazyLock::new(|| TERRITORIES.each_ref().map(Territory::status));
 
 pub(super) type Bounds = [[i64; 2]; 2];
 
@@ -25,12 +26,18 @@ pub(super) fn vertices(q: i32, r: i32) -> [(i32, i32); 6] {
     HEX_VERTICES.map(|(dx, dy)| (3 * q + dx, 2 * r + q + dy))
 }
 
-fn edge(q: i32, r: i32, side: usize, owner: impl Fn((i32, i32)) -> Option<usize>) -> Option<u8> {
+fn edge(q: i32, r: i32, side: usize, owner: impl Fn((i32, i32)) -> Option<usize>) -> Line {
     let (dq, dr) = HEX_DIRECTIONS[side];
     match (owner((q, r)), owner((q + dq, r + dr))) {
-        (None, None) => Some(EMPTY),
-        (a, b) if a == b => None,
-        _ => Some(OUTLINE),
+        (None, None) => Line::Grid,
+        (a, b) if a == b => Line::Seam,
+        (a, b) => Line::Outline(
+            a.into_iter()
+                .chain(b)
+                .map(|i| PROJECT_STATES[i])
+                .max()
+                .unwrap_or(TaskState::NotStarted),
+        ),
     }
 }
 
@@ -97,6 +104,7 @@ fn mask(
     owner: impl Fn((i32, i32)) -> Option<usize>,
 ) -> Vec<u8> {
     let mut pixels = vec![0; width * height];
+    let mut edges = Vec::new();
     let axial = |axis: usize, pixel: i64| pixel as f64 / period[axis] as f64;
     // Axial centers project to x=q*period_x/2, y=(r+q/2)*period_y.
     // Three extra centers on each side cover the stroke and its feather.
@@ -107,21 +115,57 @@ fn mask(
         let r_max = (axial(1, origin[1] + height as i64) - f64::from(q) / 2.0).ceil() as i32 + 3;
         for r in r_min..=r_max {
             let points = source_points(q, r, period);
+            if owner((q, r)).is_some() {
+                paint_cell(
+                    &mut pixels,
+                    width,
+                    origin,
+                    period,
+                    (q, r),
+                    task_state((q, r)),
+                );
+            }
             for side in 0..3 {
-                if let Some(alpha) = edge(q, r, side, &owner) {
-                    line(
-                        &mut pixels,
-                        width,
-                        origin,
-                        [points[side], points[side + 1]],
-                        stroke,
-                        alpha,
-                    );
-                }
+                edges.push(([points[side], points[side + 1]], edge(q, r, side, &owner)));
             }
         }
     }
+    for (points, ink) in edges {
+        line(&mut pixels, width, origin, points, stroke, ink);
+    }
     pixels
+}
+
+fn paint_cell(
+    pixels: &mut [u8],
+    width: usize,
+    [ox, oy]: [i64; 2],
+    period: [usize; 2],
+    (q, r): (i32, i32),
+    state: TaskState,
+) {
+    let [rx, ry] = [period[0] as f64 / 3.0, period[1] as f64 / 2.0];
+    let cx = f64::from(q) * period[0] as f64 / 2.0;
+    let cy = f64::from(2 * r + q) * ry;
+    let x_index = |x: f64| ((x - ox as f64 - 0.5).ceil() as usize).min(width);
+    let height = pixels.len() / width;
+    let y_index = |y: f64| ((y - oy as f64 - 0.5).ceil() as usize).min(height);
+    for y in y_index(cy - ry)..y_index(cy + ry) {
+        let offset = ((oy + y as i64) as f64 + 0.5 - cy).abs();
+        let extent = rx * (1.0 - 0.5 * offset / ry);
+        let row = y * width;
+        pixels[row + x_index(cx - extent)..row + x_index(cx + extent)].fill(ink::fill(state));
+    }
+    if state == TaskState::Paused {
+        // Two small neutral bars distinguish pause from an untouched task.
+        for y in y_index(cy - 0.52 * ry)..y_index(cy - 0.28 * ry) {
+            let row = y * width;
+            for dx in [0.25, 0.37] {
+                pixels[row + x_index(cx + dx * rx)..row + x_index(cx + (dx + 0.06) * rx)]
+                    .fill(ink::pause_mark());
+            }
+        }
+    }
 }
 
 fn line(
@@ -130,8 +174,13 @@ fn line(
     [ox, oy]: [i64; 2],
     [a, b]: [(f64, f64); 2],
     stroke: f64,
-    alpha: u8,
+    ink: Line,
 ) {
+    let stroke = if ink == Line::Seam {
+        stroke * 0.72
+    } else {
+        stroke
+    };
     let reach = (stroke + 1.0) / 2.0;
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let length_sq = dx * dx + dy * dy;
@@ -147,9 +196,8 @@ fn line(
             );
             let t = ((px * dx + py * dy) / length_sq).clamp(0.0, 1.0);
             let distance = (px - t * dx).hypot(py - t * dy);
-            let coverage = (f64::from(alpha) * (reach - distance).clamp(0.0, 1.0)).round() as u8;
-            let pixel = &mut pixels[y * width + x];
-            *pixel = (*pixel).max(coverage);
+            let sample = ink.sample((reach - distance).clamp(0.0, 1.0));
+            ink::plot(&mut pixels[y * width + x], sample);
         }
     }
 }
@@ -187,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_edges_are_transparent_in_the_pixel_mask() {
+    fn task_boundaries_are_faint_beside_the_colored_outline() {
         let px = 90;
         let py = 52;
         let width = 3 * px;
@@ -202,18 +250,19 @@ mod tests {
             let center = (py + y) * width + px + x;
             (center - 1..=center + 1)
                 .flat_map(|i| [patch[i - width], patch[i], patch[i + width]])
+                .map(ink::alpha)
                 .max()
                 .unwrap()
         };
-        // Midpoints of the two formerly shared diagonals, then a horizontal
-        // perimeter edge at the bottom of the middle cell.
-        assert_eq!(peak_near(22, 13), 0);
-        assert_eq!(peak_near(67, 13), 0);
-        assert!(peak_near(45, 52) > EMPTY);
+        // Shared strokes stay below the colored perimeter in actual alpha.
+        for peak in [peak_near(22, 13), peak_near(67, 13)] {
+            assert!((37..=57).contains(&peak), "unexpected seam alpha {peak}");
+        }
+        assert!(peak_near(45, 52) > 100);
     }
 
     #[test]
-    fn chain_has_fourteen_outer_edges_and_two_absent_edges() {
+    fn atlas_has_fourteen_teal_outer_edges_and_two_faint_boundaries() {
         let mut outer = 0;
         let mut absent = 0;
         for q in -1..=3 {
@@ -222,13 +271,41 @@ mod tests {
                     match edge(q, r, side, |cell| {
                         TERRITORIES[0].cells.contains(&cell).then_some(0)
                     }) {
-                        Some(OUTLINE) => outer += 1,
-                        None => absent += 1,
-                        Some(value) => assert_eq!(value, EMPTY),
+                        Line::Outline(TaskState::Running) => outer += 1,
+                        Line::Seam => absent += 1,
+                        other => assert_eq!(other, Line::Grid),
                     }
                 }
             }
         }
         assert_eq!((outer, absent), (14, 2));
+    }
+
+    #[test]
+    fn task_fills_and_project_outline_use_independent_status_colors() {
+        let [width, height] = [180, 140];
+        let [left, top] = [240, 100];
+        let pixels = mask([90, 52], 1.35, [left, top], [width, height], owner);
+        let foreground = [221; 3];
+        let palette = ink::Palette::Tasks(foreground);
+        for ((q, r), expected) in [
+            ((6, 0), (ink::TEAL, 36)),
+            ((7, 0), (ink::AMBER, 44)),
+            ((7, -1), (foreground, 12)),
+            ((8, -1), (foreground, 23)),
+        ] {
+            let x = q * 45 - left;
+            let y = (2 * r + q) * 26 - top;
+            assert_eq!(
+                palette.rgba(pixels[y as usize * width + x as usize]),
+                expected
+            );
+        }
+        assert_eq!(edge(6, 0, 3, owner), Line::Outline(TaskState::Blocked));
+        assert_eq!(edge(-18, 8, 0, owner), Line::Outline(TaskState::Paused));
+        assert_eq!(
+            palette.rgba(Line::Outline(TaskState::Paused).sample(1.0)),
+            palette.rgba(Line::Outline(TaskState::NotStarted).sample(1.0)),
+        );
     }
 }

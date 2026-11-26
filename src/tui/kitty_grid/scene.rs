@@ -5,6 +5,49 @@ pub(super) struct Territory {
     pub cells: &'static [(i32, i32)],
 }
 
+/// Every occupied hex has one task. Most have not started yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TaskState {
+    NotStarted,
+    Paused,
+    Running,
+    Blocked,
+}
+
+const TASK_STATES: [((i32, i32), TaskState); 6] = [
+    ((0, 0), TaskState::Running),
+    ((1, 0), TaskState::Running),
+    ((6, 0), TaskState::Running),
+    ((7, 0), TaskState::Blocked),
+    ((8, -1), TaskState::Paused),
+    ((-18, 8), TaskState::Paused),
+];
+
+pub(super) fn task_state(cell: (i32, i32)) -> TaskState {
+    TASK_STATES
+        .iter()
+        .find_map(|&(at, state)| (at == cell).then_some(state))
+        .unwrap_or(TaskState::NotStarted)
+}
+
+pub(super) fn running_tasks() -> impl Iterator<Item = (i32, i32)> {
+    TASK_STATES
+        .into_iter()
+        .filter_map(|(cell, state)| (state == TaskState::Running).then_some(cell))
+}
+
+impl Territory {
+    pub fn status(&self) -> TaskState {
+        // The enum order gives blocked tasks precedence over running tasks.
+        self.cells
+            .iter()
+            .copied()
+            .map(task_state)
+            .max()
+            .unwrap_or(TaskState::NotStarted)
+    }
+}
+
 pub(super) const COUNT: usize = 20;
 pub(super) const TERRITORIES: [Territory; COUNT] = [
     Territory {

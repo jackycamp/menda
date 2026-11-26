@@ -1,4 +1,6 @@
 use super::atlas::{Camera, Frame, MAX_PLACEMENTS, Placement, Sheet, Texture};
+use super::ink::Palette;
+use super::pulse::Pulse;
 use super::scene::{COUNT, TERRITORIES};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{self, Write};
@@ -40,18 +42,16 @@ impl Viewport {
         })
     }
 
-    fn pixels(self) -> [u32; 2] {
+    pub fn pixels(self) -> [u32; 2] {
         [self.width, self.height]
     }
 
-    fn cells(self) -> [u16; 2] {
+    pub fn cells(self) -> [u16; 2] {
         [self.cols, self.rows.saturating_sub(1).max(1)]
     }
 
-    fn crosshair(self, out: &mut impl Write) -> io::Result<()> {
-        let left = (self.width / 2).saturating_sub(4);
-        let top = (self.height / 2).saturating_sub(4);
-        let map_rows = u32::from(self.rows.saturating_sub(1).max(1));
+    pub fn anchor(self, left: u32, top: u32) -> [u64; 4] {
+        let map_rows = u32::from(self.cells()[1]);
         let locate = |pixel: u32, total: u32, cells: u32| {
             let cell = u64::from(pixel) * u64::from(cells) / u64::from(total);
             let offset = u64::from(pixel) - cell * u64::from(total) / u64::from(cells);
@@ -59,6 +59,13 @@ impl Viewport {
         };
         let (row, y) = locate(top, self.height, map_rows);
         let (col, x) = locate(left, self.width, self.cols.into());
+        [col, row, x, y]
+    }
+
+    fn crosshair(self, out: &mut impl Write) -> io::Result<()> {
+        let left = (self.width / 2).saturating_sub(4);
+        let top = (self.height / 2).saturating_sub(4);
+        let [col, row, x, y] = self.anchor(left, top);
         write!(
             out,
             "\x1b[{row};{col}H\x1b_Ga=p,i={CROSSHAIR},p=1,X={x},Y={y},z=1,C=1,q=2\x1b\\"
@@ -106,6 +113,7 @@ pub(super) struct Display {
     visible: Option<Visible>,
     marker: Option<(Viewport, [u8; 3])>,
     labels: [Option<Label>; COUNT],
+    pub pulse: Pulse,
 }
 
 impl Display {
@@ -115,6 +123,7 @@ impl Display {
         view: Viewport,
         camera: Camera,
         color: [u8; 3],
+        pulse_phase: usize,
     ) -> io::Result<()> {
         let cached = self.textures.iter().position(|entry| {
             entry
@@ -137,7 +146,11 @@ impl Display {
             }
             for (texture, image) in images {
                 let [width, height] = sheet.size(texture);
-                transmit(out, image, width, height, &sheet.pixels(texture), color)?;
+                let palette = match texture {
+                    Texture::Grid => Palette::Mono(color),
+                    Texture::Patch => Palette::Tasks(color),
+                };
+                transmit(out, image, width, height, &sheet.pixels(texture), palette)?;
             }
             self.textures[slot] = Some((view, color, sheet));
         }
@@ -150,8 +163,9 @@ impl Display {
                 mask[4 * 9 + i] = 255;
                 mask[i * 9 + 4] = 255;
             }
-            transmit(out, CROSSHAIR, 9, 9, &mask, color)?;
+            transmit(out, CROSSHAIR, 9, 9, &mask, Palette::Mono(color))?;
         }
+        self.pulse.load(out)?;
         let frame = sheet.frame(camera);
         let mut visible = Visible {
             slot,
@@ -195,6 +209,7 @@ impl Display {
             }
         }
         self.labels = labels;
+        self.pulse.update(out, view, &frame, pulse_phase)?;
         let footer = format!(
             "  +/- zoom   h/j/k/l pan   q quit    {:.2}x",
             camera.scale()
@@ -203,7 +218,12 @@ impl Display {
         let start = footer
             .len()
             .saturating_sub(usize::from(cols.saturating_sub(1)));
-        write!(out, "\x1b[{};1H\x1b[2K{}", view.rows, &footer[start..])?;
+        write!(out, "\x1b[{};1H\x1b[2K", view.rows)?;
+        let legend = "  idle  paused||  teal run  amber block";
+        if legend.len() + footer.len() < usize::from(cols) {
+            out.write_all(legend.as_bytes())?;
+        }
+        out.write_all(&footer.as_bytes()[start..])?;
         out.write_all(b"\x1b[?2026l")?;
         out.flush()
     }
@@ -249,25 +269,31 @@ fn put(out: &mut impl Write, image: u32, id: usize, placement: Placement) -> io:
     )
 }
 
-fn transmit(
+pub(super) fn transmit(
     out: &mut impl Write,
     id: u32,
     width: usize,
     height: usize,
-    alpha: &[u8],
-    color: [u8; 3],
+    pixels: &[u8],
+    palette: Palette,
 ) -> io::Result<()> {
     let mut png = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
         encoder.set_color(png::ColorType::Indexed);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_palette(color.repeat(256));
-        encoder.set_trns((0..=255).collect::<Vec<u8>>());
+        let (mut colors, mut alpha) = (Vec::with_capacity(768), Vec::with_capacity(256));
+        for i in 0..=255 {
+            let (rgb, opacity) = palette.rgba(i);
+            colors.extend(rgb);
+            alpha.push(opacity);
+        }
+        encoder.set_palette(colors);
+        encoder.set_trns(alpha);
         encoder.set_compression(png::Compression::Fast);
         encoder.set_filter(png::Filter::NoFilter);
         let mut writer = encoder.write_header()?;
-        writer.write_image_data(alpha)?;
+        writer.write_image_data(pixels)?;
         writer.finish()?;
     }
     // 3072 binary bytes encode to the protocol's 4096-character maximum.
@@ -295,7 +321,9 @@ mod tests {
 
     fn render(display: &mut Display, view: Viewport, camera: Camera) -> String {
         let mut bytes = Vec::new();
-        display.frame(&mut bytes, view, camera, [221; 3]).unwrap();
+        display
+            .frame(&mut bytes, view, camera, [221; 3], 0)
+            .unwrap();
         String::from_utf8(bytes).unwrap()
     }
 
@@ -495,6 +523,44 @@ mod tests {
             Label::project(view, &sheet.frame(camera), index).map(|label| label.text),
             Some("Bay"),
         );
+    }
+
+    #[test]
+    fn a_stationary_pulse_updates_only_visible_running_marks() {
+        let view = Viewport {
+            rows: 32,
+            cols: 100,
+            width: 800,
+            height: 496,
+        };
+        let mut display = Display::default();
+        let initial = render(&mut display, view, Camera::default());
+        assert!(initial.contains("idle  paused||  teal run  amber block"));
+        assert!(initial.contains("a=t,t=d,f=100,i=370296,"));
+        assert_eq!(initial.matches("a=p,i=370296,").count(), 3);
+        let mut tick = Vec::new();
+        display.pulse.tick(&mut tick, 3).unwrap();
+        let tick = String::from_utf8(tick).unwrap();
+        assert_eq!(tick.matches("a=p,i=370296,").count(), 3);
+        assert_eq!(tick.matches("x=21,y=0,w=7,h=7").count(), 3);
+        for other in ["_Ga=t", "i=370291", "i=370294", "Atlas", "q quit"] {
+            assert!(!tick.contains(other), "unexpected idle update {other}");
+        }
+        let away = render(
+            &mut display,
+            view,
+            Camera {
+                x: 1000.0,
+                ..Camera::default()
+            },
+        );
+        assert_eq!(away.matches("a=d,d=i,i=370296,").count(), 3);
+        let mut hidden = Vec::new();
+        display.pulse.tick(&mut hidden, 4).unwrap();
+        assert!(hidden.is_empty());
+        let returned = render(&mut display, view, Camera::default());
+        assert!(!returned.contains("a=t,t=d,f=100,i=370296,"));
+        assert_eq!(returned.matches("a=p,i=370296,").count(), 3);
     }
 
     #[test]

@@ -1,10 +1,12 @@
 //! Pixel-grid checkpoint for the large demo in direct Kitty windows.
 mod atlas;
 mod display;
+mod ink;
 mod input;
 mod island;
 mod label;
 mod packing;
+mod pulse;
 mod scene;
 
 use display::{CROSSHAIR, Display, GRIDS, PATCHES, Viewport};
@@ -46,7 +48,11 @@ impl Drop for Session {
     fn drop(&mut self) {
         let mut out = io::stdout().lock();
         let _ = out.write_all(b"\x1b[?2026l");
-        for id in GRIDS.into_iter().chain(PATCHES).chain([CROSSHAIR]) {
+        for id in GRIDS
+            .into_iter()
+            .chain(PATCHES)
+            .chain([CROSSHAIR, pulse::ID])
+        {
             let _ = write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
         }
         let _ = out.write_all(b"\x1b[?1004l\x1b[<u\x1b[?25h\x1b[?1049l");
@@ -63,7 +69,8 @@ pub(super) fn run() -> io::Result<()> {
     let mut input = Input::default();
     let mut display = Display::default();
     let mut previous = None;
-    let deadline = Instant::now() + Duration::from_millis(180);
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(180);
     const FRAME: Duration = Duration::from_nanos(16_666_667);
     let mut last_frame = Instant::now();
     while !input.quit {
@@ -76,15 +83,18 @@ pub(super) fn run() -> io::Result<()> {
             let color = input.foreground.unwrap_or([150; 3]);
             let view = Viewport::current()?;
             let state = (view, input.camera, color);
+            let phase = pulse::phase(now.duration_since(started));
             if previous != Some(state) {
-                display.frame(&mut out, view, input.camera, color)?;
+                display.frame(&mut out, view, input.camera, color, phase)?;
                 previous = Some(state);
+            } else {
+                display.pulse.tick(&mut out, phase)?;
             }
         }
         let wait = if input.moving() {
             FRAME.saturating_sub(last_frame.elapsed())
         } else {
-            Duration::from_millis(100)
+            pulse::TICK
         };
         let timeout = Timespec {
             tv_sec: 0,
