@@ -1,9 +1,18 @@
 //! Clipped terminal-cell drawing; text cells remain intact beneath the crosshair.
-use super::geometry::BoxArea;
+use super::{
+    geometry::{BoxArea, Camera},
+    hex::Hex,
+};
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Interior {
+    Preserve,
+    Clear,
+}
 
 pub(super) struct Paint {
     pub buffer: Buffer,
@@ -77,6 +86,53 @@ impl Paint {
             }
         }
         self.line(b.x + 2, b.y, label, (b.w - 4).max(0), style);
+    }
+    /// Rasterize only visible polygon rows; world coordinates never become iteration bounds.
+    pub fn hex(&mut self, hex: Hex, camera: &Camera, area: Rect, interior: Interior, style: Style) {
+        let (_, top) = camera.point(area, hex.x, hex.y - hex.half_height());
+        let (_, bottom) = camera.point(area, hex.x, hex.y + hex.half_height());
+        let scale = camera.scale();
+        let center_x = f64::from(area.x + area.width / 2);
+        let span = |row| hex.screen_row(camera, area, row);
+        for y in top.max(self.clip.y)..=bottom.min(self.clip.y + self.clip.h - 1) {
+            let (left, right, world_y) = span(y);
+            if right < self.clip.x || left >= self.clip.x + self.clip.w {
+                continue;
+            }
+            let first = left.max(self.clip.x);
+            let last = right.min(self.clip.x + self.clip.w - 1);
+            if matches!(interior, Interior::Clear) {
+                for x in first..=last {
+                    let world_x = camera.x + (f64::from(x) - center_x) / scale;
+                    if hex.contains(world_x, world_y) {
+                        self.text(x, y, " ", style, false);
+                    }
+                }
+            }
+            if y == top || y == bottom {
+                for x in first..=last {
+                    self.text(x, y, "─", style, false);
+                }
+            } else {
+                let (previous_left, previous_right, _) = span(y - 1);
+                for (from, to, symbol) in [
+                    (
+                        left.min(previous_left),
+                        left.max(previous_left),
+                        if world_y < hex.y { "/" } else { "\\" },
+                    ),
+                    (
+                        right.min(previous_right),
+                        right.max(previous_right),
+                        if world_y < hex.y { "\\" } else { "/" },
+                    ),
+                ] {
+                    for x in from.max(self.clip.x)..=to.min(self.clip.x + self.clip.w - 1) {
+                        self.text(x, y, symbol, style, false);
+                    }
+                }
+            }
+        }
     }
     pub fn line(&mut self, x: i32, y: i32, text: &str, width: i32, style: Style) {
         let old = self.clip;
@@ -249,5 +305,114 @@ mod tests {
         assert_eq!(paint.buffer[(4, 8)].symbol(), "└");
         assert_eq!(paint.buffer[(10, 3)].symbol(), "─");
         assert_eq!(paint.buffer[(11, 3)].symbol(), "│");
+    }
+}
+
+#[cfg(test)]
+mod hex_tests {
+    use super::*;
+    #[test]
+    fn populated_polygon_clears_its_interior_and_preserves_outside_shoulders() {
+        let area = Rect::new(0, 0, 90, 32);
+        let camera = Camera {
+            x: 0.0,
+            y: 0.0,
+            zoom: 0,
+        };
+        let hex = Hex {
+            x: 0.0,
+            y: 0.0,
+            radius: 256.0,
+        };
+        let mut paint = Paint::new(area);
+        for cell in &mut paint.buffer.content {
+            cell.set_symbol("X");
+        }
+        paint.hex(
+            hex,
+            &camera,
+            area,
+            Interior::Clear,
+            crate::tui::style::EMPHASIS,
+        );
+        assert_eq!(
+            paint.buffer[(45, 16)].symbol(),
+            " ",
+            "opaque polygon interior"
+        );
+        assert_eq!(
+            paint.buffer[(0, 0)].symbol(),
+            "X",
+            "outside shoulder is not cleared"
+        );
+        assert!(paint.buffer.content.iter().any(|cell| cell.symbol() == "/"));
+        assert!(
+            paint
+                .buffer
+                .content
+                .iter()
+                .any(|cell| cell.symbol() == "\\")
+        );
+        assert!(paint.buffer.content.iter().any(|cell| cell.symbol() == "─"));
+    }
+    #[test]
+    fn extreme_hexes_draw_only_visible_cells_and_reverse_camera_restores_the_field() {
+        let area = Rect::new(0, 0, 80, 24);
+        let mut camera = Camera {
+            x: 2_000_000.0,
+            y: 2_000_000.0,
+            zoom: 40,
+        };
+        let mut paint = Paint::new(area);
+        paint.hex(
+            Hex {
+                x: 0.0,
+                y: 0.0,
+                radius: 8_000_000.0,
+            },
+            &camera,
+            area,
+            Interior::Clear,
+            Style::new(),
+        );
+        assert!(
+            paint.buffer.content.iter().all(|cell| cell.symbol() == " "),
+            "huge enclosing polygon has no visible edge"
+        );
+        paint.hex(
+            Hex {
+                x: -2_000_000.0,
+                y: -2_000_000.0,
+                radius: 256.0,
+            },
+            &camera,
+            area,
+            Interior::Preserve,
+            Style::new(),
+        );
+        assert!(
+            paint.buffer.content.iter().all(|cell| cell.symbol() == " "),
+            "offscreen polygon does no drawing"
+        );
+        camera.x = 50.0;
+        camera.y = 70.0;
+        camera.zoom = 0;
+        let field = |camera: &Camera| {
+            let mut paint = Paint::new(area);
+            for hex in super::super::hex::visible(camera, area) {
+                paint.hex(hex, camera, area, Interior::Preserve, Style::new());
+            }
+            paint.buffer
+        };
+        let before = field(&camera);
+        camera.pan(1, 1);
+        camera.zoom(1);
+        camera.zoom(-1);
+        camera.pan(-1, -1);
+        assert_eq!(
+            field(&camera),
+            before,
+            "field shares the reversible world transform"
+        );
     }
 }

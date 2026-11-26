@@ -234,12 +234,23 @@ fn review(task: &Task) -> String {
 fn selected_context(app: &App, width: usize) -> String {
     if let Some(index) = app.selected() {
         let task = &app.source.tasks[index];
-        let title = super::spatial::short_line(&task.draft.title, width / 2);
+        let title = super::spatial::short_line(&task.draft.title, width / 3);
+        let project = app
+            .source
+            .projects
+            .iter()
+            .find(|p| p.repo_path == task.draft.repo)
+            .map(|p| p.name.as_str())
+            .unwrap_or_else(|| task.draft.repo.rsplit('/').next().unwrap_or("Project"));
+        let project = super::spatial::short_line(project, width / 5);
         let reason = super::task_graph::blocked_reason(task)
             .map(|reason| format!(" | {reason}"))
             .unwrap_or_default();
         super::spatial::short_line(
-            &format!("SELECTED TASK: {title} | {}{reason}", task.status.label()),
+            &format!(
+                "SELECTED TASK: [{project}] {title} | {}{reason}",
+                task.status.label()
+            ),
             width,
         )
     } else {

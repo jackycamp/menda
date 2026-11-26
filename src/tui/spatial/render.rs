@@ -2,7 +2,7 @@
 use super::super::App;
 use super::{
     geometry::BoxArea,
-    paint::Paint,
+    paint::{Interior, Paint},
     scene::{self, Scene},
 };
 use crate::core::{
@@ -215,25 +215,37 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     );
     paint.clip.y += 2;
     paint.clip.h -= 2;
-    for island in &scene.islands {
-        let (x, y) = app
-            .spatial
-            .camera
-            .point(map, island.x + island.left, island.y + island.top);
-        let b = BoxArea {
-            x,
-            y,
-            w: (island.width * scale).round().max(18.0) as i32,
-            h: (island.height * scale * 0.5).round().max(6.0) as i32,
+    for hex in super::hex::visible(&app.spatial.camera, map) {
+        paint.hex(hex, &app.spatial.camera, map, Interior::Preserve, DIM);
+    }
+    for (index, island) in scene.islands.iter().enumerate() {
+        paint.hex(
+            island.hex,
+            &app.spatial.camera,
+            map,
+            Interior::Clear,
+            ATTENTION,
+        );
+        let label_y = if island.hex.radius * scale < 12.0 {
+            island.hex.y
+        } else {
+            island.hex.y - island.hex.half_height() * 0.72
         };
-        paint.box_at(b, &island.name, DIM);
-        if scale < 0.22 {
-            let count = scene
-                .tiles
-                .iter()
-                .filter(|t| t.project == island.id)
-                .count();
-            paint.line(x + 2, y + 2, &format!("{count} tasks"), b.w - 4, DIM);
+        let (_, y) = app.spatial.camera.point(map, island.hex.x, label_y);
+        let (left, right, _) = island.hex.screen_row(&app.spatial.camera, map, y);
+        let (previous_left, previous_right, _) =
+            island.hex.screen_row(&app.spatial.camera, map, y - 1);
+        // A sloping stroke bridges two raster rows. Leave a blank cell inside both edges.
+        let start = left.max(previous_left) + 2;
+        let end = right.min(previous_right) - 2;
+        let width = (end - start + 1).max(0);
+        let label = if width >= island.name.width() as i32 {
+            island.name.clone()
+        } else {
+            format!("P{}", index + 1)
+        };
+        if width >= label.width() as i32 {
+            paint.line(start, y, &label, width, ATTENTION);
         }
     }
     let mut under_cursor = false;

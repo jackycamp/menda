@@ -400,3 +400,60 @@ fn minimap_clears_covered_content_and_uses_stable_scene_extents() {
         );
     }
 }
+
+#[test]
+fn empty_hex_field_extends_beyond_projects_without_decorative_dots() {
+    let mut app = app();
+    app.source.tasks.clear();
+    app.source.projects.clear();
+    app.source.placements.clear();
+    app.spatial.selection = None;
+    app.spatial.camera.x = 900.0;
+    app.spatial.camera.y = -700.0;
+    app.spatial.camera.zoom = 0;
+    let buffer = frame(&mut app, 110, 38);
+    let glyphs: Vec<_> = buffer.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(
+        glyphs.contains(&"/") && glyphs.contains(&"\\"),
+        "empty field continues far from project positions"
+    );
+    assert!(!glyphs.contains(&"·"), "hex field introduces no dot grid");
+    app.spatial.camera.pan(1, 1);
+    assert_ne!(
+        frame(&mut app, 110, 38),
+        buffer,
+        "panning moves field through the world transform"
+    );
+    app.spatial.camera.pan(-1, -1);
+    assert_eq!(
+        frame(&mut app, 110, 38),
+        buffer,
+        "reverse pan restores the field"
+    );
+}
+
+#[test]
+fn project_labels_keep_a_blank_cell_inside_rasterized_shoulders() {
+    let mut app = app();
+    for zoom in [-7, -5, -3, 1, 3] {
+        app.spatial.camera.zoom = zoom;
+        let buffer = frame(&mut app, 140, 72);
+        let label = "First repo";
+        let position = (0..72)
+            .find_map(|y| {
+                let row: String = (0..140).map(|x| buffer[(x, y)].symbol()).collect();
+                row.find(label).map(|x| (x as u16, y))
+            })
+            .expect("full project label visible");
+        assert_eq!(
+            buffer[(position.0 - 1, position.1)].symbol(),
+            " ",
+            "left label padding at fractional zoom {zoom}"
+        );
+        assert_eq!(
+            buffer[(position.0 + label.len() as u16, position.1)].symbol(),
+            " ",
+            "right label padding at fractional zoom {zoom}"
+        );
+    }
+}
