@@ -1,41 +1,21 @@
-//! Fictional territories and their shared-edge raster for the direct Kitty demo.
+//! Draw shared-edge territory masks for the direct Kitty demo.
+use super::scene::{COUNT, TERRITORIES, Territory};
 use crate::tui::spatial::{HEX_DIRECTIONS, HEX_VERTICES};
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
-pub(super) struct Territory {
-    pub name: &'static str,
-    pub cells: &'static [(i32, i32)],
+static OWNERS: LazyLock<HashMap<(i32, i32), usize>> = LazyLock::new(|| {
+    TERRITORIES
+        .iter()
+        .enumerate()
+        .flat_map(|(i, t)| t.cells.iter().map(move |&cell| (cell, i)))
+        .collect()
+});
+
+fn owner(cell: (i32, i32)) -> Option<usize> {
+    OWNERS.get(&cell).copied()
 }
 
-pub(super) const COUNT: usize = 5;
-pub(super) const TERRITORIES: [Territory; COUNT] = [
-    Territory {
-        name: "Atlas",
-        cells: &[(0, 0), (1, 0), (2, -1)],
-    },
-    Territory {
-        name: "Cairn",
-        cells: &[(-6, 0), (-5, -1)],
-    },
-    Territory {
-        name: "Delta",
-        cells: &[(6, 0), (7, 0), (7, -1), (8, -1)],
-    },
-    Territory {
-        name: "Tern",
-        cells: &[(-14, 13), (-13, 13), (-12, 12), (-12, 13), (-11, 12)],
-    },
-    Territory {
-        name: "Vale",
-        cells: &[
-            (12, -13),
-            (13, -14),
-            (13, -13),
-            (14, -14),
-            (14, -13),
-            (15, -14),
-        ],
-    },
-];
 const EMPTY: u8 = 51;
 const OUTLINE: u8 = 210;
 
@@ -45,12 +25,7 @@ pub(super) fn vertices(q: i32, r: i32) -> [(i32, i32); 6] {
     HEX_VERTICES.map(|(dx, dy)| (3 * q + dx, 2 * r + q + dy))
 }
 
-fn edge(q: i32, r: i32, side: usize, territories: &[Territory]) -> Option<u8> {
-    let owner = |cell| {
-        territories
-            .iter()
-            .position(|territory| territory.cells.contains(&cell))
-    };
+fn edge(q: i32, r: i32, side: usize, owner: impl Fn((i32, i32)) -> Option<usize>) -> Option<u8> {
     let (dq, dr) = HEX_DIRECTIONS[side];
     match (owner((q, r)), owner((q + dq, r + dr))) {
         (None, None) => Some(EMPTY),
@@ -84,7 +59,7 @@ pub(super) fn stroke_bounds(period: [usize; 2], stroke: f64, territory: &Territo
 }
 
 pub(super) fn tile(period: [usize; 2], stroke: f64) -> Vec<u8> {
-    mask(period, stroke, [0, 0], period, &[])
+    mask(period, stroke, [0, 0], period, |_| None)
 }
 
 /// Replace every changed region this stored patch touches. This also makes
@@ -105,7 +80,7 @@ pub(super) fn replace(
             continue;
         }
         let size = [0, 1].map(|i| (last[i] - first[i]) as usize);
-        let local = mask(period, stroke, first, size, &TERRITORIES);
+        let local = mask(period, stroke, first, size, owner);
         let offset = (first[0] - origin[0]) as usize + (first[1] - origin[1]) as usize * stride;
         for (y, row) in local.chunks_exact(size[0]).enumerate() {
             let start = offset + y * stride;
@@ -119,7 +94,7 @@ fn mask(
     stroke: f64,
     origin: [i64; 2],
     [width, height]: [usize; 2],
-    territories: &[Territory],
+    owner: impl Fn((i32, i32)) -> Option<usize>,
 ) -> Vec<u8> {
     let mut pixels = vec![0; width * height];
     let axial = |axis: usize, pixel: i64| pixel as f64 / period[axis] as f64;
@@ -133,7 +108,7 @@ fn mask(
         for r in r_min..=r_max {
             let points = source_points(q, r, period);
             for side in 0..3 {
-                if let Some(alpha) = edge(q, r, side, territories) {
+                if let Some(alpha) = edge(q, r, side, &owner) {
                     line(
                         &mut pixels,
                         width,
@@ -184,13 +159,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn territories_have_distinct_names_sizes_and_connected_unshared_cells() {
+    fn twenty_territories_have_distinct_names_and_connected_unshared_cells() {
         let mut cells = std::collections::HashSet::new();
         let mut sizes = std::collections::HashSet::new();
         let mut names = std::collections::HashSet::new();
         for territory in &TERRITORIES {
             assert!(names.insert(territory.name) && territory.name.is_ascii());
-            assert!(sizes.insert(territory.cells.len()));
+            sizes.insert(territory.cells.len());
             let mut frontier = vec![territory.cells[0]];
             let mut seen = std::collections::HashSet::new();
             while let Some((q, r)) = frontier.pop() {
@@ -202,6 +177,13 @@ mod tests {
             assert_eq!(seen.len(), territory.cells.len(), "{}", territory.name);
             assert!(seen.into_iter().all(|cell| cells.insert(cell)));
         }
+        assert_eq!(names.len(), 20);
+        assert_eq!(sizes.into_iter().max(), Some(15));
+        assert!(
+            TERRITORIES
+                .iter()
+                .any(|territory| territory.cells.len() == 1)
+        );
     }
 
     #[test]
@@ -214,7 +196,7 @@ mod tests {
             1.35,
             [-(px as i64), -(py as i64)],
             [width, 3 * py],
-            &TERRITORIES,
+            owner,
         );
         let peak_near = |x: usize, y: usize| {
             let center = (py + y) * width + px + x;
@@ -237,7 +219,9 @@ mod tests {
         for q in -1..=3 {
             for r in -2..=1 {
                 for side in 0..3 {
-                    match edge(q, r, side, &TERRITORIES[..1]) {
+                    match edge(q, r, side, |cell| {
+                        TERRITORIES[0].cells.contains(&cell).then_some(0)
+                    }) {
                         Some(OUTLINE) => outer += 1,
                         None => absent += 1,
                         Some(value) => assert_eq!(value, EMPTY),

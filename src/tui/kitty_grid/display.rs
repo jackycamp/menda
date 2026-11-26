@@ -1,5 +1,5 @@
 use super::atlas::{Camera, Frame, MAX_PLACEMENTS, Placement, Sheet, Texture};
-use super::island::{COUNT, TERRITORIES};
+use super::scene::{COUNT, TERRITORIES};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{self, Write};
 
@@ -403,9 +403,10 @@ mod tests {
         let mut display = Display::default();
         let start = render(&mut display, view, Camera::default());
         let labels = display.labels;
-        for territory in &TERRITORIES {
+        for territory in &TERRITORIES[..5] {
             assert!(start.contains(territory.name), "missing {}", territory.name);
         }
+        assert!(start.contains("Basin") && !start.contains("Aster"));
         let panned = render(
             &mut display,
             view,
@@ -426,8 +427,9 @@ mod tests {
         }
         let restored = render(&mut display, view, Camera::default());
         assert!(!restored.contains("_Ga=t"));
-        for territory in &TERRITORIES {
-            assert!(restored.contains(territory.name));
+        assert!(display.labels == labels);
+        for label in labels.into_iter().flatten() {
+            assert!(restored.contains(label.text));
         }
     }
 

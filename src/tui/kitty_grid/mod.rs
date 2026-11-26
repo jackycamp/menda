@@ -5,6 +5,7 @@ mod input;
 mod island;
 mod label;
 mod packing;
+mod scene;
 
 use display::{CROSSHAIR, Display, GRIDS, PATCHES, Viewport};
 use input::Input;

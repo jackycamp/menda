@@ -1,6 +1,7 @@
 //! Find a snapped text rectangle inside the territories' exterior edges.
 use super::atlas::Frame;
-use super::island::{COUNT, TERRITORIES, vertices};
+use super::island::vertices;
+use super::scene::{COUNT, TERRITORIES};
 use crate::tui::spatial::HEX_DIRECTIONS;
 use std::sync::LazyLock;
 

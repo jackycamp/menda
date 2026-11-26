@@ -1,6 +1,7 @@
 //! Retained grid and patch textures share the same source pixel lattice per zoom band.
-use super::island::{self, Bounds, COUNT, TERRITORIES};
+use super::island::{self, Bounds};
 use super::packing::{self, Packing};
+use super::scene::{COUNT, TERRITORIES};
 use std::io;
 
 const MAX_WIDTH: usize = 2048;
@@ -16,7 +17,8 @@ const WORLD_PERIOD: [f64; 2] = [3.0, ROOT3];
 // 320 MiB decoded limit, less a reserve for the fixed marker.
 const MAX_VIEWPORT_BYTES: usize = 160 * 1024 * 1024 - 64 * 1024;
 pub(super) const MAX_PLACEMENTS: usize = (2 * COUNT + 1).pow(2);
-const HIGHEST_OCTAVE: i32 = 4;
+const OCTAVES: [i32; BANDS] = [-1, 0, 1, 2, 3, 4];
+const FULL_DENSITY_OCTAVE: i32 = 1;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Camera {
@@ -53,21 +55,24 @@ pub(super) struct Sheet {
 impl Sheet {
     pub fn new(view: [u32; 2], cells: [u16; 2]) -> io::Result<Self> {
         let [a, b, c, d, e, f] =
-            [-1, 0, 1, 2, 3, HIGHEST_OCTAVE].map(|octave| Band::new(view, cells, octave, 1.0));
+            OCTAVES.map(|octave| Band::new(view, cells, octave, f64::INFINITY));
         let mut bands = [a?, b?, c?, d?, e?, f?];
-        let mut result = Self::pack(view, cells, bands);
-        // Compact views can retain more top-band patch texels than their
-        // screen needs. On overflow, try the smallest density reduction
-        // first. Lower bands keep their original grid and patch density.
-        for percent in (60..=95).rev().step_by(5) {
-            if result.is_ok() {
-                break;
+        let minimum = RADIUS * 2_f64.powi(FULL_DENSITY_OCTAVE);
+        let mut cap = RADIUS * 2_f64.powi(OCTAVES[BANDS - 1]);
+        loop {
+            let packed = Self::pack(view, cells, bands);
+            if packed.is_ok() || cap <= minimum {
+                return packed;
             }
-            let density = f64::from(percent) / 100.0;
-            bands[BANDS - 1] = Band::new(view, cells, HIGHEST_OCTAVE, density)?;
-            result = Self::pack(view, cells, bands);
+            // Retain all patches. Cap the most expensive detail bands
+            // before lower bands, and keep zoom-out and overview density.
+            cap = (cap * 0.85).max(minimum);
+            for (band, octave) in bands.iter_mut().zip(OCTAVES) {
+                if octave > FULL_DENSITY_OCTAVE {
+                    *band = Band::new(view, cells, octave, cap)?;
+                }
+            }
         }
-        result
     }
 
     fn pack(view: [u32; 2], cells: [u16; 2], bands: [Band; BANDS]) -> io::Result<Self> {
@@ -186,15 +191,15 @@ struct Band {
 }
 
 impl Band {
-    fn new(view: [u32; 2], cells: [u16; 2], octave: i32, density: f64) -> io::Result<Self> {
+    fn new(view: [u32; 2], cells: [u16; 2], octave: i32, radius_cap: f64) -> io::Result<Self> {
         let radius = RADIUS * 2_f64.powi(octave);
         let min_radius = radius / 2_f64.sqrt();
         let [width, height] = view.map(f64::from);
         // One spare period lets every pan offset fit the repeating grid.
-        let px_per_radius = density
-            * radius
-                .min((MAX_WIDTH - 4) as f64 / (width / min_radius + 3.0))
-                .min((MAX_HEIGHT - 4) as f64 / (height / min_radius + ROOT3));
+        let px_per_radius = radius
+            .min(radius_cap)
+            .min((MAX_WIDTH - 4) as f64 / (width / min_radius + 3.0))
+            .min((MAX_HEIGHT - 4) as f64 / (height / min_radius + ROOT3));
         let period = [
             (3.0 * px_per_radius).floor().max(1.0) as usize,
             (ROOT3 * px_per_radius).round().max(1.0) as usize,
@@ -415,8 +420,10 @@ mod tests {
             assert!(4 * (area(Texture::Grid) + area(Texture::Patch)) <= MAX_VIEWPORT_BYTES);
             for (index, band) in sheet.bands.into_iter().enumerate() {
                 let octave = index as i32 - 1;
-                let original = Band::new(view, cells, octave, 1.0).unwrap();
-                assert_eq!(band.period, original.period, "compact view {view:?}");
+                let original = Band::new(view, cells, octave, f64::INFINITY).unwrap();
+                if octave <= FULL_DENSITY_OCTAVE {
+                    assert_eq!(band.period, original.period, "compact view {view:?}");
+                }
                 let frame = sheet.frame(Camera {
                     zoom: f64::from(octave * 8).min(MAX_ZOOM),
                     ..Camera::default()
@@ -428,18 +435,29 @@ mod tests {
     }
 
     #[test]
-    fn packing_overflow_reduces_only_the_highest_band() {
+    fn packing_overflow_preserves_overview_bands() {
         let (view, cells) = ([300, 360], [25, 15]);
         let sheet = Sheet::new(view, cells).unwrap();
         for (index, band) in sheet.bands.into_iter().enumerate() {
             let octave = index as i32 - 1;
-            let original = Band::new(view, cells, octave, 1.0).unwrap();
-            if octave == HIGHEST_OCTAVE {
+            let original = Band::new(view, cells, octave, f64::INFINITY).unwrap();
+            if octave == OCTAVES[BANDS - 1] {
                 assert!(band.period[0] < original.period[0]);
-            } else {
+            } else if octave <= FULL_DENSITY_OCTAVE {
                 assert_eq!(band.period, original.period);
             }
         }
+    }
+
+    #[test]
+    fn wide_overview_contains_all_twenty_territory_patches() {
+        let (view, cells) = WIDE;
+        let sheet = Sheet::new(view, cells).unwrap();
+        let frame = sheet.frame(Camera {
+            zoom: MIN_ZOOM,
+            ..Camera::default()
+        });
+        assert!((0..COUNT).all(|i| frame.shows(i)));
     }
 
     #[test]
