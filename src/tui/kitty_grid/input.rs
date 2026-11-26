@@ -1,10 +1,13 @@
 use super::atlas::{Camera, MAX_ZOOM, MIN_ZOOM};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+// Each step is one eighth of an octave at two octaves per second.
+const STEP_TIME: Duration = Duration::from_micros(62_500);
 
 #[derive(Clone, Copy)]
 struct HeldZoom {
     direction: f64,
-    start: f64,
+    pressed_at: Instant,
 }
 
 #[derive(Default)]
@@ -32,31 +35,31 @@ impl Input {
     pub fn advance(&mut self, elapsed: Duration) {
         let destination = self.destination();
         // Two octaves per second. A delayed frame must not jump across a band.
-        let step = 16.0 * elapsed.as_secs_f64().min(1.0 / 30.0);
+        let step = elapsed.as_secs_f64().min(1.0 / 30.0) / STEP_TIME.as_secs_f64();
         self.camera.zoom = destination.clamp(self.camera.zoom - step, self.camera.zoom + step);
     }
 
-    fn press_zoom(&mut self, dir: f64, held: bool) {
+    fn press_zoom(&mut self, dir: f64, pressed_at: Option<Instant>) {
         // Distinct Kitty taps accumulate even if the camera is still catching up.
         // Legacy repeats and a reversal during a hold start at the visible zoom.
-        let base = if held && self.held.is_none() {
+        let base = if pressed_at.is_some() && self.held.is_none() {
             self.tap_target
         } else {
             self.camera.zoom
         };
         self.tap_target = (base + dir).clamp(MIN_ZOOM, MAX_ZOOM);
-        self.held = held.then_some(HeldZoom {
+        self.held = pressed_at.map(|pressed_at| HeldZoom {
             direction: dir,
-            start: self.camera.zoom,
+            pressed_at,
         });
     }
 
-    fn release_zoom(&mut self, dir: f64) {
+    fn release_zoom(&mut self, dir: f64, released_at: Instant) {
         if let Some(key) = self.held
             && key.direction == dir
         {
             self.held = None;
-            if (self.camera.zoom - key.start) * dir >= 1.0 {
+            if released_at.duration_since(key.pressed_at) >= STEP_TIME {
                 self.tap_target = self.camera.zoom;
             }
         }
@@ -67,8 +70,8 @@ impl vte::Perform for Input {
     fn print(&mut self, key: char) {
         match key {
             'q' => self.quit = true,
-            '+' | '=' => self.press_zoom(1.0, false),
-            '-' => self.press_zoom(-1.0, false),
+            '+' | '=' => self.press_zoom(1.0, None),
+            '-' => self.press_zoom(-1.0, None),
             'h' => self.camera.pan(-1.0, 0.0),
             'l' => self.camera.pan(1.0, 0.0),
             'j' => self.camera.pan(0.0, 1.0),
@@ -114,8 +117,8 @@ impl vte::Perform for Input {
             };
             if let Some(dir) = direction {
                 match event {
-                    1 => self.press_zoom(dir, true),
-                    3 => self.release_zoom(dir),
+                    1 => self.press_zoom(dir, Some(Instant::now())),
+                    3 => self.release_zoom(dir, Instant::now()),
                     _ => {} // The animation clock drives held movement.
                 }
             } else if event != 3 {
@@ -202,7 +205,8 @@ mod tests {
             input.advance(frame);
         }
         assert!(input.camera.zoom < peak);
-        parser.advance(&mut input, b"\x1b[45;1:3u");
+        let released_at = input.held.unwrap().pressed_at + frame * 8;
+        input.release_zoom(-1.0, released_at);
         assert!(!input.moving());
         parser.advance(&mut input, b"\x1b[43u\x1b[O\x1b[1;1:3D");
         assert!(!input.moving());
@@ -229,6 +233,33 @@ mod tests {
                 assert_eq!(input.camera.zoom, expected);
                 assert!(!input.moving());
             }
+        }
+    }
+
+    #[test]
+    fn outward_hold_at_a_limit_discards_pending_inward_taps_on_release() {
+        let now = Instant::now();
+        for (limit, outward) in [(MAX_ZOOM, 1.0), (MIN_ZOOM, -1.0)] {
+            let mut input = Input {
+                camera: Camera {
+                    zoom: limit,
+                    ..Camera::default()
+                },
+                tap_target: limit,
+                ..Input::default()
+            };
+            for _ in 0..3 {
+                input.press_zoom(-outward, Some(now));
+                input.release_zoom(-outward, now);
+            }
+            assert_eq!(input.tap_target, limit - 3.0 * outward);
+            input.press_zoom(outward, Some(now));
+            assert!(!input.moving());
+            // The event loop does not tick the camera while it is at the limit.
+            input.release_zoom(outward, now + Duration::from_secs(1));
+            assert!(!input.moving());
+            input.advance(STEP_TIME);
+            assert_eq!(input.camera.zoom, limit);
         }
     }
 
