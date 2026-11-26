@@ -124,10 +124,18 @@ impl Display {
         let slot = cached.unwrap_or_else(|| self.visible.map_or(0, |old| 1 - old.slot));
         if cached.is_none() {
             let sheet = Sheet::new(view.pixels(), view.cells())?;
-            for (texture, image) in [
+            let images = [
                 (Texture::Grid, GRIDS[slot]),
                 (Texture::Patch, PATCHES[slot]),
-            ] {
+            ];
+            if self.textures[slot].is_some() {
+                // Free both inactive images before allocating either replacement.
+                // Otherwise Kitty can evict an unplaced image from the visible slot.
+                for (_, image) in images {
+                    write!(out, "\x1b_Ga=d,d=I,i={image},q=2\x1b\\")?;
+                }
+            }
+            for (texture, image) in images {
                 let [width, height] = sheet.size(texture);
                 transmit(out, image, width, height, &sheet.pixels(texture), color)?;
             }
@@ -521,6 +529,36 @@ mod tests {
         assert!(swap.contains("\x1b_Ga=d,d=i,i=370291,p=1,q=2\x1b\\"));
         assert!(swap.ends_with("\x1b[?2026l"));
         assert!(!draw(view).contains("_Ga=t"));
+    }
+
+    #[test]
+    fn third_cold_view_reclaims_only_the_inactive_images_before_upload() {
+        let mut display = Display::default();
+        let mut draw = |cols| {
+            let view = Viewport {
+                rows: 12,
+                cols,
+                width: u32::from(cols) * 8,
+                height: 176,
+            };
+            render(&mut display, view, Camera::default())
+        };
+        for (cols, grid, patch) in [(32, 370291, 370294), (34, 370293, 370295)] {
+            let fill = draw(cols);
+            assert!(fill.contains(&format!("_Ga=t,t=d,f=100,i={grid},")));
+            assert!(fill.contains(&format!("_Ga=t,t=d,f=100,i={patch},")));
+            assert!(!fill.contains("a=d,d=I"));
+        }
+        let warm = draw(32);
+        assert!(!warm.contains("_Ga=t") && !warm.contains("a=d,d=I"));
+        let cold = draw(36);
+        assert!(cold.starts_with(concat!(
+            "\x1b_Ga=d,d=I,i=370293,q=2\x1b\\",
+            "\x1b_Ga=d,d=I,i=370295,q=2\x1b\\",
+            "\x1b_Ga=t,t=d,f=100,i=370293,"
+        )));
+        assert_eq!(cold.matches("a=d,d=I").count(), 2);
+        assert!(cold.contains("_Ga=t,t=d,f=100,i=370295,"));
     }
 
     #[test]
