@@ -1,4 +1,4 @@
-//! One repeating honeycomb texture. Moving the camera selects a new source rectangle.
+//! Each zoom band contains one island surrounded by phase-aligned empty lattice.
 use std::io;
 
 const MAX_WIDTH: usize = 2048;
@@ -7,7 +7,6 @@ pub(super) const MIN_ZOOM: f64 = -12.0;
 pub(super) const MAX_ZOOM: f64 = 28.0;
 const ROOT3: f64 = 1.732_050_807_568_877_2;
 const RADIUS: f64 = 30.0;
-const STROKE_ALPHA: f64 = 100.0;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Camera {
@@ -54,9 +53,22 @@ impl Sheet {
         (self.stride_x * 2, self.stride_y * 3)
     }
 
+    fn band(&self, camera: Camera) -> usize {
+        (((camera.zoom + 4.0) / 8.0).floor() as i32 + 1) as usize
+    }
+
+    /// Pixel radii for projecting a world point onto the displayed lattice.
+    pub fn radii(&self, width: u32, height: u32, camera: Camera) -> (f64, f64) {
+        let band = self.bands[self.band(camera)];
+        let [_, _, w, h] = band.crop(width, height, camera);
+        (
+            band.period_x as f64 / 3.0 * f64::from(width) / w as f64,
+            band.period_y as f64 / ROOT3 * f64::from(height) / h as f64,
+        )
+    }
+
     pub fn crop(&self, width: u32, height: u32, camera: Camera) -> [usize; 4] {
-        let band = ((camera.zoom + 4.0) / 8.0).floor() as i32 + 1;
-        let i = band as usize;
+        let i = self.band(camera);
         let [x, y, w, h] = self.bands[i].crop(width, height, camera);
         [
             x + (i % 2) * self.stride_x,
@@ -83,6 +95,8 @@ struct Atlas {
     pub height: usize,
     period_x: usize,
     period_y: usize,
+    origin_x: usize,
+    origin_y: usize,
     stroke: f64,
 }
 
@@ -90,16 +104,20 @@ impl Atlas {
     fn new(width: u32, height: u32, octave: i32) -> io::Result<Self> {
         let radius = RADIUS * 2_f64.powi(octave);
         let min_radius = radius / 2_f64.sqrt();
-        // Reserve room for one whole period beyond the widest crop, so every
-        // possible pan offset can be displayed with one image placement.
+        // Leave a full viewport and one spare period on every side. Once a
+        // crop leaves this plane it can wrap into a completely empty margin.
         let px_per_radius = radius
-            .min((MAX_WIDTH - 4) as f64 / (f64::from(width) / min_radius + 3.0))
-            .min((MAX_HEIGHT - 4) as f64 / (f64::from(height) / min_radius + ROOT3));
+            .min((MAX_WIDTH - 8) as f64 / (2.0 * f64::from(width) / min_radius + 15.0))
+            .min((MAX_HEIGHT - 8) as f64 / (2.0 * f64::from(height) / min_radius + 5.0 * ROOT3));
         let period_x = (3.0 * px_per_radius).floor().max(1.0) as usize;
         let period_y = (ROOT3 * px_per_radius).round().max(1.0) as usize;
         let ratio = period_x as f64 / (3.0 * min_radius);
-        let width = (ratio * f64::from(width)).ceil() as usize + period_x + 1;
-        let height = (ratio * f64::from(height)).ceil() as usize + period_y + 1;
+        let margin_x = (ratio * f64::from(width)).ceil() as usize + period_x + 1;
+        let margin_y = (ratio * f64::from(height)).ceil() as usize + period_y + 1;
+        let origin_x = margin_x + period_x;
+        let origin_y = margin_y + period_y;
+        let width = 2 * margin_x + 3 * period_x;
+        let height = 2 * margin_y + 3 * period_y;
         if width > MAX_WIDTH || height > MAX_HEIGHT {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -111,6 +129,8 @@ impl Atlas {
             height,
             period_x,
             period_y,
+            origin_x,
+            origin_y,
             stroke: 1.35 * px_per_radius / radius,
         })
     }
@@ -123,63 +143,98 @@ impl Atlas {
         let x = camera.x * self.period_x as f64 / 3.0 - w / 2.0;
         let y = camera.y * self.period_y as f64 / ROOT3 - h / 2.0;
         [
-            x.round().rem_euclid(self.period_x as f64) as usize,
-            y.round().rem_euclid(self.period_y as f64) as usize,
+            crop_start(
+                self.origin_x as f64 + x,
+                self.width - w as usize,
+                self.period_x,
+            ),
+            crop_start(
+                self.origin_y as f64 + y,
+                self.height - h as usize,
+                self.period_y,
+            ),
             w as usize,
             h as usize,
         ]
     }
 
     fn draw(self, pixels: &mut [u8], stride: usize) {
-        let mut tile = vec![0; self.period_x * self.period_y];
-        // Each pair of adjacent axial columns repeats after one rectangular tile.
-        // The lower three edges belong to this cell. Neighbors supply the rest.
-        for q in -1..=3 {
-            for r in -3..=3 {
-                let points = crate::tui::spatial::HEX_VERTICES.map(|(dx, dy)| {
-                    (
-                        f64::from(3 * q + dx) * self.period_x as f64 / 6.0,
-                        f64::from(2 * r + q + dy) * self.period_y as f64 / 2.0,
-                    )
-                });
-                for side in 0..3 {
-                    self.line(&mut tile, points[side], points[side + 1]);
-                }
-            }
-        }
+        let tile = super::island::mask(self.period_x, self.period_y, self.stroke, false);
+        let patch = super::island::mask(self.period_x, self.period_y, self.stroke, true);
+        let patch_x = self.origin_x - self.period_x;
+        let patch_y = self.origin_y - self.period_y;
+        let patch_width = 3 * self.period_x;
         for (y, row) in pixels.chunks_mut(stride).take(self.height).enumerate() {
-            let start = y % self.period_y * self.period_x;
-            for chunk in row[..self.width].chunks_mut(self.period_x) {
-                chunk.copy_from_slice(&tile[start..start + chunk.len()]);
+            let row = &mut row[..self.width];
+            let ty = (y as i64 - self.origin_y as i64).rem_euclid(self.period_y as i64) as usize;
+            let start = ty * self.period_x;
+            row[..self.period_x].copy_from_slice(&tile[start..start + self.period_x]);
+            row[..self.period_x].rotate_right(self.origin_x % self.period_x);
+            let mut filled = self.period_x;
+            while filled < row.len() {
+                let n = filled.min(row.len() - filled);
+                row.copy_within(..n, filled);
+                filled += n;
+            }
+            if (patch_y..patch_y + 3 * self.period_y).contains(&y) {
+                let start = (y - patch_y) * patch_width;
+                row[patch_x..patch_x + patch_width]
+                    .copy_from_slice(&patch[start..start + patch_width]);
             }
         }
     }
+}
 
-    fn line(self, tile: &mut [u8], a: (f64, f64), b: (f64, f64)) {
-        // Coverage of a thin segment through the pixel center, with a one-pixel feather.
-        let reach = (self.stroke + 1.0) / 2.0;
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let length_sq = dx * dx + dy * dy;
-        let left = (a.0.min(b.0) - reach).floor() as usize;
-        let top = (a.1.min(b.1) - reach).floor() as usize;
-        let right = ((a.0.max(b.0) + reach).ceil() as usize).min(self.period_x);
-        let bottom = ((a.1.max(b.1) + reach).ceil() as usize).min(self.period_y);
-        for y in top..bottom {
-            for x in left..right {
-                let (px, py) = (x as f64 + 0.5 - a.0, y as f64 + 0.5 - a.1);
-                let t = ((px * dx + py * dy) / length_sq).clamp(0.0, 1.0);
-                let distance = (px - t * dx).hypot(py - t * dy);
-                let alpha = (STROKE_ALPHA * (reach - distance).clamp(0.0, 1.0)).round() as u8;
-                let pixel = &mut tile[y * self.period_x + x];
-                *pixel = (*pixel).max(alpha);
-            }
-        }
+fn crop_start(start: f64, last: usize, period: usize) -> usize {
+    let start = start.round();
+    let end = last as f64;
+    if start < 0.0 {
+        start.rem_euclid(period as f64) as usize
+    } else if start > end {
+        last - (end - start).rem_euclid(period as f64) as usize
+    } else {
+        start as usize
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distant_views_wrap_to_empty_grid_without_duplicating_the_island() {
+        let (w, h) = (640, 368);
+        let sheet = Sheet::new(w, h).unwrap();
+        let stride = sheet.size().0;
+        let pixels = sheet.pixels();
+        let peak = |cx, cy| {
+            let cam = Camera {
+                x: cx,
+                y: cy,
+                ..Camera::default()
+            };
+            let [x, y, w, h] = sheet.crop(w, h, cam);
+            (y..y + h)
+                .flat_map(|row| &pixels[row * stride + x..row * stride + x + w])
+                .copied()
+                .max()
+                .unwrap()
+        };
+        assert!(peak(0.0, 0.0) > 51);
+        for (x, y) in [
+            (1001.25, 0.0),
+            (-1000.5, 0.0),
+            (0.0, 900.75),
+            (0.0, -900.0),
+            (-700.3, 1000.0),
+        ] {
+            let alpha = peak(x, y);
+            assert!(
+                (1..=51).contains(&alpha),
+                "unexpected alpha {alpha} at ({x}, {y})"
+            );
+        }
+    }
 
     #[test]
     fn atlas_budget_handles_extreme_terminal_sizes_before_allocating_pixels() {

@@ -1,4 +1,5 @@
 use super::atlas::{Camera, Sheet};
+use super::island;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{self, Write};
 
@@ -56,11 +57,77 @@ impl Viewport {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Label {
+    row: u16,
+    col: u16,
+    text: &'static str,
+}
+
+impl Label {
+    fn project(view: Viewport, sheet: &Sheet, camera: Camera) -> Option<Self> {
+        let (rx, ry) = sheet.radii(view.width, view.height, camera);
+        let map_rows = view.rows.saturating_sub(1);
+        if map_rows == 0 {
+            return None;
+        }
+        let cell_w = f64::from(view.width) / f64::from(view.cols);
+        let cell_h = f64::from(view.height) / f64::from(map_rows);
+        let world_left = camera.x - f64::from(view.width) / (2.0 * rx);
+        let world_top = camera.y - f64::from(view.height) / (2.0 * ry);
+        let letters = island::NAME.len() as i32;
+        let world_w = cell_w / rx;
+        let world_h = cell_h / ry;
+        let preferred_col = ((1.5 - world_left) / world_w - f64::from(letters) / 2.0).round();
+        let preferred_row = ((3.0_f64.sqrt() / 4.0 - world_top) / world_h - 0.5).round();
+        let bridge_row = (-world_top / world_h).ceil();
+        // The widest rows in the joined lower region, the two upper lobes,
+        // and the transition between them lie immediately beside y=0.
+        let (row, col) = [
+            preferred_row,
+            bridge_row,
+            bridge_row - 1.0,
+            bridge_row - 2.0,
+        ]
+        .into_iter()
+        .flat_map(|row| {
+            let top = world_top + row * world_h;
+            island::label_spans(top, top + world_h).filter_map(move |(left, right)| {
+                let first = ((left - world_left) / world_w).ceil();
+                let last = ((right - world_left) / world_w - f64::from(letters)).floor();
+                (first <= last).then(|| (row, preferred_col.clamp(first, last)))
+            })
+        })
+        .min_by(|a, b| {
+            let distance = |(row, col): (f64, f64)| {
+                ((row - preferred_row) * world_h).hypot((col - preferred_col) * world_w)
+            };
+            distance(*a).total_cmp(&distance(*b))
+        })?;
+        if row < 0.0
+            || row >= f64::from(map_rows)
+            || col >= f64::from(view.cols)
+            || col <= -f64::from(letters)
+        {
+            return None;
+        }
+        let col = col as i32;
+        let start = (-col).max(0) as usize;
+        let end = (i32::from(view.cols) - col).min(letters) as usize;
+        Some(Self {
+            row: row as u16 + 1,
+            col: col.max(0) as u16 + 1,
+            text: &island::NAME[start..end],
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Display {
     textures: [Option<(Viewport, [u8; 3], Sheet)>; 2],
     visible: Option<usize>,
     marker: Option<(Viewport, [u8; 3])>,
+    label: Option<Label>,
 }
 
 impl Display {
@@ -118,6 +185,19 @@ impl Display {
             }
             view.crosshair(out)?;
             self.marker = Some((view, color));
+        }
+        let label = Label::project(view, &sheet, camera);
+        if self.label != label {
+            if let Some(old) = self.label
+                && old.row < view.rows
+                && old.col <= view.cols
+            {
+                write!(out, "\x1b[{};{}H\x1b[{}X", old.row, old.col, old.text.len())?;
+            }
+            if let Some(new) = label {
+                write!(out, "\x1b[{};{}H{}", new.row, new.col, new.text)?;
+            }
+            self.label = label;
         }
         let footer = format!(
             "  +/- zoom   h/j/k/l pan   q quit    {:.2}x",
@@ -237,6 +317,80 @@ mod tests {
         };
         let frame = render(&mut display, resized, camera);
         assert!(frame.contains("\x1b[16;51H\x1b_Ga=p,i=370292,p=1,X=1,Y=16,"));
+    }
+
+    #[test]
+    fn project_name_moves_with_its_cell_and_clears_when_offscreen() {
+        let view = Viewport {
+            rows: 32,
+            cols: 100,
+            width: 800,
+            height: 496,
+        };
+        let mut display = Display::default();
+        let mut camera = Camera::default();
+        assert!(render(&mut display, view, camera).contains("Atlas"));
+        let original = display.label.unwrap();
+        camera.pan(1.0, 0.0);
+        let next = render(&mut display, view, camera);
+        let moved = display.label.unwrap();
+        assert!(moved.col < original.col);
+        assert!(next.contains(&format!("\x1b[{};{}H\x1b[5X", original.row, original.col)));
+        camera.x = 1000.0;
+        let outside = render(&mut display, view, camera);
+        assert!(display.label.is_none());
+        assert!(!outside.contains("Atlas") && !outside.contains("_Ga=t"));
+        camera = Camera {
+            zoom: -12.0,
+            ..Camera::default()
+        };
+        render(&mut display, view, camera);
+        assert!(
+            display.label.is_none(),
+            "whole name must fit inside the island"
+        );
+    }
+
+    #[test]
+    fn full_island_keeps_its_name_across_pan_positions_and_font_sizes() {
+        for (cell_w, cell_h) in [(8, 16), (9, 18)] {
+            let view = Viewport {
+                rows: 32,
+                cols: 100,
+                width: 100 * cell_w,
+                height: 31 * cell_h,
+            };
+            let sheet = Sheet::new(view.width, view.height).unwrap();
+            for j in -8..=8 {
+                for i in -12..=12 {
+                    let camera = Camera {
+                        x: f64::from(i) / 2.0,
+                        y: f64::from(j) / 2.0,
+                        ..Camera::default()
+                    };
+                    let label = Label::project(view, &sheet, camera).unwrap_or_else(|| {
+                        panic!("lost name after pan ({i}, {j}) at {cell_w}x{cell_h}")
+                    });
+                    assert_eq!(label.text, island::NAME);
+                }
+            }
+        }
+        let large = Viewport {
+            rows: 32,
+            cols: 100,
+            width: 1200,
+            height: 744,
+        };
+        let sheet = Sheet::new(large.width, large.height).unwrap();
+        // At 2x a 12x24 font has more than enough room throughout a pan.
+        for i in 0..=12 {
+            let camera = Camera {
+                x: f64::from(i) / 4.0,
+                zoom: 8.0,
+                ..Camera::default()
+            };
+            assert!(Label::project(large, &sheet, camera).is_some());
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 mod atlas;
 mod display;
 mod input;
+mod island;
 
 use display::{CROSSHAIR, Display, GRIDS, Viewport};
 use input::Input;
