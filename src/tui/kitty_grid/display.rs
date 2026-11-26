@@ -78,32 +78,7 @@ impl Label {
         let letters = island::NAME.len() as i32;
         let world_w = cell_w / rx;
         let world_h = cell_h / ry;
-        let preferred_col = ((1.5 - world_left) / world_w - f64::from(letters) / 2.0).round();
-        let preferred_row = ((3.0_f64.sqrt() / 4.0 - world_top) / world_h - 0.5).round();
-        let bridge_row = (-world_top / world_h).ceil();
-        // The widest rows in the joined lower region, the two upper lobes,
-        // and the transition between them lie immediately beside y=0.
-        let (row, col) = [
-            preferred_row,
-            bridge_row,
-            bridge_row - 1.0,
-            bridge_row - 2.0,
-        ]
-        .into_iter()
-        .flat_map(|row| {
-            let top = world_top + row * world_h;
-            island::label_spans(top, top + world_h).filter_map(move |(left, right)| {
-                let first = ((left - world_left) / world_w).ceil();
-                let last = ((right - world_left) / world_w - f64::from(letters)).floor();
-                (first <= last).then(|| (row, preferred_col.clamp(first, last)))
-            })
-        })
-        .min_by(|a, b| {
-            let distance = |(row, col): (f64, f64)| {
-                ((row - preferred_row) * world_h).hypot((col - preferred_col) * world_w)
-            };
-            distance(*a).total_cmp(&distance(*b))
-        })?;
+        let (row, col) = super::label::position(world_left, world_top, world_w, world_h)?;
         if row < 0.0
             || row >= f64::from(map_rows)
             || col >= f64::from(view.cols)

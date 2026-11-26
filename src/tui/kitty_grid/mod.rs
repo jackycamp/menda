@@ -3,6 +3,7 @@ mod atlas;
 mod display;
 mod input;
 mod island;
+mod label;
 
 use display::{CROSSHAIR, Display, GRIDS, Viewport};
 use input::Input;

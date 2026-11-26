@@ -5,7 +5,8 @@ pub(super) const BASE_RADIUS: f64 = 512.0;
 pub(in crate::tui) const HEX_VERTICES: [(i32, i32); 6] =
     [(2, 0), (1, 1), (-1, 1), (-2, 0), (-1, -1), (1, -1)];
 const ROOT_THREE: f64 = 1.732_050_807_568_877_2;
-const DIRECTIONS: [(i32, i32); 6] = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)];
+pub(in crate::tui) const HEX_DIRECTIONS: [(i32, i32); 6] =
+    [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)];
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Bounds {
     pub left: f64,
@@ -49,7 +50,7 @@ impl Cell {
         )
     }
     pub fn neighbor(self, side: usize) -> Self {
-        let (q, r) = DIRECTIONS[side];
+        let (q, r) = HEX_DIRECTIONS[side];
         Self {
             q: self.q + q,
             r: self.r + r,

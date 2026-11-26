@@ -11,6 +11,6 @@ mod territory;
 mod territory_view;
 
 pub(super) use controls::State;
-pub(super) use hex::HEX_VERTICES;
+pub(super) use hex::{HEX_DIRECTIONS, HEX_VERTICES};
 pub(super) use render::render;
 pub(super) use render::{node_text, short_line};

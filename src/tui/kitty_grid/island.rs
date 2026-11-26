@@ -1,14 +1,17 @@
 //! Fictional three-cell island for the direct Kitty demo.
-use crate::tui::spatial::HEX_VERTICES;
+use crate::tui::spatial::{HEX_DIRECTIONS, HEX_VERTICES};
 
 pub(super) const NAME: &str = "Atlas";
 pub(super) const CELLS: [(i32, i32); 3] = [(0, 0), (1, 0), (2, -1)];
-const NEIGHBORS: [(i32, i32); 3] = [(1, 0), (0, 1), (-1, 1)];
 const EMPTY: u8 = 51;
 const OUTLINE: u8 = 210;
 
+pub(super) fn vertices(q: i32, r: i32) -> [(i32, i32); 6] {
+    HEX_VERTICES.map(|(dx, dy)| (3 * q + dx, 2 * r + q + dy))
+}
+
 fn edge(q: i32, r: i32, side: usize, island: bool) -> Option<u8> {
-    let (dq, dr) = NEIGHBORS[side];
+    let (dq, dr) = HEX_DIRECTIONS[side];
     match (
         island && CELLS.contains(&(q, r)),
         island && CELLS.contains(&(q + dq, r + dr)),
@@ -28,10 +31,10 @@ pub(super) fn mask(period_x: usize, period_y: usize, stroke: f64, island: bool) 
     let mut pixels = vec![0; width * height];
     for q in -3..=5 {
         for r in -5..=5 {
-            let points = HEX_VERTICES.map(|(dx, dy)| {
+            let points = vertices(q, r).map(|(x, y)| {
                 (
-                    (origin as f64 + f64::from(3 * q + dx) / 6.0) * period_x as f64,
-                    (origin as f64 + f64::from(2 * r + q + dy) / 2.0) * period_y as f64,
+                    (origin as f64 + f64::from(x) / 6.0) * period_x as f64,
+                    (origin as f64 + f64::from(y) / 2.0) * period_y as f64,
                 )
             });
             for side in 0..3 {
@@ -69,35 +72,6 @@ fn line(pixels: &mut [u8], width: usize, a: (f64, f64), b: (f64, f64), stroke: f
             *pixel = (*pixel).max(coverage);
         }
     }
-}
-
-/// Continuous horizontal intervals inside the island over the full height of
-/// a text row. Above y=0 the two outer lobes are separated by a notch.
-pub(super) fn label_spans(top: f64, bottom: f64) -> impl Iterator<Item = (f64, f64)> {
-    let root3 = 3.0_f64.sqrt();
-    let half_height = root3 / 2.0;
-    let lower_half_width = if bottom > half_height {
-        1.0 - (bottom - half_height) / root3
-    } else {
-        2.5 - bottom.max(0.0) / root3
-    };
-    let lower = (1.5 - lower_half_width, 1.5 + lower_half_width);
-    let mut spans = [None; 2];
-    if top >= -half_height && bottom <= root3 {
-        if top >= 0.0 {
-            spans[0] = Some(lower);
-        } else {
-            let upper_half_width = 1.0 + top / root3;
-            for (slot, center) in spans.iter_mut().zip([3.0, 0.0]) {
-                let left = (center - upper_half_width).max(lower.0);
-                let right = (center + upper_half_width).min(lower.1);
-                if left < right {
-                    *slot = Some((left, right));
-                }
-            }
-        }
-    }
-    spans.into_iter().flatten()
 }
 
 #[cfg(test)]
