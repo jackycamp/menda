@@ -1,8 +1,10 @@
 //! One repeating honeycomb texture. Moving the camera selects a new source rectangle.
 use std::io;
 
-const MAX_WIDTH: usize = 3072;
-const MAX_HEIGHT: usize = 2048;
+const MAX_WIDTH: usize = 2048;
+const MAX_HEIGHT: usize = 1365;
+pub(super) const MIN_ZOOM: f64 = -12.0;
+pub(super) const MAX_ZOOM: f64 = 28.0;
 const ROOT3: f64 = 1.732_050_807_568_877_2;
 const RADIUS: f64 = 30.0;
 const STROKE_ALPHA: f64 = 100.0;
@@ -11,12 +13,12 @@ const STROKE_ALPHA: f64 = 100.0;
 pub(super) struct Camera {
     pub x: f64,
     pub y: f64,
-    pub zoom: i32,
+    pub zoom: f64,
 }
 
 impl Camera {
     pub fn scale(self) -> f64 {
-        2_f64.powf(f64::from(self.zoom) / 8.0)
+        2_f64.powf(self.zoom / 8.0)
     }
 
     pub fn pan(&mut self, dx: f64, dy: f64) {
@@ -25,8 +27,58 @@ impl Camera {
     }
 }
 
+/// Six zoom bands share one retained image. A frame selects a rectangle inside
+/// one band; crossing a boundary never requires more pixel data from the app.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Atlas {
+pub(super) struct Sheet {
+    bands: [Atlas; 6],
+    stride_x: usize,
+    stride_y: usize,
+}
+
+impl Sheet {
+    pub fn new(width: u32, height: u32) -> io::Result<Self> {
+        let [a, b, c, d, e, f] =
+            [-1, 0, 1, 2, 3, 4].map(|octave| Atlas::new(width, height, octave));
+        let bands = [a?, b?, c?, d?, e?, f?];
+        let stride_x = bands.iter().map(|b| b.width).max().unwrap_or(0);
+        let stride_y = bands.iter().map(|b| b.height).max().unwrap_or(0);
+        Ok(Self {
+            bands,
+            stride_x,
+            stride_y,
+        })
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        (self.stride_x * 2, self.stride_y * 3)
+    }
+
+    pub fn crop(&self, width: u32, height: u32, camera: Camera) -> [usize; 4] {
+        let band = ((camera.zoom + 4.0) / 8.0).floor() as i32 + 1;
+        let i = band as usize;
+        let [x, y, w, h] = self.bands[i].crop(width, height, camera);
+        [
+            x + (i % 2) * self.stride_x,
+            y + (i / 2) * self.stride_y,
+            w,
+            h,
+        ]
+    }
+
+    pub fn pixels(&self) -> Vec<u8> {
+        let (width, height) = self.size();
+        let mut pixels = vec![0; width * height];
+        for (i, band) in self.bands.iter().enumerate() {
+            let start = (i % 2) * self.stride_x + (i / 2) * self.stride_y * width;
+            band.draw(&mut pixels[start..], width);
+        }
+        pixels
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Atlas {
     pub width: usize,
     pub height: usize,
     period_x: usize,
@@ -35,9 +87,8 @@ pub(super) struct Atlas {
 }
 
 impl Atlas {
-    pub fn new(width: u32, height: u32, zoom: i32) -> io::Result<Self> {
-        // Keep nearby zoom steps on the same texture, including -1, 0 and +1.
-        let radius = RADIUS * 2_f64.powi((zoom + 4).div_euclid(8));
+    fn new(width: u32, height: u32, octave: i32) -> io::Result<Self> {
+        let radius = RADIUS * 2_f64.powi(octave);
         let min_radius = radius / 2_f64.sqrt();
         // Reserve room for one whole period beyond the widest crop, so every
         // possible pan offset can be displayed with one image placement.
@@ -79,7 +130,7 @@ impl Atlas {
         ]
     }
 
-    pub fn pixels(self) -> Vec<u8> {
+    fn draw(self, pixels: &mut [u8], stride: usize) {
         let mut tile = vec![0; self.period_x * self.period_y];
         // Each pair of adjacent axial columns repeats after one rectangular tile.
         // The lower three edges belong to this cell. Neighbors supply the rest.
@@ -96,14 +147,12 @@ impl Atlas {
                 }
             }
         }
-        let mut pixels = vec![0; self.width * self.height];
-        for (y, row) in pixels.chunks_exact_mut(self.width).enumerate() {
+        for (y, row) in pixels.chunks_mut(stride).take(self.height).enumerate() {
             let start = y % self.period_y * self.period_x;
-            for chunk in row.chunks_mut(self.period_x) {
+            for chunk in row[..self.width].chunks_mut(self.period_x) {
                 chunk.copy_from_slice(&tile[start..start + chunk.len()]);
             }
         }
-        pixels
     }
 
     fn line(self, tile: &mut [u8], a: (f64, f64), b: (f64, f64)) {
@@ -134,13 +183,19 @@ mod tests {
 
     #[test]
     fn atlas_budget_handles_extreme_terminal_sizes_before_allocating_pixels() {
-        for zoom in -12..=28 {
-            let atlas = Atlas::new(1872, 1040, zoom).unwrap();
-            assert!(atlas.width <= MAX_WIDTH && atlas.height <= MAX_HEIGHT);
+        let sheet = Sheet::new(1872, 1040).unwrap();
+        let (width, height) = sheet.size();
+        assert!(width <= 4096 && height <= 4095);
+        for step in -96..=224 {
+            let camera = Camera {
+                zoom: f64::from(step) / 8.0,
+                ..Camera::default()
+            };
+            let [x, y, w, h] = sheet.crop(1872, 1040, camera);
+            assert!(x + w <= width && y + h <= height);
         }
-        // Maximum fallback extent when winsize reports no pixel dimensions.
         let side = u32::from(u16::MAX);
-        let error = Atlas::new(side, side - 1, -12).unwrap_err();
+        let error = Sheet::new(side, side - 1).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 }

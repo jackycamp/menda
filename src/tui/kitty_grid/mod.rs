@@ -32,7 +32,7 @@ impl Session {
         tcsetattr(&input, OptionalActions::Now, &raw)?;
         let session = Self(settings);
         let mut out = io::stdout().lock();
-        out.write_all(b"\x1b[?1049h\x1b[?25l\x1b]10;?\x1b\\")?;
+        out.write_all(b"\x1b[?1049h\x1b[?25l\x1b[>11u\x1b[?1004h\x1b]10;?\x1b\\")?;
         out.flush()?;
         Ok(session)
     }
@@ -45,7 +45,7 @@ impl Drop for Session {
         for id in [GRIDS[0], GRIDS[1], CROSSHAIR] {
             let _ = write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
         }
-        let _ = out.write_all(b"\x1b[?25h\x1b[?1049l");
+        let _ = out.write_all(b"\x1b[?1004l\x1b[<u\x1b[?25h\x1b[?1049l");
         let _ = out.flush();
         let _ = tcsetattr(io::stdin(), OptionalActions::Now, &self.0);
     }
@@ -60,11 +60,14 @@ pub(super) fn run() -> io::Result<()> {
     let mut display = Display::default();
     let mut previous = None;
     let deadline = Instant::now() + Duration::from_millis(180);
-    let timeout = Timespec {
-        tv_sec: 0,
-        tv_nsec: 100_000_000,
-    };
+    const FRAME: Duration = Duration::from_nanos(16_666_667);
+    let mut last_frame = Instant::now();
     while !input.quit {
+        let now = Instant::now();
+        if input.moving() && now.duration_since(last_frame) >= FRAME {
+            input.advance(now.duration_since(last_frame));
+            last_frame = now;
+        }
         if input.foreground.is_some() || Instant::now() >= deadline {
             let color = input.foreground.unwrap_or([150; 3]);
             let view = Viewport::current()?;
@@ -74,6 +77,15 @@ pub(super) fn run() -> io::Result<()> {
                 previous = Some(state);
             }
         }
+        let wait = if input.moving() {
+            FRAME.saturating_sub(last_frame.elapsed())
+        } else {
+            Duration::from_millis(100)
+        };
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: wait.subsec_nanos().into(),
+        };
         let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
         match poll(&mut fds, Some(&timeout)) {
             Ok(0) | Err(rustix::io::Errno::INTR) => continue,
@@ -85,7 +97,11 @@ pub(super) fn run() -> io::Result<()> {
         if len == 0 {
             break;
         }
+        let was_moving = input.moving();
         parser.advance(&mut input, &bytes[..len]);
+        if !was_moving && input.moving() {
+            last_frame = Instant::now();
+        }
     }
     Ok(())
 }

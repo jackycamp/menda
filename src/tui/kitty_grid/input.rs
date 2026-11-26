@@ -1,18 +1,56 @@
-use super::atlas::Camera;
+use super::atlas::{Camera, MAX_ZOOM, MIN_ZOOM};
+use std::time::Duration;
 
 #[derive(Default)]
 pub(super) struct Input {
     pub camera: Camera,
+    tap_target: f64,
+    held: Option<f64>,
     pub foreground: Option<[u8; 3]>,
     pub quit: bool,
+}
+
+impl Input {
+    fn destination(&self) -> f64 {
+        match self.held {
+            Some(dir) if dir > 0.0 => MAX_ZOOM,
+            Some(_) => MIN_ZOOM,
+            None => self.tap_target,
+        }
+    }
+
+    pub fn moving(&self) -> bool {
+        self.camera.zoom != self.destination()
+    }
+
+    pub fn advance(&mut self, elapsed: Duration) {
+        let destination = self.destination();
+        // Two octaves per second. A delayed frame must not jump across a band.
+        let step = 16.0 * elapsed.as_secs_f64().min(1.0 / 30.0);
+        self.camera.zoom = destination.clamp(self.camera.zoom - step, self.camera.zoom + step);
+    }
+
+    fn press_zoom(&mut self, dir: f64, held: bool) {
+        self.tap_target = (self.camera.zoom + dir).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.held = held.then_some(dir);
+    }
+
+    fn release_zoom(&mut self, dir: f64) {
+        if self.held == Some(dir) {
+            self.held = None;
+            if (self.camera.zoom - self.tap_target) * dir >= 0.0 {
+                self.tap_target = self.camera.zoom;
+            }
+        }
+    }
 }
 
 impl vte::Perform for Input {
     fn print(&mut self, key: char) {
         match key {
             'q' => self.quit = true,
-            '+' | '=' => self.camera.zoom = (self.camera.zoom + 1).min(28),
-            '-' => self.camera.zoom = (self.camera.zoom - 1).max(-12),
+            '+' | '=' => self.press_zoom(1.0, false),
+            '-' => self.press_zoom(-1.0, false),
             'h' => self.camera.pan(-1.0, 0.0),
             'l' => self.camera.pan(1.0, 0.0),
             'j' => self.camera.pan(0.0, 1.0),
@@ -25,8 +63,52 @@ impl vte::Perform for Input {
         self.quit |= byte == 3;
     }
 
-    fn csi_dispatch(&mut self, _: &vte::Params, _: &[u8], ignore: bool, key: char) {
-        if !ignore {
+    fn csi_dispatch(
+        &mut self,
+        params: &vte::Params,
+        intermediates: &[u8],
+        ignore: bool,
+        key: char,
+    ) {
+        if ignore || !intermediates.is_empty() {
+            return;
+        }
+        let mut fields = params.iter();
+        let code = fields
+            .next()
+            .and_then(|field| field.first())
+            .copied()
+            .unwrap_or(0);
+        let modifiers = fields.next().unwrap_or(&[]);
+        let event = modifiers.get(1).copied().unwrap_or(1);
+        if key == 'O' {
+            // Focus loss can prevent the corresponding key release from arriving.
+            self.held = None;
+            self.tap_target = self.camera.zoom;
+        } else if key == 'u' {
+            let Some(key) = char::from_u32(u32::from(code)) else {
+                return;
+            };
+            let direction = match key {
+                '+' | '=' => Some(1.0),
+                '-' => Some(-1.0),
+                _ => None,
+            };
+            if let Some(dir) = direction {
+                match event {
+                    1 => self.press_zoom(dir, true),
+                    3 => self.release_zoom(dir),
+                    _ => {} // The animation clock drives held movement.
+                }
+            } else if event != 3 {
+                let flags = modifiers.first().copied().unwrap_or(1).saturating_sub(1);
+                if key == 'c' && flags & 4 != 0 {
+                    self.quit = true;
+                } else {
+                    self.print(key);
+                }
+            }
+        } else if event != 3 {
             match key {
                 'A' => self.print('k'),
                 'B' => self.print('j'),
@@ -73,9 +155,52 @@ mod tests {
         parser.advance(&mut input, b"+\x1b]10;rgb:f/");
         parser.advance(&mut input, b"80/0000\x1b\\\x1b[D");
         assert_eq!(input.foreground, Some([255, 128, 0]));
-        assert_eq!(input.camera.zoom, 1);
+        assert_eq!(input.tap_target, 1.0);
         assert!(input.camera.x < 0.0);
         parser.advance(&mut input, b"\x1b]10;qqqq\x07");
         assert!(!input.quit);
+    }
+    #[test]
+    fn tap_finishes_one_step_and_held_release_stops_at_current_scale() {
+        let mut parser = vte::Parser::<64>::new_with_size();
+        let mut input = Input::default();
+        parser.advance(&mut input, b"\x1b[61;2:1u\x1b[61;1:3u");
+        let frame = Duration::from_millis(16);
+        input.advance(frame);
+        assert!(input.camera.zoom > 0.0 && input.camera.zoom < 1.0);
+        for _ in 0..5 {
+            input.advance(frame);
+        }
+        assert_eq!(input.camera.zoom, 1.0);
+        assert!(!input.moving());
+        parser.advance(&mut input, b"\x1b[43;1:1u");
+        for _ in 0..20 {
+            input.advance(frame);
+        }
+        let peak = input.camera.zoom;
+        assert!(peak > 2.0);
+        parser.advance(&mut input, b"\x1b[45;1:1u\x1b[43;1:3u");
+        for _ in 0..8 {
+            input.advance(frame);
+        }
+        assert!(input.camera.zoom < peak);
+        parser.advance(&mut input, b"\x1b[45;1:3u");
+        assert!(!input.moving());
+        parser.advance(&mut input, b"\x1b[43u\x1b[O\x1b[1;1:3D");
+        assert!(!input.moving());
+        assert_eq!(input.camera.x, 0.0);
+        parser.advance(&mut input, b"\x1b[99;5u");
+        assert!(input.quit);
+    }
+
+    #[test]
+    fn repeated_plain_keys_have_at_most_one_step_left_after_release() {
+        let mut input = Input::default();
+        let mut parser = vte::Parser::<64>::new_with_size();
+        parser.advance(&mut input, b"++++++++++++++++");
+        assert_eq!(input.tap_target, 1.0);
+        input.advance(Duration::from_millis(16));
+        parser.advance(&mut input, b"----");
+        assert_eq!(input.tap_target, input.camera.zoom - 1.0);
     }
 }

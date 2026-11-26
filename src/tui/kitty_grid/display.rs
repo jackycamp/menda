@@ -1,4 +1,4 @@
-use super::atlas::{Atlas, Camera};
+use super::atlas::{Camera, Sheet};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{self, Write};
 
@@ -58,7 +58,7 @@ impl Viewport {
 
 #[derive(Default)]
 pub(super) struct Display {
-    textures: [Option<(Atlas, [u8; 3])>; 2],
+    textures: [Option<(Viewport, [u8; 3], Sheet)>; 2],
     visible: Option<usize>,
     marker: Option<(Viewport, [u8; 3])>,
 }
@@ -71,31 +71,27 @@ impl Display {
         camera: Camera,
         color: [u8; 3],
     ) -> io::Result<()> {
-        let atlas = Atlas::new(view.width, view.height, camera.zoom)?;
-        let texture = Some((atlas, color));
         let slot = self
             .textures
             .iter()
-            .position(|key| *key == texture)
+            .position(|entry| entry.is_some_and(|(v, c, _)| (v, c) == (view, color)))
             .unwrap_or_else(|| self.visible.map_or(0, |old| 1 - old));
         let image = GRIDS[slot];
-        if self.textures[slot] != texture {
-            // Replacing the visible image would discard its placement during upload.
-            transmit(
-                out,
-                image,
-                atlas.width,
-                atlas.height,
-                &atlas.pixels(),
-                color,
-            )?;
-            self.textures[slot] = texture;
-        }
+        let sheet = match self.textures[slot] {
+            Some((v, c, sheet)) if (v, c) == (view, color) => sheet,
+            _ => {
+                let sheet = Sheet::new(view.width, view.height)?;
+                let (width, height) = sheet.size();
+                transmit(out, image, width, height, &sheet.pixels(), color)?;
+                self.textures[slot] = Some((view, color, sheet));
+                sheet
+            }
+        };
         let previous = self.visible.filter(|&old| old != slot);
         if previous.is_some() {
             out.write_all(b"\x1b[?2026h")?;
         }
-        let [x, y, w, h] = atlas.crop(view.width, view.height, camera);
+        let [x, y, w, h] = sheet.crop(view.width, view.height, camera);
         let cols = view.cols;
         let rows = view.rows.saturating_sub(1).max(1);
         write!(
@@ -220,7 +216,7 @@ mod tests {
         assert_ne!(pan_x, x);
         assert_eq!([pan_y, pan_w, pan_h], [y, w, h]);
 
-        camera.zoom += 1;
+        camera.zoom += 1.0;
         let zoomed = render(&mut display, view, camera);
         let [_, _, zoom_w, zoom_h] = crop(&zoomed);
         assert!(zoom_w < w && zoom_h < h);
@@ -229,7 +225,7 @@ mod tests {
             assert!(!frame.contains("_Ga=t"));
             assert!(!frame.contains("i=370292"));
         }
-        camera.zoom -= 1;
+        camera.zoom -= 1.0;
         camera.pan(-1.0, 0.0);
         assert_eq!(crop(&render(&mut display, view, camera)), [x, y, w, h]);
 
@@ -244,42 +240,58 @@ mod tests {
     }
 
     #[test]
-    fn swaps_zoom_bands_after_upload_and_reuses_both_textures() {
+    fn fractional_zoom_uses_placements_across_the_full_range() {
         let view = Viewport {
             rows: 12,
             cols: 32,
             width: 256,
             height: 176,
         };
-        // Approach a change of band from each direction.
-        for (from, to) in [(3, 4), (-4, -5)] {
-            let mut display = Display::default();
-            let mut draw = |zoom| {
-                render(
-                    &mut display,
-                    view,
-                    Camera {
-                        zoom,
-                        ..Camera::default()
-                    },
-                )
-            };
-            draw(from);
-            let cold = draw(to);
-            let (upload, swap) = cold.split_once("\x1b[?2026h").unwrap();
-            assert!(upload.starts_with("\x1b_Ga=t,t=d,f=100,i=370293,"));
-            assert!(upload.contains("m=0;") && upload.ends_with("\x1b\\"));
-            assert!(!upload.contains("_Ga=d") && !upload.contains("_Ga=p"));
-            assert!(swap.starts_with("\x1b[H\x1b_Ga=p,i=370293,p=1,"));
-            assert!(swap.contains("\x1b_Ga=d,d=i,i=370291,p=1,q=2\x1b\\\x1b[?2026l"));
-            for (zoom, placed, hidden) in [(from, 370291, 370293), (to, 370293, 370291)] {
-                let warm = draw(zoom);
-                assert!(warm.starts_with(&format!("\x1b[?2026h\x1b[H\x1b_Ga=p,i={placed},")));
-                assert!(warm.contains(&format!(
-                    "\x1b_Ga=d,d=i,i={hidden},p=1,q=2\x1b\\\x1b[?2026l"
-                )));
-                assert!(!warm.contains("_Ga=t"));
-            }
+        let mut display = Display::default();
+        let mut draw = |zoom| {
+            render(
+                &mut display,
+                view,
+                Camera {
+                    zoom,
+                    ..Camera::default()
+                },
+            )
+        };
+        let start = crop(&draw(0.0));
+        let halfway = crop(&draw(0.5));
+        let end = crop(&draw(1.0));
+        assert!(start[2] > halfway[2] && halfway[2] > end[2]);
+        for tick in (-24..=56).chain((-24..=56).rev()) {
+            let frame = draw(f64::from(tick) / 2.0);
+            assert!(frame.contains("_Ga=p,i=370291,p=1,"));
+            assert!(!frame.contains("_Ga=t") && !frame.contains("_Ga=d"));
         }
+    }
+
+    #[test]
+    fn view_resize_finishes_upload_before_replacing_visible_sheet() {
+        let view = Viewport {
+            rows: 12,
+            cols: 32,
+            width: 256,
+            height: 176,
+        };
+        let mut display = Display::default();
+        let mut draw = |view| render(&mut display, view, Camera::default());
+        draw(view);
+        let resized = Viewport {
+            cols: 34,
+            width: 272,
+            ..view
+        };
+        let frame = draw(resized);
+        let (upload, swap) = frame.split_once("\x1b[?2026h").unwrap();
+        assert!(upload.starts_with("\x1b_Ga=t,t=d,f=100,i=370293,"));
+        assert!(upload.contains("m=0;") && upload.ends_with("\x1b\\"));
+        assert!(!upload.contains("_Ga=d") && !upload.contains("_Ga=p"));
+        assert!(swap.starts_with("\x1b[H\x1b_Ga=p,i=370293,p=1,"));
+        assert!(swap.contains("\x1b_Ga=d,d=i,i=370291,p=1,q=2\x1b\\\x1b[?2026l"));
+        assert!(!draw(view).contains("_Ga=t"));
     }
 }
