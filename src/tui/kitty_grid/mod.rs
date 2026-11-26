@@ -5,7 +5,7 @@ mod input;
 mod island;
 mod label;
 
-use display::{CROSSHAIR, Display, GRIDS, Viewport};
+use display::{CROSSHAIR, Display, GRIDS, PATCHES, Viewport};
 use input::Input;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcsetattr};
@@ -44,7 +44,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         let mut out = io::stdout().lock();
         let _ = out.write_all(b"\x1b[?2026l");
-        for id in [GRIDS[0], GRIDS[1], CROSSHAIR] {
+        for id in GRIDS.into_iter().chain(PATCHES).chain([CROSSHAIR]) {
             let _ = write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
         }
         let _ = out.write_all(b"\x1b[?1004l\x1b[<u\x1b[?25h\x1b[?1049l");

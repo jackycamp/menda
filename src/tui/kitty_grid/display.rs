@@ -1,10 +1,11 @@
-use super::atlas::{Camera, Sheet};
+use super::atlas::{Camera, Frame, PATCH_INDEX, PLACEMENT_COUNT, Placement, Sheet, Texture};
 use super::island;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{self, Write};
 
 pub(super) const GRIDS: [u32; 2] = [370291, 370293];
 pub(super) const CROSSHAIR: u32 = 370292;
+pub(super) const PATCHES: [u32; 2] = [370294, 370295];
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Viewport {
@@ -39,6 +40,14 @@ impl Viewport {
         })
     }
 
+    fn pixels(self) -> [u32; 2] {
+        [self.width, self.height]
+    }
+
+    fn cells(self) -> [u16; 2] {
+        [self.cols, self.rows.saturating_sub(1).max(1)]
+    }
+
     fn crosshair(self, out: &mut impl Write) -> io::Result<()> {
         let left = (self.width / 2).saturating_sub(4);
         let top = (self.height / 2).saturating_sub(4);
@@ -65,19 +74,13 @@ struct Label {
 }
 
 impl Label {
-    fn project(view: Viewport, sheet: &Sheet, camera: Camera) -> Option<Self> {
-        let (rx, ry) = sheet.radii(view.width, view.height, camera);
+    fn project(view: Viewport, frame: &Frame) -> Option<Self> {
         let map_rows = view.rows.saturating_sub(1);
         if map_rows == 0 {
             return None;
         }
-        let cell_w = f64::from(view.width) / f64::from(view.cols);
-        let cell_h = f64::from(view.height) / f64::from(map_rows);
-        let world_left = camera.x - f64::from(view.width) / (2.0 * rx);
-        let world_top = camera.y - f64::from(view.height) / (2.0 * ry);
+        let ([world_left, world_top], [world_w, world_h]) = frame.label_geometry()?;
         let letters = island::NAME.len() as i32;
-        let world_w = cell_w / rx;
-        let world_h = cell_h / ry;
         let (row, col) = super::label::position(world_left, world_top, world_w, world_h)?;
         if row < 0.0
             || row >= f64::from(map_rows)
@@ -100,7 +103,7 @@ impl Label {
 #[derive(Default)]
 pub(super) struct Display {
     textures: [Option<(Viewport, [u8; 3], Sheet)>; 2],
-    visible: Option<usize>,
+    visible: Option<Visible>,
     marker: Option<(Viewport, [u8; 3])>,
     label: Option<Label>,
 }
@@ -117,51 +120,54 @@ impl Display {
             .textures
             .iter()
             .position(|entry| entry.is_some_and(|(v, c, _)| (v, c) == (view, color)))
-            .unwrap_or_else(|| self.visible.map_or(0, |old| 1 - old));
-        let image = GRIDS[slot];
+            .unwrap_or_else(|| self.visible.map_or(0, |old| 1 - old.slot));
         let sheet = match self.textures[slot] {
             Some((v, c, sheet)) if (v, c) == (view, color) => sheet,
             _ => {
-                let sheet = Sheet::new(view.width, view.height)?;
-                let (width, height) = sheet.size();
-                transmit(out, image, width, height, &sheet.pixels(), color)?;
+                let sheet = Sheet::new(view.pixels(), view.cells())?;
+                for (texture, image) in [
+                    (Texture::Grid, GRIDS[slot]),
+                    (Texture::Patch, PATCHES[slot]),
+                ] {
+                    let [width, height] = sheet.size(texture);
+                    transmit(out, image, width, height, &sheet.pixels(texture), color)?;
+                }
                 self.textures[slot] = Some((view, color, sheet));
                 sheet
             }
         };
-        let previous = self.visible.filter(|&old| old != slot);
-        if previous.is_some() {
-            out.write_all(b"\x1b[?2026h")?;
-        }
-        let [x, y, w, h] = sheet.crop(view.width, view.height, camera);
-        let cols = view.cols;
-        let rows = view.rows.saturating_sub(1).max(1);
-        write!(
-            out,
-            "\x1b[H\x1b_Ga=p,i={image},p=1,x={x},y={y},w={w},h={h},c={cols},r={rows},C=1,q=2\x1b\\"
-        )?;
-        if let Some(old) = previous {
-            // Lowercase i removes the old placement but retains its texture.
-            write!(
-                out,
-                "\x1b_Ga=d,d=i,i={},p=1,q=2\x1b\\\x1b[?2026l",
-                GRIDS[old]
-            )?;
-        }
-        self.visible = Some(slot);
-        if self.marker != Some((view, color)) {
-            if self.marker.map(|(_, old)| old) != Some(color) {
-                let mut mask = [0; 81];
-                for i in 0..9 {
-                    mask[4 * 9 + i] = 255;
-                    mask[i * 9 + 4] = 255;
-                }
-                transmit(out, CROSSHAIR, 9, 9, &mask, color)?;
+        if self.marker.map(|(_, old)| old) != Some(color) {
+            let mut mask = [0; 81];
+            for i in 0..9 {
+                mask[4 * 9 + i] = 255;
+                mask[i * 9 + 4] = 255;
             }
+            transmit(out, CROSSHAIR, 9, 9, &mask, color)?;
+        }
+        let frame = sheet.frame(camera);
+        let placements = frame.placements();
+        let visible = Visible {
+            slot,
+            active: placements.map(|p| p.is_some()),
+        };
+
+        // All strips and the label must change in the same terminal update.
+        out.write_all(b"\x1b[?2026h")?;
+        if let Some(old) = self.visible {
+            old.remove_stale(out, visible)?;
+        }
+        for (i, placement) in placements.into_iter().enumerate() {
+            if let Some(placement) = placement {
+                let (image, id) = visible.ids(i);
+                put(out, image, id, placement)?;
+            }
+        }
+        self.visible = Some(visible);
+        if self.marker != Some((view, color)) {
             view.crosshair(out)?;
             self.marker = Some((view, color));
         }
-        let label = Label::project(view, &sheet, camera);
+        let label = Label::project(view, &frame);
         if self.label != label {
             if let Some(old) = self.label
                 && old.row < view.rows
@@ -178,12 +184,52 @@ impl Display {
             "  +/- zoom   h/j/k/l pan   q quit    {:.2}x",
             camera.scale()
         );
+        let cols = view.cols;
         let start = footer
             .len()
             .saturating_sub(usize::from(cols.saturating_sub(1)));
         write!(out, "\x1b[{};1H\x1b[2K{}", view.rows, &footer[start..])?;
+        out.write_all(b"\x1b[?2026l")?;
         out.flush()
     }
+}
+
+#[derive(Clone, Copy)]
+struct Visible {
+    slot: usize,
+    active: [bool; PLACEMENT_COUNT],
+}
+
+impl Visible {
+    fn ids(self, index: usize) -> (u32, usize) {
+        if index == PATCH_INDEX {
+            (PATCHES[self.slot], 1)
+        } else {
+            (GRIDS[self.slot], index + 1)
+        }
+    }
+
+    fn remove_stale(self, out: &mut impl Write, next: Self) -> io::Result<()> {
+        for (index, active) in self.active.into_iter().enumerate() {
+            if active && (self.slot != next.slot || !next.active[index]) {
+                let (image, id) = self.ids(index);
+                // Lowercase i removes the placement but keeps its texture.
+                write!(out, "\x1b_Ga=d,d=i,i={image},p={id},q=2\x1b\\")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn put(out: &mut impl Write, image: u32, id: usize, placement: Placement) -> io::Result<()> {
+    let [x, y, w, h] = placement.source;
+    let [col, row, cols, rows] = placement.dest;
+    write!(
+        out,
+        "\x1b[{};{}H\x1b_Ga=p,i={image},p={id},x={x},y={y},w={w},h={h},c={cols},r={rows},C=1,q=2\x1b\\",
+        row + 1,
+        col + 1,
+    )
 }
 
 fn transmit(
@@ -259,7 +305,10 @@ mod tests {
             height: 368,
         };
         let mut display = Display::default();
-        let mut camera = Camera::default();
+        let mut camera = Camera {
+            x: 1000.0,
+            ..Camera::default()
+        };
         let initial = render(&mut display, view, camera);
         assert!(initial.contains("_Ga=t,t=d,f=100,i=370291,"));
         assert!(initial.contains("\x1b[12;40H\x1b_Ga=p,i=370292,p=1,X=4,Y=4,"));
@@ -276,7 +325,7 @@ mod tests {
         let [_, _, zoom_w, zoom_h] = crop(&zoomed);
         assert!(zoom_w < w && zoom_h < h);
         for frame in [&panned, &zoomed] {
-            assert!(!frame.contains("?2026"));
+            assert!(frame.starts_with("\x1b[?2026h") && frame.ends_with("\x1b[?2026l"));
             assert!(!frame.contains("_Ga=t"));
             assert!(!frame.contains("i=370292"));
         }
@@ -335,7 +384,7 @@ mod tests {
                 width: 100 * cell_w,
                 height: 31 * cell_h,
             };
-            let sheet = Sheet::new(view.width, view.height).unwrap();
+            let sheet = Sheet::new(view.pixels(), view.cells()).unwrap();
             for j in -8..=8 {
                 for i in -12..=12 {
                     let camera = Camera {
@@ -343,7 +392,7 @@ mod tests {
                         y: f64::from(j) / 2.0,
                         ..Camera::default()
                     };
-                    let label = Label::project(view, &sheet, camera).unwrap_or_else(|| {
+                    let label = Label::project(view, &sheet.frame(camera)).unwrap_or_else(|| {
                         panic!("lost name after pan ({i}, {j}) at {cell_w}x{cell_h}")
                     });
                     assert_eq!(label.text, island::NAME);
@@ -356,7 +405,7 @@ mod tests {
             width: 1200,
             height: 744,
         };
-        let sheet = Sheet::new(large.width, large.height).unwrap();
+        let sheet = Sheet::new(large.pixels(), large.cells()).unwrap();
         // At 2x a 12x24 font has more than enough room throughout a pan.
         for i in 0..=12 {
             let camera = Camera {
@@ -364,7 +413,7 @@ mod tests {
                 zoom: 8.0,
                 ..Camera::default()
             };
-            assert!(Label::project(large, &sheet, camera).is_some());
+            assert!(Label::project(large, &sheet.frame(camera)).is_some());
         }
     }
 
@@ -393,8 +442,8 @@ mod tests {
         assert!(start[2] > halfway[2] && halfway[2] > end[2]);
         for tick in (-24..=56).chain((-24..=56).rev()) {
             let frame = draw(f64::from(tick) / 2.0);
-            assert!(frame.contains("_Ga=p,i=370291,p=1,"));
-            assert!(!frame.contains("_Ga=t") && !frame.contains("_Ga=d"));
+            assert!(frame.contains("_Ga=p,i=370291,") || frame.contains("_Ga=p,i=370294,"));
+            assert!(!frame.contains("_Ga=t"));
         }
     }
 
@@ -419,8 +468,9 @@ mod tests {
         assert!(upload.starts_with("\x1b_Ga=t,t=d,f=100,i=370293,"));
         assert!(upload.contains("m=0;") && upload.ends_with("\x1b\\"));
         assert!(!upload.contains("_Ga=d") && !upload.contains("_Ga=p"));
-        assert!(swap.starts_with("\x1b[H\x1b_Ga=p,i=370293,p=1,"));
-        assert!(swap.contains("\x1b_Ga=d,d=i,i=370291,p=1,q=2\x1b\\\x1b[?2026l"));
+        assert!(swap.contains("\x1b[1;1H\x1b_Ga=p,i=370293,p=1,"));
+        assert!(swap.contains("\x1b_Ga=d,d=i,i=370291,p=1,q=2\x1b\\"));
+        assert!(swap.ends_with("\x1b[?2026l"));
         assert!(!draw(view).contains("_Ga=t"));
     }
 }

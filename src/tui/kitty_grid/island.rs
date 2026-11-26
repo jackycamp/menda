@@ -22,21 +22,66 @@ fn edge(q: i32, r: i32, side: usize, island: bool) -> Option<u8> {
     }
 }
 
-/// The empty pattern is one lattice period. The island patch covers three
-/// periods on each axis, from -1 to +2, including every affected stroke.
-pub(super) fn mask(period_x: usize, period_y: usize, stroke: f64, island: bool) -> Vec<u8> {
-    let (periods, origin) = if island { (3, 1) } else { (1, 0) };
-    let width = period_x * periods;
-    let height = period_y * periods;
+fn source_points(q: i32, r: i32, period: [usize; 2], origin: [i64; 2]) -> [(f64, f64); 6] {
+    vertices(q, r).map(|(x, y)| {
+        (
+            f64::from(x) / 6.0 * period[0] as f64 - origin[0] as f64,
+            f64::from(y) / 2.0 * period[1] as f64 - origin[1] as f64,
+        )
+    })
+}
+
+/// Bound every changed stroke and its texture-filtering neighborhood.
+pub(super) fn stroke_bounds(period: [usize; 2], stroke: f64) -> [[i64; 2]; 2] {
+    let reach = (stroke + 1.0) / 2.0 + 1.0;
+    let mut bounds = [[0; 2]; 2];
+    for (q, r) in CELLS {
+        for (x, y) in source_points(q, r, period, [0, 0]) {
+            for (extent, point) in bounds.iter_mut().zip([x, y]) {
+                extent[0] = extent[0].min((point - reach).floor() as i64);
+                extent[1] = extent[1].max((point + reach).ceil() as i64);
+            }
+        }
+    }
+    bounds
+}
+
+pub(super) fn tile(period: [usize; 2], stroke: f64) -> Vec<u8> {
+    mask(period, stroke, [0, 0], period, false)
+}
+
+/// Replace the local grid pixels, including with zero alpha on shared edges.
+/// Leave the surrounding apron byte-identical to the repeating grid.
+pub(super) fn replace(
+    pixels: &mut [u8],
+    stride: usize,
+    [x, y]: [[i64; 2]; 2],
+    origin: [i64; 2],
+    period: [usize; 2],
+    stroke: f64,
+) {
+    let size = [(x[1] - x[0]) as usize, (y[1] - y[0]) as usize];
+    let local = mask(period, stroke, [x[0], y[0]], size, true);
+    let offset = (x[0] - origin[0]) as usize + (y[0] - origin[1]) as usize * stride;
+    for (y, row) in local.chunks_exact(size[0]).enumerate() {
+        let start = offset + y * stride;
+        pixels[start..start + size[0]].copy_from_slice(row);
+    }
+}
+
+fn mask(
+    period: [usize; 2],
+    stroke: f64,
+    origin: [i64; 2],
+    [width, height]: [usize; 2],
+    island: bool,
+) -> Vec<u8> {
     let mut pixels = vec![0; width * height];
-    for q in -3..=5 {
-        for r in -5..=5 {
-            let points = vertices(q, r).map(|(x, y)| {
-                (
-                    (origin as f64 + f64::from(x) / 6.0) * period_x as f64,
-                    (origin as f64 + f64::from(y) / 2.0) * period_y as f64,
-                )
-            });
+    // The raster covers only the island stroke bounds or one grid period.
+    // Extra cells supply neighboring strokes and antialiasing at the edges.
+    for q in -5..=7 {
+        for r in -8..=8 {
+            let points = source_points(q, r, period, origin);
             for side in 0..3 {
                 if let Some(alpha) = edge(q, r, side, island) {
                     line(
@@ -83,7 +128,13 @@ mod tests {
         let px = 90;
         let py = 52;
         let width = 3 * px;
-        let patch = mask(px, py, 1.35, true);
+        let patch = mask(
+            [px, py],
+            1.35,
+            [-(px as i64), -(py as i64)],
+            [width, 3 * py],
+            true,
+        );
         let peak_near = |x: usize, y: usize| {
             let center = (py + y) * width + px + x;
             (center - 1..=center + 1)
