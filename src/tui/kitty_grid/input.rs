@@ -1,11 +1,17 @@
 use super::atlas::{Camera, MAX_ZOOM, MIN_ZOOM};
 use std::time::Duration;
 
+#[derive(Clone, Copy)]
+struct HeldZoom {
+    direction: f64,
+    start: f64,
+}
+
 #[derive(Default)]
 pub(super) struct Input {
     pub camera: Camera,
     tap_target: f64,
-    held: Option<f64>,
+    held: Option<HeldZoom>,
     pub foreground: Option<[u8; 3]>,
     pub quit: bool,
 }
@@ -13,7 +19,7 @@ pub(super) struct Input {
 impl Input {
     fn destination(&self) -> f64 {
         match self.held {
-            Some(dir) if dir > 0.0 => MAX_ZOOM,
+            Some(key) if key.direction > 0.0 => MAX_ZOOM,
             Some(_) => MIN_ZOOM,
             None => self.tap_target,
         }
@@ -31,14 +37,26 @@ impl Input {
     }
 
     fn press_zoom(&mut self, dir: f64, held: bool) {
-        self.tap_target = (self.camera.zoom + dir).clamp(MIN_ZOOM, MAX_ZOOM);
-        self.held = held.then_some(dir);
+        // Distinct Kitty taps accumulate even if the camera is still catching up.
+        // Legacy repeats and a reversal during a hold start at the visible zoom.
+        let base = if held && self.held.is_none() {
+            self.tap_target
+        } else {
+            self.camera.zoom
+        };
+        self.tap_target = (base + dir).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.held = held.then_some(HeldZoom {
+            direction: dir,
+            start: self.camera.zoom,
+        });
     }
 
     fn release_zoom(&mut self, dir: f64) {
-        if self.held == Some(dir) {
+        if let Some(key) = self.held
+            && key.direction == dir
+        {
             self.held = None;
-            if (self.camera.zoom - self.tap_target) * dir >= 0.0 {
+            if (self.camera.zoom - key.start) * dir >= 1.0 {
                 self.tap_target = self.camera.zoom;
             }
         }
@@ -191,6 +209,27 @@ mod tests {
         assert_eq!(input.camera.x, 0.0);
         parser.advance(&mut input, b"\x1b[99;5u");
         assert!(input.quit);
+    }
+
+    #[test]
+    fn distinct_taps_preserve_their_destinations_while_animating() {
+        let plus = b"\x1b[61;2:1u\x1b[61;1:3u";
+        let minus = b"\x1b[45;1:1u\x1b[45;1:3u";
+        let frame = Duration::from_millis(16);
+        for second_frame in [Duration::ZERO, frame] {
+            for (second_tap, expected) in [(plus.as_slice(), 2.0), (minus.as_slice(), 0.0)] {
+                let mut input = Input::default();
+                let mut parser = vte::Parser::<64>::new_with_size();
+                parser.advance(&mut input, plus);
+                input.advance(second_frame);
+                parser.advance(&mut input, second_tap);
+                for _ in 0..10 {
+                    input.advance(frame);
+                }
+                assert_eq!(input.camera.zoom, expected);
+                assert!(!input.moving());
+            }
+        }
     }
 
     #[test]
