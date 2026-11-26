@@ -1,4 +1,8 @@
 //! One repeating honeycomb texture. Moving the camera selects a new source rectangle.
+use std::io;
+
+const MAX_WIDTH: usize = 3072;
+const MAX_HEIGHT: usize = 2048;
 const ROOT3: f64 = 1.732_050_807_568_877_2;
 const RADIUS: f64 = 30.0;
 const STROKE_ALPHA: f64 = 100.0;
@@ -31,25 +35,33 @@ pub(super) struct Atlas {
 }
 
 impl Atlas {
-    pub fn new(width: u32, height: u32, zoom: i32) -> Self {
+    pub fn new(width: u32, height: u32, zoom: i32) -> io::Result<Self> {
         // Keep nearby zoom steps on the same texture, including -1, 0 and +1.
         let radius = RADIUS * 2_f64.powi((zoom + 4).div_euclid(8));
         let min_radius = radius / 2_f64.sqrt();
         // Reserve room for one whole period beyond the widest crop, so every
         // possible pan offset can be displayed with one image placement.
         let px_per_radius = radius
-            .min(3068.0 / (f64::from(width) / min_radius + 3.0))
-            .min(2044.0 / (f64::from(height) / min_radius + ROOT3));
+            .min((MAX_WIDTH - 4) as f64 / (f64::from(width) / min_radius + 3.0))
+            .min((MAX_HEIGHT - 4) as f64 / (f64::from(height) / min_radius + ROOT3));
         let period_x = (3.0 * px_per_radius).floor().max(1.0) as usize;
         let period_y = (ROOT3 * px_per_radius).round().max(1.0) as usize;
         let ratio = period_x as f64 / (3.0 * min_radius);
-        Self {
-            width: (ratio * f64::from(width)).ceil() as usize + period_x + 1,
-            height: (ratio * f64::from(height)).ceil() as usize + period_y + 1,
+        let width = (ratio * f64::from(width)).ceil() as usize + period_x + 1;
+        let height = (ratio * f64::from(height)).ceil() as usize + period_y + 1;
+        if width > MAX_WIDTH || height > MAX_HEIGHT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Terminal viewport is too large for the hex grid at this zoom",
+            ));
+        }
+        Ok(Self {
+            width,
+            height,
             period_x,
             period_y,
             stroke: 1.35 * px_per_radius / radius,
-        }
+        })
     }
 
     pub fn crop(self, width: u32, height: u32, camera: Camera) -> [usize; 4] {
@@ -113,5 +125,22 @@ impl Atlas {
                 *pixel = (*pixel).max(alpha);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atlas_budget_handles_extreme_terminal_sizes_before_allocating_pixels() {
+        for zoom in -12..=28 {
+            let atlas = Atlas::new(1872, 1040, zoom).unwrap();
+            assert!(atlas.width <= MAX_WIDTH && atlas.height <= MAX_HEIGHT);
+        }
+        // Maximum fallback extent when winsize reports no pixel dimensions.
+        let side = u32::from(u16::MAX);
+        let error = Atlas::new(side, side - 1, -12).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 }

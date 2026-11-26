@@ -70,7 +70,7 @@ impl Display {
         camera: Camera,
         color: [u8; 3],
     ) -> io::Result<()> {
-        let atlas = Atlas::new(view.width, view.height, camera.zoom);
+        let atlas = Atlas::new(view.width, view.height, camera.zoom)?;
         if self.texture != Some((atlas, color)) {
             transmit(out, GRID, atlas.width, atlas.height, &atlas.pixels(), color)?;
             self.texture = Some((atlas, color));
@@ -150,45 +150,66 @@ fn transmit(
 mod tests {
     use super::*;
 
+    fn render(display: &mut Display, view: Viewport, camera: Camera) -> String {
+        let mut bytes = Vec::new();
+        display.frame(&mut bytes, view, camera, [221; 3]).unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn crop(frame: &str) -> [usize; 4] {
+        let (_, placement) = frame.split_once("_Ga=p,i=370291,p=1,").unwrap();
+        let mut fields = placement.split(',');
+        ["x=", "y=", "w=", "h="].map(|name| {
+            fields
+                .next()
+                .unwrap()
+                .strip_prefix(name)
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+    }
+
     #[test]
     fn pan_and_zoom_replace_the_grid_placement_and_keep_the_crosshair() {
-        let mut display = Display::default();
         let view = Viewport {
             rows: 24,
             cols: 80,
             width: 640,
             height: 368,
         };
-        let color = [221; 3];
+        let mut display = Display::default();
         let mut camera = Camera::default();
-        let mut initial = Vec::new();
-        display.frame(&mut initial, view, camera, color).unwrap();
-        let initial = std::str::from_utf8(&initial).unwrap();
+        let initial = render(&mut display, view, camera);
         assert!(initial.contains("_Ga=t,t=d,f=100,i=370291,"));
-        assert!(initial.contains("_Ga=p,i=370292,p=1,"));
-        let placement = |frame: &str| -> String {
-            frame
-                .split("_Ga=p,i=370291,p=1,")
-                .nth(1)
-                .unwrap()
-                .split("\x1b\\")
-                .next()
-                .unwrap()
-                .into()
-        };
-        let start = placement(initial);
+        assert!(initial.contains("\x1b[12;40H\x1b_Ga=p,i=370292,p=1,X=4,Y=4,"));
+        let [x, y, w, h] = crop(&initial);
+
         camera.pan(1.0, 0.0);
+        let panned = render(&mut display, view, camera);
+        let [pan_x, pan_y, pan_w, pan_h] = crop(&panned);
+        assert_ne!(pan_x, x);
+        assert_eq!([pan_y, pan_w, pan_h], [y, w, h]);
+
         camera.zoom += 1;
-        let mut next = Vec::new();
-        display.frame(&mut next, view, camera, color).unwrap();
-        let next = std::str::from_utf8(&next).unwrap();
-        assert_ne!(placement(next), start);
-        assert!(!next.contains("_Ga=t"));
-        assert!(!next.contains("i=370292"));
+        let zoomed = render(&mut display, view, camera);
+        let [_, _, zoom_w, zoom_h] = crop(&zoomed);
+        assert!(zoom_w < w && zoom_h < h);
+        for frame in [&panned, &zoomed] {
+            assert!(!frame.contains("_Ga=t"));
+            assert!(!frame.contains("i=370292"));
+        }
         camera.zoom -= 1;
         camera.pan(-1.0, 0.0);
-        let mut restored = Vec::new();
-        display.frame(&mut restored, view, camera, color).unwrap();
-        assert_eq!(placement(std::str::from_utf8(&restored).unwrap()), start);
+        assert_eq!(crop(&render(&mut display, view, camera)), [x, y, w, h]);
+
+        let resized = Viewport {
+            rows: 33,
+            cols: 101,
+            width: 1010,
+            height: 640,
+        };
+        let frame = render(&mut display, resized, camera);
+        assert!(frame.contains("\x1b[16;51H\x1b_Ga=p,i=370292,p=1,X=1,Y=16,"));
     }
 }
