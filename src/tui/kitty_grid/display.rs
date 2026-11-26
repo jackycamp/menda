@@ -1,6 +1,5 @@
 use super::atlas::{Camera, Frame, MAX_PLACEMENTS, Placement, Sheet, Texture};
-use super::detail::{self, Workflow};
-use super::detail_text::{self, Face};
+use super::detail::Workflow;
 use super::focus::{self, Action, Focus, Marks};
 use super::ink::Palette;
 use super::pulse::Pulse;
@@ -184,14 +183,9 @@ impl Display {
                 (Texture::Patch, PATCHES[slot]),
             ];
             if self.textures[slot].is_some() {
-                // Free both inactive images before allocating either replacement.
+                // Free both inactive map images before allocating either replacement.
                 // Otherwise Kitty can evict an unplaced image from the visible slot.
-                for image in [
-                    GRIDS[slot],
-                    PATCHES[slot],
-                    detail::IMAGES[slot],
-                    detail_text::IMAGES[slot],
-                ] {
+                for image in [GRIDS[slot], PATCHES[slot]] {
                     write!(out, "\x1b_Ga=d,d=I,i={image},q=2\x1b\\")?;
                 }
             }
@@ -203,8 +197,6 @@ impl Display {
                 };
                 transmit(out, image, width, height, &sheet.pixels(texture), palette)?;
             }
-            detail::upload(out, slot, color)?;
-            Face::for_view(view).upload(out, slot, color)?;
             self.textures[slot] = Some((view, color, sheet));
         }
         let (_, _, sheet) = self.textures[slot]
@@ -227,6 +219,7 @@ impl Display {
         };
         // All strips and the label must change in the same terminal update.
         out.write_all(b"\x1b[?2026h")?;
+        self.workflow.load(out, view, color)?;
         if let Some((previous, _)) = self.marker
             && previous.rows < view.rows
         {
@@ -251,7 +244,7 @@ impl Display {
                 label
             })
         });
-        let running = self.workflow.update(out, view, &frame, slot, focus)?;
+        let running = self.workflow.update(out, view, &frame, focus)?;
         self.marks.update(out, view, &frame, focus)?;
         if self.labels != labels {
             for old in self.labels.into_iter().flatten() {
@@ -528,12 +521,48 @@ mod tests {
         let resized = render_focused(&mut display, compact, camera, focus);
         assert!(resized.contains("Atlas / PLAN ROUTE") && resized.contains("Esc"));
         assert!(resized.contains("a=p,i=370301,p=1,x=5,"));
+        assert!(!resized.contains("a=t,t=d,f=100,i=370297,"));
+        assert!(!resized.contains("a=t,t=d,f=100,i=370299,"));
         let warm = render_focused(&mut display, view, camera, focus);
         assert!(warm.contains("Focus: Atlas / PLAN ROUTE") && !warm.contains("_Ga=t"));
         let cleared = render(&mut display, view, camera);
         assert!(cleared.contains("a=d,d=i,i=370301,p=1,") && !cleared.contains("_Ga=t"));
         assert!(cleared.contains("a=p,i=370297,p=2,x=240,y=0,w=120,h=84,"));
         assert!(cleared.contains("a=p,i=370296,p=2,"));
+    }
+
+    #[test]
+    fn changing_text_face_only_reloads_the_shared_text_inside_the_swap() {
+        let ordinary = Viewport {
+            rows: 32,
+            cols: 100,
+            width: 800,
+            height: 496,
+        };
+        let tall = Viewport {
+            width: 1200,
+            height: 744,
+            ..ordinary
+        };
+        let camera = Camera {
+            zoom: 12.0,
+            ..Camera::default()
+        };
+        let mut display = Display::default();
+        let first = render(&mut display, ordinary, camera);
+        assert!(first.contains("a=t,t=d,f=100,i=370297,"));
+        assert!(first.contains("a=t,t=d,f=100,i=370299,"));
+        for view in [tall, ordinary] {
+            let resized = render(&mut display, view, camera);
+            assert!(!resized.contains("a=t,t=d,f=100,i=370297,"));
+            assert!(!resized.contains("a=d,d=I,i=370297,"));
+            let (before, sync) = resized.split_once("\x1b[?2026h").unwrap();
+            assert!(!before.contains("i=370299,"));
+            let (_, replaced) = sync.split_once("_Ga=d,d=I,i=370299,").unwrap();
+            let (_, after_upload) = replaced.split_once("_Ga=t,t=d,f=100,i=370299,").unwrap();
+            assert!(after_upload.contains("_Ga=p,i=370299,p=1,"));
+            assert!(sync.ends_with("\x1b[?2026l"));
+        }
     }
 
     #[test]
@@ -966,11 +995,9 @@ mod tests {
         assert!(cold.starts_with(concat!(
             "\x1b_Ga=d,d=I,i=370293,q=2\x1b\\",
             "\x1b_Ga=d,d=I,i=370295,q=2\x1b\\",
-            "\x1b_Ga=d,d=I,i=370298,q=2\x1b\\",
-            "\x1b_Ga=d,d=I,i=370300,q=2\x1b\\",
             "\x1b_Ga=t,t=d,f=100,i=370293,"
         )));
-        assert_eq!(cold.matches("a=d,d=I").count(), 4);
+        assert_eq!(cold.matches("a=d,d=I").count(), 2);
         assert!(cold.contains("_Ga=t,t=d,f=100,i=370295,"));
     }
 

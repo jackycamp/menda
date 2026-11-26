@@ -53,13 +53,13 @@ impl Drop for Session {
     fn drop(&mut self) {
         let mut out = io::stdout().lock();
         let _ = out.write_all(b"\x1b[?2026l");
-        for id in GRIDS
-            .into_iter()
-            .chain(PATCHES)
-            .chain(detail::IMAGES)
-            .chain(detail_text::IMAGES)
-            .chain([CROSSHAIR, pulse::ID, focus::MARKS])
-        {
+        for id in GRIDS.into_iter().chain(PATCHES).chain([
+            CROSSHAIR,
+            pulse::ID,
+            focus::MARKS,
+            detail::IMAGE,
+            detail_text::IMAGE,
+        ]) {
             let _ = write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
         }
         let _ = out.write_all(b"\x1b[?1004l\x1b[<u\x1b[?25h\x1b[?1049l");

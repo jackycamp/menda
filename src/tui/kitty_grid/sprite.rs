@@ -48,6 +48,10 @@ pub(super) fn remove(out: &mut impl Write, image: u32, id: usize) -> io::Result<
     write!(out, "\x1b_Ga=d,d=i,i={image},p={id},q=2\x1b\\")
 }
 
+pub(super) fn free_image(out: &mut impl Write, image: u32) -> io::Result<()> {
+    write!(out, "\x1b_Ga=d,d=I,i={image},q=2\x1b\\")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

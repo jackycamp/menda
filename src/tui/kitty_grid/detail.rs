@@ -12,7 +12,7 @@ use std::ops::Range;
 
 type Point = [f64; 2];
 const NODE: Point = [0.145, 0.17];
-pub(super) const IMAGES: [u32; 2] = [370297, 370298];
+pub(super) const IMAGE: u32 = 370297;
 
 const SIZE: [usize; 2] = [120, 84];
 const RADII: Point = [84.0, 70.0];
@@ -135,7 +135,7 @@ impl Shape {
     }
 }
 
-pub(super) fn upload(out: &mut impl Write, slot: usize, foreground: [u8; 3]) -> io::Result<()> {
+fn upload(out: &mut impl Write, foreground: [u8; 3]) -> io::Result<()> {
     let [width, height] = ATLAS;
     let mut pixels = vec![0; width * height];
     let [w, h] = SIZE;
@@ -162,7 +162,7 @@ pub(super) fn upload(out: &mut impl Write, slot: usize, foreground: [u8; 3]) -> 
     }
     transmit(
         out,
-        IMAGES[slot],
+        IMAGE,
         width,
         height,
         &pixels,
@@ -172,18 +172,40 @@ pub(super) fn upload(out: &mut impl Write, slot: usize, foreground: [u8; 3]) -> 
 
 #[derive(Default)]
 pub(super) struct Workflow {
-    slot: Option<usize>,
+    graph_color: Option<[u8; 3]>,
+    text_style: Option<(Face, [u8; 3])>,
     graphs: Vec<usize>,
     text: Vec<usize>,
 }
 
 impl Workflow {
+    /// Replace shared assets inside the same synchronized update as their placements.
+    pub fn load(&mut self, out: &mut impl Write, view: Viewport, color: [u8; 3]) -> io::Result<()> {
+        if self.graph_color != Some(color) {
+            if self.graph_color.is_some() {
+                sprite::free_image(out, IMAGE)?;
+                self.graphs.clear();
+            }
+            upload(out, color)?;
+            self.graph_color = Some(color);
+        }
+        let face = Face::for_view(view);
+        if self.text_style != Some((face, color)) {
+            if self.text_style.is_some() {
+                sprite::free_image(out, detail_text::IMAGE)?;
+                self.text.clear();
+            }
+            face.upload(out, color)?;
+            self.text_style = Some((face, color));
+        }
+        Ok(())
+    }
+
     pub fn update(
         &mut self,
         out: &mut impl Write,
         view: Viewport,
         frame: &Frame,
-        slot: usize,
         focus: Focus,
     ) -> io::Result<RunningNodes> {
         let mut graphs = Vec::new();
@@ -209,7 +231,7 @@ impl Workflow {
                     }
                     let dim = focus.task_dim(Task { project, ordinal });
                     if let Some(graph) = projection.graph(shape, dim) {
-                        graph.put(out, view, IMAGES[slot], task, -1)?;
+                        graph.put(out, view, IMAGE, task, -1)?;
                         graphs.push(task);
                     }
                     let mut place_text = |id, kind, word, origin, center_x| -> io::Result<()> {
@@ -220,7 +242,7 @@ impl Workflow {
                         };
                         let source = face.source(kind, word, dim);
                         if let Some(sprite) = projection.text(frame, source, origin, center_x) {
-                            sprite.put(out, view, detail_text::IMAGES[slot], id, 0)?;
+                            sprite.put(out, view, detail_text::IMAGE, id, 0)?;
                             text.push(id);
                         }
                         Ok(())
@@ -258,19 +280,16 @@ impl Workflow {
                 }
             }
         }
-        if let Some(old) = self.slot {
-            for (image, previous, next) in [
-                (IMAGES[old], &self.graphs, &graphs),
-                (detail_text::IMAGES[old], &self.text, &text),
-            ] {
-                for &id in previous {
-                    if old != slot || next.binary_search(&id).is_err() {
-                        sprite::remove(out, image, id)?;
-                    }
+        for (image, previous, next) in [
+            (IMAGE, &self.graphs, &graphs),
+            (detail_text::IMAGE, &self.text, &text),
+        ] {
+            for &id in previous {
+                if next.binary_search(&id).is_err() {
+                    sprite::remove(out, image, id)?;
                 }
             }
         }
-        self.slot = Some(slot);
         self.graphs = graphs;
         self.text = text;
         Ok(running)

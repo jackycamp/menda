@@ -17,8 +17,9 @@ const PATCH_COUNT: usize = BANDS * COUNT;
 const WORLD_PERIOD: [f64; 2] = [3.0, ROOT3];
 // Two viewports can coexist during a resize. Reserve room in each half of
 // Kitty's 320 MiB decoded limit for the native graph atlas and small marks.
+// The two viewport slots share one set of graph and title banks.
 const MAX_VIEWPORT_BYTES: usize =
-    160 * 1024 * 1024 - DECODED_BYTES - detail_text::DECODED_BYTES - 64 * 1024;
+    160 * 1024 * 1024 - (DECODED_BYTES + detail_text::DECODED_BYTES) / 2 - 64 * 1024;
 pub(super) const MAX_PLACEMENTS: usize = (2 * COUNT + 1).pow(2);
 const OCTAVES: [i32; BANDS] = [-1, 0, 1, 2, 3, 4];
 const FULL_DENSITY_OCTAVE: i32 = 1;

@@ -4,7 +4,7 @@ use super::ink::{Palette, dim_alpha};
 use super::scene::{COUNT, TERRITORIES};
 use std::io::{self, Write};
 
-pub(super) const IMAGES: [u32; 2] = [370299, 370300];
+pub(super) const IMAGE: u32 = 370299;
 const CAPTIONS: [&str; 4] = ["SET", "RUN", "CHK", "END"];
 const COLUMNS: usize = 8;
 const MAX_TITLE: usize = 12;
@@ -55,7 +55,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Face {
     wide: bool,
 }
@@ -85,7 +85,7 @@ impl Face {
         ]
     }
 
-    pub fn upload(self, out: &mut impl Write, slot: usize, color: [u8; 3]) -> io::Result<()> {
+    pub fn upload(self, out: &mut impl Write, color: [u8; 3]) -> io::Result<()> {
         let mut pixels = vec![0; WIDTH * BANK_HEIGHT * 2];
         for (caption, text) in [Caption::Set, Caption::Run, Caption::Check, Caption::End]
             .into_iter()
@@ -105,7 +105,7 @@ impl Face {
         }
         transmit(
             out,
-            IMAGES[slot],
+            IMAGE,
             WIDTH,
             BANK_HEIGHT * 2,
             &pixels,
