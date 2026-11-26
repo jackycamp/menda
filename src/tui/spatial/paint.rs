@@ -4,7 +4,7 @@ use super::{
     hex::Hex,
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -17,7 +17,7 @@ pub(super) enum Interior {
 pub(super) struct Paint {
     pub buffer: Buffer,
     pub clip: BoxArea,
-    protected: HashSet<(u16, u16)>,
+    protected: Vec<bool>,
 }
 impl Paint {
     pub fn new(area: Rect) -> Self {
@@ -29,7 +29,45 @@ impl Paint {
                 w: i32::from(area.width),
                 h: i32::from(area.height),
             },
-            protected: HashSet::new(),
+            protected: vec![false; usize::from(area.width) * usize::from(area.height)],
+        }
+    }
+    fn index(&self, x: i32, y: i32) -> Option<usize> {
+        let area = self.buffer.area;
+        if x < i32::from(area.x)
+            || x >= i32::from(area.right())
+            || y < i32::from(area.y)
+            || y >= i32::from(area.bottom())
+        {
+            return None;
+        }
+        Some(
+            (y - i32::from(area.y)) as usize * usize::from(area.width)
+                + (x - i32::from(area.x)) as usize,
+        )
+    }
+    /// Known single-cell geometry bypasses grapheme processing and clears text protection.
+    fn cells(&mut self, left: i32, right: i32, y: i32, symbol: &str, style: Style) {
+        if y < self.clip.y || y >= self.clip.y + self.clip.h {
+            return;
+        }
+        let left = left.max(self.clip.x).max(i32::from(self.buffer.area.x));
+        let right = right
+            .min(self.clip.x + self.clip.w)
+            .min(i32::from(self.buffer.area.right()));
+        if left >= right {
+            return;
+        }
+        let Some(start) = self.index(left, y) else {
+            return;
+        };
+        let end = start + (right - left) as usize;
+        for (cell, protected) in self.buffer.content[start..end]
+            .iter_mut()
+            .zip(&mut self.protected[start..end])
+        {
+            cell.set_symbol(symbol).set_style(style);
+            *protected = false;
         }
     }
     pub fn text(&mut self, x: i32, y: i32, text: &str, style: Style, protect: bool) {
@@ -39,21 +77,20 @@ impl Paint {
             if width == 0 {
                 continue;
             }
-            if self.clip.contains(column, y) && self.clip.contains(column + width - 1, y) {
-                let position = (column as u16, y as u16);
-                if let Some(cell) = self.buffer.cell_mut(position) {
-                    cell.set_symbol(grapheme).set_style(style);
-                }
-                for offset in 0..width {
-                    let pos = ((column + offset) as u16, y as u16);
-                    self.protected.remove(&pos);
-                    if protect {
-                        self.protected.insert(pos);
-                    }
-                    if offset > 0
-                        && let Some(cell) = self.buffer.cell_mut(pos)
-                    {
-                        cell.set_symbol(" ").set_style(style);
+            if self.clip.contains(column, y)
+                && self.clip.contains(column + width - 1, y)
+                && let (Some(start), Some(_)) =
+                    (self.index(column, y), self.index(column + width - 1, y))
+            {
+                self.buffer.content[start]
+                    .set_symbol(grapheme)
+                    .set_style(style);
+                for offset in 0..width as usize {
+                    self.protected[start + offset] = protect;
+                    if offset > 0 {
+                        self.buffer.content[start + offset]
+                            .set_symbol(" ")
+                            .set_style(style);
                     }
                 }
             }
@@ -72,18 +109,27 @@ impl Paint {
             return;
         }
         for y in top..bottom {
-            for x in left..right {
-                let symbol = match (x == b.x, x == b.x + b.w - 1, y == b.y, y == b.y + b.h - 1) {
-                    (true, _, true, _) => "┌",
-                    (_, true, true, _) => "┐",
-                    (true, _, _, true) => "└",
-                    (_, true, _, true) => "┘",
-                    (_, _, true, _) | (_, _, _, true) => "─",
-                    (true, _, _, _) | (_, true, _, _) => "│",
-                    _ => " ",
-                };
-                self.text(x, y, symbol, style, false);
+            if y == b.y || y == b.y + b.h - 1 {
+                self.cells(left, right, y, "─", style);
+            } else {
+                self.cells(left, right, y, " ", style);
             }
+            let left_symbol = if y == b.y {
+                "┌"
+            } else if y == b.y + b.h - 1 {
+                "└"
+            } else {
+                "│"
+            };
+            let right_symbol = if y == b.y {
+                "┐"
+            } else if y == b.y + b.h - 1 {
+                "┘"
+            } else {
+                "│"
+            };
+            self.cells(b.x, b.x + 1, y, left_symbol, style);
+            self.cells(b.x + b.w - 1, b.x + b.w, y, right_symbol, style);
         }
         self.line(b.x + 2, b.y, label, (b.w - 4).max(0), style);
     }
@@ -102,17 +148,21 @@ impl Paint {
             let first = left.max(self.clip.x);
             let last = right.min(self.clip.x + self.clip.w - 1);
             if matches!(interior, Interior::Clear) {
-                for x in first..=last {
-                    let world_x = camera.x + (f64::from(x) - center_x) / scale;
-                    if hex.contains(world_x, world_y) {
-                        self.text(x, y, " ", style, false);
-                    }
+                let inside =
+                    |x| hex.contains(camera.x + (f64::from(x) - center_x) / scale, world_y);
+                let mut clear_first = first;
+                let mut clear_last = last;
+                // A convex polygon row is one contiguous span; only rounded endpoints can be outside.
+                while clear_first <= clear_last && !inside(clear_first) {
+                    clear_first += 1;
                 }
+                while clear_last >= clear_first && !inside(clear_last) {
+                    clear_last -= 1;
+                }
+                self.cells(clear_first, clear_last + 1, y, " ", style);
             }
             if y == top || y == bottom {
-                for x in first..=last {
-                    self.text(x, y, "─", style, false);
-                }
+                self.cells(first, last + 1, y, "─", style);
             } else {
                 let (previous_left, previous_right, _) = span(y - 1);
                 for (from, to, symbol) in [
@@ -127,9 +177,7 @@ impl Paint {
                         if world_y < hex.y { "\\" } else { "/" },
                     ),
                 ] {
-                    for x in from.max(self.clip.x)..=to.min(self.clip.x + self.clip.w - 1) {
-                        self.text(x, y, symbol, style, false);
-                    }
+                    self.cells(from, to + 1, y, symbol, style);
                 }
             }
         }
@@ -143,11 +191,11 @@ impl Paint {
     }
     pub fn crosshair(&mut self, x: i32, y: i32, inside: bool, style: Style) {
         for (dx, dy, ch) in [
-            (-2, 0, '─'),
-            (2, 0, '─'),
-            (0, -1, '│'),
-            (0, 1, '│'),
-            (0, 0, '+'),
+            (-2, 0, "─"),
+            (2, 0, "─"),
+            (0, -1, "│"),
+            (0, 1, "│"),
+            (0, 0, "+"),
         ] {
             if inside && (dx != 0 || dy != 0) {
                 continue;
@@ -155,7 +203,11 @@ impl Paint {
             let pos = ((x + dx) as u16, (y + dy) as u16);
             if let Some(cell) = self.buffer.cell(pos) {
                 let empty = cell.symbol() == " ";
-                if self.protected.contains(&pos) || !empty {
+                if self
+                    .index(x + dx, y + dy)
+                    .is_some_and(|index| self.protected[index])
+                    || !empty
+                {
                     if dx == 0
                         && dy == 0
                         && let Some(cell) = self.buffer.cell_mut(pos)
@@ -163,7 +215,7 @@ impl Paint {
                         cell.set_style(style.add_modifier(ratatui::style::Modifier::REVERSED));
                     }
                 } else {
-                    self.text(x + dx, y + dy, &ch.to_string(), style, false);
+                    self.cells(x + dx, x + dx + 1, y + dy, ch, style);
                 }
             }
         }
@@ -201,20 +253,20 @@ impl Paint {
         }
         for ((x, y), mask) in masks {
             let ch = match mask {
-                1 | 4 | 5 => '│',
-                2 | 8 | 10 => '─',
-                6 => '┌',
-                12 => '┐',
-                3 => '└',
-                9 => '┘',
-                7 => '├',
-                13 => '┤',
-                14 => '┬',
-                11 => '┴',
-                15 => '┼',
-                _ => ' ',
+                1 | 4 | 5 => "│",
+                2 | 8 | 10 => "─",
+                6 => "┌",
+                12 => "┐",
+                3 => "└",
+                9 => "┘",
+                7 => "├",
+                13 => "┤",
+                14 => "┬",
+                11 => "┴",
+                15 => "┼",
+                _ => " ",
             };
-            self.text(x, y, &ch.to_string(), style, false);
+            self.cells(x, x + 1, y, ch, style);
         }
     }
 }
@@ -414,5 +466,107 @@ mod hex_tests {
             before,
             "field shares the reversible world transform"
         );
+    }
+}
+
+#[cfg(test)]
+mod equivalence_tests {
+    use super::*;
+    use ratatui::style::Modifier;
+    #[test]
+    fn clipped_geometry_preserves_text_path_cells_styles_and_protection() {
+        let area = Rect::new(7, 4, 30, 12);
+        let mut fast = Paint::new(area);
+        let mut reference = Paint::new(area);
+        let initial = Style::new().add_modifier(Modifier::BOLD);
+        for paint in [&mut fast, &mut reference] {
+            paint.text(8, 7, "e\u{301} 👩‍💻 with spaces", initial, true);
+        }
+        let b = BoxArea {
+            x: -8_000_000,
+            y: 5,
+            w: 8_000_026,
+            h: 10,
+        };
+        let style = Style::new().add_modifier(Modifier::DIM);
+        fast.box_at(b, "label", style);
+        for y in b.y.max(reference.clip.y)..(b.y + b.h).min(reference.clip.y + reference.clip.h) {
+            for x in b.x.max(reference.clip.x)..(b.x + b.w).min(reference.clip.x + reference.clip.w)
+            {
+                let symbol = match (x == b.x, x == b.x + b.w - 1, y == b.y, y == b.y + b.h - 1) {
+                    (true, _, true, _) => "┌",
+                    (_, true, true, _) => "┐",
+                    (true, _, _, true) => "└",
+                    (_, true, _, true) => "┘",
+                    (_, _, true, _) | (_, _, _, true) => "─",
+                    (true, _, _, _) | (_, true, _, _) => "│",
+                    _ => " ",
+                };
+                reference.text(x, y, symbol, style, false);
+            }
+        }
+        reference.line(b.x + 2, b.y, "label", b.w - 4, style);
+        assert_eq!(fast.buffer, reference.buffer);
+        assert_eq!(fast.protected, reference.protected);
+        for (x, y) in [(12, 5), (17, 6), (14, 9)] {
+            fast.crosshair(x, y, false, initial);
+            reference.crosshair(x, y, false, initial);
+        }
+        assert_eq!(
+            fast.buffer, reference.buffer,
+            "crosshair respects the same text and space mask"
+        );
+    }
+    #[test]
+    fn polygon_span_clear_matches_individual_cell_containment() {
+        let area = Rect::new(5, 7, 40, 16);
+        for zoom in [-7, -3, 0, 8, 40] {
+            let camera = Camera {
+                x: 12.25,
+                y: -8.5,
+                zoom,
+            };
+            let hex = Hex {
+                x: 23.0,
+                y: 31.5,
+                radius: 256.0,
+            };
+            let style = Style::new().add_modifier(Modifier::DIM);
+            let mut fast = Paint::new(area);
+            let mut reference = Paint::new(area);
+            for paint in [&mut fast, &mut reference] {
+                for y in area.y..area.bottom() {
+                    paint.text(
+                        i32::from(area.x),
+                        i32::from(y),
+                        &"X".repeat(usize::from(area.width)),
+                        Style::new(),
+                        true,
+                    );
+                }
+            }
+            fast.hex(hex, &camera, area, Interior::Clear, style);
+            let (_, top) = camera.point(area, hex.x, hex.y - hex.half_height());
+            let (_, bottom) = camera.point(area, hex.x, hex.y + hex.half_height());
+            for y in top.max(i32::from(area.y))..=bottom.min(i32::from(area.bottom()) - 1) {
+                let (left, right, world_y) = hex.screen_row(&camera, area, y);
+                for x in left.max(i32::from(area.x))..=right.min(i32::from(area.right()) - 1) {
+                    let world_x = camera.x
+                        + f64::from(x - i32::from(area.x + area.width / 2)) / camera.scale();
+                    if hex.contains(world_x, world_y) {
+                        reference.text(x, y, " ", style, false);
+                    }
+                }
+            }
+            reference.hex(hex, &camera, area, Interior::Preserve, style);
+            assert_eq!(
+                fast.buffer, reference.buffer,
+                "same clipped polygon at zoom{zoom}"
+            );
+            assert_eq!(
+                fast.protected, reference.protected,
+                "same protection at zoom{zoom}"
+            );
+        }
     }
 }
