@@ -20,9 +20,20 @@ fn fictional_nodes_have_distinct_selection_and_never_override_a_real_record() {
     );
     let task = &app.source.tasks[0];
     let output = spatial::node_text(&app, task, Some(second));
-    assert!(output.0.contains("Fictional session"));
-    assert!(output.1.contains("Fictional"));
-    assert!(output.2.contains("No provider or subprocess ran"));
+    let node = &task.demo_graph.as_ref().expect("fictional graph").nodes[1];
+    assert_eq!(
+        output,
+        (
+            format!("Fictional session: {}", node.session),
+            "Fictional output".into(),
+            node.output.clone()
+        )
+    );
+    assert_ne!(
+        spatial::node_text(&app, task, Some(first)),
+        output,
+        "node navigation changes exact session and output"
+    );
     let mut task = app.source.tasks.remove(0);
     task.record=Some(serde_json::from_value(serde_json::json!({"id":"real","project_id":"project","title":"Real task","objective":"Real history only","acceptance":"","status":"todo","revision":1,"created_at":1,"updated_at":1})).expect("persistent task"));
     let recorded = Graph::recorded(&task, &[], &[]);

@@ -563,39 +563,60 @@ pub(super) fn wrap_excerpt(text: &str, width: usize, rows: usize) -> Vec<String>
         return vec![];
     }
     let mut output = vec![String::new()];
+    let mut line_width = 0;
+    let mut ascii_line = true;
     for word in text.split_whitespace() {
-        if !output.last().expect("one initial line").is_empty() {
-            let last = output.last().expect("one initial line");
-            if last.width() + 1 + word.width() <= width {
+        if !output.last().expect("initial line").is_empty() {
+            if line_width + 1 + word.width() <= width {
                 output.last_mut().expect("line exists").push(' ');
+                line_width += 1;
             } else {
+                if output.len() == rows {
+                    return truncated_excerpt(output, width);
+                }
                 output.push(String::new());
+                line_width = 0;
+                ascii_line = true;
             }
         }
         for grapheme in word.graphemes(true) {
-            let cells = grapheme.width();
+            let ascii = grapheme.len() == 1 && grapheme.as_bytes()[0].is_ascii_graphic();
+            let cells = if ascii { 1 } else { grapheme.width() };
             if cells > width {
                 continue;
             }
-            if output.last().expect("line exists").width() + cells > width {
+            if line_width + cells > width {
+                if output.len() == rows {
+                    return truncated_excerpt(output, width);
+                }
                 output.push(String::new());
+                line_width = 0;
+                ascii_line = true;
             }
-            output.last_mut().expect("line exists").push_str(grapheme);
+            let line = output.last_mut().expect("line exists");
+            line.push_str(grapheme);
+            if ascii_line && ascii {
+                line_width += 1;
+            } else {
+                // Unicode string widths can depend on adjacent graphemes, such as ligatures.
+                ascii_line = false;
+                line_width = line.width();
+            }
         }
     }
-    if output.len() > rows {
-        output.truncate(rows);
-        let last = output.last_mut().expect("positive row count");
-        while last.width() >= width {
-            let index = last
-                .grapheme_indices(true)
-                .next_back()
-                .map(|(i, _)| i)
-                .unwrap_or(0);
-            last.truncate(index);
-        }
-        last.push('…');
+    output
+}
+fn truncated_excerpt(mut output: Vec<String>, width: usize) -> Vec<String> {
+    let last = output.last_mut().expect("positive row count");
+    while last.width() >= width {
+        let index = last
+            .grapheme_indices(true)
+            .next_back()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        last.truncate(index);
     }
+    last.push('…');
     output
 }
 
@@ -609,3 +630,7 @@ pub(in crate::tui) fn short_line(text: &str, width: usize) -> String {
 #[cfg(test)]
 #[path = "render_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "wrap_tests.rs"]
+mod wrap_tests;
