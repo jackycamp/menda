@@ -52,6 +52,7 @@ impl Drop for Session {
         for id in GRIDS
             .into_iter()
             .chain(PATCHES)
+            .chain(detail::IMAGES)
             .chain([CROSSHAIR, pulse::ID])
         {
             let _ = write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");

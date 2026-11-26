@@ -1,5 +1,5 @@
 //! Retained grid and patch textures share the same source pixel lattice per zoom band.
-use super::detail::Mode;
+use super::detail::{DECODED_BYTES, Mode};
 use super::island::{self, Bounds, Style};
 use super::packing::{self, Packing};
 use super::scene::{COUNT, TERRITORIES};
@@ -14,9 +14,9 @@ const RADIUS: f64 = 30.0;
 const BANDS: usize = 6;
 const PATCH_COUNT: usize = BANDS * COUNT;
 const WORLD_PERIOD: [f64; 2] = [3.0, ROOT3];
-// Two viewports can coexist during a resize. Each can use half of Kitty's
-// 320 MiB decoded limit, less a reserve for the fixed marker.
-const MAX_VIEWPORT_BYTES: usize = 160 * 1024 * 1024 - 64 * 1024;
+// Two viewports can coexist during a resize. Reserve room in each half of
+// Kitty's 320 MiB decoded limit for the native graph atlas and small marks.
+const MAX_VIEWPORT_BYTES: usize = 160 * 1024 * 1024 - DECODED_BYTES - 64 * 1024;
 pub(super) const MAX_PLACEMENTS: usize = (2 * COUNT + 1).pow(2);
 const OCTAVES: [i32; BANDS] = [-1, 0, 1, 2, 3, 4];
 const FULL_DENSITY_OCTAVE: i32 = 1;
@@ -135,6 +135,7 @@ impl Sheet {
         Frame {
             axes,
             band,
+            index,
             grid: self.grids.offsets[index],
             patches: std::array::from_fn(|i| self.patches.offsets[index * COUNT + i]),
             covers,
@@ -328,6 +329,7 @@ pub(super) struct Placement {
 pub(super) struct Frame {
     axes: [Axis; 2],
     band: Band,
+    index: usize,
     grid: [usize; 2],
     patches: [[usize; 2]; COUNT],
     covers: [Option<[usize; 4]>; COUNT],
@@ -337,6 +339,10 @@ pub(super) struct Frame {
 impl Frame {
     pub fn detail(&self) -> bool {
         self.band.mode == Mode::Detail
+    }
+
+    pub fn graph_profile(&self) -> Option<usize> {
+        self.detail().then_some(self.index.saturating_sub(3))
     }
 
     pub fn shows(&self, territory: usize) -> bool {

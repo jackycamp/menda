@@ -1,5 +1,5 @@
 //! Draw shared-edge territory masks for the direct Kitty demo.
-use super::detail::{self, Mode};
+use super::detail::Mode;
 use super::ink::{self, Line};
 use super::scene::{COUNT, TERRITORIES, TaskState, Territory, task_state};
 use crate::tui::spatial::{HEX_DIRECTIONS, HEX_VERTICES};
@@ -134,46 +134,79 @@ fn mask(
         let r_max = (axial(1, origin[1] + height as i64) - f64::from(q) / 2.0).ceil() as i32 + 3;
         for r in r_min..=r_max {
             let points = source_points(q, r, period);
-            let occupied = owner((q, r)).is_some();
             let overlaps = points[0].0 >= origin[0] as f64
                 && points[3].0 < origin[0] as f64 + width as f64
                 && points[1].1 >= origin[1] as f64
                 && points[4].1 < origin[1] as f64 + height as f64;
-            if occupied && overlaps {
-                let state = task_state((q, r));
-                match mode {
-                    Mode::Overview => paint_cell(&mut pixels, width, origin, period, (q, r), state),
-                    Mode::Detail => {
-                        detail::paint(&mut pixels, width, origin, period, stroke, (q, r), state)
-                    }
-                }
+            if mode == Mode::Overview && overlaps && owner((q, r)).is_some() {
+                paint_cell(
+                    &mut pixels,
+                    width,
+                    origin,
+                    period,
+                    (q, r),
+                    task_state((q, r)),
+                );
             }
             for side in 0..3 {
                 let ink = match mode {
                     Mode::Overview => edge(q, r, side, &owner),
-                    Mode::Detail => {
-                        let (dq, dr) = HEX_DIRECTIONS[side];
-                        if occupied && owner((q + dq, r + dr)).is_some() {
-                            continue;
-                        }
-                        Line::Grid
-                    }
+                    Mode::Detail => detail_edge(q, r, side, &owner),
                 };
                 edges.push(([points[side], points[side + 1]], ink));
             }
         }
     }
     for (points, ink) in edges {
-        let weight = if ink == Line::Seam {
-            stroke * 0.72
-        } else {
-            stroke
-        };
-        line(&mut pixels, width, origin, points, weight, |coverage| {
-            ink.sample(coverage)
-        });
+        draw_edge(&mut pixels, width, origin, points, stroke, mode, ink);
     }
     pixels
+}
+
+fn detail_edge(q: i32, r: i32, side: usize, owner: impl Fn((i32, i32)) -> Option<usize>) -> Line {
+    let (dq, dr) = HEX_DIRECTIONS[side];
+    [(q, r), (q + dq, r + dr)]
+        .into_iter()
+        .filter(|&cell| owner(cell).is_some())
+        .map(task_state)
+        .max()
+        .map_or(Line::Grid, Line::Outline)
+}
+
+fn draw_edge(
+    pixels: &mut [u8],
+    width: usize,
+    origin: [i64; 2],
+    [a, b]: [(f64, f64); 2],
+    stroke: f64,
+    mode: Mode,
+    ink: Line,
+) {
+    let (width_factor, strength) = match (mode, ink) {
+        (Mode::Overview, Line::Seam) => (0.72, 1.0),
+        (Mode::Detail, Line::Outline(TaskState::NotStarted)) => (1.0, 0.70),
+        (Mode::Detail, Line::Outline(TaskState::Paused)) => (1.12, 0.86),
+        (Mode::Detail, Line::Outline(_)) => (1.14, 1.0),
+        _ => (1.0, 1.0),
+    };
+    let sample = |coverage| ink.sample(coverage * strength);
+    let stroke = stroke * width_factor;
+    if mode == Mode::Detail && ink == Line::Outline(TaskState::Paused) {
+        let at = |t: f64| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        for dash in 0..4 {
+            let t = f64::from(dash) / 4.0;
+            line(
+                pixels,
+                width,
+                origin,
+                [at(t + 0.025), at(t + 0.19)],
+                stroke,
+                sample,
+            );
+        }
+    } else {
+        line(pixels, width, origin, [a, b], stroke, sample);
+    }
 }
 
 fn paint_cell(
@@ -383,6 +416,41 @@ mod tests {
             palette.rgba(Line::Outline(TaskState::Paused).sample(1.0)),
             palette.rgba(Line::Outline(TaskState::NotStarted).sample(1.0)),
         );
+    }
+
+    #[test]
+    fn detail_keeps_one_status_edge_on_the_lattice_without_fill_or_inset() {
+        let period = [90, 52];
+        let origin = [-40, -40];
+        let [w, h] = [130, 120];
+        let pixels = mask(
+            Style {
+                period,
+                stroke: 1.35,
+                mode: Mode::Detail,
+            },
+            origin,
+            [w, h],
+            owner,
+        );
+        let at = |x: i64, y: i64| pixels[(y - origin[1]) as usize * w + (x - origin[0]) as usize];
+        let palette = ink::Palette::Tasks([221; 3]);
+        let (rgb, alpha) = palette.rgba(at(0, -26));
+        assert_eq!(rgb, ink::TEAL);
+        assert!(alpha > 100);
+        assert_eq!(at(0, -23), 0, "no inset edge");
+        assert_eq!(at(0, 0), 0, "no fill or graph in the map patch");
+        assert_eq!(palette.rgba(at(22, 12)).0, ink::TEAL);
+        // The blocked Delta cell wins on the shared edge in either direction.
+        assert_eq!(
+            detail_edge(6, 0, 0, owner),
+            Line::Outline(TaskState::Blocked)
+        );
+        assert_eq!(
+            detail_edge(7, 0, 3, owner),
+            Line::Outline(TaskState::Blocked)
+        );
+        assert_eq!(detail_edge(100, 100, 0, owner), Line::Grid);
     }
 
     #[test]
