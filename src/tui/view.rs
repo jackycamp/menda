@@ -52,20 +52,31 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
     .areas(area);
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from(if app.live.is_none() {
-                "Menda | Demo | fixtures only; nothing runs or persists"
+            Line::from(if app.large_demo {
+                format!(
+                    "Menda | Large Demo | {} projects / {} tasks | fictional graphs",
+                    app.source
+                        .tasks
+                        .iter()
+                        .map(|task| task.draft.repo.as_str())
+                        .collect::<std::collections::HashSet<_>>()
+                        .len(),
+                    app.source.tasks.len()
+                )
+            } else if app.live.is_none() {
+                "Menda | Demo | fixtures only; nothing runs or persists".to_owned()
             } else if app.simulation {
                 if app.connected {
-                    "Menda | SIMULATION | no real agents, code changes, or tests"
+                    "Menda | SIMULATION | no real agents, code changes, or tests".to_owned()
                 } else {
-                    "Menda | SIMULATION | reconnecting; input retained"
+                    "Menda | SIMULATION | reconnecting; input retained".to_owned()
                 }
             } else if app.fixture_execution {
-                "Menda | FIXTURE EXECUTION | real local subprocess; no provider"
+                "Menda | FIXTURE EXECUTION | real local subprocess; no provider".to_owned()
             } else if app.connected {
-                "Menda | Connected | durable Todo preparation"
+                "Menda | Connected | durable Todo preparation".to_owned()
             } else {
-                "Menda | Disconnected | reconnecting; input retained"
+                "Menda | Disconnected | reconnecting; input retained".to_owned()
             })
             .style(ACCENT),
             Line::from(selected_context(app, usize::from(header.width))),

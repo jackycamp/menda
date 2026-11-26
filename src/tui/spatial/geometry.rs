@@ -31,7 +31,7 @@ impl Camera {
         )
     }
     pub fn zoom(&mut self, delta: i32) {
-        self.zoom = (self.zoom + delta).clamp(-24, 40);
+        self.zoom = (self.zoom + delta).clamp(-64, 40);
     }
     pub fn pan(&mut self, dx: i32, dy: i32) {
         self.x = (self.x + f64::from(dx) * 3.0 / self.scale()).clamp(-CAMERA_EXTENT, CAMERA_EXTENT);

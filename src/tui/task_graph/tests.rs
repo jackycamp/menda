@@ -409,7 +409,7 @@ fn late_history_keeps_the_selected_step_identity() {
     ));
     app.source.tasks = vec![task];
     app.spatial.selection = Some(app.source.tasks[0].key().to_owned());
-    app.graph_node = Some(Step::Implement);
+    app.graph_node = Some(NodeKey::Role(Step::Implement));
     assert_eq!(app.task_graph().nodes.len(), 1);
     app.executions.insert(
         "task".into(),
@@ -425,11 +425,11 @@ fn late_history_keeps_the_selected_step_identity() {
         .expect("render");
     assert_eq!(
         app.graph_node,
-        Some(Step::Implement),
+        Some(NodeKey::Role(Step::Implement)),
         "new history must not move the selected role"
     );
     app.move_graph(KeyCode::Left);
-    assert_eq!(app.graph_node, Some(Step::Plan));
+    assert_eq!(app.graph_node, Some(NodeKey::Role(Step::Plan)));
 }
 
 #[test]

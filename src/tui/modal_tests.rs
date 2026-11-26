@@ -90,13 +90,20 @@ fn graph_navigation_preserves_board_selection_and_results_during_resize() {
         assert!(!text.contains(removed), "graph modal must omit {removed}");
     }
     press(&mut app, KeyCode::Right);
-    assert_eq!(app.graph_node, Some(crate::core::workflow::Step::Implement));
+    assert_eq!(
+        app.graph_node,
+        Some(task_graph::NodeKey::Role(
+            crate::core::workflow::Step::Implement
+        ))
+    );
     assert_eq!(app.selected(), selected);
     press(&mut app, KeyCode::Char('o'));
     assert!(matches!(app.screen, Screen::Details));
     assert_eq!(
         app.graph_node,
-        Some(crate::core::workflow::Step::Implement),
+        Some(task_graph::NodeKey::Role(
+            crate::core::workflow::Step::Implement
+        )),
         "disabled Open must not change selection or launch work"
     );
     for code in [
@@ -107,7 +114,12 @@ fn graph_navigation_preserves_board_selection_and_results_during_resize() {
     ] {
         press(&mut app, code);
     }
-    assert_eq!(app.graph_node, Some(crate::core::workflow::Step::Implement));
+    assert_eq!(
+        app.graph_node,
+        Some(task_graph::NodeKey::Role(
+            crate::core::workflow::Step::Implement
+        ))
+    );
     for (width, height) in [(40, 15), (20, 14), (12, 5), (140, 40)] {
         terminal.backend_mut().resize(width, height);
         terminal.autoresize().expect("resize");
@@ -128,7 +140,9 @@ fn graph_navigation_preserves_board_selection_and_results_during_resize() {
     press(&mut app, KeyCode::Enter);
     assert_eq!(
         app.graph_node,
-        Some(crate::core::workflow::Step::Implement),
+        Some(task_graph::NodeKey::Role(
+            crate::core::workflow::Step::Implement
+        )),
         "reopening keeps the inspected graph node"
     );
 }
@@ -189,7 +203,12 @@ fn task_graph_uses_the_expected_spatial_layout_in_actual_terminal_frames() {
             );
         }
         press(&mut app, KeyCode::Right);
-        assert_eq!(app.graph_node, Some(crate::core::workflow::Step::Implement));
+        assert_eq!(
+            app.graph_node,
+            Some(task_graph::NodeKey::Role(
+                crate::core::workflow::Step::Implement
+            ))
+        );
         press(
             &mut app,
             if width == 80 {
@@ -198,6 +217,11 @@ fn task_graph_uses_the_expected_spatial_layout_in_actual_terminal_frames() {
                 KeyCode::Right
             },
         );
-        assert_eq!(app.graph_node, Some(crate::core::workflow::Step::Review));
+        assert_eq!(
+            app.graph_node,
+            Some(task_graph::NodeKey::Role(
+                crate::core::workflow::Step::Review
+            ))
+        );
     }
 }

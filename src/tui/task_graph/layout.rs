@@ -250,7 +250,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, graph: &Graph, selected: usi
         let label = if rect.width < CARD_WIDTH && node.step == Some(Step::Assess) {
             "Assess"
         } else {
-            node.label
+            node.label.as_str()
         };
         frame.render_widget(
             Paragraph::new(vec![

@@ -19,10 +19,26 @@ use crate::model::Task;
 
 mod layout;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::tui) enum NodeKey {
+    Role(Step),
+    Demo(u32),
+    Task,
+}
+impl NodeKey {
+    pub fn step(self) -> Option<Step> {
+        if let Self::Role(step) = self {
+            Some(step)
+        } else {
+            None
+        }
+    }
+}
 #[derive(Debug)]
 pub(super) struct Node {
     pub(super) step: Option<Step>,
-    pub(super) label: &'static str,
+    pub(super) label: String,
+    pub(super) key: NodeKey,
     pub(super) status: &'static str,
 }
 
@@ -38,7 +54,8 @@ impl Graph {
         let index = index.unwrap_or_else(|| {
             self.nodes.push(Node {
                 step: Some(step),
-                label: step.label(),
+                label: step.label().into(),
+                key: NodeKey::Role(step),
                 status,
             });
             self.nodes.len() - 1
@@ -94,6 +111,18 @@ impl Graph {
                     graph.visit(*step, "Running", &mut previous);
                 }
             }
+        } else if let Some(fixture) = &task.demo_graph {
+            graph.nodes = fixture
+                .nodes
+                .iter()
+                .map(|node| Node {
+                    step: None,
+                    key: NodeKey::Demo(node.id),
+                    label: node.label.clone(),
+                    status: node.status,
+                })
+                .collect();
+            graph.edges = fixture.edges.clone();
         } else {
             // Demo history is explicitly static; it never represents provider sessions.
             for (step, _) in [Step::Plan, Step::Implement, Step::Review, Step::Assess]
@@ -117,7 +146,8 @@ impl Graph {
         if graph.nodes.is_empty() {
             graph.nodes.push(Node {
                 step: None,
-                label: "Task",
+                label: "Task".into(),
+                key: NodeKey::Task,
                 status: task.status.label(),
             });
         }
@@ -222,10 +252,10 @@ impl App {
         let index = graph
             .nodes
             .iter()
-            .position(|node| node.step == self.graph_node)
+            .position(|node| Some(node.key) == self.graph_node)
             .unwrap_or(0);
         let next = layout::move_selection(self.graph_area, &graph, index, code);
-        self.graph_node = graph.nodes.get(next).and_then(|node| node.step);
+        self.graph_node = graph.nodes.get(next).map(|node| node.key);
     }
 }
 
@@ -278,9 +308,9 @@ pub(super) fn render(frame: &mut Frame, body: Rect, app: &mut App) {
     let selected = graph
         .nodes
         .iter()
-        .position(|node| node.step == app.graph_node)
+        .position(|node| Some(node.key) == app.graph_node)
         .unwrap_or(0);
-    app.graph_node = graph.nodes[selected].step;
+    app.graph_node = Some(graph.nodes[selected].key);
     let open_row = if inner.width < 24 { 0 } else { 1 };
     let title_width = if open_row == 0 {
         inner.width.saturating_sub(6)

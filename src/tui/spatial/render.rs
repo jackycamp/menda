@@ -46,8 +46,22 @@ pub(super) fn latest_execution<'a>(
 pub(in crate::tui) fn node_text(
     app: &App,
     task: &Task,
-    step: Option<Step>,
+    key: Option<super::super::task_graph::NodeKey>,
 ) -> (String, String, String) {
+    if task.record.is_none()
+        && let Some(super::super::task_graph::NodeKey::Demo(id)) = key
+        && let Some(node) = task
+            .demo_graph
+            .as_ref()
+            .and_then(|graph| graph.nodes.iter().find(|node| node.id == id))
+    {
+        return (
+            format!("Fictional session: {}", node.session),
+            "Fictional output".into(),
+            node.output.clone(),
+        );
+    }
+    let step = key.and_then(super::super::task_graph::NodeKey::step);
     if let Some(execution) = latest_execution(app, task, step) {
         let session = app
             .spatial
@@ -125,35 +139,32 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     let map = area;
     let mut scene = Scene::new(&app.source);
     if app.live.is_none() {
+        let known: std::collections::HashSet<_> = app
+            .source
+            .placements
+            .iter()
+            .map(|p| (p.target.kind(), p.target.id()))
+            .collect();
+        let parents: std::collections::HashMap<_, _> =
+            scene.islands.iter().map(|p| (p.id.as_str(), p)).collect();
+        let mut missing = Vec::new();
         for island in &scene.islands {
-            if app.source.placements.iter().any(|p| {
-                p.target
-                    == Target::Project {
+            if !known.contains(&("project", island.id.as_str())) {
+                missing.push(Placement {
+                    target: Target::Project {
                         id: island.id.clone(),
-                    }
-            }) {
-                continue;
+                    },
+                    x: island.x as i32,
+                    y: island.y as i32,
+                    revision: 1,
+                });
             }
-            app.source.placements.push(Placement {
-                target: Target::Project {
-                    id: island.id.clone(),
-                },
-                x: island.x as i32,
-                y: island.y as i32,
-                revision: 1,
-            });
         }
         for tile in &scene.tiles {
-            if app.source.placements.iter().any(|p| {
-                p.target
-                    == Target::Task {
-                        id: tile.key.clone(),
-                    }
-            }) {
-                continue;
-            }
-            if let Some(parent) = scene.islands.iter().find(|p| p.id == tile.project) {
-                app.source.placements.push(Placement {
+            if !known.contains(&("task", tile.key.as_str()))
+                && let Some(parent) = parents.get(tile.project.as_str())
+            {
+                missing.push(Placement {
                     target: Target::Task {
                         id: tile.key.clone(),
                     },
@@ -163,6 +174,7 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
                 });
             }
         }
+        app.source.placements.extend(missing);
     }
     if !app.spatial.initialized && !scene.tiles.is_empty() {
         let min_x = scene
@@ -185,12 +197,19 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
             .iter()
             .map(|p| p.y + p.top + p.height)
             .fold(f64::NEG_INFINITY, f64::max);
-        app.spatial.camera.x = (min_x + max_x) / 2.0;
-        app.spatial.camera.y = (min_y + max_y) / 2.0;
-        let fit = ((f64::from(map.width) - 6.0) / (max_x - min_x))
-            .min((f64::from(map.height) - 6.0) * 2.0 / (max_y - min_y))
+        let fit_area = if app.large_demo {
+            Rect::new(map.x + 27, map.y, map.width.saturating_sub(27), map.height)
+        } else {
+            map
+        };
+        let fit = ((f64::from(fit_area.width) - 6.0) / (max_x - min_x))
+            .min((f64::from(fit_area.height) - 6.0) * 2.0 / (max_y - min_y))
             .min(0.18);
-        app.spatial.camera.zoom = (8.0 * (fit / 0.125).log2()).floor().clamp(-24.0, 40.0) as i32;
+        app.spatial.camera.zoom = (8.0 * (fit / 0.125).log2()).floor().clamp(-64.0, 40.0) as i32;
+        let scale = app.spatial.camera.scale();
+        app.spatial.camera.x = (min_x + max_x) / 2.0
+            - f64::from(fit_area.x + fit_area.width / 2 - map.x - map.width / 2) / scale;
+        app.spatial.camera.y = (min_y + max_y) / 2.0;
         let first = &scene.tiles[0];
         if app.spatial.selection.is_none() {
             app.spatial.selection = Some(first.key.clone());
@@ -207,8 +226,14 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
         i32::from(map.x) + 1,
         i32::from(map.y),
         &format!(
-            "Surveyor  {:.2}x  ({:.0},{:.0})",
-            scale, app.spatial.camera.x, app.spatial.camera.y
+            "Surveyor  {}x  ({:.0},{:.0})",
+            if scale < 0.01 {
+                format!("{scale:.4}")
+            } else {
+                format!("{scale:.2}")
+            },
+            app.spatial.camera.x,
+            app.spatial.camera.y
         ),
         i32::from(map.width) - 2,
         DIM,
@@ -255,10 +280,10 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
             let task = &app.source.tasks[tile.index];
             let (cx, cy) = app.spatial.camera.point(map, tile.x, tile.y);
             let bounds = BoxArea {
-                x: cx - (84.0 * scale).round() as i32 / 2,
-                y: cy - (48.0 * scale * 0.5).round() as i32 / 2,
-                w: (84.0 * scale).round().max(18.0) as i32,
-                h: (48.0 * scale * 0.5).round().max(5.0) as i32,
+                x: cx - (tile.width * scale).round() as i32 / 2,
+                y: cy - (tile.height * scale * 0.5).round() as i32 / 2,
+                w: (tile.width * scale).round().max(18.0) as i32,
+                h: (tile.height * scale * 0.5).round().max(5.0) as i32,
             };
             if bounds.x + bounds.w < paint.clip.x
                 || bounds.x > paint.clip.x + paint.clip.w
@@ -284,15 +309,27 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
                     style,
                 );
             } else {
-                let step = graph_in_tile(
-                    &mut paint,
-                    app,
-                    task,
-                    &graph,
-                    bounds,
-                    map,
-                    selected && matches!(app.screen, super::super::Screen::Map),
-                );
+                let step = if task.record.is_none() && task.demo_graph.is_some() {
+                    super::demo_graph::render(
+                        &mut paint,
+                        app,
+                        task,
+                        tile,
+                        bounds,
+                        map,
+                        selected && matches!(app.screen, super::super::Screen::Map),
+                    )
+                } else {
+                    graph_in_tile(
+                        &mut paint,
+                        app,
+                        task,
+                        &graph,
+                        bounds,
+                        map,
+                        selected && matches!(app.screen, super::super::Screen::Map),
+                    )
+                };
                 if selected {
                     selected_step = step;
                 }
@@ -325,7 +362,7 @@ fn graph_in_tile(
     b: BoxArea,
     map: Rect,
     selected: bool,
-) -> Option<Step> {
+) -> Option<super::super::task_graph::NodeKey> {
     let count = graph.nodes.len() as i32;
     if count == 0 {
         return None;
@@ -405,7 +442,7 @@ fn graph_in_tile(
             .min_by_key(|(_, node)| {
                 (node.x + node.w / 2 - cursor.0).abs() + (node.y + node.h / 2 - cursor.1).abs()
             })
-            .and_then(|(index, _)| graph.nodes[index].step)
+            .map(|(index, _)| graph.nodes[index].key)
     } else {
         None
     };
@@ -425,12 +462,12 @@ fn graph_in_tile(
                 .take((width - 4).max(1) as usize)
                 .collect::<String>()
         } else {
-            node.label.into()
+            node.label.clone()
         };
         paint.box_at(rect, &label, style);
         paint.line(rect.x + 2, rect.y + 1, node.status, rect.w - 4, style);
         if detailed {
-            let (session, source, text) = node_text(app, task, node.step);
+            let (session, source, text) = node_text(app, task, Some(node.key));
             paint.line(rect.x + 2, rect.y + 2, &session, rect.w - 4, DIM);
             paint.line(
                 rect.x + 2,

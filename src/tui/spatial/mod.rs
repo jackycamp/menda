@@ -1,5 +1,6 @@
 //! World-anchored Surveyor navigation and presentation of durable tasks.
 mod controls;
+mod demo_graph;
 mod geometry;
 mod hex;
 mod paint;

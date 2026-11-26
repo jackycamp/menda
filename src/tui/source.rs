@@ -22,6 +22,14 @@ impl TaskCache {
             deleted: HashSet::new(),
         }
     }
+    pub(super) fn demo_large() -> Self {
+        let (tasks, placements) = crate::demo::large::fixtures();
+        Self {
+            tasks,
+            placements,
+            ..Self::default()
+        }
+    }
     pub(super) fn save_demo(
         &mut self,
         draft: Draft,
@@ -106,7 +114,14 @@ impl TaskCache {
     }
 
     pub(super) fn delete_demo(&mut self, index: usize) -> Result<(), &'static str> {
-        self.tasks.get(index).ok_or("Task no longer exists.")?;
+        let key = self
+            .tasks
+            .get(index)
+            .ok_or("Task no longer exists.")?
+            .key()
+            .to_owned();
+        self.placements
+            .retain(|p| p.target != crate::core::layout::Target::Task { id: key.clone() });
         self.tasks.remove(index);
         Ok(())
     }

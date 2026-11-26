@@ -43,7 +43,8 @@ struct App {
     connected: bool,
     simulation: bool,
     fixture_execution: bool,
-    graph_node: Option<crate::core::workflow::Step>,
+    large_demo: bool,
+    graph_node: Option<task_graph::NodeKey>,
     graph_area: ratatui::layout::Rect,
     histories: std::collections::HashMap<String, Vec<crate::core::models::Attempt>>,
     executions: std::collections::HashMap<String, Vec<crate::core::execution::Execution>>,
@@ -68,6 +69,7 @@ impl App {
             connected: true,
             simulation: false,
             fixture_execution: false,
+            large_demo: false,
             graph_node: None,
             graph_area: ratatui::layout::Rect::default(),
             histories: std::collections::HashMap::new(),
@@ -80,11 +82,21 @@ impl App {
         }
     }
 
+    fn demo_large() -> Self {
+        let mut app = Self::demo();
+        app.source = TaskCache::demo_large();
+        app.large_demo = true;
+        app.spatial.selection = app.source.tasks.first().map(|task| task.key().to_owned());
+        app.notice =
+            "Large Demo: 24 projects, 480 tasks; every graph and session is fictional.".into();
+        app
+    }
     fn live(paths: crate::paths::AppPaths) -> Self {
         Self {
             source: TaskCache::default(),
             simulation: paths.mode == crate::core::models::ExecutionMode::Simulation,
             fixture_execution: paths.mode == crate::core::models::ExecutionMode::FixtureExecution,
+            large_demo: false,
             graph_node: None,
             graph_area: ratatui::layout::Rect::default(),
             histories: std::collections::HashMap::new(),
@@ -548,6 +560,9 @@ impl App {
 pub(crate) fn run_demo() -> io::Result<()> {
     run(App::demo())
 }
+pub(crate) fn run_demo_large() -> io::Result<()> {
+    run(App::demo_large())
+}
 pub(crate) fn run_live(paths: crate::paths::AppPaths) -> io::Result<()> {
     run(App::live(paths))
 }
@@ -589,3 +604,6 @@ mod modal_tests;
 
 #[cfg(test)]
 mod style_tests;
+
+#[cfg(test)]
+mod large_demo_tests;

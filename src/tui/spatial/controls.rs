@@ -112,8 +112,8 @@ impl App {
                 self.spatial.selection = scene
                     .nearest_task(self.spatial.camera.x, self.spatial.camera.y)
                     .filter(|t| {
-                        (t.x - self.spatial.camera.x).abs() <= 48.0
-                            && (t.y - self.spatial.camera.y).abs() <= 30.0
+                        (t.x - self.spatial.camera.x).abs() <= t.width / 2.0 + 6.0
+                            && (t.y - self.spatial.camera.y).abs() <= t.height / 2.0 + 6.0
                     })
                     .map(|t| t.key.clone());
                 if self.spatial.selection.is_some() {

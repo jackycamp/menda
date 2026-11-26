@@ -21,18 +21,28 @@ BINARY = Path(__file__).resolve().parents[1] / "target/debug/menda"
 
 
 class Terminal:
-    def __init__(self, root, repo, data, demo=False, simulation=False, fixture_execution=False, native_auth=False, term_name="xterm-256color"):
+    def __init__(self, root, repo, data, demo=False, simulation=False, fixture_execution=False, native_auth=False, term_name="xterm-256color", demo_large=False, capture_ansi=False, initial_size=(110, 38)):
         self.master, self.slave = pty.openpty()
         self.before = termios.tcgetattr(self.slave)
-        self.width, self.height = 110, 38
+        self.width, self.height = initial_size
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", self.height, self.width, 0, 0))
         self.grid = [[" "] * self.width for _ in range(self.height)]
         self.x = self.y = 0
         self.alternate = False
         self.pending = ""
+        self.ansi = bytearray() if capture_ansi else None
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        self.process = subprocess.Popen(
-            ([str(BINARY), "--demo"] if demo else ([str(BINARY), "--simulate", "--data-dir", str(data)] if simulation else ([str(BINARY), "--fixture-execution", "--data-dir", str(data)] if fixture_execution else [str(BINARY), "--data-dir", str(data)]))), stdin=self.slave,
+        if demo_large:
+            arguments = [str(BINARY), "--demo-large"]
+        elif demo:
+            arguments = [str(BINARY), "--demo"]
+        elif simulation:
+            arguments = [str(BINARY), "--simulate", "--data-dir", str(data)]
+        elif fixture_execution:
+            arguments = [str(BINARY), "--fixture-execution", "--data-dir", str(data)]
+        else:
+            arguments = [str(BINARY), "--data-dir", str(data)]
+        self.process = subprocess.Popen(arguments, stdin=self.slave,
             stdout=self.slave, stderr=self.slave, cwd=repo,
             env=dict(os.environ, TERM=term_name, HOME=os.environ.get("HOME", str(root / "home")) if native_auth else str(root / "home")),
         )
@@ -44,7 +54,10 @@ class Terminal:
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if select.select([self.master], [], [], 0.02)[0]:
-                self.pending += self.decoder.decode(os.read(self.master, 65536))
+                chunk = os.read(self.master, 65536)
+                if self.ansi is not None:
+                    self.ansi.extend(chunk)
+                self.pending += self.decoder.decode(chunk)
                 self.parse()
 
     def parse(self):

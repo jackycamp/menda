@@ -29,16 +29,20 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
     match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: menda --demo | menda [--data-dir PATH] [ipc | config validate] | menda --simulate --data-dir PATH [ipc] | menda --fixture-execution --data-dir PATH [ipc]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. Changes are lost on exit.\nRun without --demo for persistent tasks and explicit Codex workflows.\nDemo uses no database, daemon, or Git commands. Start offers Current/New branch and requires agent authorization. Worktree is Coming soon."
+                "Usage: menda --demo | menda --demo-large | menda [--data-dir PATH] [ipc | config validate] | menda --simulate --data-dir PATH [ipc] | menda --fixture-execution --data-dir PATH [ipc]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. --demo-large shows 24 projects and 480 tasks with fictional graphs. Changes are lost on exit.\nRun without --demo for persistent tasks and explicit Codex workflows.\nDemo uses no database, daemon, or Git commands. Start offers Current/New branch and requires agent authorization. Worktree is Coming soon."
             );
             ExitCode::SUCCESS
         }
-        [flag] if flag == "--demo" => {
+        [flag] if flag == "--demo" || flag == "--demo-large" => {
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-                eprintln!("menda: --demo requires an interactive terminal");
+                eprintln!("menda: {flag} requires an interactive terminal");
                 return ExitCode::FAILURE;
             }
-            match tui::run_demo() {
+            match if flag == "--demo-large" {
+                tui::run_demo_large()
+            } else {
+                tui::run_demo()
+            } {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("menda: demo terminal error: {error}");
@@ -77,7 +81,7 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
                         Ok(())
                     }
                     _ => anyhow::bail!(
-                        "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate] | --demo"
+                        "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate] | --demo | --demo-large"
                     ),
                 }
             })(),

@@ -457,3 +457,153 @@ fn project_labels_keep_a_blank_cell_inside_rasterized_shoulders() {
         );
     }
 }
+
+#[test]
+fn large_overview_fits_all_projects_and_task_footprints_share_hex_containment() {
+    for (w, h) in [(80, 24), (110, 38), (140, 40), (234, 66)] {
+        let mut app = App::demo_large();
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("terminal");
+        terminal
+            .draw(|f| crate::tui::view::render(f, &mut app))
+            .expect("large overview");
+        let label: String = (0..w)
+            .map(|x| terminal.backend().buffer()[(x, 2)].symbol())
+            .collect();
+        let shown_scale = label
+            .split_whitespace()
+            .nth(1)
+            .expect("zoom label")
+            .trim_end_matches('x')
+            .parse::<f64>()
+            .expect("numeric zoom");
+        assert!(
+            shown_scale > 0.0
+                && (shown_scale - app.spatial.camera.scale()).abs()
+                    < if app.spatial.camera.scale() < 0.01 {
+                        0.000051
+                    } else {
+                        0.0051
+                    },
+            "far overview reports its nonzero scale"
+        );
+        let map = Rect::new(0, 2, w, h - 6);
+        let mini = minimap_area(map);
+        let scene = Scene::new(&app.source);
+        assert_eq!(scene.islands.len(), 24);
+        assert_eq!(scene.tiles.len(), 480);
+        for island in &scene.islands {
+            let (left, top) = app.spatial.camera.point(
+                map,
+                island.hex.x - island.hex.radius,
+                island.hex.y - island.hex.half_height(),
+            );
+            let (right, bottom) = app.spatial.camera.point(
+                map,
+                island.hex.x + island.hex.radius,
+                island.hex.y + island.hex.half_height(),
+            );
+            assert!(
+                left >= i32::from(mini.right()) && right < i32::from(map.right()),
+                "island fits beside minimap at {w}x{h}"
+            );
+            assert!(
+                top >= i32::from(map.y) + 2 && bottom < i32::from(map.bottom()),
+                "island fits below map chrome"
+            );
+            for tile in scene.tiles.iter().filter(|tile| tile.project == island.id) {
+                let footprint = app.source.tasks[tile.index].footprint();
+                assert_eq!((tile.width, tile.height), footprint);
+                for dx in [-footprint.0 / 2.0, footprint.0 / 2.0] {
+                    for dy in [-footprint.1 / 2.0, footprint.1 / 2.0] {
+                        assert!(
+                            island.hex.contains(tile.x + dx, tile.y + dy),
+                            "full large card contained"
+                        );
+                    }
+                }
+            }
+        }
+        let anchors: Vec<_> = scene
+            .islands
+            .iter()
+            .map(|p| (p.hex.x, p.hex.y, p.hex.radius))
+            .collect();
+        assert!(
+            anchors
+                .windows(2)
+                .all(
+                    |pair| ((pair[0].0 - pair[1].0).powi(2) + (pair[0].1 - pair[1].1).powi(2))
+                        .sqrt()
+                        > pair[0].2 + pair[1].2
+                ),
+            "new project envelopes do not overlap"
+        );
+        let zoom = app.spatial.camera.zoom;
+        app.spatial.camera.zoom(1);
+        app.spatial.camera.zoom(-1);
+        assert_eq!(app.spatial.camera.zoom, zoom);
+        terminal
+            .draw(|f| crate::tui::view::render(f, &mut app))
+            .expect("second overview");
+        assert_eq!(
+            Scene::new(&app.source)
+                .islands
+                .iter()
+                .map(|p| (p.hex.x, p.hex.y, p.hex.radius))
+                .collect::<Vec<_>>(),
+            anchors,
+            "viewing never repacks placements"
+        );
+    }
+}
+#[test]
+fn large_node_projection_grows_in_world_coordinates_and_retains_fictional_selection() {
+    let mut app = App::demo_large();
+    let id = app.source.tasks[8].key().to_owned();
+    app.spatial.focus(&app.source, &id);
+    app.spatial.initialized = true;
+    let task = &app.source.tasks[8];
+    let graph = task.demo_graph.as_ref().expect("fictional graph");
+    let scene = Scene::new(&app.source);
+    let tile = scene.tiles.iter().find(|t| t.key == id).expect("tile");
+    let map = Rect::new(0, 0, 140, 72);
+    let node = graph.rectangle(5);
+    let mut previous = None;
+    for zoom in 10..=18 {
+        app.spatial.camera.zoom = zoom;
+        let (x, y) = app
+            .spatial
+            .camera
+            .point(map, tile.x + node.0, tile.y + node.1);
+        let (right, bottom) =
+            app.spatial
+                .camera
+                .point(map, tile.x + node.0 + node.2, tile.y + node.1 + node.3);
+        if let Some((w, h)) = previous {
+            assert!(right - x >= w && bottom - y >= h);
+        }
+        previous = Some((right - x, bottom - y));
+        let buffer = frame(&mut app, 140, 72);
+        assert_eq!(
+            buffer[(x as u16, y as u16)].symbol(),
+            "┌",
+            "actual fictional node top-left follows world projection at zoom {zoom}"
+        );
+        assert_eq!(
+            buffer[((right - 1) as u16, (bottom - 1) as u16)].symbol(),
+            "┘",
+            "actual fictional node bottom-right grows with world projection at zoom {zoom}"
+        );
+        assert!(matches!(
+            app.graph_node,
+            Some(crate::tui::task_graph::NodeKey::Demo(_))
+        ));
+        assert!(
+            buffer
+                .content
+                .iter()
+                .all(|cell| cell.fg == ratatui::style::Color::Reset
+                    && cell.bg == ratatui::style::Color::Reset)
+        );
+    }
+}
