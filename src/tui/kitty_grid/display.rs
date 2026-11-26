@@ -406,7 +406,7 @@ mod tests {
         for territory in &TERRITORIES[..5] {
             assert!(start.contains(territory.name), "missing {}", territory.name);
         }
-        assert!(start.contains("Basin") && !start.contains("Aster"));
+        assert!(start.contains("Bay") && !start.contains("Aster"));
         let panned = render(
             &mut display,
             view,
@@ -474,6 +474,27 @@ mod tests {
             };
             assert!(Label::project(large, &sheet.frame(camera), 0).is_some());
         }
+    }
+
+    #[test]
+    fn one_cell_bay_fits_its_name_at_normal_zoom() {
+        let view = Viewport {
+            rows: 32,
+            cols: 100,
+            width: 800,
+            height: 496,
+        };
+        let sheet = Sheet::new(view.pixels(), view.cells()).unwrap();
+        let camera = Camera {
+            x: -27.0,
+            y: -1.5,
+            ..Camera::default()
+        };
+        let index = TERRITORIES.iter().position(|t| t.name == "Bay").unwrap();
+        assert_eq!(
+            Label::project(view, &sheet.frame(camera), index).map(|label| label.text),
+            Some("Bay"),
+        );
     }
 
     #[test]

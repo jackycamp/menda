@@ -35,7 +35,7 @@ pub(super) const TERRITORIES: [Territory; COUNT] = [
         ],
     },
     Territory {
-        name: "Basin",
+        name: "Bay",
         cells: &[(-18, 8)],
     },
     Territory {
