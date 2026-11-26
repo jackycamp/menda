@@ -98,7 +98,7 @@ impl Paint {
             }
             let pos = ((x + dx) as u16, (y + dy) as u16);
             if let Some(cell) = self.buffer.cell(pos) {
-                let empty = matches!(cell.symbol(), " " | "·");
+                let empty = cell.symbol() == " ";
                 if self.protected.contains(&pos) || !empty {
                     if dx == 0
                         && dy == 0
@@ -156,7 +156,7 @@ impl Paint {
                 14 => '┬',
                 11 => '┴',
                 15 => '┼',
-                _ => '·',
+                _ => ' ',
             };
             self.text(x, y, &ch.to_string(), style, false);
         }

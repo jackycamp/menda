@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Text},
     widgets::{Block, Paragraph, Wrap},
 };
@@ -9,19 +9,16 @@ use ratatui::{
 use super::{App, Screen};
 use crate::model::{Status, Task};
 
-pub(super) const ACCENT: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+pub(super) const ACCENT: Style = super::style::EMPHASIS;
 
 pub(super) fn status_style(status: Status) -> Style {
-    let color = match status {
-        Status::Todo => Color::Reset,
-        Status::Queued | Status::Paused => Color::Gray,
-        Status::Blocked => Color::Red,
-        Status::Cancelling | Status::Cancelled => Color::Gray,
-        Status::Running => Color::Rgb(168, 85, 247),
-        Status::NeedsReview => Color::Rgb(245, 158, 11),
-        Status::Completed => Color::Green,
-    };
-    Style::new().fg(color)
+    match status {
+        Status::Blocked | Status::Running | Status::NeedsReview => super::style::EMPHASIS,
+        Status::Queued | Status::Paused | Status::Cancelling | Status::Cancelled => {
+            super::style::MUTED
+        }
+        Status::Todo | Status::Completed => super::style::NORMAL,
+    }
 }
 
 pub(super) fn render(frame: &mut Frame, app: &mut App) {
@@ -137,7 +134,6 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
                 for x in body.x..body.right() {
                     frame.buffer_mut()[(x, y)].set_style(
                         Style::new()
-                            .fg(Color::DarkGray)
                             .add_modifier(Modifier::DIM)
                             .remove_modifier(Modifier::BOLD),
                     );

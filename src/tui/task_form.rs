@@ -86,7 +86,7 @@ impl TaskForm {
     ) {
         use ratatui::{
             layout::{Constraint, Layout, Rect},
-            style::{Color, Style},
+            style::Style,
             widgets::{Block, Clear, Paragraph, Wrap},
         };
 
@@ -112,7 +112,6 @@ impl TaskForm {
                     "New Todo"
                 }
             ))
-            .style(Style::new().bg(Color::Black))
             .border_style(super::view::ACCENT);
         let inner = panel.inner(modal);
         frame.render_widget(panel, modal);

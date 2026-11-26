@@ -12,19 +12,14 @@ use crate::core::{
     workflow::Step,
 };
 use crate::model::Task;
-use ratatui::{
-    Frame,
-    layout::Rect,
-    style::{Color, Modifier, Style},
-    widgets::Paragraph,
-};
+use ratatui::{Frame, layout::Rect, style::Style, widgets::Paragraph};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-const DIM: Style = Style::new().fg(Color::DarkGray);
-const ACTIVE: Style = Style::new().fg(Color::Green);
-const ATTENTION: Style = Style::new().fg(Color::Yellow);
-const SELECTED: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+const DIM: Style = super::super::style::MUTED;
+const ACTIVE: Style = super::super::style::NORMAL;
+const ATTENTION: Style = super::super::style::EMPHASIS;
+const SELECTED: Style = super::super::style::EMPHASIS;
 
 pub(super) fn latest_execution<'a>(
     app: &'a App,
@@ -221,13 +216,6 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     );
     paint.clip.y += 2;
     paint.clip.h -= 2;
-    let xoffset = (-(app.spatial.camera.x * scale).round() as i32).rem_euclid(6);
-    let yoffset = (-(app.spatial.camera.y * scale * 0.5).round() as i32).rem_euclid(3);
-    for y in (i32::from(map.y) + 2 + yoffset..i32::from(map.bottom())).step_by(3) {
-        for x in (i32::from(map.x) + xoffset..i32::from(map.right())).step_by(6) {
-            paint.text(x, y, "·", DIM, false);
-        }
-    }
     for island in &scene.islands {
         let (x, y) = app
             .spatial

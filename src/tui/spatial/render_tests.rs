@@ -108,11 +108,30 @@ fn frame(app: &mut App, w: u16, h: u16) -> Buffer {
         .expect("map frame");
     terminal.backend().buffer().clone()
 }
-fn corners(buffer: &Buffer, color: Color, symbol: &str) -> Vec<(u16, u16)> {
-    (0..buffer.area.height)
-        .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
-        .filter(|&(x, y)| buffer[(x, y)].symbol() == symbol && buffer[(x, y)].fg == color)
-        .collect()
+fn labelled_box(buffer: &Buffer, label: &str) -> (u16, u16, u16, u16) {
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width.saturating_sub(2) {
+            if buffer[(x, y)].symbol() != "┌" {
+                continue;
+            }
+            let text: String = (x + 2..buffer.area.width)
+                .map(|column| buffer[(column, y)].symbol())
+                .collect();
+            if !text.starts_with(label) {
+                continue;
+            }
+            let right = (x + 1..buffer.area.width)
+                .find(|&column| buffer[(column, y)].symbol() == "┐")
+                .expect("labelled box right corner");
+            let bottom = (y + 1..buffer.area.height)
+                .find(|&row| {
+                    buffer[(x, row)].symbol() == "└" && buffer[(right, row)].symbol() == "┘"
+                })
+                .expect("labelled box bottom corners");
+            return (x, y, right, bottom);
+        }
+    }
+    panic!("no visible box labelled {label}");
 }
 struct Geometry {
     width: u16,
@@ -130,19 +149,32 @@ fn recorded_graph_grows_in_place_through_adjacent_zoom_and_reverse_after_resize(
         for zoom in 18..=24 {
             app.spatial.camera.zoom = zoom;
             let buffer = frame(&mut app, w, h);
-            let top = corners(&buffer, Color::Cyan, "┌");
-            let bottom = corners(&buffer, Color::Cyan, "┘");
-            assert_eq!(top.len(), 1);
-            assert_eq!(bottom.len(), 1);
-            let (left, up) = top[0];
-            let (right, down) = bottom[0];
+            let (left, up, right, down) = labelled_box(&buffer, "Recorded task");
             let expected_x = f64::from((w - 24) / 2) - 12.0 * app.spatial.camera.scale();
             assert!(
                 ((f64::from(left + right) + 1.0) / 2.0 - expected_x).abs() <= 1.0,
                 "off-center world anchor moved"
             );
-            let nodes = corners(&buffer, Color::Green, "┌");
+            let nodes: Vec<_> = ["Plan", "Implement", "Review"]
+                .into_iter()
+                .map(|label| {
+                    let (x, y, _, _) = labelled_box(&buffer, label);
+                    (x, y)
+                })
+                .collect();
             assert_eq!(nodes.len(), 3, "actual recorded roles visible");
+            for &position in &nodes {
+                assert_eq!(
+                    buffer[position].modifier,
+                    ratatui::style::Modifier::empty(),
+                    "active node must not inherit island dimming"
+                );
+            }
+            assert_eq!(
+                buffer[(left, up)].modifier,
+                ratatui::style::Modifier::BOLD,
+                "selected tile has exact emphasis"
+            );
             if let Some(old) = previous {
                 assert!(right - left >= old.width && down - up >= old.height);
                 for (new, old) in nodes.iter().zip(old.nodes) {
@@ -158,9 +190,12 @@ fn recorded_graph_grows_in_place_through_adjacent_zoom_and_reverse_after_resize(
             assert_eq!(app.spatial.selection.as_deref(), Some("task"));
             assert_eq!((app.spatial.camera.x, app.spatial.camera.y), (12.0, 8.0));
             assert!(
-                corners(&buffer, Color::DarkGray, "┘")
-                    .iter()
-                    .any(|&(x, _)| x < w - 24),
+                (up + 1..down).any(|y| (left + 1..right).any(|x| {
+                    buffer[(x, y)].symbol() == "┘"
+                        && buffer[(x, y)]
+                            .modifier
+                            .contains(ratatui::style::Modifier::DIM)
+                })),
                 "recorded feedback route has a corner"
             );
             assert!(

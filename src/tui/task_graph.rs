@@ -3,7 +3,6 @@
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Style},
     text::Line,
     widgets::{Block, Clear, Paragraph, Wrap},
 };
@@ -304,7 +303,7 @@ pub(super) fn render(frame: &mut Frame, body: Rect, app: &mut App) {
         ),
     );
     frame.render_widget(
-        Paragraph::new("Open").style(Style::new().fg(Color::DarkGray)),
+        Paragraph::new("Open").style(super::style::MUTED),
         Rect::new(
             inner.right().saturating_sub(4),
             inner.y + open_row,

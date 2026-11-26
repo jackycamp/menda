@@ -5,6 +5,7 @@ mod live;
 mod snapshot_view;
 mod source;
 mod spatial;
+mod style;
 mod task_form;
 mod task_graph;
 mod view;
@@ -585,3 +586,6 @@ mod deletion_tests;
 
 #[cfg(test)]
 mod modal_tests;
+
+#[cfg(test)]
+mod style_tests;
