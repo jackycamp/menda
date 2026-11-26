@@ -1,6 +1,7 @@
 //! Pixel-grid checkpoint for the large demo in direct Kitty windows.
 mod atlas;
 mod detail;
+mod detail_text;
 mod display;
 mod ink;
 mod input;
@@ -9,6 +10,7 @@ mod label;
 mod packing;
 mod pulse;
 mod scene;
+mod sprite;
 
 use display::{CROSSHAIR, Display, GRIDS, PATCHES, Viewport};
 use input::Input;
@@ -53,6 +55,7 @@ impl Drop for Session {
             .into_iter()
             .chain(PATCHES)
             .chain(detail::IMAGES)
+            .chain(detail_text::IMAGES)
             .chain([CROSSHAIR, pulse::ID])
         {
             let _ = write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");

@@ -1,5 +1,6 @@
 use super::atlas::{Camera, Frame, MAX_PLACEMENTS, Placement, Sheet, Texture};
 use super::detail::{self, Workflow};
+use super::detail_text::{self, Face};
 use super::ink::Palette;
 use super::pulse::Pulse;
 use super::scene::{COUNT, TERRITORIES};
@@ -75,25 +76,16 @@ impl Viewport {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct Label {
+struct Label {
     row: u16,
     col: u16,
     text: &'static str,
 }
 
 impl Label {
-    pub fn at(row: u16, col: u16, text: &'static str) -> Self {
-        Self { row, col, text }
-    }
-
-    fn overlaps(self, other: Self) -> bool {
-        let (left, right) = (usize::from(self.col), usize::from(other.col));
-        self.row == other.row && left < right + other.text.len() && right < left + self.text.len()
-    }
-
     fn project(view: Viewport, frame: &Frame, territory: usize) -> Option<Self> {
         let map_rows = view.rows.saturating_sub(1);
-        if map_rows == 0 || !frame.shows(territory) {
+        if map_rows == 0 || frame.detail() || !frame.shows(territory) {
             return None;
         }
         let name = TERRITORIES[territory].name;
@@ -123,7 +115,6 @@ pub(super) struct Display {
     visible: Option<Visible>,
     marker: Option<(Viewport, [u8; 3])>,
     labels: [Option<Label>; COUNT],
-    captions: Vec<Label>,
     workflow: Workflow,
     pub pulse: Pulse,
 }
@@ -152,7 +143,12 @@ impl Display {
             if self.textures[slot].is_some() {
                 // Free both inactive images before allocating either replacement.
                 // Otherwise Kitty can evict an unplaced image from the visible slot.
-                for image in [GRIDS[slot], PATCHES[slot], detail::IMAGES[slot]] {
+                for image in [
+                    GRIDS[slot],
+                    PATCHES[slot],
+                    detail::IMAGES[slot],
+                    detail_text::IMAGES[slot],
+                ] {
                     write!(out, "\x1b_Ga=d,d=I,i={image},q=2\x1b\\")?;
                 }
             }
@@ -165,6 +161,7 @@ impl Display {
                 transmit(out, image, width, height, &sheet.pixels(texture), palette)?;
             }
             detail::upload(out, slot, color)?;
+            Face::for_view(view).upload(out, slot, color)?;
             self.textures[slot] = Some((view, color, sheet));
         }
         let (_, _, sheet) = self.textures[slot]
@@ -205,38 +202,20 @@ impl Display {
             self.marker = Some((view, color));
         }
         let labels = std::array::from_fn(|i| Label::project(view, &frame, i));
-        let offered = self.workflow.update(out, view, &frame, slot)?;
-        let mut captions = Vec::new();
-        for caption in offered {
-            if !labels
-                .iter()
-                .flatten()
-                .chain(&captions)
-                .any(|&other| caption.overlaps(other))
-            {
-                captions.push(caption);
-            }
-        }
-        if self.labels != labels || self.captions != captions {
-            // Erase stale text before writing either layer; positions can overlap
-            // when entering detail or changing the terminal's cell size.
-            for old in self
-                .labels
-                .into_iter()
-                .flatten()
-                .chain(self.captions.iter().copied())
-            {
+        let running = self.workflow.update(out, view, &frame, slot)?;
+        if self.labels != labels {
+            for old in self.labels.into_iter().flatten() {
                 if old.row < view.rows && old.col <= view.cols {
                     write!(out, "\x1b[{};{}H\x1b[{}X", old.row, old.col, old.text.len())?;
                 }
             }
-            for text in labels.into_iter().flatten().chain(captions.iter().copied()) {
+            for text in labels.into_iter().flatten() {
                 write!(out, "\x1b[{};{}H{}", text.row, text.col, text.text)?;
             }
             self.labels = labels;
-            self.captions = captions;
         }
-        self.pulse.update(out, view, &frame, pulse_phase)?;
+        self.pulse
+            .update(out, view, &frame, &running, pulse_phase)?;
         let footer = format!(
             "  +/- zoom   h/j/k/l pan   q quit    {:.2}x",
             camera.scale()
@@ -591,7 +570,28 @@ mod tests {
     }
 
     #[test]
-    fn crossing_into_detail_hides_pulse_without_upload_and_keeps_an_atlas_title() {
+    fn detail_uses_fixed_native_text_and_graphs_with_a_running_node_halo() {
+        fn anchor(frame: &str, image: usize, id: usize) -> [i32; 2] {
+            let prefix = format!("\x1b_Ga=p,i={image},p={id},");
+            let (before, after) = frame.split_once(&prefix).unwrap();
+            let cup = before.rsplit_once("\x1b[").unwrap().1.trim_end_matches('H');
+            let (row, col) = cup.split_once(';').unwrap();
+            let field = |name: &str| -> i32 {
+                after
+                    .split_once(name)
+                    .unwrap()
+                    .1
+                    .split_once(',')
+                    .unwrap()
+                    .0
+                    .parse()
+                    .unwrap()
+            };
+            [
+                (col.parse::<i32>().unwrap() - 1) * 8 + field(",X="),
+                (row.parse::<i32>().unwrap() - 1) * 16 + field(",Y="),
+            ]
+        }
         let view = Viewport {
             rows: 32,
             cols: 100,
@@ -600,39 +600,64 @@ mod tests {
         };
         let mut display = Display::default();
         let overview = render(&mut display, view, Camera::default());
+        assert!(overview.contains("Atlas"));
         assert_eq!(overview.matches("a=p,i=370296,").count(), 3);
-        let detail = render(
+        let mut first_offsets = None;
+        for zoom in [12.0, 19.99, 20.0, 27.99, 28.0] {
+            let detail = render(
+                &mut display,
+                view,
+                Camera {
+                    zoom,
+                    ..Camera::default()
+                },
+            );
+            assert!(!detail.contains("_Ga=t") && !detail.contains("Atlas"));
+            assert!(detail.contains("a=p,i=370297,p=1,x=480,y=0,w=120,h=84,"));
+            for id in 1..=6 {
+                assert!(
+                    detail.contains(&format!("a=p,i=370299,p={id},")),
+                    "text {id} at zoom {zoom}"
+                );
+            }
+            let [gx, gy] = anchor(&detail, 370297, 1);
+            let offsets = std::array::from_fn::<_, 6, _>(|i| {
+                let [x, y] = anchor(&detail, 370299, i + 1);
+                [x - gx, y - gy]
+            });
+            assert_eq!(offsets, *first_offsets.get_or_insert(offsets));
+            for image in [370297, 370299] {
+                for sprite in detail.split(&format!("_Ga=p,i={image},")).skip(1) {
+                    let command = sprite.split_once("\x1b\\").unwrap().0;
+                    assert!(!command.contains(",c=") && !command.contains(",r="));
+                }
+            }
+        }
+        let mut pulse = Vec::new();
+        display.pulse.tick(&mut pulse, 3).unwrap();
+        let pulse = String::from_utf8(pulse).unwrap();
+        assert_eq!(pulse.matches("a=p,i=370296,").count(), 1);
+        assert!(pulse.contains("a=p,i=370296,p=1,x=123,y=7,w=41,h=41,"));
+        assert!(pulse.contains("z=-2") && !pulse.contains("_Ga=t") && !pulse.contains("i=370299"));
+        let away = render(
             &mut display,
             view,
             Camera {
-                zoom: 12.0,
+                x: 1000.0,
+                zoom: 28.0,
                 ..Camera::default()
             },
         );
-        assert_eq!(detail.matches("a=d,d=i,i=370296,").count(), 3);
-        assert!(!detail.contains("a=p,i=370296,") && !detail.contains("_Ga=t"));
-        assert!(detail.contains("a=p,i=370297,p=1,x=480,y=0,w=120,h=84,"));
-        for sprite in detail.split("_Ga=p,i=370297,").skip(1) {
-            let command = sprite.split_once("\x1b\\").unwrap().0;
-            assert!(!command.contains(",c=") && !command.contains(",r="));
+        for image in [370296, 370297, 370299] {
+            assert!(away.contains(&format!("a=d,d=i,i={image},p=1,")));
+            assert!(!away.contains(&format!("a=p,i={image},")));
         }
-        for caption in ["SET", "RUN", "CHK", "END"] {
-            assert!(display.captions.iter().any(|label| label.text == caption));
-        }
-        let old_captions = display.captions.clone();
-        assert!(detail.contains("Atlas"));
-        assert!(display.labels[0].unwrap().row < view.rows / 2);
-        let mut idle = Vec::new();
-        display.pulse.tick(&mut idle, 3).unwrap();
-        assert!(idle.is_empty());
+        let mut quiet = Vec::new();
+        display.pulse.tick(&mut quiet, 5).unwrap();
+        assert!(quiet.is_empty());
         let returned = render(&mut display, view, Camera::default());
-        assert_eq!(returned.matches("a=p,i=370296,").count(), 3);
         assert!(!returned.contains("_Ga=t"));
-        assert!(returned.contains("a=d,d=i,i=370297,p=1,"));
-        assert!(display.captions.is_empty());
-        for old in old_captions {
-            assert!(returned.contains(&format!("\x1b[{};{}H\x1b[3X", old.row, old.col)));
-        }
+        assert!(returned.contains("Atlas") && returned.contains("w=7,h=7"));
     }
 
     #[test]
@@ -717,9 +742,10 @@ mod tests {
             "\x1b_Ga=d,d=I,i=370293,q=2\x1b\\",
             "\x1b_Ga=d,d=I,i=370295,q=2\x1b\\",
             "\x1b_Ga=d,d=I,i=370298,q=2\x1b\\",
+            "\x1b_Ga=d,d=I,i=370300,q=2\x1b\\",
             "\x1b_Ga=t,t=d,f=100,i=370293,"
         )));
-        assert_eq!(cold.matches("a=d,d=I").count(), 3);
+        assert_eq!(cold.matches("a=d,d=I").count(), 4);
         assert!(cold.contains("_Ga=t,t=d,f=100,i=370295,"));
     }
 

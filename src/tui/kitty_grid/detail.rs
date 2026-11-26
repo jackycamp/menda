@@ -1,9 +1,11 @@
 //! Retained workflow sprites drawn at native terminal pixel size.
 use super::atlas::Frame;
-use super::display::{Label, Viewport, transmit};
+use super::detail_text::{self, Caption, Face, Kind};
+use super::display::{Viewport, transmit};
 use super::ink::{self, Line, Palette};
 use super::island;
 use super::scene::{BRANCH_TASK, TERRITORIES, TaskState, task_state};
+use super::sprite::{self, Sprite};
 use std::io::{self, Write};
 use std::ops::Range;
 
@@ -11,31 +13,13 @@ type Point = [f64; 2];
 const NODE: Point = [0.145, 0.17];
 pub(super) const IMAGES: [u32; 2] = [370297, 370298];
 
-struct Profile {
-    size: [usize; 2],
-    radii: Point,
-    row: usize,
-}
-
-const PROFILES: [Profile; 3] = [
-    Profile {
-        size: [120, 84],
-        radii: [84.0, 70.0],
-        row: 0,
-    },
-    Profile {
-        size: [172, 112],
-        radii: [118.0, 96.0],
-        row: 84,
-    },
-    Profile {
-        size: [236, 154],
-        radii: [164.0, 135.0],
-        row: 196,
-    },
-];
-const ATLAS: [usize; 2] = [1180, 350];
+const SIZE: [usize; 2] = [120, 84];
+const RADII: Point = [84.0, 70.0];
+const ATLAS: [usize; 2] = [SIZE[0] * SHAPES.len(), SIZE[1]];
 pub(super) const DECODED_BYTES: usize = 4 * ATLAS[0] * ATLAS[1];
+const TEXT_PER_TASK: usize = 6;
+
+pub(super) type RunningNodes = Vec<((i32, i32), [i64; 2])>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -79,7 +63,7 @@ impl Step {
 #[derive(Clone, Copy)]
 struct Node {
     at: Point,
-    title: &'static str,
+    caption: Caption,
     state: Step,
     caption_side: bool,
 }
@@ -107,21 +91,21 @@ impl Shape {
     }
 
     fn graph(self) -> ([Node; 4], usize, &'static [[usize; 2]]) {
-        let node = |at, title, state| Node {
+        let node = |at, caption, state| Node {
             at,
-            title,
+            caption,
             state,
             caption_side: false,
         };
         if let Self::Branch = self {
-            let mut top = node([0.0, -0.29], "RUN", Step::Running);
+            let mut top = node([0.0, -0.34], Caption::Run, Step::Running);
             top.caption_side = true;
             return (
                 [
-                    node([-0.53, 0.04], "SET", Step::Done),
+                    node([-0.53, 0.04], Caption::Set, Step::Done),
                     top,
-                    node([0.0, 0.35], "CHK", Step::Paused),
-                    node([0.53, 0.04], "END", Step::NotStarted),
+                    node([0.0, 0.35], Caption::Check, Step::Paused),
+                    node([0.53, 0.04], Caption::End, Step::NotStarted),
                 ],
                 4,
                 &[[0, 1], [0, 2], [1, 3], [2, 3]],
@@ -136,11 +120,11 @@ impl Shape {
             TaskState::Paused => (Step::Done, Step::Paused),
             TaskState::Blocked => (Step::Done, Step::Blocked),
         };
-        let end = node([0.53, 0.04], "END", Step::NotStarted);
+        let end = node([0.53, 0.04], Caption::End, Step::NotStarted);
         (
             [
-                node([-0.53, 0.04], "SET", first),
-                node([0.0, 0.04], "RUN", middle),
+                node([-0.53, 0.04], Caption::Set, first),
+                node([0.0, 0.04], Caption::Run, middle),
                 end,
                 end,
             ],
@@ -153,25 +137,23 @@ impl Shape {
 pub(super) fn upload(out: &mut impl Write, slot: usize, foreground: [u8; 3]) -> io::Result<()> {
     let [width, height] = ATLAS;
     let mut pixels = vec![0; width * height];
-    for profile in &PROFILES {
-        let [w, h] = profile.size;
-        for shape in SHAPES {
-            let mut sprite = vec![0; w * h];
-            let (nodes, count, links) = shape.graph();
-            Canvas {
-                pixels: &mut sprite,
-                width: w,
-                origin: [0, 0],
-                center: [w as f64 / 2.0, h as f64 / 2.0],
-                radii: profile.radii,
-                stroke: 1.35,
-            }
-            .graph(&nodes[..count], links);
-            let left = shape.index() * w;
-            for (y, row) in sprite.chunks_exact(w).enumerate() {
-                let start = (profile.row + y) * width + left;
-                pixels[start..start + w].copy_from_slice(row);
-            }
+    let [w, h] = SIZE;
+    for shape in SHAPES {
+        let mut sprite = vec![0; w * h];
+        let (nodes, count, links) = shape.graph();
+        Canvas {
+            pixels: &mut sprite,
+            width: w,
+            origin: [0, 0],
+            center: [w as f64 / 2.0, h as f64 / 2.0],
+            radii: RADII,
+            stroke: 1.35,
+        }
+        .graph(&nodes[..count], links);
+        let left = shape.index() * w;
+        for (y, row) in sprite.chunks_exact(w).enumerate() {
+            let start = y * width + left;
+            pixels[start..start + w].copy_from_slice(row);
         }
     }
     transmit(
@@ -184,30 +166,11 @@ pub(super) fn upload(out: &mut impl Write, slot: usize, foreground: [u8; 3]) -> 
     )
 }
 
-#[derive(Clone, Copy)]
-struct Sprite {
-    id: usize,
-    source: [usize; 4],
-    at: [u32; 2],
-}
-
-impl Sprite {
-    fn put(self, out: &mut impl Write, view: Viewport, slot: usize) -> io::Result<()> {
-        let [x, y, w, h] = self.source;
-        let [col, row, dx, dy] = view.anchor(self.at[0], self.at[1]);
-        let id = self.id;
-        let image = IMAGES[slot];
-        write!(
-            out,
-            "\x1b[{row};{col}H\x1b_Ga=p,i={image},p={id},x={x},y={y},w={w},h={h},X={dx},Y={dy},z=-1,C=1,q=2\x1b\\"
-        )
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Workflow {
     slot: Option<usize>,
-    active: Vec<usize>,
+    graphs: Vec<usize>,
+    text: Vec<usize>,
 }
 
 impl Workflow {
@@ -217,41 +180,89 @@ impl Workflow {
         view: Viewport,
         frame: &Frame,
         slot: usize,
-    ) -> io::Result<Vec<Label>> {
-        let mut active = Vec::new();
-        let mut captions = Vec::new();
-        if let Some(profile) = frame.graph_profile().map(|i| &PROFILES[i]) {
-            let cells = TERRITORIES.iter().flat_map(|p| p.cells.iter().copied());
-            for (i, cell) in cells.enumerate() {
-                let shape = if cell == BRANCH_TASK {
-                    Shape::Branch
-                } else {
-                    Shape::Chain(task_state(cell))
-                };
-                let projection = Projection::new(view, frame, cell);
-                if let Some(sprite) = projection.sprite(profile, shape, i + 1) {
-                    sprite.put(out, view, slot)?;
-                    active.push(i + 1);
+    ) -> io::Result<RunningNodes> {
+        let mut graphs = Vec::new();
+        let mut text = Vec::new();
+        let mut running = Vec::new();
+        if frame.detail() {
+            let face = Face::for_view(view);
+            let mut task = 0;
+            for (project, territory) in TERRITORIES.iter().enumerate() {
+                for (ordinal, (&cell, &title)) in
+                    territory.cells.iter().zip(territory.titles).enumerate()
+                {
+                    let shape = if cell == BRANCH_TASK {
+                        Shape::Branch
+                    } else {
+                        Shape::Chain(task_state(cell))
+                    };
+                    let projection = Projection::new(view, frame, cell);
+                    let base = task * TEXT_PER_TASK;
+                    task += 1;
+                    if !projection.nearby() {
+                        continue;
+                    }
+                    if let Some(graph) = projection.graph(shape) {
+                        graph.put(out, view, IMAGES[slot], task, -1)?;
+                        graphs.push(task);
+                    }
+                    let mut place_text = |id, kind, word, origin, center_x| -> io::Result<()> {
+                        let source = face.source(kind, word);
+                        if let Some(sprite) = projection.text(frame, source, origin, center_x) {
+                            sprite.put(out, view, detail_text::IMAGES[slot], id, 0)?;
+                            text.push(id);
+                        }
+                        Ok(())
+                    };
+                    let [cx, cy] = projection.center;
+                    if ordinal == 0 {
+                        place_text(
+                            base + 1,
+                            Kind::Project(project),
+                            territory.name,
+                            [cx, cy - 54],
+                            true,
+                        )?;
+                    }
+                    place_text(base + 2, Kind::Task(task - 1), title, [cx, cy + 52], true)?;
                     let (nodes, count, _) = shape.graph();
-                    captions.extend(
-                        nodes[..count]
-                            .iter()
-                            .filter_map(|node| projection.caption(frame, profile, node)),
-                    );
+                    for (i, node) in nodes[..count].iter().enumerate() {
+                        let [x, y] = projection.node(node.at);
+                        let (origin, center_x) = if node.caption_side {
+                            ([x + 16, y - 5], false)
+                        } else {
+                            ([x, y + 16], true)
+                        };
+                        place_text(
+                            base + i + 3,
+                            Kind::Caption(node.caption),
+                            node.caption.text(),
+                            origin,
+                            center_x,
+                        )?;
+                        if matches!(node.state, Step::Running) {
+                            running.push((cell, [x, y]));
+                        }
+                    }
                 }
             }
         }
         if let Some(old) = self.slot {
-            let image = IMAGES[old];
-            for &id in &self.active {
-                if old != slot || active.binary_search(&id).is_err() {
-                    write!(out, "\x1b_Ga=d,d=i,i={image},p={id},q=2\x1b\\")?;
+            for (image, previous, next) in [
+                (IMAGES[old], &self.graphs, &graphs),
+                (detail_text::IMAGES[old], &self.text, &text),
+            ] {
+                for &id in previous {
+                    if old != slot || next.binary_search(&id).is_err() {
+                        sprite::remove(out, image, id)?;
+                    }
                 }
             }
         }
         self.slot = Some(slot);
-        self.active = active;
-        Ok(captions)
+        self.graphs = graphs;
+        self.text = text;
+        Ok(running)
     }
 }
 
@@ -259,7 +270,6 @@ struct Projection {
     world: Point,
     center: [i64; 2],
     pixels: [u32; 2],
-    cells: [u16; 2],
     cell_pixels: Point,
 }
 
@@ -276,63 +286,51 @@ impl Projection {
             world,
             center,
             pixels,
-            cells,
             cell_pixels,
         }
     }
 
-    fn sprite(&self, profile: &Profile, shape: Shape, id: usize) -> Option<Sprite> {
-        let origin = [0, 1].map(|i| self.center[i] - profile.size[i] as i64 / 2);
-        let first = [0, 1].map(|i| origin[i].max(0));
-        let last =
-            [0, 1].map(|i| (origin[i] + profile.size[i] as i64).min(i64::from(self.pixels[i])));
-        if (0..2).any(|i| first[i] >= last[i]) {
-            return None;
-        }
-        Some(Sprite {
-            id,
-            source: [
-                shape.index() * profile.size[0] + (first[0] - origin[0]) as usize,
-                profile.row + (first[1] - origin[1]) as usize,
-                (last[0] - first[0]) as usize,
-                (last[1] - first[1]) as usize,
-            ],
-            at: first.map(|px| px as u32),
-        })
+    fn nearby(&self) -> bool {
+        // Includes the graph, kicker, title, and complete halo at both text sizes.
+        let [x, y] = self.center;
+        x + 60 > 0
+            && x - 60 < i64::from(self.pixels[0])
+            && y + 64 > 0
+            && y - 55 < i64::from(self.pixels[1])
     }
 
-    fn caption(&self, frame: &Frame, profile: &Profile, node: &Node) -> Option<Label> {
-        let [x, y] = [0, 1].map(|i| self.center[i] as f64 + node.at[i] * profile.radii[i]);
-        let [cw, ch] = self.cell_pixels;
-        let letters = node.title.len() as f64;
-        let (row, col) = if node.caption_side {
-            (
-                (y / ch - 0.5).round(),
-                ((x + NODE[0] * profile.radii[0] + 4.0) / cw).ceil(),
-            )
-        } else {
-            (
-                ((y + NODE[1] * profile.radii[1] + 2.0) / ch).ceil(),
-                (x / cw - letters / 2.0).round(),
-            )
-        };
-        if row < 0.0
-            || col < 0.0
-            || row + 1.0 > f64::from(self.cells[1])
-            || col + letters > f64::from(self.cells[0])
-        {
+    fn graph(&self, shape: Shape) -> Option<Sprite> {
+        let [w, h] = SIZE;
+        let origin = [self.center[0] - w as i64 / 2, self.center[1] - h as i64 / 2];
+        Sprite::clip(self.pixels, [shape.index() * w, 0, w, h], origin)
+    }
+
+    fn node(&self, at: Point) -> [i64; 2] {
+        [0, 1].map(|i| self.center[i] + (at[i] * RADII[i]).round() as i64)
+    }
+
+    fn text(
+        &self,
+        frame: &Frame,
+        source: [usize; 4],
+        mut origin: [i64; 2],
+        center_x: bool,
+    ) -> Option<Sprite> {
+        let [_, _, w, h] = source;
+        if center_x {
+            origin[0] -= w as i64 / 2;
+        }
+        let [dx, dy] = [0, 1].map(|i| {
+            let size = [w, h][i] as i64;
+            let distance =
+                |p: i64| (frame.world(i, p as f64 / self.cell_pixels[i]) - self.world[i]).abs();
+            distance(origin[i]).max(distance(origin[i] + size))
+        });
+        let dy = dy / (3.0_f64.sqrt() / 2.0);
+        if dy > 0.97 || dx + 0.5 * dy > 0.97 {
             return None;
         }
-        let half_y = 3.0_f64.sqrt() / 2.0;
-        let dy = ((frame.world(1, row) - self.world[1]).abs())
-            .max((frame.world(1, row + 1.0) - self.world[1]).abs())
-            / half_y;
-        let dx = ((frame.world(0, col) - self.world[0]).abs())
-            .max((frame.world(0, col + letters) - self.world[0]).abs());
-        if dy > 0.96 || dx + 0.5 * dy > 0.96 {
-            return None;
-        }
-        Some(Label::at(row as u16 + 1, col as u16 + 1, node.title))
+        Sprite::clip(self.pixels, source, origin)
     }
 }
 
@@ -440,23 +438,4 @@ impl Canvas<'_> {
 
 fn mix(a: Point, b: Point, t: f64) -> Point {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_sprite_clips_both_screen_and_source_by_the_same_amount() {
-        let projection = Projection {
-            world: [0.0; 2],
-            center: [50, 155],
-            pixels: [100, 160],
-            cells: [10, 10],
-            cell_pixels: [10.0, 16.0],
-        };
-        let sprite = projection.sprite(&PROFILES[0], Shape::Branch, 1).unwrap();
-        assert_eq!(sprite.at, [0, 113]);
-        assert_eq!(sprite.source, [490, 0, 100, 47]);
-    }
 }
