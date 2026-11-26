@@ -1,5 +1,5 @@
-use super::atlas::{Camera, Frame, PATCH_INDEX, PLACEMENT_COUNT, Placement, Sheet, Texture};
-use super::island;
+use super::atlas::{Camera, Frame, MAX_PLACEMENTS, Placement, Sheet, Texture};
+use super::island::{COUNT, TERRITORIES};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{self, Write};
 
@@ -74,14 +74,14 @@ struct Label {
 }
 
 impl Label {
-    fn project(view: Viewport, frame: &Frame) -> Option<Self> {
+    fn project(view: Viewport, frame: &Frame, territory: usize) -> Option<Self> {
         let map_rows = view.rows.saturating_sub(1);
-        if map_rows == 0 {
+        if map_rows == 0 || !frame.shows(territory) {
             return None;
         }
-        let ([world_left, world_top], [world_w, world_h]) = frame.label_geometry()?;
-        let letters = island::NAME.len() as i32;
-        let (row, col) = super::label::position(world_left, world_top, world_w, world_h)?;
+        let name = TERRITORIES[territory].name;
+        let letters = name.len() as i32;
+        let (row, col) = super::label::position(frame, territory)?;
         if row < 0.0
             || row >= f64::from(map_rows)
             || col >= f64::from(view.cols)
@@ -95,7 +95,7 @@ impl Label {
         Some(Self {
             row: row as u16 + 1,
             col: col.max(0) as u16 + 1,
-            text: &island::NAME[start..end],
+            text: &name[start..end],
         })
     }
 }
@@ -105,7 +105,7 @@ pub(super) struct Display {
     textures: [Option<(Viewport, [u8; 3], Sheet)>; 2],
     visible: Option<Visible>,
     marker: Option<(Viewport, [u8; 3])>,
-    label: Option<Label>,
+    labels: [Option<Label>; COUNT],
 }
 
 impl Display {
@@ -116,26 +116,26 @@ impl Display {
         camera: Camera,
         color: [u8; 3],
     ) -> io::Result<()> {
-        let slot = self
-            .textures
-            .iter()
-            .position(|entry| entry.is_some_and(|(v, c, _)| (v, c) == (view, color)))
-            .unwrap_or_else(|| self.visible.map_or(0, |old| 1 - old.slot));
-        let sheet = match self.textures[slot] {
-            Some((v, c, sheet)) if (v, c) == (view, color) => sheet,
-            _ => {
-                let sheet = Sheet::new(view.pixels(), view.cells())?;
-                for (texture, image) in [
-                    (Texture::Grid, GRIDS[slot]),
-                    (Texture::Patch, PATCHES[slot]),
-                ] {
-                    let [width, height] = sheet.size(texture);
-                    transmit(out, image, width, height, &sheet.pixels(texture), color)?;
-                }
-                self.textures[slot] = Some((view, color, sheet));
-                sheet
+        let cached = self.textures.iter().position(|entry| {
+            entry
+                .as_ref()
+                .is_some_and(|(v, c, _)| (*v, *c) == (view, color))
+        });
+        let slot = cached.unwrap_or_else(|| self.visible.map_or(0, |old| 1 - old.slot));
+        if cached.is_none() {
+            let sheet = Sheet::new(view.pixels(), view.cells())?;
+            for (texture, image) in [
+                (Texture::Grid, GRIDS[slot]),
+                (Texture::Patch, PATCHES[slot]),
+            ] {
+                let [width, height] = sheet.size(texture);
+                transmit(out, image, width, height, &sheet.pixels(texture), color)?;
             }
-        };
+            self.textures[slot] = Some((view, color, sheet));
+        }
+        let (_, _, sheet) = self.textures[slot]
+            .as_ref()
+            .expect("cache slot holds this viewport");
         if self.marker.map(|(_, old)| old) != Some(color) {
             let mut mask = [0; 81];
             for i in 0..9 {
@@ -145,12 +145,10 @@ impl Display {
             transmit(out, CROSSHAIR, 9, 9, &mask, color)?;
         }
         let frame = sheet.frame(camera);
-        let placements = frame.placements();
-        let visible = Visible {
+        let mut visible = Visible {
             slot,
-            active: placements.map(|p| p.is_some()),
+            active: [None; MAX_PLACEMENTS],
         };
-
         // All strips and the label must change in the same terminal update.
         out.write_all(b"\x1b[?2026h")?;
         if let Some((previous, _)) = self.marker
@@ -159,33 +157,36 @@ impl Display {
             // Kitty retains alternate-screen text on its old row when it grows.
             write!(out, "\x1b[{};1H\x1b[2K", previous.rows)?;
         }
-        if let Some(old) = self.visible {
-            old.remove_stale(out, visible)?;
+        for (i, placement) in frame.placements().enumerate() {
+            visible.active[i] = Some(placement.texture);
+            put(out, visible.image(placement.texture), i + 1, placement)?;
         }
-        for (i, placement) in placements.into_iter().enumerate() {
-            if let Some(placement) = placement {
-                let (image, id) = visible.ids(i);
-                put(out, image, id, placement)?;
-            }
+        if let Some(old) = &self.visible {
+            old.remove_stale(out, &visible)?;
         }
         self.visible = Some(visible);
         if self.marker != Some((view, color)) {
             view.crosshair(out)?;
             self.marker = Some((view, color));
         }
-        let label = Label::project(view, &frame);
-        if self.label != label {
-            if let Some(old) = self.label
+        let labels = std::array::from_fn(|i| Label::project(view, &frame, i));
+        for (old, new) in self.labels.into_iter().zip(labels) {
+            if old != new
+                && let Some(old) = old
                 && old.row < view.rows
                 && old.col <= view.cols
             {
                 write!(out, "\x1b[{};{}H\x1b[{}X", old.row, old.col, old.text.len())?;
             }
-            if let Some(new) = label {
+        }
+        for (old, new) in self.labels.into_iter().zip(labels) {
+            if old != new
+                && let Some(new) = new
+            {
                 write!(out, "\x1b[{};{}H{}", new.row, new.col, new.text)?;
             }
-            self.label = label;
         }
+        self.labels = labels;
         let footer = format!(
             "  +/- zoom   h/j/k/l pan   q quit    {:.2}x",
             camera.scale()
@@ -203,22 +204,24 @@ impl Display {
 #[derive(Clone, Copy)]
 struct Visible {
     slot: usize,
-    active: [bool; PLACEMENT_COUNT],
+    active: [Option<Texture>; MAX_PLACEMENTS],
 }
 
 impl Visible {
-    fn ids(self, index: usize) -> (u32, usize) {
-        if index == PATCH_INDEX {
-            (PATCHES[self.slot], 1)
-        } else {
-            (GRIDS[self.slot], index + 1)
+    fn image(&self, texture: Texture) -> u32 {
+        match texture {
+            Texture::Grid => GRIDS[self.slot],
+            Texture::Patch => PATCHES[self.slot],
         }
     }
 
-    fn remove_stale(self, out: &mut impl Write, next: Self) -> io::Result<()> {
-        for (index, active) in self.active.into_iter().enumerate() {
-            if active && (self.slot != next.slot || !next.active[index]) {
-                let (image, id) = self.ids(index);
+    fn remove_stale(&self, out: &mut impl Write, next: &Self) -> io::Result<()> {
+        for (index, old) in self.active.into_iter().enumerate() {
+            if let Some(texture) = old
+                && (self.slot != next.slot || old != next.active[index])
+            {
+                let image = self.image(texture);
+                let id = index + 1;
                 // Lowercase i removes the placement but keeps its texture.
                 write!(out, "\x1b_Ga=d,d=i,i={image},p={id},q=2\x1b\\")?;
             }
@@ -360,15 +363,15 @@ mod tests {
         let mut display = Display::default();
         let mut camera = Camera::default();
         assert!(render(&mut display, view, camera).contains("Atlas"));
-        let original = display.label.unwrap();
+        let original = display.labels[0].unwrap();
         camera.pan(1.0, 0.0);
         let next = render(&mut display, view, camera);
-        let moved = display.label.unwrap();
+        let moved = display.labels[0].unwrap();
         assert!(moved.col < original.col);
         assert!(next.contains(&format!("\x1b[{};{}H\x1b[5X", original.row, original.col)));
         camera.x = 1000.0;
         let outside = render(&mut display, view, camera);
-        assert!(display.label.is_none());
+        assert!(display.labels[0].is_none());
         assert!(!outside.contains("Atlas") && !outside.contains("_Ga=t"));
         camera = Camera {
             zoom: -12.0,
@@ -376,9 +379,48 @@ mod tests {
         };
         render(&mut display, view, camera);
         assert!(
-            display.label.is_none(),
+            display.labels[0].is_none(),
             "whole name must fit inside the island"
         );
+    }
+
+    #[test]
+    fn multiple_visible_labels_are_erased_on_pan_and_restored_without_uploads() {
+        let view = Viewport {
+            rows: 66,
+            cols: 234,
+            width: 1872,
+            height: 1040,
+        };
+        let mut display = Display::default();
+        let start = render(&mut display, view, Camera::default());
+        let labels = display.labels;
+        for territory in &TERRITORIES {
+            assert!(start.contains(territory.name), "missing {}", territory.name);
+        }
+        let panned = render(
+            &mut display,
+            view,
+            Camera {
+                x: 1000.0,
+                ..Camera::default()
+            },
+        );
+        assert_eq!(display.labels.map(|l| l.is_none()), [true; COUNT]);
+        assert!(panned.contains("a=d,d=i,i=370294,"));
+        for old in labels.into_iter().flatten() {
+            assert!(panned.contains(&format!(
+                "\x1b[{};{}H\x1b[{}X",
+                old.row,
+                old.col,
+                old.text.len()
+            )));
+        }
+        let restored = render(&mut display, view, Camera::default());
+        assert!(!restored.contains("_Ga=t"));
+        for territory in &TERRITORIES {
+            assert!(restored.contains(territory.name));
+        }
     }
 
     #[test]
@@ -398,10 +440,11 @@ mod tests {
                         y: f64::from(j) / 2.0,
                         ..Camera::default()
                     };
-                    let label = Label::project(view, &sheet.frame(camera)).unwrap_or_else(|| {
-                        panic!("lost name after pan ({i}, {j}) at {cell_w}x{cell_h}")
-                    });
-                    assert_eq!(label.text, island::NAME);
+                    let label =
+                        Label::project(view, &sheet.frame(camera), 0).unwrap_or_else(|| {
+                            panic!("lost name after pan ({i}, {j}) at {cell_w}x{cell_h}")
+                        });
+                    assert_eq!(label.text, TERRITORIES[0].name);
                 }
             }
         }
@@ -419,7 +462,7 @@ mod tests {
                 zoom: 8.0,
                 ..Camera::default()
             };
-            assert!(Label::project(large, &sheet.frame(camera)).is_some());
+            assert!(Label::project(large, &sheet.frame(camera), 0).is_some());
         }
     }
 

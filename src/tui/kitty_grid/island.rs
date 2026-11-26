@@ -1,42 +1,79 @@
-//! Fictional three-cell island for the direct Kitty demo.
+//! Fictional territories and their shared-edge raster for the direct Kitty demo.
 use crate::tui::spatial::{HEX_DIRECTIONS, HEX_VERTICES};
 
-pub(super) const NAME: &str = "Atlas";
-pub(super) const CELLS: [(i32, i32); 3] = [(0, 0), (1, 0), (2, -1)];
+pub(super) struct Territory {
+    pub name: &'static str,
+    pub cells: &'static [(i32, i32)],
+}
+
+pub(super) const COUNT: usize = 5;
+pub(super) const TERRITORIES: [Territory; COUNT] = [
+    Territory {
+        name: "Atlas",
+        cells: &[(0, 0), (1, 0), (2, -1)],
+    },
+    Territory {
+        name: "Cairn",
+        cells: &[(-6, 0), (-5, -1)],
+    },
+    Territory {
+        name: "Delta",
+        cells: &[(6, 0), (7, 0), (7, -1), (8, -1)],
+    },
+    Territory {
+        name: "Tern",
+        cells: &[(-14, 13), (-13, 13), (-12, 12), (-12, 13), (-11, 12)],
+    },
+    Territory {
+        name: "Vale",
+        cells: &[
+            (12, -13),
+            (13, -14),
+            (13, -13),
+            (14, -14),
+            (14, -13),
+            (15, -14),
+        ],
+    },
+];
 const EMPTY: u8 = 51;
 const OUTLINE: u8 = 210;
+
+pub(super) type Bounds = [[i64; 2]; 2];
 
 pub(super) fn vertices(q: i32, r: i32) -> [(i32, i32); 6] {
     HEX_VERTICES.map(|(dx, dy)| (3 * q + dx, 2 * r + q + dy))
 }
 
-fn edge(q: i32, r: i32, side: usize, island: bool) -> Option<u8> {
+fn edge(q: i32, r: i32, side: usize, territories: &[Territory]) -> Option<u8> {
+    let owner = |cell| {
+        territories
+            .iter()
+            .position(|territory| territory.cells.contains(&cell))
+    };
     let (dq, dr) = HEX_DIRECTIONS[side];
-    match (
-        island && CELLS.contains(&(q, r)),
-        island && CELLS.contains(&(q + dq, r + dr)),
-    ) {
-        (true, true) => None,
-        (false, false) => Some(EMPTY),
+    match (owner((q, r)), owner((q + dq, r + dr))) {
+        (None, None) => Some(EMPTY),
+        (a, b) if a == b => None,
         _ => Some(OUTLINE),
     }
 }
 
-fn source_points(q: i32, r: i32, period: [usize; 2], origin: [i64; 2]) -> [(f64, f64); 6] {
+fn source_points(q: i32, r: i32, period: [usize; 2]) -> [(f64, f64); 6] {
     vertices(q, r).map(|(x, y)| {
         (
-            f64::from(x) / 6.0 * period[0] as f64 - origin[0] as f64,
-            f64::from(y) / 2.0 * period[1] as f64 - origin[1] as f64,
+            f64::from(x) / 6.0 * period[0] as f64,
+            f64::from(y) / 2.0 * period[1] as f64,
         )
     })
 }
 
 /// Bound every changed stroke and its texture-filtering neighborhood.
-pub(super) fn stroke_bounds(period: [usize; 2], stroke: f64) -> [[i64; 2]; 2] {
+pub(super) fn stroke_bounds(period: [usize; 2], stroke: f64, territory: &Territory) -> Bounds {
     let reach = (stroke + 1.0) / 2.0 + 1.0;
-    let mut bounds = [[0; 2]; 2];
-    for (q, r) in CELLS {
-        for (x, y) in source_points(q, r, period, [0, 0]) {
+    let mut bounds = [[i64::MAX, i64::MIN]; 2];
+    for &(q, r) in territory.cells {
+        for (x, y) in source_points(q, r, period) {
             for (extent, point) in bounds.iter_mut().zip([x, y]) {
                 extent[0] = extent[0].min((point - reach).floor() as i64);
                 extent[1] = extent[1].max((point + reach).ceil() as i64);
@@ -47,25 +84,33 @@ pub(super) fn stroke_bounds(period: [usize; 2], stroke: f64) -> [[i64; 2]; 2] {
 }
 
 pub(super) fn tile(period: [usize; 2], stroke: f64) -> Vec<u8> {
-    mask(period, stroke, [0, 0], period, false)
+    mask(period, stroke, [0, 0], period, &[])
 }
 
-/// Replace the local grid pixels, including with zero alpha on shared edges.
-/// Leave the surrounding apron byte-identical to the repeating grid.
+/// Replace every changed region this stored patch touches. This also makes
+/// overlapping patches interchangeable where several cover one screen tile.
 pub(super) fn replace(
     pixels: &mut [u8],
     stride: usize,
-    [x, y]: [[i64; 2]; 2],
+    size: [usize; 2],
     origin: [i64; 2],
+    changes: &[Bounds; COUNT],
     period: [usize; 2],
     stroke: f64,
 ) {
-    let size = [(x[1] - x[0]) as usize, (y[1] - y[0]) as usize];
-    let local = mask(period, stroke, [x[0], y[0]], size, true);
-    let offset = (x[0] - origin[0]) as usize + (y[0] - origin[1]) as usize * stride;
-    for (y, row) in local.chunks_exact(size[0]).enumerate() {
-        let start = offset + y * stride;
-        pixels[start..start + size[0]].copy_from_slice(row);
+    for change in changes {
+        let first = [0, 1].map(|i| change[i][0].max(origin[i]));
+        let last = [0, 1].map(|i| change[i][1].min(origin[i] + size[i] as i64));
+        if (0..2).any(|i| first[i] >= last[i]) {
+            continue;
+        }
+        let size = [0, 1].map(|i| (last[i] - first[i]) as usize);
+        let local = mask(period, stroke, first, size, &TERRITORIES);
+        let offset = (first[0] - origin[0]) as usize + (first[1] - origin[1]) as usize * stride;
+        for (y, row) in local.chunks_exact(size[0]).enumerate() {
+            let start = offset + y * stride;
+            pixels[start..start + size[0]].copy_from_slice(row);
+        }
     }
 }
 
@@ -74,21 +119,26 @@ fn mask(
     stroke: f64,
     origin: [i64; 2],
     [width, height]: [usize; 2],
-    island: bool,
+    territories: &[Territory],
 ) -> Vec<u8> {
     let mut pixels = vec![0; width * height];
-    // The raster covers only the island stroke bounds or one grid period.
-    // Extra cells supply neighboring strokes and antialiasing at the edges.
-    for q in -5..=7 {
-        for r in -8..=8 {
-            let points = source_points(q, r, period, origin);
+    let axial = |axis: usize, pixel: i64| pixel as f64 / period[axis] as f64;
+    // Axial centers project to x=q*period_x/2, y=(r+q/2)*period_y.
+    // Three extra centers on each side cover the stroke and its feather.
+    let q_min = (2.0 * axial(0, origin[0])).floor() as i32 - 3;
+    let q_max = (2.0 * axial(0, origin[0] + width as i64)).ceil() as i32 + 3;
+    for q in q_min..=q_max {
+        let r_min = (axial(1, origin[1]) - f64::from(q) / 2.0).floor() as i32 - 3;
+        let r_max = (axial(1, origin[1] + height as i64) - f64::from(q) / 2.0).ceil() as i32 + 3;
+        for r in r_min..=r_max {
+            let points = source_points(q, r, period);
             for side in 0..3 {
-                if let Some(alpha) = edge(q, r, side, island) {
+                if let Some(alpha) = edge(q, r, side, territories) {
                     line(
                         &mut pixels,
                         width,
-                        points[side],
-                        points[side + 1],
+                        origin,
+                        [points[side], points[side + 1]],
                         stroke,
                         alpha,
                     );
@@ -99,17 +149,27 @@ fn mask(
     pixels
 }
 
-fn line(pixels: &mut [u8], width: usize, a: (f64, f64), b: (f64, f64), stroke: f64, alpha: u8) {
+fn line(
+    pixels: &mut [u8],
+    width: usize,
+    [ox, oy]: [i64; 2],
+    [a, b]: [(f64, f64); 2],
+    stroke: f64,
+    alpha: u8,
+) {
     let reach = (stroke + 1.0) / 2.0;
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let length_sq = dx * dx + dy * dy;
-    let left = (a.0.min(b.0) - reach).floor() as usize;
-    let right = ((a.0.max(b.0) + reach).ceil() as usize).min(width);
-    let top = (a.1.min(b.1) - reach).floor() as usize;
-    let bottom = ((a.1.max(b.1) + reach).ceil() as usize).min(pixels.len() / width);
+    let left = (a.0.min(b.0) - reach - ox as f64).floor() as usize;
+    let right = ((a.0.max(b.0) + reach - ox as f64).ceil() as usize).min(width);
+    let top = (a.1.min(b.1) - reach - oy as f64).floor() as usize;
+    let bottom = ((a.1.max(b.1) + reach - oy as f64).ceil() as usize).min(pixels.len() / width);
     for y in top..bottom {
         for x in left..right {
-            let (px, py) = (x as f64 + 0.5 - a.0, y as f64 + 0.5 - a.1);
+            let (px, py) = (
+                (ox + x as i64) as f64 + 0.5 - a.0,
+                (oy + y as i64) as f64 + 0.5 - a.1,
+            );
             let t = ((px * dx + py * dy) / length_sq).clamp(0.0, 1.0);
             let distance = (px - t * dx).hypot(py - t * dy);
             let coverage = (f64::from(alpha) * (reach - distance).clamp(0.0, 1.0)).round() as u8;
@@ -124,6 +184,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn territories_have_distinct_names_sizes_and_connected_unshared_cells() {
+        let mut cells = std::collections::HashSet::new();
+        let mut sizes = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
+        for territory in &TERRITORIES {
+            assert!(names.insert(territory.name) && territory.name.is_ascii());
+            assert!(sizes.insert(territory.cells.len()));
+            let mut frontier = vec![territory.cells[0]];
+            let mut seen = std::collections::HashSet::new();
+            while let Some((q, r)) = frontier.pop() {
+                if !territory.cells.contains(&(q, r)) || !seen.insert((q, r)) {
+                    continue;
+                }
+                frontier.extend(HEX_DIRECTIONS.map(|(dq, dr)| (q + dq, r + dr)));
+            }
+            assert_eq!(seen.len(), territory.cells.len(), "{}", territory.name);
+            assert!(seen.into_iter().all(|cell| cells.insert(cell)));
+        }
+    }
+
+    #[test]
     fn shared_edges_are_transparent_in_the_pixel_mask() {
         let px = 90;
         let py = 52;
@@ -133,7 +214,7 @@ mod tests {
             1.35,
             [-(px as i64), -(py as i64)],
             [width, 3 * py],
-            true,
+            &TERRITORIES,
         );
         let peak_near = |x: usize, y: usize| {
             let center = (py + y) * width + px + x;
@@ -156,7 +237,7 @@ mod tests {
         for q in -1..=3 {
             for r in -2..=1 {
                 for side in 0..3 {
-                    match edge(q, r, side, true) {
+                    match edge(q, r, side, &TERRITORIES[..1]) {
                         Some(OUTLINE) => outer += 1,
                         None => absent += 1,
                         Some(value) => assert_eq!(value, EMPTY),

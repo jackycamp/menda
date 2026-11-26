@@ -1,4 +1,6 @@
 //! Retained grid and patch textures share the same source pixel lattice per zoom band.
+use super::island::{self, Bounds, COUNT, TERRITORIES};
+use super::packing::{self, Packing};
 use std::io;
 
 const MAX_WIDTH: usize = 2048;
@@ -7,6 +9,13 @@ pub(super) const MIN_ZOOM: f64 = -12.0;
 pub(super) const MAX_ZOOM: f64 = 28.0;
 const ROOT3: f64 = 1.732_050_807_568_877_2;
 const RADIUS: f64 = 30.0;
+const BANDS: usize = 6;
+const PATCH_COUNT: usize = BANDS * COUNT;
+const WORLD_PERIOD: [f64; 2] = [3.0, ROOT3];
+// Two viewports can coexist during a resize. Budget for decoded RGBA below
+// Kitty's 320 MiB limit, including room for the fixed marker.
+const MAX_VIEWPORT_BYTES: usize = 156 * 1024 * 1024;
+pub(super) const MAX_PLACEMENTS: usize = (2 * COUNT + 1).pow(2);
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Camera {
@@ -26,54 +35,49 @@ impl Camera {
     }
 }
 
-/// Source rectangles for the repeating grid and the one world-anchored island.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Texture {
     Grid,
     Patch,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Sheet {
-    bands: [Band; 6],
+    bands: [Band; BANDS],
     view: [u32; 2],
     cells: [u16; 2],
-    grid_stride: [usize; 2],
-    patch_stride: [usize; 2],
+    grids: Packing<BANDS>,
+    patches: Packing<PATCH_COUNT>,
 }
 
 impl Sheet {
     pub fn new(view: [u32; 2], cells: [u16; 2]) -> io::Result<Self> {
         let [a, b, c, d, e, f] = [-1, 0, 1, 2, 3, 4].map(|octave| Band::new(view, cells, octave));
         let bands = [a?, b?, c?, d?, e?, f?];
-        let stride = |texture| {
-            [0, 1].map(|axis| {
-                bands
-                    .iter()
-                    .map(|band| band.size(texture)[axis])
-                    .max()
-                    .unwrap_or(0)
-            })
-        };
+        let grids = packing::pack(bands.map(|band| band.grid_size))?;
+        let patches = packing::pack(std::array::from_fn(|i| {
+            bands[i / COUNT].patch_size(i % COUNT)
+        }))?;
+        let square = |[w, h]: [usize; 2]| w * h;
+        if 4 * (square(grids.size) + square(patches.size)) > MAX_VIEWPORT_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Kitty textures exceed the viewport memory budget",
+            ));
+        }
         Ok(Self {
             bands,
             view,
             cells,
-            grid_stride: stride(Texture::Grid),
-            patch_stride: stride(Texture::Patch),
+            grids,
+            patches,
         })
     }
 
-    fn stride(&self, texture: Texture) -> [usize; 2] {
-        match texture {
-            Texture::Grid => self.grid_stride,
-            Texture::Patch => self.patch_stride,
-        }
-    }
-
     pub fn size(&self, texture: Texture) -> [usize; 2] {
-        let [w, h] = self.stride(texture);
-        [2 * w, 3 * h]
+        match texture {
+            Texture::Grid => self.grids.size,
+            Texture::Patch => self.patches.size,
+        }
     }
 
     pub fn frame(&self, camera: Camera) -> Frame {
@@ -90,42 +94,75 @@ impl Sheet {
             length: length[i],
             cells: usize::from(self.cells[i]),
         });
-        let offset = |texture| {
-            let [w, h] = self.stride(texture);
-            [(index % 2) * w, (index / 2) * h]
-        };
-        let patch_cells = band.patch(axes);
+        let covers = band.changed.map(|[x, y]| {
+            let [l, r] = axes[0].cells_covering(x)?;
+            let [t, b] = axes[1].cells_covering(y)?;
+            Some([l, t, r, b])
+        });
+        let cuts = [0, 1].map(|i| {
+            let mut cuts = vec![0, axes[i].cells];
+            for cover in covers.iter().flatten() {
+                cuts.extend([cover[i], cover[i + 2]]);
+            }
+            cuts.sort_unstable();
+            cuts.dedup();
+            cuts
+        });
         Frame {
             axes,
             band,
-            grid: offset(Texture::Grid),
-            patch: offset(Texture::Patch),
-            patch_cells,
+            grid: self.grids.offsets[index],
+            patches: std::array::from_fn(|i| self.patches.offsets[index * COUNT + i]),
+            covers,
+            cuts,
         }
     }
 
     pub fn pixels(&self, texture: Texture) -> Vec<u8> {
         let [width, height] = self.size(texture);
-        let [w, h] = self.stride(texture);
         let mut pixels = vec![0; width * height];
         for (i, band) in self.bands.iter().enumerate() {
-            let start = (i % 2) * w + (i / 2) * h * width;
-            band.draw(&mut pixels[start..], width, texture);
+            let tile = island::tile(band.period, band.stroke);
+            match texture {
+                Texture::Grid => {
+                    let [x, y] = self.grids.offsets[i];
+                    band.draw(
+                        &mut pixels[x + y * width..],
+                        width,
+                        &tile,
+                        band.grid_size,
+                        [-1; 2],
+                    );
+                }
+                Texture::Patch => {
+                    for t in 0..COUNT {
+                        let [x, y] = self.patches.offsets[i * COUNT + t];
+                        let start = x + y * width;
+                        let origin = band.patch_origin(t);
+                        let size = band.patch_size(t);
+                        band.draw(&mut pixels[start..], width, &tile, size, origin);
+                        island::replace(
+                            &mut pixels[start..],
+                            width,
+                            size,
+                            origin,
+                            &band.changed,
+                            band.period,
+                            band.stroke,
+                        );
+                    }
+                }
+            }
         }
         pixels
     }
 }
 
-pub(super) const PLACEMENT_COUNT: usize = 9;
-pub(super) const PATCH_INDEX: usize = 4;
-
-const WORLD_PERIOD: [f64; 2] = [3.0, ROOT3];
-
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy)]
 struct Band {
     grid_size: [usize; 2],
     period: [usize; 2],
-    changed: [[i64; 2]; 2],
+    changed: [Bounds; COUNT],
     apron: [usize; 2],
     stroke: f64,
 }
@@ -155,7 +192,9 @@ impl Band {
             ));
         }
         let stroke = 1.35 * px_per_radius / radius;
-        let changed = super::island::stroke_bounds(period, stroke);
+        let changed = TERRITORIES
+            .each_ref()
+            .map(|territory| island::stroke_bounds(period, stroke, territory));
         // Allow the patch to extend to the next full cell and still have
         // matching grid texels outside every source cut for bilinear sampling.
         let apron = [0, 1].map(|i| crop[i].div_ceil(usize::from(cells[i])) + 2);
@@ -168,32 +207,26 @@ impl Band {
         })
     }
 
-    fn patch_origin(self) -> [i64; 2] {
-        [0, 1].map(|i| self.changed[i][0] - self.apron[i] as i64)
+    fn patch_origin(self, territory: usize) -> [i64; 2] {
+        [0, 1].map(|i| self.changed[territory][i][0] - self.apron[i] as i64)
     }
 
-    fn size(self, texture: Texture) -> [usize; 2] {
-        match texture {
-            Texture::Grid => self.grid_size,
-            Texture::Patch => [0, 1]
-                .map(|i| (self.changed[i][1] - self.changed[i][0]) as usize + 2 * self.apron[i]),
-        }
+    fn patch_size(self, territory: usize) -> [usize; 2] {
+        [0, 1].map(|i| {
+            let [lo, hi] = self.changed[territory][i];
+            (hi - lo) as usize + 2 * self.apron[i]
+        })
     }
 
-    fn patch(self, [x, y]: [Axis; 2]) -> Option<[usize; 4]> {
-        let [left, right] = x.cells_covering(self.changed[0])?;
-        let [top, bottom] = y.cells_covering(self.changed[1])?;
-        Some([left, top, right, bottom])
-    }
-
-    fn draw(self, pixels: &mut [u8], stride: usize, texture: Texture) {
-        let [width, height] = self.size(texture);
+    fn draw(
+        self,
+        pixels: &mut [u8],
+        stride: usize,
+        tile: &[u8],
+        [width, height]: [usize; 2],
+        [ox, oy]: [i64; 2],
+    ) {
         let [px, py] = self.period;
-        let tile = super::island::tile(self.period, self.stroke);
-        let [ox, oy] = match texture {
-            Texture::Grid => [-1, -1],
-            Texture::Patch => self.patch_origin(),
-        };
         for (y, row) in pixels.chunks_mut(stride).take(height).enumerate() {
             let row = &mut row[..width];
             let start = (oy + y as i64).rem_euclid(py as i64) as usize * px;
@@ -209,16 +242,6 @@ impl Band {
                 row.copy_within(..n, filled);
                 filled += n;
             }
-        }
-        if let Texture::Patch = texture {
-            super::island::replace(
-                pixels,
-                stride,
-                self.changed,
-                [ox, oy],
-                self.period,
-                self.stroke,
-            );
         }
     }
 }
@@ -247,16 +270,19 @@ impl Axis {
         }
         let left = start * self.cells / self.length;
         let right = (end * self.cells).div_ceil(self.length);
-        // A terminal may report fewer source pixels than cells. Fold a
-        // zero-pixel outer strip into the patch instead of emitting a gap.
-        Some([
-            if self.cut(left) == 0 { 0 } else { left },
-            if self.cut(right) == self.length {
+        // Canonical cuts avoid zero-source-width strips when a terminal
+        // reports more cells than crop pixels.
+        let canonical = |position| {
+            let pixel = self.cut(position);
+            if pixel == self.length {
                 self.cells
             } else {
-                right
-            },
-        ])
+                (pixel * self.cells)
+                    .saturating_sub(self.cells / 2)
+                    .div_ceil(self.length)
+            }
+        };
+        Some([canonical(left), canonical(right)])
     }
 }
 
@@ -264,91 +290,91 @@ impl Axis {
 pub(super) struct Placement {
     pub source: [usize; 4],
     pub dest: [usize; 4],
+    pub texture: Texture,
 }
 
 pub(super) struct Frame {
     axes: [Axis; 2],
     band: Band,
     grid: [usize; 2],
-    patch: [usize; 2],
-    patch_cells: Option<[usize; 4]>,
+    patches: [[usize; 2]; COUNT],
+    covers: [Option<[usize; 4]>; COUNT],
+    cuts: [Vec<usize>; 2],
 }
 
 impl Frame {
-    /// The world origin and size of each cell in the patch's projection.
-    pub fn label_geometry(&self) -> Option<([f64; 2], [f64; 2])> {
-        let [l, t, r, b] = self.patch_cells?;
-        let (first, last) = ([l, t], [r, b]);
-        let cell_size = [0, 1].map(|i| {
-            let axis = self.axes[i];
-            (axis.cut(last[i]) - axis.cut(first[i])) as f64 * WORLD_PERIOD[i]
-                / ((last[i] - first[i]) * self.band.period[i]) as f64
-        });
-        let origin = [0, 1].map(|i| {
-            let axis = self.axes[i];
-            (axis.start as f64 + axis.cut(first[i]) as f64) * WORLD_PERIOD[i]
-                / self.band.period[i] as f64
-                - first[i] as f64 * cell_size[i]
-        });
-        Some((origin, cell_size))
+    pub fn shows(&self, territory: usize) -> bool {
+        self.covers[territory].is_some()
     }
 
-    /// The nine rectangles reuse the same row and column cuts on both sides
-    /// of each join, so rounding cannot shift a line across a shared edge.
-    /// Slot 0 covers the full viewport when the patch is not visible.
-    pub fn placements(&self) -> [Option<Placement>; PLACEMENT_COUNT] {
-        let [x, y] = self.axes;
-        let (w, h) = (x.cells, y.cells);
-        let Some([left, top, right, bottom]) = self.patch_cells else {
-            let mut placements = [None; PLACEMENT_COUNT];
-            placements[0] = self.place(Texture::Grid, [0, 0, w, h]);
-            return placements;
-        };
-        let columns = [0, left, right, w];
-        let rows = [0, top, bottom, h];
-        std::array::from_fn(|i| {
-            let col = i % 3;
-            let row = i / 3;
-            let texture = if i == PATCH_INDEX {
-                Texture::Patch
-            } else {
-                Texture::Grid
-            };
-            self.place(
-                texture,
-                [columns[col], rows[row], columns[col + 1], rows[row + 1]],
-            )
+    /// Project terminal cell coordinates through the same pieces Kitty scales.
+    pub fn world(&self, i: usize, cell: f64) -> f64 {
+        let axis = self.axes[i];
+        let [a, b] = self.span(i, |cut| cut as f64 <= cell);
+        let (x, y) = (axis.cut(a) as f64, axis.cut(b) as f64);
+        let pixel = axis.start as f64 + x + (cell - a as f64) / (b - a) as f64 * (y - x);
+        pixel * WORLD_PERIOD[i] / self.band.period[i] as f64
+    }
+
+    pub fn cell(&self, i: usize, world: f64) -> f64 {
+        let axis = self.axes[i];
+        let pixel = world / WORLD_PERIOD[i] * self.band.period[i] as f64 - axis.start as f64;
+        let [a, b] = self.span(i, |cut| axis.cut(cut) as f64 <= pixel);
+        let (x, y) = (axis.cut(a) as f64, axis.cut(b) as f64);
+        a as f64 + (pixel - x) / (y - x) * (b - a) as f64
+    }
+
+    fn span(&self, i: usize, before: impl Fn(usize) -> bool) -> [usize; 2] {
+        let cuts = &self.cuts[i];
+        let next = cuts
+            .partition_point(|&cut| before(cut))
+            .clamp(1, cuts.len() - 1);
+        [cuts[next - 1], cuts[next]]
+    }
+
+    /// Neighboring rectangles use identical cuts along every shared edge.
+    pub fn placements(&self) -> impl Iterator<Item = Placement> + '_ {
+        self.cuts[1].windows(2).flat_map(move |row| {
+            self.cuts[0]
+                .windows(2)
+                .map(move |col| self.place([col[0], row[0], col[1], row[1]]))
         })
     }
 
-    fn place(&self, texture: Texture, [l, t, r, b]: [usize; 4]) -> Option<Placement> {
-        if l == r || t == b {
-            return None;
-        }
+    fn place(&self, [l, t, r, b]: [usize; 4]) -> Placement {
         let [x, y] = self.axes;
         let start = [x.cut(l), y.cut(t)];
         let end = [x.cut(r), y.cut(b)];
-        let [sx, sy] = match texture {
-            Texture::Grid => {
-                let phase = [x, y].map(|axis| axis.start);
+        let patch = self.covers.iter().position(|cover| {
+            cover.is_some_and(|[left, top, right, bottom]| {
+                left <= l && top <= t && r <= right && b <= bottom
+            })
+        });
+        let phase = [x.start, y.start];
+        let (texture, [sx, sy]) = if let Some(patch) = patch {
+            let origin = self.band.patch_origin(patch);
+            (
+                Texture::Patch,
+                [0, 1].map(|i| {
+                    self.patches[patch][i] + (phase[i] + start[i] as i64 - origin[i]) as usize
+                }),
+            )
+        } else {
+            (
+                Texture::Grid,
                 [0, 1].map(|i| {
                     self.grid[i]
                         + 1
                         + start[i]
                         + phase[i].rem_euclid(self.band.period[i] as i64) as usize
-                })
-            }
-            Texture::Patch => {
-                let origin = self.band.patch_origin();
-                [0, 1].map(|i| {
-                    self.patch[i] + ([x, y][i].start + start[i] as i64 - origin[i]) as usize
-                })
-            }
+                }),
+            )
         };
-        Some(Placement {
+        Placement {
             source: [sx, sy, end[0] - start[0], end[1] - start[1]],
             dest: [l, t, r - l, b - t],
-        })
+            texture,
+        }
     }
 }
 
@@ -356,11 +382,14 @@ impl Frame {
 mod tests {
     use super::*;
 
+    const ORDINARY: ([u32; 2], [u16; 2]) = ([800, 496], [100, 31]);
+    const WIDE: ([u32; 2], [u16; 2]) = ([1872, 1040], [234, 65]);
+
     #[test]
     fn sharp_grid_retains_reference_crop_sizes() {
-        for (view, cells, expected) in [
-            ([800, 496], [100, 31], [[800, 496], [734, 455]]),
-            ([1872, 1040], [234, 65], [[1394, 774], [1278, 710]]),
+        for ((view, cells), expected) in [
+            (ORDINARY, [[800, 496], [734, 455]]),
+            (WIDE, [[1394, 774], [1278, 710]]),
         ] {
             let sheet = Sheet::new(view, cells).unwrap();
             for (zoom, size) in [0.0, 1.0].into_iter().zip(expected) {
@@ -369,26 +398,27 @@ mod tests {
                     zoom,
                     ..Camera::default()
                 });
-                let placements = frame.placements();
-                let mut active = placements.iter().flatten();
-                let grid = active.next().expect("the grid fills a distant view");
-                assert!(active.next().is_none());
+                let mut placements = frame.placements();
+                let grid = placements.next().unwrap();
+                assert_eq!(grid.texture, Texture::Grid);
                 assert_eq!(grid.source[2..], size, "{view:?} at zoom {zoom}");
+                assert!(
+                    placements.next().is_none(),
+                    "a distant camera needs only the grid"
+                );
             }
         }
     }
 
     #[test]
-    fn placements_partition_the_viewport_at_every_band_and_pan_boundary() {
-        for (view, cells) in [
-            ([800, 496], [100, 31]),
-            ([1872, 1040], [234, 65]),
-            ([128, 1200], [128, 4]),
-            ([640, 1024], [1, 1]),
-        ] {
+    fn placements_partition_clipped_distant_and_subpixel_views() {
+        for (view, cells) in [ORDINARY, WIDE, ([128, 1200], [128, 4]), ([8, 16], [1, 1])] {
             let sheet = Sheet::new(view, cells).unwrap();
-            let [width, height] = sheet.size(Texture::Grid);
-            assert!(width <= 4096 && height <= 4095);
+            let area = |texture| {
+                let [w, h] = sheet.size(texture);
+                w * h
+            };
+            assert!(4 * (area(Texture::Grid) + area(Texture::Patch)) <= MAX_VIEWPORT_BYTES);
             for zoom in [
                 -12.0, -4.01, -4.0, 0.51, 3.99, 4.0, 11.99, 12.0, 19.99, 20.0, 28.0,
             ] {
@@ -403,118 +433,88 @@ mod tests {
                 for x in [0.0, -dx + 0.3, dx + 2.7, -1000.0, 1000.0] {
                     for y in [0.0, -dy + 0.3, dy + 1.2, -1000.0, 1000.0] {
                         let frame = sheet.frame(Camera { x, y, zoom });
-                        let placements = frame.placements();
+                        let placements: Vec<_> = frame.placements().collect();
                         let mut area = 0;
+                        assert!(placements.len() <= MAX_PLACEMENTS);
                         for (i, p) in placements.iter().enumerate() {
-                            let Some(Placement {
-                                source: [sx, sy, sw, sh],
-                                dest: [l, t, w, h],
-                            }) = *p
-                            else {
-                                continue;
-                            };
-                            let texture = if i == PATCH_INDEX {
-                                Texture::Patch
-                            } else {
-                                Texture::Grid
-                            };
-                            let [ox, oy] = if i == PATCH_INDEX {
-                                frame.patch
-                            } else {
-                                frame.grid
-                            };
-                            let [tw, th] = frame.band.size(texture);
-                            assert!(sw > 0 && sh > 0);
-                            assert!(sx > ox && sy > oy && sx + sw < ox + tw && sy + sh < oy + th);
+                            let [l, t, w, h] = p.dest;
+                            let [sx, sy, sw, sh] = p.source;
+                            let [tw, th] = sheet.size(p.texture);
+                            assert!(sw > 0 && sh > 0 && sx > 0 && sy > 0);
+                            assert!(sx + sw < tw && sy + sh < th);
                             assert!(
                                 l + w <= usize::from(cells[0]) && t + h <= usize::from(cells[1])
                             );
                             area += w * h;
-                            for p in placements[..i].iter().flatten() {
+                            for p in &placements[..i] {
                                 let [l2, t2, w2, h2] = p.dest;
                                 assert!(l + w <= l2 || l2 + w2 <= l || t + h <= t2 || t2 + h2 <= t);
                             }
+                            if x.abs() == 1000.0 || y.abs() == 1000.0 {
+                                assert_eq!(p.texture, Texture::Grid, "territories must not repeat");
+                            }
                         }
                         assert_eq!(area, usize::from(cells[0]) * usize::from(cells[1]));
-                        if x.abs() == 1000.0 || y.abs() == 1000.0 {
-                            assert!(
-                                placements[PATCH_INDEX].is_none(),
-                                "the island must not repeat"
-                            );
-                        }
                     }
                 }
             }
         }
         let side = u32::from(u16::MAX);
-        let error = Sheet::new([side, side - 1], [234, 65]).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            matches!(Sheet::new([side, side - 1], [234, 65]), Err(error) if error.kind() == io::ErrorKind::InvalidInput)
+        );
     }
 
     #[test]
-    fn patch_cuts_preserve_the_grid_texels_on_both_sides() {
-        let view = [1872, 1040];
-        let cells = [234, 65];
+    fn shared_cuts_preserve_neighbor_texels_across_grid_and_patches() {
+        let (view, cells) = WIDE;
         let sheet = Sheet::new(view, cells).unwrap();
         let grid = sheet.pixels(Texture::Grid);
         let patch = sheet.pixels(Texture::Patch);
-        let [grid_width, _] = sheet.size(Texture::Grid);
-        let [patch_width, _] = sheet.size(Texture::Patch);
+        let texel = |p: Placement, x, y| {
+            let pixels = match p.texture {
+                Texture::Grid => &grid,
+                Texture::Patch => &patch,
+            };
+            pixels[y * sheet.size(p.texture)[0] + x]
+        };
         for zoom in [0.0, 0.75, 3.99, 4.0, 11.99, 12.0, 19.99, 20.0] {
             let frame = sheet.frame(Camera {
                 x: -0.33,
                 y: 0.29,
                 zoom,
             });
-            let [
-                _,
-                Some(top),
-                _,
-                Some(left),
-                Some(local),
-                Some(right),
-                _,
-                Some(bottom),
-                _,
-            ] = frame.placements()
-            else {
-                panic!("expected all four neighbors at zoom {zoom}");
-            };
-            let [px, py, pw, ph] = local.source;
-            let [tx, ty, tw, th] = top.source;
-            let [bx, by, bw, _] = bottom.source;
-            let [lx, ly, lw, lh] = left.source;
-            let [rx, ry, _, rh] = right.source;
-            assert_eq!([tw, bw], [pw; 2]);
-            assert_eq!([lh, rh], [ph; 2]);
-            let grid_at = |x, y| grid[y * grid_width + x];
-            let patch_at = |x, y| patch[y * patch_width + x];
-            for x in 0..pw {
-                for sample in 0..=1 {
-                    assert_eq!(
-                        grid_at(tx + x, ty + th - 1 + sample),
-                        patch_at(px + x, py - 1 + sample),
-                        "top cut at zoom {zoom}"
-                    );
-                    assert_eq!(
-                        grid_at(bx + x, by - 1 + sample),
-                        patch_at(px + x, py + ph - 1 + sample),
-                        "bottom cut at zoom {zoom}"
-                    );
+            let cols = frame.cuts[0].len() - 1;
+            let placements: Vec<_> = frame.placements().collect();
+            assert!(placements.iter().any(|p| p.texture == Texture::Patch));
+            for (i, &p) in placements.iter().enumerate() {
+                let [px, py, pw, ph] = p.source;
+                if i % cols + 1 < cols {
+                    let q = placements[i + 1];
+                    let [qx, qy, _, qh] = q.source;
+                    assert_eq!(ph, qh);
+                    for y in 0..ph {
+                        for sample in 0..=1 {
+                            assert_eq!(
+                                texel(p, px + pw - 1 + sample, py + y),
+                                texel(q, qx - 1 + sample, qy + y),
+                                "vertical join at zoom {zoom}, placement {i}",
+                            );
+                        }
+                    }
                 }
-            }
-            for y in 0..ph {
-                for sample in 0..=1 {
-                    assert_eq!(
-                        grid_at(lx + lw - 1 + sample, ly + y),
-                        patch_at(px - 1 + sample, py + y),
-                        "left cut at zoom {zoom}"
-                    );
-                    assert_eq!(
-                        grid_at(rx - 1 + sample, ry + y),
-                        patch_at(px + pw - 1 + sample, py + y),
-                        "right cut at zoom {zoom}"
-                    );
+                if let Some(&q) = placements.get(i + cols) {
+                    let [qx, qy, qw, _] = q.source;
+                    assert_eq!(pw, qw);
+                    for x in 0..pw {
+                        for sample in 0..=1 {
+                            assert_eq!(
+                                texel(p, px + x, py + ph - 1 + sample),
+                                texel(q, qx + x, qy - 1 + sample),
+                                "horizontal join at zoom {zoom}, placement {i}",
+                            );
+                        }
+                    }
                 }
             }
         }

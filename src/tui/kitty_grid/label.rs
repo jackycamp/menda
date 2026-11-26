@@ -1,5 +1,6 @@
-//! Find a snapped text rectangle inside the island's exterior edges.
-use super::island::{CELLS, NAME, vertices};
+//! Find a snapped text rectangle inside the territories' exterior edges.
+use super::atlas::Frame;
+use super::island::{COUNT, TERRITORIES, vertices};
 use crate::tui::spatial::HEX_DIRECTIONS;
 use std::sync::LazyLock;
 
@@ -12,7 +13,8 @@ struct Outline {
     max: Point,
 }
 
-static OUTLINE: LazyLock<Outline> = LazyLock::new(|| Outline::from_cells(&CELLS));
+static OUTLINES: LazyLock<[Outline; COUNT]> =
+    LazyLock::new(|| TERRITORIES.each_ref().map(|t| Outline::from_cells(t.cells)));
 
 impl Outline {
     fn from_cells(cells: &[(i32, i32)]) -> Self {
@@ -80,36 +82,40 @@ impl Outline {
         spans
     }
 
-    fn position(&self, left: f64, top: f64, cw: f64, ch: f64) -> Option<Point> {
-        let letters = NAME.len() as f64;
-        if letters * cw > self.max.0 - self.min.0 || ch > self.max.1 - self.min.1 {
+    fn position(
+        &self,
+        letters: usize,
+        world: impl Fn(usize, f64) -> f64,
+        cell: impl Fn(usize, f64) -> f64,
+    ) -> Option<Point> {
+        let letters = letters as f64;
+        let first = cell(1, self.min.1).ceil();
+        let last = (cell(1, self.max.1) - 1.0).floor();
+        if cell(0, self.max.0) - cell(0, self.min.0) < letters || first > last {
             return None;
         }
-        let col_center = (((self.min.0 + self.max.0) / 2.0 - left) / cw - letters / 2.0).round();
-        let row_center = (((self.min.1 + self.max.1) / 2.0 - top) / ch - 0.5).round();
+        let col_center = (cell(0, (self.min.0 + self.max.0) / 2.0) - letters / 2.0).round();
+        let row_center = (cell(1, (self.min.1 + self.max.1) / 2.0) - 0.5).round();
         let best_on_row = |row: f64| {
-            let y = top + row * ch;
-            self.spans(y, y + ch)
+            self.spans(world(1, row), world(1, row + 1.0))
                 .into_iter()
                 .filter_map(|(a, b)| {
-                    let first = ((a - left) / cw).ceil();
-                    let last = ((b - left) / cw - letters).floor();
+                    let first = cell(0, a).ceil();
+                    let last = (cell(0, b) - letters).floor();
                     (first <= last).then(|| col_center.clamp(first, last))
                 })
                 .min_by(|a, b| (a - col_center).abs().total_cmp(&(b - col_center).abs()))
         };
-        if best_on_row(row_center) == Some(col_center) {
+        if (first..=last).contains(&row_center) && best_on_row(row_center) == Some(col_center) {
             return Some((row_center, col_center));
         }
         // No column scan: try only the nearest fitting column in each span.
-        // A centered fit above takes constant work as the island grows on screen.
-        let first = ((self.min.1 - top) / ch).ceil();
-        let last = ((self.max.1 - top) / ch - 1.0).floor();
         (0..=(last - first) as i64)
             .filter_map(|offset| {
                 let row = first + offset as f64;
                 let col = best_on_row(row)?;
-                let distance = ((row - row_center) * ch).hypot((col - col_center) * cw);
+                let distance = (world(1, row) - world(1, row_center))
+                    .hypot(world(0, col) - world(0, col_center));
                 Some((distance, (row, col)))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -117,8 +123,12 @@ impl Outline {
     }
 }
 
-pub(super) fn position(left: f64, top: f64, cw: f64, ch: f64) -> Option<Point> {
-    OUTLINE.position(left, top, cw, ch)
+pub(super) fn position(frame: &Frame, territory: usize) -> Option<Point> {
+    OUTLINES[territory].position(
+        TERRITORIES[territory].name.len(),
+        |axis, cell| frame.world(axis, cell),
+        |axis, world| frame.cell(axis, world),
+    )
 }
 
 #[cfg(test)]
@@ -130,8 +140,11 @@ mod tests {
         let original = Outline::from_cells(&[(0, 0)]);
         let shifted = Outline::from_cells(&[(2, 1)]);
         let cell_h = 3.0_f64.sqrt() / 8.0;
-        let (r, c) = original.position(-8.0, -8.0, 0.25, cell_h).unwrap();
-        let (rr, cc) = shifted.position(-8.0, -8.0, 0.25, cell_h).unwrap();
+        let size = [0.25, cell_h];
+        let world = |axis: usize, cell: f64| cell * size[axis] - 8.0;
+        let cell = |axis: usize, world: f64| (world + 8.0) / size[axis];
+        let (r, c) = original.position(5, world, cell).unwrap();
+        let (rr, cc) = shifted.position(5, world, cell).unwrap();
         assert_eq!((rr - r, cc - c), (16.0, 12.0));
     }
 }
