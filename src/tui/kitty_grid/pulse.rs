@@ -2,6 +2,7 @@
 use super::atlas::Frame;
 use super::detail::RunningNodes;
 use super::display::{Viewport, transmit};
+use super::focus::Focus;
 use super::ink::{Palette, TEAL};
 use super::scene::running_tasks;
 use super::sprite::{self, Sprite};
@@ -117,6 +118,7 @@ impl Pulse {
         frame: &Frame,
         running: &RunningNodes,
         phase: usize,
+        focus: Focus,
     ) -> io::Result<()> {
         let positions: Vec<_> = running_tasks()
             .map(|cell| {
@@ -125,6 +127,8 @@ impl Pulse {
                         .iter()
                         .find(|&&(at, _)| at == cell)
                         .and_then(|&(_, center)| Mark::halo(view, center))
+                } else if focus.cell_dim(cell) {
+                    None
                 } else {
                     Mark::dot(view, frame, cell)
                 }

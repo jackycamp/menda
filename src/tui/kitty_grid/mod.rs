@@ -3,6 +3,7 @@ mod atlas;
 mod detail;
 mod detail_text;
 mod display;
+mod focus;
 mod ink;
 mod input;
 mod island;
@@ -13,6 +14,7 @@ mod scene;
 mod sprite;
 
 use display::{CROSSHAIR, Display, GRIDS, PATCHES, Viewport};
+use focus::Focus;
 use input::Input;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcsetattr};
@@ -56,7 +58,7 @@ impl Drop for Session {
             .chain(PATCHES)
             .chain(detail::IMAGES)
             .chain(detail_text::IMAGES)
-            .chain([CROSSHAIR, pulse::ID])
+            .chain([CROSSHAIR, pulse::ID, focus::MARKS])
         {
             let _ = write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
         }
@@ -74,6 +76,7 @@ pub(super) fn run() -> io::Result<()> {
     let mut input = Input::default();
     let mut display = Display::default();
     let mut previous = None;
+    let mut focus = Focus::None;
     let started = Instant::now();
     let deadline = started + Duration::from_millis(180);
     const FRAME: Duration = Duration::from_nanos(16_666_667);
@@ -87,10 +90,14 @@ pub(super) fn run() -> io::Result<()> {
         if input.foreground.is_some() || Instant::now() >= deadline {
             let color = input.foreground.unwrap_or([150; 3]);
             let view = Viewport::current()?;
-            let state = (view, input.camera, color);
+            if !input.focus_actions.is_empty() {
+                focus = display.resolve_focus(view, focus, &input.focus_actions)?;
+                input.focus_actions.clear();
+            }
+            let state = (view, input.camera, color, focus);
             let phase = pulse::phase(now.duration_since(started));
             if previous != Some(state) {
-                display.frame(&mut out, view, input.camera, color, phase)?;
+                display.frame(&mut out, view, input.camera, color, phase, focus)?;
                 previous = Some(state);
             } else {
                 display.pulse.tick(&mut out, phase)?;

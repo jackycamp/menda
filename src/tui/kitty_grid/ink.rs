@@ -13,6 +13,7 @@ const SEAM: u8 = 57;
 const NEUTRAL: u8 = 81;
 const RUNNING: u8 = 121;
 const BLOCKED: u8 = 161;
+const GRAPH_RAMP: u8 = 120;
 
 // Keep raster layer priority separate from each role's actual opacity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,15 +82,39 @@ const fn ramp(level: u8, levels: u8, max: u8) -> u8 {
     ((level as u16 * max as u16 + levels as u16 / 2) / levels as u16) as u8
 }
 
+pub(super) fn dim_alpha(alpha: u8) -> u8 {
+    ((u16::from(alpha) * 45 + 50) / 100) as u8
+}
+
+// Graphs use only the three outline ramps. Pack them into two banks so the
+// context variant can lower opacity without altering the status RGB.
+pub(super) fn graph_index(index: u8, dim: bool) -> u8 {
+    if index == 0 {
+        0
+    } else {
+        index - NEUTRAL + 1 + if dim { GRAPH_RAMP } else { 0 }
+    }
+}
+
 pub(super) enum Palette {
     Mono([u8; 3]),
     Tasks([u8; 3]),
+    Graphs([u8; 3]),
 }
 
 impl Palette {
     pub fn rgba(&self, index: u8) -> ([u8; 3], u8) {
         match self {
             Self::Mono(color) => (*color, index),
+            Self::Graphs(foreground) => {
+                if index == 0 || index > 2 * GRAPH_RAMP {
+                    return (*foreground, 0);
+                }
+                let dim = index > GRAPH_RAMP;
+                let original = (index - 1) % GRAPH_RAMP + NEUTRAL;
+                let (color, alpha) = Self::Tasks(*foreground).rgba(original);
+                (color, if dim { dim_alpha(alpha) } else { alpha })
+            }
             Self::Tasks(foreground) => {
                 let color = match index {
                     RUNNING_FILL | RUNNING..BLOCKED => TEAL,
@@ -105,6 +130,22 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_graph_palette_preserves_hue_and_normal_rgba() {
+        let fg = [221, 222, 223];
+        for index in 81..=200 {
+            let (rgb, alpha) = Palette::Tasks(fg).rgba(index);
+            assert_eq!(
+                Palette::Graphs(fg).rgba(graph_index(index, false)),
+                (rgb, alpha)
+            );
+            assert_eq!(
+                Palette::Graphs(fg).rgba(graph_index(index, true)),
+                (rgb, dim_alpha(alpha))
+            );
+        }
+    }
 
     #[test]
     fn empty_grid_keeps_its_exact_foreground_alpha_in_both_palettes() {

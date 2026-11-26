@@ -2,6 +2,7 @@
 use super::atlas::Frame;
 use super::detail_text::{self, Caption, Face, Kind};
 use super::display::{Viewport, transmit};
+use super::focus::{Focus, Task};
 use super::ink::{self, Line, Palette};
 use super::island;
 use super::scene::{BRANCH_TASK, TERRITORIES, TaskState, task_state};
@@ -15,7 +16,7 @@ pub(super) const IMAGES: [u32; 2] = [370297, 370298];
 
 const SIZE: [usize; 2] = [120, 84];
 const RADII: Point = [84.0, 70.0];
-const ATLAS: [usize; 2] = [SIZE[0] * SHAPES.len(), SIZE[1]];
+const ATLAS: [usize; 2] = [SIZE[0] * SHAPES.len(), 2 * SIZE[1]];
 pub(super) const DECODED_BYTES: usize = 4 * ATLAS[0] * ATLAS[1];
 const TEXT_PER_TASK: usize = 6;
 
@@ -153,7 +154,10 @@ pub(super) fn upload(out: &mut impl Write, slot: usize, foreground: [u8; 3]) -> 
         let left = shape.index() * w;
         for (y, row) in sprite.chunks_exact(w).enumerate() {
             let start = y * width + left;
-            pixels[start..start + w].copy_from_slice(row);
+            for (x, &index) in row.iter().enumerate() {
+                pixels[start + x] = ink::graph_index(index, false);
+                pixels[start + x + h * width] = ink::graph_index(index, true);
+            }
         }
     }
     transmit(
@@ -162,7 +166,7 @@ pub(super) fn upload(out: &mut impl Write, slot: usize, foreground: [u8; 3]) -> 
         width,
         height,
         &pixels,
-        Palette::Tasks(foreground),
+        Palette::Graphs(foreground),
     )
 }
 
@@ -180,6 +184,7 @@ impl Workflow {
         view: Viewport,
         frame: &Frame,
         slot: usize,
+        focus: Focus,
     ) -> io::Result<RunningNodes> {
         let mut graphs = Vec::new();
         let mut text = Vec::new();
@@ -202,12 +207,18 @@ impl Workflow {
                     if !projection.nearby() {
                         continue;
                     }
-                    if let Some(graph) = projection.graph(shape) {
+                    let dim = focus.task_dim(Task { project, ordinal });
+                    if let Some(graph) = projection.graph(shape, dim) {
                         graph.put(out, view, IMAGES[slot], task, -1)?;
                         graphs.push(task);
                     }
                     let mut place_text = |id, kind, word, origin, center_x| -> io::Result<()> {
-                        let source = face.source(kind, word);
+                        let dim = if matches!(kind, Kind::Project(_)) {
+                            focus.project_dim(project)
+                        } else {
+                            dim
+                        };
+                        let source = face.source(kind, word, dim);
                         if let Some(sprite) = projection.text(frame, source, origin, center_x) {
                             sprite.put(out, view, detail_text::IMAGES[slot], id, 0)?;
                             text.push(id);
@@ -240,7 +251,7 @@ impl Workflow {
                             origin,
                             center_x,
                         )?;
-                        if matches!(node.state, Step::Running) {
+                        if !dim && matches!(node.state, Step::Running) {
                             running.push((cell, [x, y]));
                         }
                     }
@@ -299,10 +310,14 @@ impl Projection {
             && y - 55 < i64::from(self.pixels[1])
     }
 
-    fn graph(&self, shape: Shape) -> Option<Sprite> {
+    fn graph(&self, shape: Shape, dim: bool) -> Option<Sprite> {
         let [w, h] = SIZE;
         let origin = [self.center[0] - w as i64 / 2, self.center[1] - h as i64 / 2];
-        Sprite::clip(self.pixels, [shape.index() * w, 0, w, h], origin)
+        Sprite::clip(
+            self.pixels,
+            [shape.index() * w, usize::from(dim) * h, w, h],
+            origin,
+        )
     }
 
     fn node(&self, at: Point) -> [i64; 2] {

@@ -1,6 +1,6 @@
 //! Small, native-pixel text sprites shared by all workflow layouts.
 use super::display::{Viewport, transmit};
-use super::ink::Palette;
+use super::ink::{Palette, dim_alpha};
 use super::scene::{COUNT, TERRITORIES};
 use std::io::{self, Write};
 
@@ -19,8 +19,8 @@ const TASK_COUNT: usize = {
     n
 };
 const WIDTH: usize = COLUMNS * TILE[0];
-const HEIGHT: usize = (CAPTIONS.len() + COUNT + TASK_COUNT).div_ceil(COLUMNS) * TILE[1];
-pub(super) const DECODED_BYTES: usize = 4 * WIDTH * HEIGHT;
+const BANK_HEIGHT: usize = (CAPTIONS.len() + COUNT + TASK_COUNT).div_ceil(COLUMNS) * TILE[1];
+pub(super) const DECODED_BYTES: usize = 4 * WIDTH * BANK_HEIGHT * 2;
 
 #[derive(Clone, Copy)]
 pub(super) enum Caption {
@@ -74,19 +74,19 @@ impl Face {
         ]
     }
 
-    pub fn source(self, kind: Kind, text: &str) -> [usize; 4] {
+    pub fn source(self, kind: Kind, text: &str, dim: bool) -> [usize; 4] {
         let [w, h] = self.glyph_size(kind);
         let index = kind.index();
         [
             (index % COLUMNS) * TILE[0],
-            (index / COLUMNS) * TILE[1],
+            (index / COLUMNS) * TILE[1] + usize::from(dim) * BANK_HEIGHT,
             text.len() * (w + 1) - 1,
             h,
         ]
     }
 
     pub fn upload(self, out: &mut impl Write, slot: usize, color: [u8; 3]) -> io::Result<()> {
-        let mut pixels = vec![0; WIDTH * HEIGHT];
+        let mut pixels = vec![0; WIDTH * BANK_HEIGHT * 2];
         for (caption, text) in [Caption::Set, Caption::Run, Caption::Check, Caption::End]
             .into_iter()
             .zip(CAPTIONS)
@@ -107,14 +107,14 @@ impl Face {
             out,
             IMAGES[slot],
             WIDTH,
-            HEIGHT,
+            BANK_HEIGHT * 2,
             &pixels,
             Palette::Mono(color),
         )
     }
 
     fn paint(self, pixels: &mut [u8], kind: Kind, text: &str) {
-        let [left, top, _, _] = self.source(kind, text);
+        let [left, top, _, _] = self.source(kind, text, false);
         let [w, h] = self.glyph_size(kind);
         for (letter, byte) in text.bytes().enumerate() {
             let rows = glyph(byte.to_ascii_uppercase());
@@ -122,7 +122,10 @@ impl Face {
                 let mask = rows[y * 7 / h];
                 for x in 0..w {
                     if mask & (1 << (4 - x * 5 / w)) != 0 {
-                        pixels[(top + y) * WIDTH + left + letter * (w + 1) + x] = kind.opacity();
+                        let index = (top + y) * WIDTH + left + letter * (w + 1) + x;
+                        let alpha = kind.opacity();
+                        pixels[index] = alpha;
+                        pixels[index + WIDTH * BANK_HEIGHT] = dim_alpha(alpha);
                     }
                 }
             }
@@ -188,9 +191,9 @@ mod tests {
         }
         for wide in [false, true] {
             let face = Face { wide };
-            let mut pixels = vec![0; WIDTH * HEIGHT];
+            let mut pixels = vec![0; WIDTH * BANK_HEIGHT * 2];
             face.paint(&mut pixels, Kind::Task(0), "PLAN ROUTE");
-            let [x, y, w, h] = face.source(Kind::Task(0), "PLAN ROUTE");
+            let [x, y, w, h] = face.source(Kind::Task(0), "PLAN ROUTE", false);
             let rows = &pixels[y * WIDTH..][..h * WIDTH];
             assert!(
                 rows.chunks_exact(WIDTH)

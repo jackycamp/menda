@@ -1,4 +1,5 @@
 use super::atlas::{Camera, MAX_ZOOM, MIN_ZOOM};
+use super::focus::Action;
 use std::time::{Duration, Instant};
 
 // Each step is one eighth of an octave at two octaves per second.
@@ -17,6 +18,7 @@ pub(super) struct Input {
     held: Option<HeldZoom>,
     pub foreground: Option<[u8; 3]>,
     pub quit: bool,
+    pub focus_actions: Vec<Action>,
 }
 
 impl Input {
@@ -81,7 +83,11 @@ impl vte::Perform for Input {
     }
 
     fn execute(&mut self, byte: u8) {
-        self.quit |= byte == 3;
+        match byte {
+            3 => self.quit = true,
+            13 => self.focus_actions.push(Action::Enter(self.camera)),
+            _ => {}
+        }
     }
 
     fn csi_dispatch(
@@ -107,6 +113,17 @@ impl vte::Perform for Input {
             self.held = None;
             self.tap_target = self.camera.zoom;
         } else if key == 'u' {
+            if matches!(code, 13 | 27) {
+                if event == 1 {
+                    let action = if code == 13 {
+                        Action::Enter(self.camera)
+                    } else {
+                        Action::Back
+                    };
+                    self.focus_actions.push(action);
+                }
+                return;
+            }
             let Some(key) = char::from_u32(u32::from(code)) else {
                 return;
             };
@@ -168,6 +185,23 @@ fn parse_rgb(value: &[u8]) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_focus_keys_keep_event_order_and_enter_camera() {
+        let mut parser = vte::Parser::<64>::new_with_size();
+        let mut input = Input::default();
+        parser.advance(&mut input, b"\x1b[13;1:1u\x1b[");
+        parser.advance(
+            &mut input,
+            b"D\x1b[13;1:2u\x1b[13;1:3u\r\x1b[27;1:2u\x1b[27;1:3u\x1b[27;1:1u",
+        );
+        let [Action::Enter(first), Action::Enter(second), Action::Back] =
+            input.focus_actions.as_slice()
+        else {
+            panic!("expected exactly two presses and one back");
+        };
+        assert_eq!((first.x, second.x, input.camera.x), (0.0, -0.5, -0.5));
+    }
 
     #[test]
     fn color_reply_and_keys_can_share_or_split_reads() {

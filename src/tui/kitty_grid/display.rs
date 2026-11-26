@@ -1,6 +1,7 @@
 use super::atlas::{Camera, Frame, MAX_PLACEMENTS, Placement, Sheet, Texture};
 use super::detail::{self, Workflow};
 use super::detail_text::{self, Face};
+use super::focus::{self, Action, Focus, Marks};
 use super::ink::Palette;
 use super::pulse::Pulse;
 use super::scene::{COUNT, TERRITORIES};
@@ -64,9 +65,20 @@ impl Viewport {
         [col, row, x, y]
     }
 
+    pub fn screen(self, frame: &Frame, world: [f64; 2]) -> [i64; 2] {
+        let cells = self.cells();
+        let pixels = self.pixels();
+        [0, 1].map(|i| {
+            (frame.cell(i, world[i]) * f64::from(pixels[i]) / f64::from(cells[i])).round() as i64
+        })
+    }
+
+    pub fn crosshair_origin(self) -> [u32; 2] {
+        self.pixels().map(|extent| (extent / 2).saturating_sub(4))
+    }
+
     fn crosshair(self, out: &mut impl Write) -> io::Result<()> {
-        let left = (self.width / 2).saturating_sub(4);
-        let top = (self.height / 2).saturating_sub(4);
+        let [left, top] = self.crosshair_origin();
         let [col, row, x, y] = self.anchor(left, top);
         write!(
             out,
@@ -80,6 +92,7 @@ struct Label {
     row: u16,
     col: u16,
     text: &'static str,
+    dim: bool,
 }
 
 impl Label {
@@ -105,6 +118,7 @@ impl Label {
             row: row as u16 + 1,
             col: col.max(0) as u16 + 1,
             text: &name[start..end],
+            dim: false,
         })
     }
 }
@@ -116,10 +130,38 @@ pub(super) struct Display {
     marker: Option<(Viewport, [u8; 3])>,
     labels: [Option<Label>; COUNT],
     workflow: Workflow,
+    marks: Marks,
     pub pulse: Pulse,
 }
 
 impl Display {
+    pub fn resolve_focus(
+        &self,
+        view: Viewport,
+        mut focus: Focus,
+        actions: &[Action],
+    ) -> io::Result<Focus> {
+        let temporary;
+        let sheet = if let Some((_, _, sheet)) = self
+            .textures
+            .iter()
+            .flatten()
+            .find(|(cached, _, _)| *cached == view)
+        {
+            sheet
+        } else {
+            temporary = Sheet::new(view.pixels(), view.cells())?;
+            &temporary
+        };
+        for &action in actions {
+            focus = match action {
+                Action::Enter(camera) => focus.enter(focus::hit(view, &sheet.frame(camera))),
+                Action::Back => focus.back(),
+            };
+        }
+        Ok(focus)
+    }
+
     pub fn frame(
         &mut self,
         out: &mut impl Write,
@@ -127,6 +169,7 @@ impl Display {
         camera: Camera,
         color: [u8; 3],
         pulse_phase: usize,
+        focus: Focus,
     ) -> io::Result<()> {
         let cached = self.textures.iter().position(|entry| {
             entry
@@ -174,6 +217,7 @@ impl Display {
                 mask[i * 9 + 4] = 255;
             }
             transmit(out, CROSSHAIR, 9, 9, &mask, Palette::Mono(color))?;
+            focus::upload(out, color)?;
         }
         self.pulse.load(out)?;
         let frame = sheet.frame(camera);
@@ -201,8 +245,14 @@ impl Display {
             view.crosshair(out)?;
             self.marker = Some((view, color));
         }
-        let labels = std::array::from_fn(|i| Label::project(view, &frame, i));
-        let running = self.workflow.update(out, view, &frame, slot)?;
+        let labels = std::array::from_fn(|i| {
+            Label::project(view, &frame, i).map(|mut label| {
+                label.dim = focus.project_dim(i);
+                label
+            })
+        });
+        let running = self.workflow.update(out, view, &frame, slot, focus)?;
+        self.marks.update(out, view, &frame, focus)?;
         if self.labels != labels {
             for old in self.labels.into_iter().flatten() {
                 if old.row < view.rows && old.col <= view.cols {
@@ -210,28 +260,81 @@ impl Display {
                 }
             }
             for text in labels.into_iter().flatten() {
-                write!(out, "\x1b[{};{}H{}", text.row, text.col, text.text)?;
+                if text.dim {
+                    write!(
+                        out,
+                        "\x1b[{};{}H\x1b[2m{}\x1b[22m",
+                        text.row, text.col, text.text
+                    )?;
+                } else {
+                    write!(out, "\x1b[{};{}H{}", text.row, text.col, text.text)?;
+                }
             }
             self.labels = labels;
         }
         self.pulse
-            .update(out, view, &frame, &running, pulse_phase)?;
-        let footer = format!(
-            "  +/- zoom   h/j/k/l pan   q quit    {:.2}x",
-            camera.scale()
-        );
-        let cols = view.cols;
-        let start = footer
-            .len()
-            .saturating_sub(usize::from(cols.saturating_sub(1)));
-        write!(out, "\x1b[{};1H\x1b[2K", view.rows)?;
-        let legend = "  not started  paused||  teal running  amber blocked";
-        if legend.len() + footer.len() < usize::from(cols) {
-            out.write_all(legend.as_bytes())?;
-        }
-        out.write_all(&footer.as_bytes()[start..])?;
+            .update(out, view, &frame, &running, pulse_phase, focus)?;
+        write!(
+            out,
+            "\x1b[{};1H\x1b[2K{}",
+            view.rows,
+            footer(view.cols, camera.scale(), focus)
+        )?;
         out.write_all(b"\x1b[?2026l")?;
         out.flush()
+    }
+}
+
+fn footer(cols: u16, zoom: f64, focus: Focus) -> String {
+    let width = usize::from(cols.saturating_sub(1));
+    let scale = format!("{zoom:.2}x");
+    if width <= scale.len() {
+        return scale[scale.len() - width..].to_owned();
+    }
+    let breadcrumb = focus.breadcrumb();
+    let short = breadcrumb.as_deref().unwrap_or("Enter focus");
+    let tail = format!("q quit    {scale}");
+    let tail = if short.len() + tail.len() < width {
+        &tail
+    } else {
+        &scale
+    };
+    let limit = width - tail.len() - 1;
+    let mut body = if breadcrumb.is_some() && short.len() + "Focus: ".len() + " Esc".len() <= limit
+    {
+        format!("Focus: {short}")
+    } else {
+        short[..short.len().min(limit)].to_owned()
+    };
+    let hint = match focus {
+        Focus::None => "",
+        Focus::Project(_) => "Enter task  Esc back",
+        Focus::Task(_) => "Enter retarget  Esc back",
+    };
+    if !hint.is_empty() {
+        if body.len() + hint.len() < limit {
+            body.push(' ');
+            body.push_str(hint);
+        } else if body.len() + 4 <= limit {
+            body.push_str(" Esc");
+        }
+    }
+    for control in ["+/- zoom", "h/j/k/l pan"] {
+        if body.len() + control.len() < limit {
+            body.push(' ');
+            body.push_str(control);
+        }
+    }
+    let footer = if body.is_empty() {
+        tail.to_owned()
+    } else {
+        format!("{body} {tail}")
+    };
+    let legend = "not started  paused||  teal running  amber blocked";
+    if legend.len() + footer.len() < width {
+        format!("{legend} {footer}")
+    } else {
+        footer
     }
 }
 
@@ -326,11 +429,133 @@ mod tests {
     use super::*;
 
     fn render(display: &mut Display, view: Viewport, camera: Camera) -> String {
+        render_focused(display, view, camera, Focus::None)
+    }
+
+    fn render_focused(
+        display: &mut Display,
+        view: Viewport,
+        camera: Camera,
+        focus: Focus,
+    ) -> String {
         let mut bytes = Vec::new();
         display
-            .frame(&mut bytes, view, camera, [221; 3], 0)
+            .frame(&mut bytes, view, camera, [221; 3], 0, focus)
             .unwrap();
         String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn crosshair_hits_the_containing_cell_and_focus_actions_use_sampled_cameras() {
+        let view = Viewport {
+            rows: 32,
+            cols: 100,
+            width: 800,
+            height: 496,
+        };
+        let display = Display::default();
+        let camera = |q: f64, r: f64| Camera {
+            x: 1.5 * q,
+            y: (r + q / 2.0) * 3.0_f64.sqrt(),
+            ..Camera::default()
+        };
+        let first = display
+            .resolve_focus(view, Focus::None, &[Action::Enter(camera(0.0, 0.0))])
+            .unwrap();
+        assert_eq!(first, Focus::Project(0));
+        let actions = [
+            Action::Enter(camera(1.0, 0.0)),
+            Action::Enter(camera(3.0, -1.0)),
+        ];
+        assert_eq!(
+            display.resolve_focus(view, first, &actions).unwrap(),
+            Focus::Task(focus::Task {
+                project: 0,
+                ordinal: 1
+            }),
+        );
+        let tiny = Viewport {
+            rows: 2,
+            cols: 2,
+            width: 4,
+            height: 4,
+        };
+        let sheet = Sheet::new(view.pixels(), view.cells()).unwrap();
+        assert_eq!(focus::hit(tiny, &sheet.frame(camera(0.0, 0.0))), None);
+    }
+
+    #[test]
+    fn hot_task_focus_keeps_tiles_and_dims_other_tasks_then_clears_ticks() {
+        fn map_commands(frame: &str) -> Vec<&str> {
+            frame
+                .split("\x1b_Ga=p,i=")
+                .skip(1)
+                .filter(|command| command.starts_with("370291,") || command.starts_with("370294,"))
+                .map(|command| command.split_once("\x1b\\").unwrap().0)
+                .collect()
+        }
+        let view = Viewport {
+            rows: 32,
+            cols: 100,
+            width: 800,
+            height: 496,
+        };
+        let camera = Camera {
+            zoom: 12.0,
+            ..Camera::default()
+        };
+        let mut display = Display::default();
+        let plain = render(&mut display, view, camera);
+        let project = render_focused(&mut display, view, camera, Focus::Project(0));
+        let focus = Focus::Task(focus::Task {
+            project: 0,
+            ordinal: 0,
+        });
+        let selected = render_focused(&mut display, view, camera, focus);
+        assert_eq!(map_commands(&plain), map_commands(&selected));
+        assert!(project.contains("a=p,i=370301,p=1,x=0,y=0,w=5,h=7,"));
+        assert!(selected.contains("a=p,i=370301,p=1,x=5,y=0,w=5,h=7,"));
+        assert!(selected.contains("a=p,i=370297,p=2,x=240,y=84,w=120,h=84,"));
+        assert!(selected.contains("a=p,i=370299,p=8,x=84,y=264,"));
+        assert!(selected.contains("a=d,d=i,i=370296,p=2,"));
+        assert!(selected.contains("Focus: Atlas / PLAN ROUTE") && !selected.contains("_Ga=t"));
+        let compact = Viewport {
+            rows: 25,
+            cols: 40,
+            width: 320,
+            height: 384,
+        };
+        let resized = render_focused(&mut display, compact, camera, focus);
+        assert!(resized.contains("Atlas / PLAN ROUTE") && resized.contains("Esc"));
+        assert!(resized.contains("a=p,i=370301,p=1,x=5,"));
+        let warm = render_focused(&mut display, view, camera, focus);
+        assert!(warm.contains("Focus: Atlas / PLAN ROUTE") && !warm.contains("_Ga=t"));
+        let cleared = render(&mut display, view, camera);
+        assert!(cleared.contains("a=d,d=i,i=370301,p=1,") && !cleared.contains("_Ga=t"));
+        assert!(cleared.contains("a=p,i=370297,p=2,x=240,y=0,w=120,h=84,"));
+        assert!(cleared.contains("a=p,i=370296,p=2,"));
+    }
+
+    #[test]
+    fn overview_focus_dims_only_other_labels_and_compact_footer_keeps_focus_and_zoom() {
+        let view = Viewport {
+            rows: 32,
+            cols: 100,
+            width: 800,
+            height: 496,
+        };
+        let mut display = Display::default();
+        let _ = render(&mut display, view, Camera::default());
+        let focused = render_focused(&mut display, view, Camera::default(), Focus::Project(0));
+        assert!(focused.contains("\x1b[2mCairn\x1b[22m"));
+        assert!(!focused.contains("\x1b[2mAtlas"));
+        let state = Focus::Task(focus::Task {
+            project: 0,
+            ordinal: 0,
+        });
+        let compact = footer(40, 1.0, state);
+        assert!(compact.contains("Atlas / PLAN ROUTE") && compact.contains("Esc"));
+        assert!(compact.ends_with("1.00x") && compact.len() < 40);
     }
 
     fn crop(frame: &str) -> [usize; 4] {
