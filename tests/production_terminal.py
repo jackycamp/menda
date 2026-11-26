@@ -42,9 +42,11 @@ class Terminal:
             arguments = [str(BINARY), "--fixture-execution", "--data-dir", str(data)]
         else:
             arguments = [str(BINARY), "--data-dir", str(data)]
+        env = dict(os.environ, TERM=term_name, HOME=os.environ.get("HOME", str(root / "home")) if native_auth else str(root / "home"))
+        env.pop("KITTY_WINDOW_ID", None)  # This PTY implements text cells.
         self.process = subprocess.Popen(arguments, stdin=self.slave,
             stdout=self.slave, stderr=self.slave, cwd=repo,
-            env=dict(os.environ, TERM=term_name, HOME=os.environ.get("HOME", str(root / "home")) if native_auth else str(root / "home")),
+            env=env,
         )
 
     def screen(self):

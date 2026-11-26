@@ -2,6 +2,8 @@
 use super::geometry::Camera;
 use ratatui::layout::Rect;
 pub(super) const BASE_RADIUS: f64 = 512.0;
+pub(in crate::tui) const HEX_VERTICES: [(i32, i32); 6] =
+    [(2, 0), (1, 1), (-1, 1), (-2, 0), (-1, -1), (1, -1)];
 const ROOT_THREE: f64 = 1.732_050_807_568_877_2;
 const DIRECTIONS: [(i32, i32); 6] = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)];
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,7 +57,7 @@ impl Cell {
     }
     pub fn vertices(self) -> [(f64, f64); 6] {
         let h = ROOT_THREE * BASE_RADIUS / 2.0;
-        [(2, 0), (1, 1), (-1, 1), (-2, 0), (-1, -1), (1, -1)].map(|(x, y)| {
+        HEX_VERTICES.map(|(x, y)| {
             (
                 f64::from(3 * self.q + x) * BASE_RADIUS / 2.0,
                 f64::from(2 * self.r + self.q + y) * h,

@@ -1,6 +1,7 @@
 mod checkout_view;
 mod delete_dialog;
 mod exec_view;
+mod kitty_grid;
 mod live;
 mod snapshot_view;
 mod source;
@@ -559,6 +560,9 @@ pub(crate) fn run_demo() -> io::Result<()> {
     run(App::demo())
 }
 pub(crate) fn run_demo_large() -> io::Result<()> {
+    if kitty_grid::available() {
+        return kitty_grid::run();
+    }
     run(App::demo_large())
 }
 pub(crate) fn run_live(paths: crate::paths::AppPaths) -> io::Result<()> {
