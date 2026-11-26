@@ -9,6 +9,23 @@ pub(super) struct Packing<const N: usize> {
 }
 
 pub(super) fn pack<const N: usize>(sizes: [[usize; 2]; N]) -> io::Result<Packing<N>> {
+    let rows = pack_rows(sizes);
+    let columns = pack_rows(sizes.map(|[w, h]| [h, w])).map(|packing| Packing {
+        offsets: packing.offsets.map(|[x, y]| [y, x]),
+        size: [packing.size[1], packing.size[0]],
+    });
+    rows.into_iter()
+        .chain(columns)
+        .min_by_key(|layout| layout.size[0] * layout.size[1])
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Kitty texture exceeds atlas dimensions",
+            )
+        })
+}
+
+fn pack_rows<const N: usize>(sizes: [[usize; 2]; N]) -> Option<Packing<N>> {
     let mut order: [usize; N] = std::array::from_fn(|i| i);
     order.sort_unstable_by_key(|&i| (std::cmp::Reverse(sizes[i][1]), i));
     let widest = sizes.iter().map(|s| s[0]).max().unwrap_or(0);
@@ -19,12 +36,6 @@ pub(super) fn pack<const N: usize>(sizes: [[usize; 2]; N]) -> io::Result<Packing
         .filter(|&width| width >= widest)
         .filter_map(|width| shelves(&sizes, &order, width))
         .min_by_key(|layout| layout.size[0] * layout.size[1])
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Kitty texture exceeds atlas dimensions",
-            )
-        })
 }
 
 fn shelves<const N: usize>(

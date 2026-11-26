@@ -12,10 +12,11 @@ const RADIUS: f64 = 30.0;
 const BANDS: usize = 6;
 const PATCH_COUNT: usize = BANDS * COUNT;
 const WORLD_PERIOD: [f64; 2] = [3.0, ROOT3];
-// Two viewports can coexist during a resize. Budget for decoded RGBA below
-// Kitty's 320 MiB limit, including room for the fixed marker.
-const MAX_VIEWPORT_BYTES: usize = 156 * 1024 * 1024;
+// Two viewports can coexist during a resize. Each can use half of Kitty's
+// 320 MiB decoded limit, less a reserve for the fixed marker.
+const MAX_VIEWPORT_BYTES: usize = 160 * 1024 * 1024 - 64 * 1024;
 pub(super) const MAX_PLACEMENTS: usize = (2 * COUNT + 1).pow(2);
+const HIGHEST_OCTAVE: i32 = 4;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Camera {
@@ -51,8 +52,25 @@ pub(super) struct Sheet {
 
 impl Sheet {
     pub fn new(view: [u32; 2], cells: [u16; 2]) -> io::Result<Self> {
-        let [a, b, c, d, e, f] = [-1, 0, 1, 2, 3, 4].map(|octave| Band::new(view, cells, octave));
-        let bands = [a?, b?, c?, d?, e?, f?];
+        let [a, b, c, d, e, f] =
+            [-1, 0, 1, 2, 3, HIGHEST_OCTAVE].map(|octave| Band::new(view, cells, octave, 1.0));
+        let mut bands = [a?, b?, c?, d?, e?, f?];
+        let mut result = Self::pack(view, cells, bands);
+        // Compact views can retain more top-band patch texels than their
+        // screen needs. On overflow, try the smallest density reduction
+        // first. Lower bands keep their original grid and patch density.
+        for percent in (60..=95).rev().step_by(5) {
+            if result.is_ok() {
+                break;
+            }
+            let density = f64::from(percent) / 100.0;
+            bands[BANDS - 1] = Band::new(view, cells, HIGHEST_OCTAVE, density)?;
+            result = Self::pack(view, cells, bands);
+        }
+        result
+    }
+
+    fn pack(view: [u32; 2], cells: [u16; 2], bands: [Band; BANDS]) -> io::Result<Self> {
         let grids = packing::pack(bands.map(|band| band.grid_size))?;
         let patches = packing::pack(std::array::from_fn(|i| {
             bands[i / COUNT].patch_size(i % COUNT)
@@ -168,14 +186,15 @@ struct Band {
 }
 
 impl Band {
-    fn new(view: [u32; 2], cells: [u16; 2], octave: i32) -> io::Result<Self> {
+    fn new(view: [u32; 2], cells: [u16; 2], octave: i32, density: f64) -> io::Result<Self> {
         let radius = RADIUS * 2_f64.powi(octave);
         let min_radius = radius / 2_f64.sqrt();
         let [width, height] = view.map(f64::from);
         // One spare period lets every pan offset fit the repeating grid.
-        let px_per_radius = radius
-            .min((MAX_WIDTH - 4) as f64 / (width / min_radius + 3.0))
-            .min((MAX_HEIGHT - 4) as f64 / (height / min_radius + ROOT3));
+        let px_per_radius = density
+            * radius
+                .min((MAX_WIDTH - 4) as f64 / (width / min_radius + 3.0))
+                .min((MAX_HEIGHT - 4) as f64 / (height / min_radius + ROOT3));
         let period = [
             (3.0 * px_per_radius).floor().max(1.0) as usize,
             (ROOT3 * px_per_radius).round().max(1.0) as usize,
@@ -384,6 +403,44 @@ mod tests {
 
     const ORDINARY: ([u32; 2], [u16; 2]) = ([800, 496], [100, 31]);
     const WIDE: ([u32; 2], [u16; 2]) = ([1872, 1040], [234, 65]);
+
+    #[test]
+    fn compact_views_fit_retained_textures_at_every_zoom_band() {
+        for (view, cells) in [([320, 384], [40, 24]), ([480, 384], [40, 16])] {
+            let sheet = Sheet::new(view, cells).unwrap();
+            let area = |texture| {
+                let [w, h] = sheet.size(texture);
+                w * h
+            };
+            assert!(4 * (area(Texture::Grid) + area(Texture::Patch)) <= MAX_VIEWPORT_BYTES);
+            for (index, band) in sheet.bands.into_iter().enumerate() {
+                let octave = index as i32 - 1;
+                let original = Band::new(view, cells, octave, 1.0).unwrap();
+                assert_eq!(band.period, original.period, "compact view {view:?}");
+                let frame = sheet.frame(Camera {
+                    zoom: f64::from(octave * 8).min(MAX_ZOOM),
+                    ..Camera::default()
+                });
+                let covered: usize = frame.placements().map(|p| p.dest[2] * p.dest[3]).sum();
+                assert_eq!(covered, usize::from(cells[0]) * usize::from(cells[1]));
+            }
+        }
+    }
+
+    #[test]
+    fn packing_overflow_reduces_only_the_highest_band() {
+        let (view, cells) = ([300, 360], [25, 15]);
+        let sheet = Sheet::new(view, cells).unwrap();
+        for (index, band) in sheet.bands.into_iter().enumerate() {
+            let octave = index as i32 - 1;
+            let original = Band::new(view, cells, octave, 1.0).unwrap();
+            if octave == HIGHEST_OCTAVE {
+                assert!(band.period[0] < original.period[0]);
+            } else {
+                assert_eq!(band.period, original.period);
+            }
+        }
+    }
 
     #[test]
     fn sharp_grid_retains_reference_crop_sizes() {
