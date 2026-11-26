@@ -157,13 +157,36 @@ fn paint_cell(
         pixels[row + x_index(cx - extent)..row + x_index(cx + extent)].fill(ink::fill(state));
     }
     if state == TaskState::Paused {
-        // Two small neutral bars distinguish pause from an untouched task.
-        for y in y_index(cy - 0.52 * ry)..y_index(cy - 0.28 * ry) {
+        paint_pause(pixels, width, [ox, oy], [cx, cy], [rx, ry]);
+    }
+}
+
+fn paint_pause(
+    pixels: &mut [u8],
+    width: usize,
+    [ox, oy]: [i64; 2],
+    [cx, cy]: [f64; 2],
+    [rx, ry]: [f64; 2],
+) {
+    // Snap once in world-source coordinates, before clipping to a patch.
+    // Keep two source pixels between the bars for scaled-down sampling.
+    let snap = |x: f64| (x - 0.5).ceil() as i64;
+    let left = snap(cx + 0.23 * rx);
+    let bar = (0.06 * rx).round().max(1.0) as i64;
+    let gap = (0.07 * rx).round().max(2.0) as i64;
+    let right = left + bar + gap;
+    let top = snap(cy - 0.52 * ry);
+    let bottom = snap(cy - 0.28 * ry);
+    if right + bar > snap(cx + 0.65 * rx) || bottom - top < 2 {
+        return;
+    }
+    let height = pixels.len() / width;
+    let clip_x = |x: i64| (x - ox).clamp(0, width as i64) as usize;
+    let clip_y = |y: i64| (y - oy).clamp(0, height as i64) as usize;
+    for y in clip_y(top)..clip_y(bottom) {
+        for x in [left, right] {
             let row = y * width;
-            for dx in [0.25, 0.37] {
-                pixels[row + x_index(cx + dx * rx)..row + x_index(cx + (dx + 0.06) * rx)]
-                    .fill(ink::pause_mark());
-            }
+            pixels[row + clip_x(x)..row + clip_x(x + bar)].fill(ink::pause_mark());
         }
     }
 }
@@ -307,5 +330,42 @@ mod tests {
             palette.rgba(Line::Outline(TaskState::Paused).sample(1.0)),
             palette.rgba(Line::Outline(TaskState::NotStarted).sample(1.0)),
         );
+    }
+
+    #[test]
+    fn pause_bars_stay_separate_and_clip_without_shifting() {
+        for [rx, ry] in [[11.0, 9.5], [30.0, 26.0]] {
+            let mut full = vec![0; 60 * 60];
+            paint_pause(&mut full, 60, [-30, -30], [0.0, 0.0], [rx, ry]);
+            let (y, row) = full
+                .chunks_exact(60)
+                .enumerate()
+                .find(|(_, row)| row.contains(&ink::pause_mark()))
+                .unwrap();
+            let bars: Vec<_> = row
+                .iter()
+                .enumerate()
+                .filter_map(|(x, &ink)| (ink == ink::pause_mark()).then_some(x))
+                .collect();
+            let gaps: Vec<_> = bars
+                .windows(2)
+                .filter(|pair| pair[1] - pair[0] > 1)
+                .collect();
+            assert_eq!(gaps.len(), 1);
+            assert!(gaps[0][1] - gaps[0][0] >= 3);
+            let left = gaps[0][0] + 1;
+            let mut clipped = [0; 15];
+            paint_pause(
+                &mut clipped,
+                15,
+                [left as i64 - 30, y as i64 - 30],
+                [0.0, 0.0],
+                [rx, ry],
+            );
+            assert_eq!(clipped, row[left..left + 15]);
+        }
+        let mut too_small = [0; 20 * 20];
+        paint_pause(&mut too_small, 20, [-10, -10], [0.0, 0.0], [7.0, 6.0]);
+        assert!(too_small.iter().all(|&index| index == 0));
     }
 }

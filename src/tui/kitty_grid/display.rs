@@ -219,7 +219,7 @@ impl Display {
             .len()
             .saturating_sub(usize::from(cols.saturating_sub(1)));
         write!(out, "\x1b[{};1H\x1b[2K", view.rows)?;
-        let legend = "  idle  paused||  teal run  amber block";
+        let legend = "  not started  paused||  teal running  amber blocked";
         if legend.len() + footer.len() < usize::from(cols) {
             out.write_all(legend.as_bytes())?;
         }
@@ -535,7 +535,7 @@ mod tests {
         };
         let mut display = Display::default();
         let initial = render(&mut display, view, Camera::default());
-        assert!(initial.contains("idle  paused||  teal run  amber block"));
+        assert!(initial.contains("not started  paused||  teal running  amber blocked"));
         assert!(initial.contains("a=t,t=d,f=100,i=370296,"));
         assert_eq!(initial.matches("a=p,i=370296,").count(), 3);
         let mut tick = Vec::new();
