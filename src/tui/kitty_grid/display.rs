@@ -2,8 +2,8 @@ use super::atlas::{Atlas, Camera};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{self, Write};
 
-pub(super) const GRID: u32 = 370291;
-pub(super) const CROSSHAIR: u32 = GRID + 1;
+pub(super) const GRIDS: [u32; 2] = [370291, 370293];
+pub(super) const CROSSHAIR: u32 = 370292;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Viewport {
@@ -58,7 +58,8 @@ impl Viewport {
 
 #[derive(Default)]
 pub(super) struct Display {
-    texture: Option<(Atlas, [u8; 3])>,
+    textures: [Option<(Atlas, [u8; 3])>; 2],
+    visible: Option<usize>,
     marker: Option<(Viewport, [u8; 3])>,
 }
 
@@ -71,17 +72,45 @@ impl Display {
         color: [u8; 3],
     ) -> io::Result<()> {
         let atlas = Atlas::new(view.width, view.height, camera.zoom)?;
-        if self.texture != Some((atlas, color)) {
-            transmit(out, GRID, atlas.width, atlas.height, &atlas.pixels(), color)?;
-            self.texture = Some((atlas, color));
+        let texture = Some((atlas, color));
+        let slot = self
+            .textures
+            .iter()
+            .position(|key| *key == texture)
+            .unwrap_or_else(|| self.visible.map_or(0, |old| 1 - old));
+        let image = GRIDS[slot];
+        if self.textures[slot] != texture {
+            // Replacing the visible image would discard its placement during upload.
+            transmit(
+                out,
+                image,
+                atlas.width,
+                atlas.height,
+                &atlas.pixels(),
+                color,
+            )?;
+            self.textures[slot] = texture;
+        }
+        let previous = self.visible.filter(|&old| old != slot);
+        if previous.is_some() {
+            out.write_all(b"\x1b[?2026h")?;
         }
         let [x, y, w, h] = atlas.crop(view.width, view.height, camera);
         let cols = view.cols;
         let rows = view.rows.saturating_sub(1).max(1);
         write!(
             out,
-            "\x1b[H\x1b_Ga=p,i={GRID},p=1,x={x},y={y},w={w},h={h},c={cols},r={rows},C=1,q=2\x1b\\"
+            "\x1b[H\x1b_Ga=p,i={image},p=1,x={x},y={y},w={w},h={h},c={cols},r={rows},C=1,q=2\x1b\\"
         )?;
+        if let Some(old) = previous {
+            // Lowercase i removes the old placement but retains its texture.
+            write!(
+                out,
+                "\x1b_Ga=d,d=i,i={},p=1,q=2\x1b\\\x1b[?2026l",
+                GRIDS[old]
+            )?;
+        }
+        self.visible = Some(slot);
         if self.marker != Some((view, color)) {
             if self.marker.map(|(_, old)| old) != Some(color) {
                 let mut mask = [0; 81];
@@ -196,6 +225,7 @@ mod tests {
         let [_, _, zoom_w, zoom_h] = crop(&zoomed);
         assert!(zoom_w < w && zoom_h < h);
         for frame in [&panned, &zoomed] {
+            assert!(!frame.contains("?2026"));
             assert!(!frame.contains("_Ga=t"));
             assert!(!frame.contains("i=370292"));
         }
@@ -211,5 +241,45 @@ mod tests {
         };
         let frame = render(&mut display, resized, camera);
         assert!(frame.contains("\x1b[16;51H\x1b_Ga=p,i=370292,p=1,X=1,Y=16,"));
+    }
+
+    #[test]
+    fn swaps_zoom_bands_after_upload_and_reuses_both_textures() {
+        let view = Viewport {
+            rows: 12,
+            cols: 32,
+            width: 256,
+            height: 176,
+        };
+        // Approach a change of band from each direction.
+        for (from, to) in [(3, 4), (-4, -5)] {
+            let mut display = Display::default();
+            let mut draw = |zoom| {
+                render(
+                    &mut display,
+                    view,
+                    Camera {
+                        zoom,
+                        ..Camera::default()
+                    },
+                )
+            };
+            draw(from);
+            let cold = draw(to);
+            let (upload, swap) = cold.split_once("\x1b[?2026h").unwrap();
+            assert!(upload.starts_with("\x1b_Ga=t,t=d,f=100,i=370293,"));
+            assert!(upload.contains("m=0;") && upload.ends_with("\x1b\\"));
+            assert!(!upload.contains("_Ga=d") && !upload.contains("_Ga=p"));
+            assert!(swap.starts_with("\x1b[H\x1b_Ga=p,i=370293,p=1,"));
+            assert!(swap.contains("\x1b_Ga=d,d=i,i=370291,p=1,q=2\x1b\\\x1b[?2026l"));
+            for (zoom, placed, hidden) in [(from, 370291, 370293), (to, 370293, 370291)] {
+                let warm = draw(zoom);
+                assert!(warm.starts_with(&format!("\x1b[?2026h\x1b[H\x1b_Ga=p,i={placed},")));
+                assert!(warm.contains(&format!(
+                    "\x1b_Ga=d,d=i,i={hidden},p=1,q=2\x1b\\\x1b[?2026l"
+                )));
+                assert!(!warm.contains("_Ga=t"));
+            }
+        }
     }
 }

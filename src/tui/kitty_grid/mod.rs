@@ -3,7 +3,7 @@ mod atlas;
 mod display;
 mod input;
 
-use display::{CROSSHAIR, Display, GRID, Viewport};
+use display::{CROSSHAIR, Display, GRIDS, Viewport};
 use input::Input;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcsetattr};
@@ -41,10 +41,11 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let mut out = io::stdout().lock();
-        let _ = write!(
-            out,
-            "\x1b_Ga=d,d=I,i={GRID},q=2\x1b\\\x1b_Ga=d,d=I,i={CROSSHAIR},q=2\x1b\\\x1b[?25h\x1b[?1049l"
-        );
+        let _ = out.write_all(b"\x1b[?2026l");
+        for id in [GRIDS[0], GRIDS[1], CROSSHAIR] {
+            let _ = write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
+        }
+        let _ = out.write_all(b"\x1b[?25h\x1b[?1049l");
         let _ = out.flush();
         let _ = tcsetattr(io::stdin(), OptionalActions::Now, &self.0);
     }
