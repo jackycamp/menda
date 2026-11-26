@@ -346,7 +346,9 @@ fn minimap_clears_covered_content_and_uses_stable_scene_extents() {
         let mut app = app();
         let area = Rect::new(0, 2, w, h - 6);
         let mini = minimap_area(area);
-        let scene = Scene::new(&app.source);
+        let mut scene = Scene::new(&app.source);
+        let territory = app.spatial.territories(&scene);
+        territory.apply_bounds(&mut scene);
         let capture = |app: &App| {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("terminal");
             terminal
@@ -378,7 +380,7 @@ fn minimap_clears_covered_content_and_uses_stable_scene_extents() {
         let locate = |buffer: &Buffer, symbol: &str| {
             (mini.y + 1..mini.bottom() - 1)
                 .flat_map(|y| (mini.x + 1..mini.right() - 1).map(move |x| (x, y)))
-                .filter(|&p| buffer[p].symbol() == symbol)
+                .filter(|&p| buffer[p].symbol() == symbol || buffer[p].symbol() == "@")
                 .collect::<Vec<_>>()
         };
         let repos = locate(&before, "#");
@@ -414,7 +416,7 @@ fn empty_hex_field_extends_beyond_projects_without_decorative_dots() {
     let buffer = frame(&mut app, 110, 38);
     let glyphs: Vec<_> = buffer.content.iter().map(|cell| cell.symbol()).collect();
     assert!(
-        glyphs.contains(&"/") && glyphs.contains(&"\\"),
+        glyphs.contains(&"╱") && glyphs.contains(&"╲"),
         "empty field continues far from project positions"
     );
     assert!(!glyphs.contains(&"·"), "hex field introduces no dot grid");
@@ -433,7 +435,7 @@ fn empty_hex_field_extends_beyond_projects_without_decorative_dots() {
 }
 
 #[test]
-fn project_labels_keep_a_blank_cell_inside_rasterized_shoulders() {
+fn project_labels_keep_blank_padding_inside_uniquely_owned_regions() {
     let mut app = app();
     for zoom in [-7, -5, -3, 1, 3] {
         app.spatial.camera.zoom = zoom;
@@ -441,8 +443,12 @@ fn project_labels_keep_a_blank_cell_inside_rasterized_shoulders() {
         let label = "First repo";
         let position = (0..72)
             .find_map(|y| {
-                let row: String = (0..140).map(|x| buffer[(x, y)].symbol()).collect();
-                row.find(label).map(|x| (x as u16, y))
+                let symbols: Vec<_> = (0..140).map(|x| buffer[(x, y)].symbol()).collect();
+                let needle: Vec<_> = label.chars().map(|c| c.to_string()).collect();
+                symbols
+                    .windows(needle.len())
+                    .position(|window| window.iter().zip(&needle).all(|(a, b)| *a == b.as_str()))
+                    .map(|x| (x as u16, y))
             })
             .expect("full project label visible");
         assert_eq!(
@@ -488,19 +494,20 @@ fn large_overview_fits_all_projects_and_task_footprints_share_hex_containment() 
         );
         let map = Rect::new(0, 2, w, h - 6);
         let mini = minimap_area(map);
-        let scene = Scene::new(&app.source);
+        let mut scene = Scene::new(&app.source);
+        let territory = app.spatial.territories(&scene);
+        territory.apply_bounds(&mut scene);
         assert_eq!(scene.islands.len(), 24);
         assert_eq!(scene.tiles.len(), 480);
         for island in &scene.islands {
-            let (left, top) = app.spatial.camera.point(
-                map,
-                island.hex.x - island.hex.radius,
-                island.hex.y - island.hex.half_height(),
-            );
+            let (left, top) =
+                app.spatial
+                    .camera
+                    .point(map, island.x + island.left, island.y + island.top);
             let (right, bottom) = app.spatial.camera.point(
                 map,
-                island.hex.x + island.hex.radius,
-                island.hex.y + island.hex.half_height(),
+                island.x + island.left + island.width,
+                island.y + island.top + island.height,
             );
             assert!(
                 left >= i32::from(mini.right()) && right < i32::from(map.right()),
@@ -516,8 +523,11 @@ fn large_overview_fits_all_projects_and_task_footprints_share_hex_containment() 
                 for dx in [-footprint.0 / 2.0, footprint.0 / 2.0] {
                     for dy in [-footprint.1 / 2.0, footprint.1 / 2.0] {
                         assert!(
-                            island.hex.contains(tile.x + dx, tile.y + dy),
-                            "full large card contained"
+                            territory
+                                .owners(super::super::hex::Cell::at(tile.x + dx, tile.y + dy))
+                                .iter()
+                                .any(|&i| territory.projects[i].id == island.id),
+                            "full large card covered by requested territory"
                         );
                     }
                 }
@@ -526,18 +536,8 @@ fn large_overview_fits_all_projects_and_task_footprints_share_hex_containment() 
         let anchors: Vec<_> = scene
             .islands
             .iter()
-            .map(|p| (p.hex.x, p.hex.y, p.hex.radius))
+            .map(|p| (p.id.clone(), p.x, p.y))
             .collect();
-        assert!(
-            anchors
-                .windows(2)
-                .all(
-                    |pair| ((pair[0].0 - pair[1].0).powi(2) + (pair[0].1 - pair[1].1).powi(2))
-                        .sqrt()
-                        > pair[0].2 + pair[1].2
-                ),
-            "new project envelopes do not overlap"
-        );
         let zoom = app.spatial.camera.zoom;
         app.spatial.camera.zoom(1);
         app.spatial.camera.zoom(-1);
@@ -549,7 +549,7 @@ fn large_overview_fits_all_projects_and_task_footprints_share_hex_containment() 
             Scene::new(&app.source)
                 .islands
                 .iter()
-                .map(|p| (p.hex.x, p.hex.y, p.hex.radius))
+                .map(|p| (p.id.clone(), p.x, p.y))
                 .collect::<Vec<_>>(),
             anchors,
             "viewing never repacks placements"
@@ -606,4 +606,21 @@ fn large_node_projection_grows_in_world_coordinates_and_retains_fictional_select
                     && cell.bg == ratatui::style::Color::Reset)
         );
     }
+}
+
+#[test]
+fn overlapping_claims_show_contested_context_and_marker_without_repacking() {
+    let mut app = app();
+    app.source.placements[1].x = 0;
+    app.source.placements[1].y = 0;
+    app.spatial.camera.zoom = 16;
+    let positions = app.source.placements.clone();
+    let buffer = frame(&mut app, 140, 72);
+    let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(text.contains("CONTESTED: First repo, Second repo"));
+    assert!(buffer.content.iter().any(|cell| cell.symbol() == "!"));
+    assert_eq!(
+        app.source.placements, positions,
+        "claims never allocate or move persistent positions"
+    );
 }

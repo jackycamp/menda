@@ -1,18 +1,9 @@
 //! Clipped terminal-cell drawing; text cells remain intact beneath the crosshair.
-use super::{
-    geometry::{BoxArea, Camera},
-    hex::Hex,
-};
+use super::geometry::{BoxArea, Camera};
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Interior {
-    Preserve,
-    Clear,
-}
 
 pub(super) struct Paint {
     pub buffer: Buffer,
@@ -133,53 +124,20 @@ impl Paint {
         }
         self.line(b.x + 2, b.y, label, (b.w - 4).max(0), style);
     }
-    /// Rasterize only visible polygon rows; world coordinates never become iteration bounds.
-    pub fn hex(&mut self, hex: Hex, camera: &Camera, area: Rect, interior: Interior, style: Style) {
-        let (_, top) = camera.point(area, hex.x, hex.y - hex.half_height());
-        let (_, bottom) = camera.point(area, hex.x, hex.y + hex.half_height());
-        let scale = camera.scale();
-        let center_x = f64::from(area.x + area.width / 2);
-        let span = |row| hex.screen_row(camera, area, row);
-        for y in top.max(self.clip.y)..=bottom.min(self.clip.y + self.clip.h - 1) {
-            let (left, right, world_y) = span(y);
-            if right < self.clip.x || left >= self.clip.x + self.clip.w {
-                continue;
-            }
-            let first = left.max(self.clip.x);
-            let last = right.min(self.clip.x + self.clip.w - 1);
-            if matches!(interior, Interior::Clear) {
-                let inside =
-                    |x| hex.contains(camera.x + (f64::from(x) - center_x) / scale, world_y);
-                let mut clear_first = first;
-                let mut clear_last = last;
-                // A convex polygon row is one contiguous span; only rounded endpoints can be outside.
-                while clear_first <= clear_last && !inside(clear_first) {
-                    clear_first += 1;
-                }
-                while clear_last >= clear_first && !inside(clear_last) {
-                    clear_last -= 1;
-                }
-                self.cells(clear_first, clear_last + 1, y, " ", style);
-            }
-            if y == top || y == bottom {
-                self.cells(first, last + 1, y, "─", style);
+    pub fn strokes(
+        &mut self,
+        strokes: &[super::raster::Stroke],
+        camera: &Camera,
+        map: Rect,
+        mode: super::raster::Mode,
+    ) {
+        for pixel in super::raster::pixels(strokes, camera, map, self.clip, mode) {
+            let style = if pixel.boundary {
+                crate::tui::style::EMPHASIS
             } else {
-                let (previous_left, previous_right, _) = span(y - 1);
-                for (from, to, symbol) in [
-                    (
-                        left.min(previous_left),
-                        left.max(previous_left),
-                        if world_y < hex.y { "/" } else { "\\" },
-                    ),
-                    (
-                        right.min(previous_right),
-                        right.max(previous_right),
-                        if world_y < hex.y { "\\" } else { "/" },
-                    ),
-                ] {
-                    self.cells(from, to + 1, y, symbol, style);
-                }
-            }
+                crate::tui::style::MUTED
+            };
+            self.cells(pixel.x, pixel.x + 1, pixel.y, pixel.symbol, style);
         }
     }
     pub fn line(&mut self, x: i32, y: i32, text: &str, width: i32, style: Style) {
@@ -188,6 +146,25 @@ impl Paint {
         self.clip.w = (right - old.x).max(0);
         self.text(x, y, text, style, true);
         self.clip = old;
+    }
+    pub fn available(&self, x: i32, y: i32) -> bool {
+        self.clip.contains(x, y)
+            && self.index(x, y).is_some_and(|index| {
+                !self.protected[index] && matches!(self.buffer.content[index].symbol(), " " | "#")
+            })
+    }
+    pub fn conflict_marker(&mut self, x: i32, y: i32) -> bool {
+        let Some(index) = self.index(x, y) else {
+            return false;
+        };
+        if !self.clip.contains(x, y)
+            || self.protected[index]
+            || !matches!(self.buffer.content[index].symbol(), " " | "#")
+        {
+            return false;
+        }
+        self.text(x, y, "!", crate::tui::style::EMPHASIS, true);
+        true
     }
     pub fn crosshair(&mut self, x: i32, y: i32, inside: bool, style: Style) {
         for (dx, dy, ch) in [
@@ -361,115 +338,6 @@ mod tests {
 }
 
 #[cfg(test)]
-mod hex_tests {
-    use super::*;
-    #[test]
-    fn populated_polygon_clears_its_interior_and_preserves_outside_shoulders() {
-        let area = Rect::new(0, 0, 90, 32);
-        let camera = Camera {
-            x: 0.0,
-            y: 0.0,
-            zoom: 0,
-        };
-        let hex = Hex {
-            x: 0.0,
-            y: 0.0,
-            radius: 256.0,
-        };
-        let mut paint = Paint::new(area);
-        for cell in &mut paint.buffer.content {
-            cell.set_symbol("X");
-        }
-        paint.hex(
-            hex,
-            &camera,
-            area,
-            Interior::Clear,
-            crate::tui::style::EMPHASIS,
-        );
-        assert_eq!(
-            paint.buffer[(45, 16)].symbol(),
-            " ",
-            "opaque polygon interior"
-        );
-        assert_eq!(
-            paint.buffer[(0, 0)].symbol(),
-            "X",
-            "outside shoulder is not cleared"
-        );
-        assert!(paint.buffer.content.iter().any(|cell| cell.symbol() == "/"));
-        assert!(
-            paint
-                .buffer
-                .content
-                .iter()
-                .any(|cell| cell.symbol() == "\\")
-        );
-        assert!(paint.buffer.content.iter().any(|cell| cell.symbol() == "─"));
-    }
-    #[test]
-    fn extreme_hexes_draw_only_visible_cells_and_reverse_camera_restores_the_field() {
-        let area = Rect::new(0, 0, 80, 24);
-        let mut camera = Camera {
-            x: 2_000_000.0,
-            y: 2_000_000.0,
-            zoom: 40,
-        };
-        let mut paint = Paint::new(area);
-        paint.hex(
-            Hex {
-                x: 0.0,
-                y: 0.0,
-                radius: 8_000_000.0,
-            },
-            &camera,
-            area,
-            Interior::Clear,
-            Style::new(),
-        );
-        assert!(
-            paint.buffer.content.iter().all(|cell| cell.symbol() == " "),
-            "huge enclosing polygon has no visible edge"
-        );
-        paint.hex(
-            Hex {
-                x: -2_000_000.0,
-                y: -2_000_000.0,
-                radius: 256.0,
-            },
-            &camera,
-            area,
-            Interior::Preserve,
-            Style::new(),
-        );
-        assert!(
-            paint.buffer.content.iter().all(|cell| cell.symbol() == " "),
-            "offscreen polygon does no drawing"
-        );
-        camera.x = 50.0;
-        camera.y = 70.0;
-        camera.zoom = 0;
-        let field = |camera: &Camera| {
-            let mut paint = Paint::new(area);
-            for hex in super::super::hex::visible(camera, area) {
-                paint.hex(hex, camera, area, Interior::Preserve, Style::new());
-            }
-            paint.buffer
-        };
-        let before = field(&camera);
-        camera.pan(1, 1);
-        camera.zoom(1);
-        camera.zoom(-1);
-        camera.pan(-1, -1);
-        assert_eq!(
-            field(&camera),
-            before,
-            "field shares the reversible world transform"
-        );
-    }
-}
-
-#[cfg(test)]
 mod equivalence_tests {
     use super::*;
     use ratatui::style::Modifier;
@@ -516,57 +384,5 @@ mod equivalence_tests {
             fast.buffer, reference.buffer,
             "crosshair respects the same text and space mask"
         );
-    }
-    #[test]
-    fn polygon_span_clear_matches_individual_cell_containment() {
-        let area = Rect::new(5, 7, 40, 16);
-        for zoom in [-7, -3, 0, 8, 40] {
-            let camera = Camera {
-                x: 12.25,
-                y: -8.5,
-                zoom,
-            };
-            let hex = Hex {
-                x: 23.0,
-                y: 31.5,
-                radius: 256.0,
-            };
-            let style = Style::new().add_modifier(Modifier::DIM);
-            let mut fast = Paint::new(area);
-            let mut reference = Paint::new(area);
-            for paint in [&mut fast, &mut reference] {
-                for y in area.y..area.bottom() {
-                    paint.text(
-                        i32::from(area.x),
-                        i32::from(y),
-                        &"X".repeat(usize::from(area.width)),
-                        Style::new(),
-                        true,
-                    );
-                }
-            }
-            fast.hex(hex, &camera, area, Interior::Clear, style);
-            let (_, top) = camera.point(area, hex.x, hex.y - hex.half_height());
-            let (_, bottom) = camera.point(area, hex.x, hex.y + hex.half_height());
-            for y in top.max(i32::from(area.y))..=bottom.min(i32::from(area.bottom()) - 1) {
-                let (left, right, world_y) = hex.screen_row(&camera, area, y);
-                for x in left.max(i32::from(area.x))..=right.min(i32::from(area.right()) - 1) {
-                    let world_x = camera.x
-                        + f64::from(x - i32::from(area.x + area.width / 2)) / camera.scale();
-                    if hex.contains(world_x, world_y) {
-                        reference.text(x, y, " ", style, false);
-                    }
-                }
-            }
-            reference.hex(hex, &camera, area, Interior::Preserve, style);
-            assert_eq!(
-                fast.buffer, reference.buffer,
-                "same clipped polygon at zoom{zoom}"
-            );
-            assert_eq!(
-                fast.protected, reference.protected,
-                "same protection at zoom{zoom}"
-            );
-        }
     }
 }

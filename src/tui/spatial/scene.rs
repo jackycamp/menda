@@ -1,6 +1,5 @@
 //! Stable project origins and project-local task positions from the daemon cache.
 use super::super::source::TaskCache;
-use super::hex::Hex;
 use crate::core::layout::{Placement, Target};
 use crate::model::Task;
 use std::collections::HashMap;
@@ -13,7 +12,6 @@ pub(super) struct Island {
     pub y: f64,
     pub left: f64,
     pub top: f64,
-    pub hex: Hex,
     pub width: f64,
     pub height: f64,
 }
@@ -24,11 +22,6 @@ impl Island {
             name,
             x,
             y,
-            hex: Hex {
-                x: x + 110.0,
-                y: y + 40.0,
-                radius: 256.0,
-            },
             left: 0.0,
             top: 0.0,
             width: 0.0,
@@ -154,11 +147,10 @@ impl Scene {
             }
         }
         for (island, bounds) in self.islands.iter_mut().zip(bounds) {
-            island.hex = Hex::enclosing((island.x + 110.0, island.y + 40.0), bounds);
-            island.left = island.hex.x - island.hex.radius - island.x;
-            island.top = island.hex.y - island.hex.half_height() - island.y;
-            island.width = 2.0 * island.hex.radius;
-            island.height = 2.0 * island.hex.half_height();
+            island.left = bounds.0 - island.x;
+            island.top = bounds.1 - island.y;
+            island.width = bounds.2 - bounds.0;
+            island.height = bounds.3 - bounds.1;
         }
     }
     pub fn placement(&mut self, p: &Placement) {
@@ -251,53 +243,6 @@ mod tests {
         assert_eq!((parent.x, parent.y), (origin.x, origin.y));
         assert_eq!((moved.x, moved.y), (parent.x - 220.0, parent.y - 160.0));
         assert!(parent.left < -220.0 && parent.top < -160.0);
-        assert!(parent.left + parent.width >= 290.0);
-    }
-}
-
-#[cfg(test)]
-mod hex_tests {
-    use super::*;
-    #[test]
-    fn growing_project_contains_full_task_cards_without_moving_its_saved_origin() {
-        let source = TaskCache::demo();
-        let mut scene = Scene::new(&source);
-        let first = scene.tiles[0].clone();
-        let parent = scene
-            .islands
-            .iter()
-            .find(|p| p.id == first.project)
-            .expect("project")
-            .clone();
-        scene.placement(&Placement {
-            target: Target::Task {
-                id: first.key.clone(),
-            },
-            x: -1_000_000,
-            y: 1_000_000,
-            revision: 2,
-        });
-        let grown = scene
-            .islands
-            .iter()
-            .find(|p| p.id == first.project)
-            .expect("grown project");
-        assert_eq!((grown.x, grown.y), (parent.x, parent.y));
-        assert_eq!((grown.hex.x, grown.hex.y), (parent.hex.x, parent.hex.y));
-        assert!(grown.hex.radius > parent.hex.radius);
-        for tile in scene
-            .tiles
-            .iter()
-            .filter(|tile| tile.project == first.project)
-        {
-            for dx in [-42.0, 42.0] {
-                for dy in [-24.0, 24.0] {
-                    assert!(
-                        grown.hex.contains(tile.x + dx, tile.y + dy),
-                        "complete card corner inside project hex"
-                    );
-                }
-            }
-        }
+        assert!(parent.left + parent.width >= 278.0);
     }
 }

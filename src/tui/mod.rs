@@ -58,10 +58,8 @@ struct App {
 impl App {
     fn demo() -> Self {
         let source = TaskCache::demo();
-        let spatial = spatial::State {
-            selection: source.tasks.first().map(|task| task.key().to_owned()),
-            ..Default::default()
-        };
+        let mut spatial = spatial::State::default();
+        spatial.selection = source.tasks.first().map(|task| task.key().to_owned());
         Self {
             source,
             live: None,

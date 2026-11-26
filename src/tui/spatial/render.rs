@@ -2,7 +2,7 @@
 use super::super::App;
 use super::{
     geometry::BoxArea,
-    paint::{Interior, Paint},
+    paint::Paint,
     scene::{self, Scene},
 };
 use crate::core::{
@@ -176,6 +176,11 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
         }
         app.source.placements.extend(missing);
     }
+    if let Some(grab) = &app.spatial.grab {
+        scene.placement(&grab.preview);
+    }
+    let territory = app.spatial.territories(&scene);
+    territory.apply_bounds(&mut scene);
     if !app.spatial.initialized && !scene.tiles.is_empty() {
         let min_x = scene
             .islands
@@ -217,62 +222,30 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
         app.spatial.last_focus = app.spatial.selection.clone();
         app.spatial.initialized = true;
     }
-    if let Some(grab) = &app.spatial.grab {
-        scene.placement(&grab.preview);
-    }
     let mut paint = Paint::new(map);
     let scale = app.spatial.camera.scale();
     paint.line(
         i32::from(map.x) + 1,
         i32::from(map.y),
         &format!(
-            "Surveyor  {}x  ({:.0},{:.0})",
+            "Surveyor  {}x  ({:.0},{:.0}){}",
             if scale < 0.01 {
                 format!("{scale:.4}")
             } else {
                 format!("{scale:.2}")
             },
             app.spatial.camera.x,
-            app.spatial.camera.y
+            app.spatial.camera.y,
+            super::territory_view::conflict(&territory, &app.spatial.camera)
+                .map(|names| format!(" | CONTESTED: {names}"))
+                .unwrap_or_default()
         ),
         i32::from(map.width) - 2,
         DIM,
     );
     paint.clip.y += 2;
     paint.clip.h -= 2;
-    for hex in super::hex::visible(&app.spatial.camera, map) {
-        paint.hex(hex, &app.spatial.camera, map, Interior::Preserve, DIM);
-    }
-    for (index, island) in scene.islands.iter().enumerate() {
-        paint.hex(
-            island.hex,
-            &app.spatial.camera,
-            map,
-            Interior::Clear,
-            ATTENTION,
-        );
-        let label_y = if island.hex.radius * scale < 12.0 {
-            island.hex.y
-        } else {
-            island.hex.y - island.hex.half_height() * 0.72
-        };
-        let (_, y) = app.spatial.camera.point(map, island.hex.x, label_y);
-        let (left, right, _) = island.hex.screen_row(&app.spatial.camera, map, y);
-        let (previous_left, previous_right, _) =
-            island.hex.screen_row(&app.spatial.camera, map, y - 1);
-        // A sloping stroke bridges two raster rows. Leave a blank cell inside both edges.
-        let start = left.max(previous_left) + 2;
-        let end = right.min(previous_right) - 2;
-        let width = (end - start + 1).max(0);
-        let label = if width >= island.name.width() as i32 {
-            island.name.clone()
-        } else {
-            format!("P{}", index + 1)
-        };
-        if width >= label.width() as i32 {
-            paint.line(start, y, &label, width, ATTENTION);
-        }
-    }
+    super::territory_view::render(&mut paint, &territory, &app.spatial.camera, map);
     let mut under_cursor = false;
     let mut selected_step = None;
     if scale >= 0.22 {
@@ -344,6 +317,7 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     if selected_step.is_some() {
         app.graph_node = selected_step;
     }
+    super::territory_view::markers(&mut paint, &territory, &app.spatial.camera, map);
     paint.crosshair(
         i32::from(map.x + map.width / 2),
         i32::from(map.y + map.height / 2),
@@ -545,15 +519,25 @@ fn minimap_render(frame: &mut Frame, area: Rect, app: &App, scene: &Scene) {
                         .round() as i32,
             )
         };
-        for island in &scene.islands {
-            let (x, y) = point(
-                island.x + island.left + island.width / 2.0,
-                island.y + island.top + island.height / 2.0,
-            );
+        let markers: std::collections::HashSet<_> = scene
+            .islands
+            .iter()
+            .map(|island| {
+                let center = super::hex::Cell::at(island.x + 110.0, island.y + 40.0).center();
+                point(center.0, center.1)
+            })
+            .collect();
+        for &(x, y) in &markers {
             paint.text(x, y, "#", DIM, false);
         }
         let (x, y) = point(app.spatial.camera.x, app.spatial.camera.y);
-        paint.text(x, y, "+", SELECTED, false);
+        paint.text(
+            x,
+            y,
+            if markers.contains(&(x, y)) { "@" } else { "+" },
+            SELECTED,
+            false,
+        );
     }
     frame.buffer_mut().merge(&paint.buffer);
 }

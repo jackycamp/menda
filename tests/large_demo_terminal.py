@@ -51,6 +51,15 @@ def main():
                 terminal.resize(width,height)
                 terminal.wait(lambda screen: 'Large Demo' in screen and 'Surveyor' in screen, 'overview resize')
                 capture(f'overview-{width}x{height}')
+            project_before = terminal.screen().splitlines()[2:-4]
+            terminal.send('g')
+            terminal.wait(lambda screen: 'Moving tile' in screen, 'grab project territory')
+            terminal.send('l')
+            terminal.wait(lambda screen: screen.splitlines()[2:-4] != project_before, 'visible neighboring-cell project hop')
+            capture('project-hop-preview')
+            terminal.send(b'\x1b')
+            terminal.wait(lambda screen: 'Map move cancelled' in screen, 'cancel project territory hop')
+            assert terminal.screen().splitlines()[2:-4] == project_before, 'cancel changed project territory or source position'
             before = terminal.screen().splitlines()[2]
             started = time.monotonic()
             terminal.send('h')

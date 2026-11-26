@@ -4,8 +4,11 @@ mod demo_graph;
 mod geometry;
 mod hex;
 mod paint;
+mod raster;
 mod render;
 mod scene;
+mod territory;
+mod territory_view;
 
 pub(super) use controls::State;
 pub(super) use render::render;

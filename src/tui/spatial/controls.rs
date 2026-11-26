@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 pub(in crate::tui) struct Grab {
     pub original: Placement,
     pub preview: Placement,
+    project_hops: (i32, i32),
 }
 #[derive(Debug, Default)]
 pub(in crate::tui) struct State {
@@ -25,6 +26,7 @@ pub(in crate::tui) struct State {
     pub previews: HashMap<String, Preview>,
     pub last_poll: Option<Instant>,
     pub history_revision: HashMap<String, i64>,
+    territory: Option<std::sync::Arc<super::territory::Territories>>,
 }
 impl State {
     pub(super) fn scene(&self, source: &super::super::source::TaskCache) -> Scene {
@@ -33,6 +35,24 @@ impl State {
             scene.placement(&grab.preview);
         }
         scene
+    }
+    pub(super) fn territories(
+        &mut self,
+        scene: &Scene,
+    ) -> std::sync::Arc<super::territory::Territories> {
+        if self
+            .territory
+            .as_ref()
+            .is_none_or(|territory| !territory.matches(scene))
+        {
+            self.territory = Some(std::sync::Arc::new(super::territory::Territories::new(
+                scene,
+            )));
+        }
+        self.territory
+            .as_ref()
+            .expect("derived geometry cache")
+            .clone()
     }
     pub fn focus(&mut self, source: &super::super::source::TaskCache, id: &str) {
         self.selection = Some(id.into());
@@ -102,10 +122,37 @@ impl App {
         if direction != (0, 0) {
             self.spatial.initialized = true;
             if let Some(grab) = &mut self.spatial.grab {
-                grab.preview.x =
-                    (grab.preview.x + direction.0 * 5).clamp(-MAX_COORDINATE, MAX_COORDINATE);
-                grab.preview.y =
-                    (grab.preview.y + direction.1 * 5).clamp(-MAX_COORDINATE, MAX_COORDINATE);
+                if matches!(grab.original.target, Target::Project { .. }) {
+                    let next = (
+                        grab.project_hops.0.saturating_add(direction.0),
+                        grab.project_hops.1.saturating_add(if direction.0 == 0 {
+                            direction.1
+                        } else {
+                            0
+                        }),
+                    );
+                    let delta = super::hex::Cell {
+                        q: next.0,
+                        r: next.1,
+                    }
+                    .center();
+                    let x = (f64::from(grab.original.x) + delta.0.round())
+                        .clamp(f64::from(-MAX_COORDINATE), f64::from(MAX_COORDINATE))
+                        as i32;
+                    let y = (f64::from(grab.original.y) + delta.1.round())
+                        .clamp(f64::from(-MAX_COORDINATE), f64::from(MAX_COORDINATE))
+                        as i32;
+                    if (x, y) != (grab.preview.x, grab.preview.y) {
+                        grab.project_hops = next;
+                        grab.preview.x = x;
+                        grab.preview.y = y;
+                    }
+                } else {
+                    grab.preview.x =
+                        (grab.preview.x + direction.0 * 5).clamp(-MAX_COORDINATE, MAX_COORDINATE);
+                    grab.preview.y =
+                        (grab.preview.y + direction.1 * 5).clamp(-MAX_COORDINATE, MAX_COORDINATE);
+                }
             } else {
                 self.spatial.camera.pan(direction.0, direction.1);
                 let scene = self.spatial.scene(&self.source);
@@ -200,9 +247,30 @@ impl App {
                 } else {
                     let scene = self.spatial.scene(&self.source);
                     let target = if self.spatial.camera.scale() < 0.25 {
-                        scene
-                            .nearest_project(self.spatial.camera.x, self.spatial.camera.y)
-                            .map(|p| Target::Project { id: p.id.clone() })
+                        let territory = self.spatial.territories(&scene);
+                        let owners = territory.owners(super::hex::Cell::at(
+                            self.spatial.camera.x,
+                            self.spatial.camera.y,
+                        ));
+                        if owners.len() > 1 {
+                            self.notice = format!(
+                                "Contested cell: {}. Project positions are unchanged.",
+                                owners
+                                    .iter()
+                                    .map(|&i| territory.projects[i].name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            );
+                            None
+                        } else if let Some(&owner) = owners.first() {
+                            Some(Target::Project {
+                                id: territory.projects[owner].id.clone(),
+                            })
+                        } else {
+                            scene
+                                .nearest_project(self.spatial.camera.x, self.spatial.camera.y)
+                                .map(|p| Target::Project { id: p.id.clone() })
+                        }
                     } else {
                         self.spatial
                             .selection
@@ -220,6 +288,7 @@ impl App {
                             self.spatial.grab = Some(Grab {
                                 preview: original.clone(),
                                 original,
+                                project_hops: (0, 0),
                             });
                             self.notice = "Moving tile: arrows move, g places, Esc cancels.".into();
                         } else {
@@ -344,5 +413,120 @@ mod tests {
             !state.preview_is_current("execution", Some(13)),
             "a different observation is never reused"
         );
+    }
+}
+
+#[cfg(test)]
+mod territory_tests {
+    use super::*;
+    use crate::tui::source::TaskCache;
+    #[test]
+    fn claim_cache_changes_only_with_geometry_inputs_not_camera_or_status() {
+        let mut source = TaskCache::demo();
+        let mut state = State::default();
+        let first = state.territories(&Scene::new(&source));
+        state.camera.pan(1, 1);
+        state.camera.zoom(4);
+        source.tasks[0].status = crate::model::Status::Running;
+        let same = state.territories(&Scene::new(&source));
+        assert!(std::sync::Arc::ptr_eq(&first, &same));
+        source.placements.push(Placement {
+            target: Target::Task {
+                id: source.tasks[0].key().into(),
+            },
+            x: 900,
+            y: -800,
+            revision: 1,
+        });
+        let changed = state.territories(&Scene::new(&source));
+        assert!(!std::sync::Arc::ptr_eq(&same, &changed));
+        assert_eq!(
+            same.projects[0].seed, changed.projects[0].seed,
+            "task move does not move the seed"
+        );
+    }
+    #[test]
+    fn project_grab_hops_neighbors_reverses_exactly_and_task_grab_stays_fine() {
+        let mut app = App::demo();
+        let project = Target::Project {
+            id: format!("demo:{}", app.source.tasks[0].draft.repo),
+        };
+        let task = Target::Task {
+            id: app.source.tasks[0].key().into(),
+        };
+        app.source.placements = vec![
+            Placement {
+                target: project.clone(),
+                x: 123,
+                y: 456,
+                revision: 1,
+            },
+            Placement {
+                target: task.clone(),
+                x: 17,
+                y: -23,
+                revision: 1,
+            },
+        ];
+        app.spatial.camera.x = 233.0;
+        app.spatial.camera.y = 496.0;
+        app.spatial.camera.zoom = 0;
+        let original = app.source.placements.clone();
+        let statuses: Vec<_> = app.source.tasks.iter().map(|t| t.status).collect();
+        let key = |app: &mut App, code| {
+            assert!(app.spatial_key(KeyEvent::new(code, KeyModifiers::NONE)));
+        };
+        key(&mut app, KeyCode::Char('g'));
+        assert!(app.spatial.grab.is_some());
+        key(&mut app, KeyCode::Right);
+        let preview = &app.spatial.grab.as_ref().expect("preview").preview;
+        let delta = super::super::hex::Cell { q: 1, r: 0 }.center();
+        assert_eq!(
+            (preview.x, preview.y),
+            (123 + delta.0.round() as i32, 456 + delta.1.round() as i32)
+        );
+        key(&mut app, KeyCode::Left);
+        key(&mut app, KeyCode::Up);
+        key(&mut app, KeyCode::Down);
+        assert_eq!(
+            app.spatial.grab.as_ref().expect("reverse preview").preview,
+            original[0]
+        );
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(app.source.placements, original);
+        key(&mut app, KeyCode::Char('g'));
+        key(&mut app, KeyCode::Right);
+        key(&mut app, KeyCode::Char('g'));
+        let moved = app
+            .source
+            .placements
+            .iter()
+            .find(|p| p.target == project)
+            .expect("placed project");
+        assert_eq!(
+            (moved.x, moved.y),
+            (123 + delta.0.round() as i32, 456 + delta.1.round() as i32)
+        );
+        assert_eq!(
+            app.source
+                .tasks
+                .iter()
+                .map(|t| t.status)
+                .collect::<Vec<_>>(),
+            statuses
+        );
+        let id = app.source.tasks[0].key().to_owned();
+        app.spatial.focus(&app.source, &id);
+        app.spatial.camera.zoom = 8;
+        key(&mut app, KeyCode::Char('g'));
+        key(&mut app, KeyCode::Right);
+        let preview = &app
+            .spatial
+            .grab
+            .as_ref()
+            .expect("fine task preview")
+            .preview;
+        assert_eq!(preview.target, task);
+        assert_eq!((preview.x, preview.y), (22, -23));
     }
 }
