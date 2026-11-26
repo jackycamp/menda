@@ -81,7 +81,7 @@ def main():
             second.send(b'\x1b[H')
             def visible_tile(terminal):
                 for y,row in enumerate(terminal.screen().splitlines()[4:-4],4):
-                    x=row[:terminal.width-24].find('Image cards')
+                    x=row.find('Image cards')
                     if x>=0:return x,y
                 return None
             second.wait(lambda screen:visible_tile(second) is not None,'second frontend tile before move')

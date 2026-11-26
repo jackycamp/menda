@@ -150,7 +150,7 @@ fn recorded_graph_grows_in_place_through_adjacent_zoom_and_reverse_after_resize(
             app.spatial.camera.zoom = zoom;
             let buffer = frame(&mut app, w, h);
             let (left, up, right, down) = labelled_box(&buffer, "Recorded task");
-            let expected_x = f64::from((w - 24) / 2) - 12.0 * app.spatial.camera.scale();
+            let expected_x = f64::from(w / 2) - 12.0 * app.spatial.camera.scale();
             assert!(
                 ((f64::from(left + right) + 1.0) / 2.0 - expected_x).abs() <= 1.0,
                 "off-center world anchor moved"
@@ -198,13 +198,14 @@ fn recorded_graph_grows_in_place_through_adjacent_zoom_and_reverse_after_resize(
                 })),
                 "recorded feedback route has a corner"
             );
+            let mini = minimap_area(Rect::new(0, 0, w, h));
             assert!(
-                buffer
-                    .content
-                    .iter()
-                    .enumerate()
-                    .any(|(i, c)| i % usize::from(w) >= usize::from(w - 24) && c.symbol() == "#"),
-                "reserved minimap contains repos"
+                buffer.content.iter().enumerate().any(|(i, c)| {
+                    let x = (i % usize::from(w)) as u16;
+                    let y = (i / usize::from(w)) as u16;
+                    mini.contains(ratatui::layout::Position::new(x, y)) && c.symbol() == "#"
+                }),
+                "bottom-left minimap contains repos"
             );
             frames.push(buffer);
         }
@@ -318,4 +319,84 @@ fn remote_layout_cancels_grab_rejects_old_ack_and_does_not_restore_deleted_tiles
     });
     assert!(app.source.placements.iter().all(|p| p.target != old.target));
     assert!(app.selected().is_none());
+}
+
+#[test]
+fn map_uses_the_right_edge_without_a_side_pane() {
+    let mut app = app();
+    app.source.tasks[0].draft.title = "Far edge".into();
+    app.source.placements[2].x = 120;
+    app.spatial.camera.x = 0.0;
+    app.spatial.camera.y = 0.0;
+    app.spatial.camera.zoom = 8;
+    let buffer = frame(&mut app, 110, 38);
+    let (left, _, right, _) = labelled_box(&buffer, "Far edge");
+    assert!(
+        left < 86 && right > 86,
+        "task crosses the former side-pane boundary"
+    );
+    assert!(
+        !(2..35).all(|y| buffer[(86, y)].symbol() == "│"),
+        "no permanent right-hand divider"
+    );
+}
+#[test]
+fn minimap_clears_covered_content_and_uses_stable_scene_extents() {
+    for (w, h) in [(80, 24), (110, 38), (140, 40), (234, 66)] {
+        let mut app = app();
+        let area = Rect::new(0, 2, w, h - 6);
+        let mini = minimap_area(area);
+        let scene = Scene::new(&app.source);
+        let capture = |app: &App| {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("terminal");
+            terminal
+                .draw(|f| {
+                    for cell in &mut f.buffer_mut().content {
+                        cell.set_symbol("X");
+                    }
+                    minimap_render(f, area, app, &scene);
+                })
+                .expect("overlay");
+            terminal.backend().buffer().clone()
+        };
+        let before = capture(&app);
+        for y in mini.y..mini.bottom() {
+            for x in mini.x..mini.right() {
+                assert_ne!(
+                    before[(x, y)].symbol(),
+                    "X",
+                    "overlay clears every covered cell"
+                );
+            }
+        }
+        assert_eq!(
+            before[(mini.right(), mini.y)].symbol(),
+            "X",
+            "overlay stays within its bounds"
+        );
+        assert_eq!(before[(0, 0)].symbol(), "X", "fixed chrome is untouched");
+        let locate = |buffer: &Buffer, symbol: &str| {
+            (mini.y + 1..mini.bottom() - 1)
+                .flat_map(|y| (mini.x + 1..mini.right() - 1).map(move |x| (x, y)))
+                .filter(|&p| buffer[p].symbol() == symbol)
+                .collect::<Vec<_>>()
+        };
+        let repos = locate(&before, "#");
+        let camera = locate(&before, "+");
+        app.spatial.camera.x = 1_000_000.0;
+        app.spatial.camera.y = 1_000_000.0;
+        let after = capture(&app);
+        assert_eq!(
+            locate(&after, "#"),
+            repos,
+            "panning does not rescale project locations"
+        );
+        assert_ne!(locate(&after, "+"), camera, "camera marker follows panning");
+        assert!(
+            locate(&after, "+")
+                .iter()
+                .all(|&(x, y)| x == mini.right() - 2 && y == mini.bottom() - 2),
+            "off-map camera clamps to the minimap edge"
+        );
+    }
 }

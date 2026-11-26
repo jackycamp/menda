@@ -89,3 +89,32 @@ fn map_has_no_decorative_dots_and_preserves_content_punctuation() {
         "actual task punctuation remains visible"
     );
 }
+
+#[test]
+fn selected_task_context_and_blocked_reason_stay_in_existing_chrome() {
+    let mut app = App::demo();
+    let blocked = app
+        .source
+        .tasks
+        .iter()
+        .find(|task| task.status == Status::Blocked)
+        .expect("blocked fixture");
+    let key = blocked.key().to_owned();
+    let title = blocked.draft.title.clone();
+    let reason = super::task_graph::blocked_reason(blocked)
+        .expect("blocked question")
+        .to_owned();
+    app.spatial.focus(&app.source, &key);
+    let buffer = render(&mut app, 110, 38);
+    let context: String = (0..110).map(|x| buffer[(x, 1)].symbol()).collect();
+    for text in ["SELECTED TASK", title.as_str(), "Blocked", reason.as_str()] {
+        assert!(context.contains(text), "header must retain {text}");
+    }
+    app.screen = Screen::Details;
+    let buffer = render(&mut app, 110, 38);
+    let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(
+        text.contains(reason.as_str()),
+        "full blocked question remains available through details"
+    );
+}

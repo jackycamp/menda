@@ -122,8 +122,7 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
         frame.render_widget(Paragraph::new("Surveyor\nResize to at least 60 columns and 22 rows.\nTab: next task | Enter: details | n: new Todo\nq: quit"),area);
         return;
     }
-    let sidebar = if area.width >= 100 { 24 } else { 19 };
-    let map = Rect::new(area.x, area.y, area.width - sidebar, area.height);
+    let map = area;
     let mut scene = Scene::new(&app.source);
     if app.live.is_none() {
         for island in &scene.islands {
@@ -303,12 +302,7 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
         SELECTED,
     );
     frame.buffer_mut().merge(&paint.buffer);
-    sidebar_render(
-        frame,
-        Rect::new(map.right(), area.y, sidebar, area.height),
-        app,
-        &scene,
-    );
+    minimap_render(frame, area, app, &scene);
 }
 
 fn graph_in_tile(
@@ -452,89 +446,65 @@ fn graph_in_tile(
     selected_step
 }
 
-fn sidebar_render(frame: &mut Frame, area: Rect, app: &App, scene: &Scene) {
+fn minimap_area(area: Rect) -> Rect {
+    let width = area.width.saturating_sub(2).min(24);
+    let height = area.height.saturating_sub(2).min(8);
+    Rect::new(area.x + 1, area.bottom() - height - 1, width, height)
+}
+fn minimap_render(frame: &mut Frame, area: Rect, app: &App, scene: &Scene) {
+    let area = minimap_area(area);
     let mut paint = Paint::new(area);
-    let x = i32::from(area.x);
-    let y = i32::from(area.y);
-    let width = i32::from(area.width);
-    for yy in y..i32::from(area.bottom()) {
-        paint.text(x, yy, "│", DIM, false);
-    }
-    paint.line(x + 2, y, "MINIMAP", width - 3, SELECTED);
     let mini = BoxArea {
-        x: x + 2,
-        y: y + 2,
-        w: width - 3,
-        h: 7,
+        x: i32::from(area.x),
+        y: i32::from(area.y),
+        w: i32::from(area.width),
+        h: i32::from(area.height),
     };
-    paint.box_at(mini, "", DIM);
+    // The overlay owns every covered cell, including spaces beneath routes and labels.
+    paint.box_at(mini, "MINIMAP", DIM);
     if !scene.islands.is_empty() {
         let min_x = scene
             .islands
             .iter()
-            .map(|p| p.x)
-            .fold(app.spatial.camera.x, f64::min)
-            - 50.0;
+            .map(|p| p.x + p.left)
+            .fold(f64::INFINITY, f64::min);
         let max_x = scene
             .islands
             .iter()
-            .map(|p| p.x + p.width)
-            .fold(app.spatial.camera.x, f64::max)
-            + 50.0;
+            .map(|p| p.x + p.left + p.width)
+            .fold(f64::NEG_INFINITY, f64::max);
         let min_y = scene
             .islands
             .iter()
-            .map(|p| p.y)
-            .fold(app.spatial.camera.y, f64::min)
-            - 40.0;
+            .map(|p| p.y + p.top)
+            .fold(f64::INFINITY, f64::min);
         let max_y = scene
             .islands
             .iter()
-            .map(|p| p.y + p.height)
-            .fold(app.spatial.camera.y, f64::max)
-            + 40.0;
+            .map(|p| p.y + p.top + p.height)
+            .fold(f64::NEG_INFINITY, f64::max);
+        // The scene defines a stable extent. An off-map camera is marked at its nearest edge.
         let point = |wx: f64, wy: f64| {
             (
                 mini.x
                     + 1
-                    + ((wx - min_x) / (max_x - min_x) * (f64::from(mini.w) - 3.0)).round() as i32,
-                mini.y + 1 + ((wy - min_y) / (max_y - min_y) * 4.0).round() as i32,
+                    + (((wx - min_x) / (max_x - min_x)).clamp(0.0, 1.0) * f64::from(mini.w - 3))
+                        .round() as i32,
+                mini.y
+                    + 1
+                    + (((wy - min_y) / (max_y - min_y)).clamp(0.0, 1.0) * f64::from(mini.h - 3))
+                        .round() as i32,
             )
         };
         for island in &scene.islands {
-            let (px, py) = point(island.x + 100.0, island.y + 50.0);
-            paint.text(px, py, "#", DIM, false);
+            let (x, y) = point(
+                island.x + island.left + island.width / 2.0,
+                island.y + island.top + island.height / 2.0,
+            );
+            paint.text(x, y, "#", DIM, false);
         }
-        let (px, py) = point(app.spatial.camera.x, app.spatial.camera.y);
-        paint.text(px, py, "+", SELECTED, false);
-    }
-    paint.line(x + 2, y + 10, "+ camera  # repo", width - 3, DIM);
-    if let Some(index) = app.selected() {
-        let task = &app.source.tasks[index];
-        paint.line(x + 2, y + 12, "SELECTED TASK", width - 3, DIM);
-        for (row, line) in wrap_excerpt(&task.draft.title, (width - 3) as usize, 3)
-            .iter()
-            .enumerate()
-        {
-            paint.line(x + 2, y + 13 + row as i32, line, width - 3, SELECTED);
-        }
-        paint.line(
-            x + 2,
-            y + 17,
-            task.status.label(),
-            width - 3,
-            super::super::view::status_style(task.status),
-        );
-        if let Some(reason) = super::super::task_graph::blocked_reason(task) {
-            for (row, line) in wrap_excerpt(reason, (width - 3) as usize, 4)
-                .iter()
-                .enumerate()
-            {
-                paint.line(x + 2, y + 19 + row as i32, line, width - 3, ATTENTION);
-            }
-        }
-    } else {
-        paint.line(x + 2, y + 12, "Tab: next task", width - 3, DIM);
+        let (x, y) = point(app.spatial.camera.x, app.spatial.camera.y);
+        paint.text(x, y, "+", SELECTED, false);
     }
     frame.buffer_mut().merge(&paint.buffer);
 }

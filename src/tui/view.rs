@@ -51,22 +51,25 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
     ])
     .areas(area);
     frame.render_widget(
-        Paragraph::new(if app.live.is_none() {
-            "Menda | Demo | fixtures only; nothing runs or persists"
-        } else if app.simulation {
-            if app.connected {
-                "Menda | SIMULATION | no real agents, code changes, or tests"
+        Paragraph::new(vec![
+            Line::from(if app.live.is_none() {
+                "Menda | Demo | fixtures only; nothing runs or persists"
+            } else if app.simulation {
+                if app.connected {
+                    "Menda | SIMULATION | no real agents, code changes, or tests"
+                } else {
+                    "Menda | SIMULATION | reconnecting; input retained"
+                }
+            } else if app.fixture_execution {
+                "Menda | FIXTURE EXECUTION | real local subprocess; no provider"
+            } else if app.connected {
+                "Menda | Connected | durable Todo preparation"
             } else {
-                "Menda | SIMULATION | reconnecting; input retained"
-            }
-        } else if app.fixture_execution {
-            "Menda | FIXTURE EXECUTION | real local subprocess; no provider"
-        } else if app.connected {
-            "Menda | Connected | durable Todo preparation"
-        } else {
-            "Menda | Disconnected | reconnecting; input retained"
-        })
-        .style(ACCENT)
+                "Menda | Disconnected | reconnecting; input retained"
+            })
+            .style(ACCENT),
+            Line::from(selected_context(app, usize::from(header.width))),
+        ])
         .wrap(Wrap { trim: false }),
         header,
     );
@@ -226,4 +229,20 @@ fn review(task: &Task) -> String {
         task.draft.objective,
         optional(&task.draft.acceptance)
     )
+}
+
+fn selected_context(app: &App, width: usize) -> String {
+    if let Some(index) = app.selected() {
+        let task = &app.source.tasks[index];
+        let title = super::spatial::short_line(&task.draft.title, width / 2);
+        let reason = super::task_graph::blocked_reason(task)
+            .map(|reason| format!(" | {reason}"))
+            .unwrap_or_default();
+        super::spatial::short_line(
+            &format!("SELECTED TASK: {title} | {}{reason}", task.status.label()),
+            width,
+        )
+    } else {
+        "Tab: next task | Home: focus".into()
+    }
 }
