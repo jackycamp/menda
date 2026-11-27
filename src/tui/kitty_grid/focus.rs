@@ -1,13 +1,7 @@
 //! Crosshair hit testing and non-modal focus for the direct Kitty demo.
 use super::atlas::{Camera, Frame};
-use super::display::{Viewport, transmit};
-use super::ink::Palette;
+use super::display::Viewport;
 use super::scene::TERRITORIES;
-use super::sprite::{self, Sprite};
-use std::io::{self, Write};
-
-pub(super) const MARKS: u32 = 370301;
-const SIDE: [usize; 2] = [5, 7];
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -112,64 +106,6 @@ fn round_axial(q: f64, r: f64) -> (i32, i32) {
         r1 = -q1 - s1;
     }
     (q1 as i32, r1 as i32)
-}
-
-pub(super) fn upload(out: &mut impl Write, color: [u8; 3]) -> io::Result<()> {
-    let mut pixels = [0; 70];
-    for y in 0..7 {
-        if (1..=5).contains(&y) {
-            pixels[y * 10 + 2] = if y == 1 || y == 5 { 100 } else { 202 };
-        }
-        for x in [6, 8] {
-            pixels[y * 10 + x] = if y == 0 || y == 6 { 128 } else { 249 };
-        }
-    }
-    transmit(out, MARKS, 10, 7, &pixels, Palette::Mono(color))
-}
-
-#[derive(Default)]
-pub(super) struct Marks {
-    active: Vec<usize>,
-}
-
-impl Marks {
-    pub fn update(
-        &mut self,
-        out: &mut impl Write,
-        view: Viewport,
-        frame: &Frame,
-        focus: Focus,
-    ) -> io::Result<()> {
-        let mut next = Vec::new();
-        if let Some(project) = focus.project() {
-            let offset: usize = TERRITORIES[..project].iter().map(|t| t.cells.len()).sum();
-            let [w, h] = SIDE;
-            // Leave more room for the same native mark when overview hexes shrink.
-            let inset = if frame.detail() { 0.75 } else { 0.64 };
-            for (ordinal, &(q, r)) in TERRITORIES[project].cells.iter().enumerate() {
-                let world = [
-                    1.5 * f64::from(q) + inset,
-                    f64::from(2 * r + q) * 3.0_f64.sqrt() / 2.0 + 0.03,
-                ];
-                let center = view.screen(frame, world);
-                let origin = [center[0] - (w / 2) as i64, center[1] - (h / 2) as i64];
-                let selected = Focus::Task(Task { project, ordinal }) == focus;
-                let src = [if selected { w } else { 0 }, 0, w, h];
-                if let Some(pin) = Sprite::clip(view.pixels(), src, origin) {
-                    let id = offset + ordinal + 1;
-                    pin.put(out, view, MARKS, id, 0)?;
-                    next.push(id);
-                }
-            }
-        }
-        for &old in &self.active {
-            if next.binary_search(&old).is_err() {
-                sprite::remove(out, MARKS, old)?;
-            }
-        }
-        self.active = next;
-        Ok(())
-    }
 }
 
 #[cfg(test)]

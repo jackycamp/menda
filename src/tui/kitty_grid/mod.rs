@@ -56,7 +56,6 @@ impl Drop for Session {
         for id in GRIDS.into_iter().chain(PATCHES).chain([
             CROSSHAIR,
             pulse::ID,
-            focus::MARKS,
             detail::IMAGE,
             detail_text::IMAGE,
         ]) {

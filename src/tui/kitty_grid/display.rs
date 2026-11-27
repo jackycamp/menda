@@ -1,6 +1,6 @@
 use super::atlas::{Camera, Frame, MAX_PLACEMENTS, Placement, Sheet, Texture};
 use super::detail::Workflow;
-use super::focus::{self, Action, Focus, Marks};
+use super::focus::{self, Action, Focus};
 use super::ink::Palette;
 use super::pulse::Pulse;
 use super::scene::{COUNT, TERRITORIES};
@@ -64,14 +64,6 @@ impl Viewport {
         [col, row, x, y]
     }
 
-    pub fn screen(self, frame: &Frame, world: [f64; 2]) -> [i64; 2] {
-        let cells = self.cells();
-        let pixels = self.pixels();
-        [0, 1].map(|i| {
-            (frame.cell(i, world[i]) * f64::from(pixels[i]) / f64::from(cells[i])).round() as i64
-        })
-    }
-
     pub fn crosshair_origin(self) -> [u32; 2] {
         self.pixels().map(|extent| (extent / 2).saturating_sub(4))
     }
@@ -129,7 +121,6 @@ pub(super) struct Display {
     marker: Option<(Viewport, [u8; 3])>,
     labels: [Option<Label>; COUNT],
     workflow: Workflow,
-    marks: Marks,
     pub pulse: Pulse,
 }
 
@@ -209,7 +200,6 @@ impl Display {
                 mask[i * 9 + 4] = 255;
             }
             transmit(out, CROSSHAIR, 9, 9, &mask, Palette::Mono(color))?;
-            focus::upload(out, color)?;
         }
         self.pulse.load(out)?;
         let frame = sheet.frame(camera);
@@ -245,7 +235,6 @@ impl Display {
             })
         });
         let running = self.workflow.update(out, view, &frame, focus)?;
-        self.marks.update(out, view, &frame, focus)?;
         if self.labels != labels {
             for old in self.labels.into_iter().flatten() {
                 if old.row < view.rows && old.col <= view.cols {
@@ -478,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn hot_task_focus_keeps_tiles_and_dims_other_tasks_then_clears_ticks() {
+    fn hot_task_focus_keeps_tiles_and_dims_other_tasks_without_ticks() {
         fn map_commands(frame: &str) -> Vec<&str> {
             frame
                 .split("\x1b_Ga=p,i=")
@@ -506,8 +495,8 @@ mod tests {
         });
         let selected = render_focused(&mut display, view, camera, focus);
         assert_eq!(map_commands(&plain), map_commands(&selected));
-        assert!(project.contains("a=p,i=370301,p=1,x=0,y=0,w=5,h=7,"));
-        assert!(selected.contains("a=p,i=370301,p=1,x=5,y=0,w=5,h=7,"));
+        assert!(!plain.contains("i=370301,") && !project.contains("i=370301,"));
+        assert!(!selected.contains("i=370301,"));
         assert!(selected.contains("a=p,i=370297,p=2,x=240,y=84,w=120,h=84,"));
         assert!(selected.contains("a=p,i=370299,p=8,x=84,y=264,"));
         assert!(selected.contains("a=d,d=i,i=370296,p=2,"));
@@ -520,13 +509,13 @@ mod tests {
         };
         let resized = render_focused(&mut display, compact, camera, focus);
         assert!(resized.contains("Atlas / PLAN ROUTE") && resized.contains("Esc"));
-        assert!(resized.contains("a=p,i=370301,p=1,x=5,"));
+        assert!(!resized.contains("i=370301,"));
         assert!(!resized.contains("a=t,t=d,f=100,i=370297,"));
         assert!(!resized.contains("a=t,t=d,f=100,i=370299,"));
         let warm = render_focused(&mut display, view, camera, focus);
         assert!(warm.contains("Focus: Atlas / PLAN ROUTE") && !warm.contains("_Ga=t"));
         let cleared = render(&mut display, view, camera);
-        assert!(cleared.contains("a=d,d=i,i=370301,p=1,") && !cleared.contains("_Ga=t"));
+        assert!(!cleared.contains("i=370301,") && !cleared.contains("_Ga=t"));
         assert!(cleared.contains("a=p,i=370297,p=2,x=240,y=0,w=120,h=84,"));
         assert!(cleared.contains("a=p,i=370296,p=2,"));
     }
