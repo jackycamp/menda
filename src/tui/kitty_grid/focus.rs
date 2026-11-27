@@ -9,6 +9,8 @@ pub(super) enum Action {
     Open(Camera),
     StartSession(Camera),
     NextTask,
+    NextProject,
+    NewTask(Camera),
     Back,
 }
 
@@ -69,10 +71,10 @@ impl Focus {
         Some(match self {
             Self::Task(task) => format!(
                 "{} / {}",
-                project.name,
+                project.title,
                 project.tasks.get(task.ordinal)?.title
             ),
-            _ => project.name.clone(),
+            _ => project.title.clone(),
         })
     }
 }
@@ -82,7 +84,7 @@ fn found(cell: (i32, i32)) -> Option<Task> {
     Scene::demo().task_at(cell)
 }
 
-pub(super) fn hit(view: Viewport, frame: &Frame) -> Option<Task> {
+pub(super) fn crosshair_cell(view: Viewport, frame: &Frame) -> Option<super::scene::Cell> {
     let origin = view.crosshair_origin();
     let cells = view.cells();
     let pixels = view.pixels();
@@ -92,9 +94,7 @@ pub(super) fn hit(view: Viewport, frame: &Frame) -> Option<Task> {
     }
     let [x, y] =
         [0, 1].map(|i| frame.world(i, center[i] * f64::from(cells[i]) / f64::from(pixels[i])));
-    frame
-        .scene
-        .task_at(round_axial(x / 1.5, y / 3.0_f64.sqrt() - x / 3.0))
+    Some(round_axial(x / 1.5, y / 3.0_f64.sqrt() - x / 3.0))
 }
 
 pub(super) fn round_axial(q: f64, r: f64) -> (i32, i32) {

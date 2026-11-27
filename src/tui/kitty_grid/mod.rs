@@ -8,6 +8,7 @@ mod ink;
 mod input;
 mod island;
 mod label;
+mod overlay;
 mod packing;
 mod pulse;
 mod saved;
@@ -119,25 +120,54 @@ fn run(mut saved: Option<saved::SavedMap>) -> io::Result<()> {
             }
             if let Some(draft) = input.draft.take()
                 && let Some(live) = &mut saved
+                && let Err(message) = live.save(draft)
             {
-                update = Some(live.save(draft));
+                input.save_failed(message);
             }
             let actions = std::mem::take(&mut input.focus_actions);
             let acted = !actions.is_empty();
             for action in actions {
                 match action {
-                    Action::Enter(camera) => focus = focus.enter(display.task_at(view, camera)?),
+                    Action::Enter(camera) => {
+                        let hit = display.hit(view, camera)?;
+                        if input.saved {
+                            if let Some(cell) = hit {
+                                focus = if let Some(task) = display.scene.task_at(cell) {
+                                    Focus::Task(task)
+                                } else if let Some(project) = display.scene.owner(cell) {
+                                    Focus::Project(project)
+                                } else {
+                                    focus
+                                };
+                            }
+                        } else {
+                            focus = focus.enter(hit.and_then(|cell| display.scene.task_at(cell)));
+                        }
+                    }
                     Action::Back => focus = focus.back(),
                     Action::NextTask => {
                         saved::next_task(&mut input.camera, &mut focus, &display.scene)
                     }
+                    Action::NextProject => {
+                        saved::next_project(&mut input.camera, &mut focus, &display.scene)
+                    }
+                    Action::NewTask(camera) => {
+                        if let Some(live) = &saved {
+                            let project = focus.project().or(display
+                                .hit(view, camera)?
+                                .and_then(|cell| display.scene.owner(cell)));
+                            update = live.task_form(&mut input, &display.scene, project);
+                        }
+                    }
                     Action::Open(camera) | Action::StartSession(camera) => {
-                        let hit = display.task_at(view, camera)?;
+                        let hit = display
+                            .hit(view, camera)?
+                            .and_then(|cell| display.scene.task_at(cell));
                         update = if let Some(live) = &mut saved {
-                            let task = hit.or(match focus {
+                            let task = match focus {
                                 Focus::Task(task) => Some(task),
-                                _ => None,
-                            });
+                                _ => hit,
+                            };
                             live.open(
                                 &display.scene,
                                 task,
@@ -151,7 +181,8 @@ fn run(mut saved: Option<saved::SavedMap>) -> io::Result<()> {
                 }
             }
             input.finish_open();
-            let state = (view, input.camera, color, focus);
+            let state = (view, input.camera, color, focus, input.minimap_hidden);
+            display.minimap_hidden = input.minimap_hidden;
             let phase = pulse::phase(now.duration_since(started));
             let map_changed = previous != Some(state);
             if map_changed || acted {

@@ -245,14 +245,34 @@ fn stale_update_changes_neither_todo_nor_project_and_success_can_be_retried() {
         store.handle(&stale).expect_err("stale update").code,
         "stale_revision"
     );
-    assert_eq!(counts(&store), (2, 1, 2, 2));
-    let ResponseBody::Snapshot { todos, cursor, .. } = store
+    assert_eq!(counts(&store), (2, 1, 3, 2));
+    let ResponseBody::Snapshot {
+        todos,
+        cursor,
+        placements,
+        ..
+    } = store
         .handle(&request("snapshot", Operation::Snapshot))
         .expect("snapshot")
     else {
         panic!("expected snapshot")
     };
-    assert_eq!(cursor.sequence, 2);
+    assert_eq!(cursor.sequence, 3);
+    let position = |target: crate::core::layout::Target| {
+        placements
+            .iter()
+            .find(|p| p.target == target)
+            .expect("saved position")
+            .hex
+    };
+    assert_eq!(
+        position(crate::core::layout::Target::Task {
+            id: todos[0].id.clone()
+        }),
+        position(crate::core::layout::Target::Project {
+            id: todos[0].project_id.clone()
+        })
+    );
     assert_eq!(todos[0].title, "Edited");
     assert_eq!(todos[0].revision, 2);
 }

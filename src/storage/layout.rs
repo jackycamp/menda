@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 pub(super) fn list(connection: &Connection) -> Result<Vec<Placement>, Fault> {
-    let mut query = connection.prepare("SELECT kind,entity_id,x,y,revision FROM map_positions WHERE kind='project' OR EXISTS(SELECT 1 FROM todos WHERE todos.id=entity_id AND deleted_at IS NULL) ORDER BY kind,entity_id")?;
+    let mut query = connection.prepare("SELECT kind,entity_id,x,y,revision,q,r FROM map_positions WHERE kind='project' OR EXISTS(SELECT 1 FROM todos WHERE todos.id=entity_id AND deleted_at IS NULL) ORDER BY kind,entity_id")?;
     super::bounded_rows(query.query_map([], |row| {
         let id = row.get(1)?;
         Ok(Placement {
@@ -18,6 +18,7 @@ pub(super) fn list(connection: &Connection) -> Result<Vec<Placement>, Fault> {
             x: row.get(2)?,
             y: row.get(3)?,
             revision: row.get(4)?,
+            hex: read_hex(row, 5)?,
         })
     })?)
 }
@@ -29,7 +30,7 @@ pub(super) fn initialize_project(tx: &Transaction<'_>, id: &str) -> Result<(), F
         .collect::<Result<Vec<_>, _>>()?;
     let (x, y) = free_slot(&occupied, (520, 320), (380, 240))?;
     tx.execute(
-        "INSERT OR IGNORE INTO map_positions VALUES('project',?1,?2,?3,1)",
+        "INSERT OR IGNORE INTO map_positions(kind,entity_id,x,y,revision) VALUES('project',?1,?2,?3,1)",
         params![id, x, y],
     )?;
     Ok(())
@@ -43,7 +44,7 @@ pub(super) fn initialize_task(tx: &Transaction<'_>, id: &str, project: &str) -> 
         .collect::<Result<Vec<_>, _>>()?;
     let (x, y) = free_slot(&occupied, (110, 80), (90, 60))?;
     tx.execute(
-        "INSERT OR IGNORE INTO map_positions VALUES('task',?1,?2,?3,1)",
+        "INSERT OR IGNORE INTO map_positions(kind,entity_id,x,y,revision) VALUES('task',?1,?2,?3,1)",
         params![id, x, y],
     )?;
     Ok(())
@@ -70,6 +71,38 @@ fn free_slot(
         }
     }
     Err(Fault::new("layout_full", "map has no free position"))
+}
+
+type CurrentPlacement = (i32, i32, i64, Option<crate::core::layout::HexCell>);
+
+fn read_hex(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<crate::core::layout::HexCell>> {
+    Ok(row.get::<_, Option<i32>>(index)?.zip(row.get(index + 1)?))
+}
+
+pub(super) fn record_hex_change(tx: &Transaction<'_>, id: &str, now: i64) -> Result<(), Fault> {
+    let placement = tx.query_row(
+        "UPDATE map_positions SET revision=revision+1 WHERE kind='task' AND entity_id=?1 RETURNING x,y,revision,q,r",
+        [id],
+        |row| Ok(Placement {
+            target: Target::Task { id: id.into() },
+            x: row.get(0)?,
+            y: row.get(1)?,
+            revision: row.get(2)?,
+            hex: read_hex(row, 3)?,
+        }),
+    )?;
+    record_position(tx, placement, now)
+}
+
+fn record_position(tx: &Transaction<'_>, placement: Placement, now: i64) -> Result<(), Fault> {
+    tx.execute(
+        "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,NULL,'MapPositionChanged',?2,?3)",
+        params![Uuid::new_v4().to_string(), now, serde_json::to_string(&crate::ipc::protocol::EventPayload::Layout { placement })?],
+    )?;
+    Ok(())
 }
 
 pub(super) fn move_entity(
@@ -103,14 +136,14 @@ pub(super) fn move_entity(
             }
         }
     }
-    let current: Option<(i32, i32, i64)> = tx
+    let current: Option<CurrentPlacement> = tx
         .query_row(
-            "SELECT x,y,revision FROM map_positions WHERE kind=?1 AND entity_id=?2",
+            "SELECT x,y,revision,q,r FROM map_positions WHERE kind=?1 AND entity_id=?2",
             params![target.kind(), target.id()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, read_hex(r, 3)?)),
         )
         .optional()?;
-    let Some((old_x, old_y, revision)) = current else {
+    let Some((old_x, old_y, revision, hex)) = current else {
         return Err(Fault::new("not_found", "map position does not exist"));
     };
     if expected != revision {
@@ -125,13 +158,14 @@ pub(super) fn move_entity(
         x,
         y,
         revision: revision + i64::from(changed),
+        hex,
     };
     if changed {
         tx.execute(
             "UPDATE map_positions SET x=?3,y=?4,revision=?5 WHERE kind=?1 AND entity_id=?2",
             params![target.kind(), target.id(), x, y, placement.revision],
         )?;
-        tx.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,NULL,'MapPositionChanged',?2,?3)",params![Uuid::new_v4().to_string(),timestamp()?,serde_json::to_string(&crate::ipc::protocol::EventPayload::Layout { placement:placement.clone() })?])?;
+        record_position(tx, placement.clone(), timestamp()?)?;
     }
     Ok(ResponseBody::Layout {
         placement,

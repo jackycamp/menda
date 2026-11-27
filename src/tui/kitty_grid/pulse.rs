@@ -53,6 +53,7 @@ fn pixels() -> [u8; WIDTH * HEIGHT] {
 enum Mark {
     Dot(Sprite),
     Halo(Sprite),
+    LiveDot(Sprite),
 }
 
 impl Mark {
@@ -80,12 +81,17 @@ impl Mark {
         {
             return None;
         }
-        Sprite::clip(size, [0, 0, DOT, DOT], [x, y]).map(Self::Dot)
+        Sprite::clip(size, [0, 0, DOT, DOT], [x, y]).map(if frame.scene.demo {
+            Self::Dot
+        } else {
+            Self::LiveDot
+        })
     }
 
     fn put(self, out: &mut impl Write, view: Viewport, id: usize, phase: usize) -> io::Result<()> {
         let (mut sprite, stride, z) = match self {
             Self::Dot(sprite) => (sprite, DOT, -1),
+            Self::LiveDot(sprite) => (sprite, DOT, super::display::LIVE_MAP_Z + 1),
             Self::Halo(sprite) => (sprite, HALO, -2),
         };
         sprite.source[0] += phase * stride;

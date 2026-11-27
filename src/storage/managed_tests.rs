@@ -212,6 +212,7 @@ fn aliases_and_linked_checkouts_have_one_repository_identity() {
         .handle(&request(
             "alias",
             Operation::RegisterProject {
+                name: None,
                 repo_path: alias.to_str().expect("path").into(),
             },
         ))

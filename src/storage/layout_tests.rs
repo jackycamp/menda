@@ -154,3 +154,113 @@ fn a_new_task_does_not_land_on_a_manually_moved_task() {
     assert_eq!(tasks.len(), 2);
     assert_ne!((tasks[0].x, tasks[0].y), (tasks[1].x, tasks[1].y));
 }
+
+#[test]
+fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes() {
+    let temp = tempfile::tempdir().expect("private app");
+    let path = temp.path().join("db");
+    let mut store = Store::open(&path).expect("create fixture");
+    let draft = draft(temp.path());
+    let ResponseBody::Mutation { change, .. } = store
+        .handle(&request("create", Operation::CreateTodo { draft }))
+        .expect("save")
+    else {
+        panic!("task saved");
+    };
+    let target = Target::Task {
+        id: change.todo.id.clone(),
+    };
+    store
+        .handle(&request(
+            "move",
+            Operation::MoveLayout {
+                target: target.clone(),
+                expected_revision: 1,
+                x: -100,
+                y: 55,
+            },
+        ))
+        .expect("previous text position");
+    store
+        .connection
+        .execute_batch(
+            "ALTER TABLE map_positions DROP COLUMN r;
+         ALTER TABLE map_positions DROP COLUMN q;
+         PRAGMA user_version=11;",
+        )
+        .expect("schema eleven");
+    drop(store);
+
+    let store = Store::open(&path).expect("upgraded database");
+    assert_eq!(
+        todo(&store.connection, &change.todo.id).expect("preserved task"),
+        change.todo
+    );
+    let fresh = layout::list(&store.connection).expect("preserved layout");
+    let task = fresh
+        .iter()
+        .find(|p| p.target == target)
+        .expect("task position");
+    let project = fresh
+        .iter()
+        .find(|p| matches!(p.target, Target::Project { .. }))
+        .expect("project position");
+    assert_eq!((task.x, task.y, task.revision), (-100, 55, 2));
+    assert!(task.hex.is_some() && task.hex == project.hex);
+}
+
+#[test]
+fn named_project_comes_before_its_tasks_and_creation_uses_the_project_id() {
+    let temp = tempfile::tempdir().expect("private app");
+    let path = temp.path().join("db");
+    let mut store = Store::open(&path).expect("store");
+    let repo_path = draft(temp.path()).repo_path;
+    let registration = request(
+        "register",
+        Operation::RegisterProject {
+            name: Some("Night market".into()),
+            repo_path: repo_path.clone(),
+        },
+    );
+    let response = store.handle(&registration).expect("save empty project");
+    assert_eq!(store.handle(&registration).expect("retry"), response);
+    let ResponseBody::Project { project, .. } = response else {
+        panic!("registered project");
+    };
+    assert_eq!(project.name, "Night market");
+    assert!(todos(&store.connection).expect("tasks").is_empty());
+    let duplicate = request(
+        "duplicate",
+        Operation::RegisterProject {
+            name: Some("Different name".into()),
+            repo_path,
+        },
+    );
+    assert_eq!(
+        store
+            .handle(&duplicate)
+            .expect_err("one territory per repository")
+            .code,
+        "project_exists"
+    );
+    let task = |project_id| Operation::CreateTerritoryTask {
+        project_id,
+        title: "A defined task".into(),
+        objective: "Read the file".into(),
+    };
+    assert_eq!(
+        store
+            .handle(&request("missing", task("missing".into())))
+            .expect_err("unknown project")
+            .code,
+        "not_found"
+    );
+    let ResponseBody::Mutation { change, .. } = store
+        .handle(&request("task", task(project.id.clone())))
+        .expect("add first task")
+    else {
+        panic!("task created");
+    };
+    assert_eq!(change.todo.project_id, project.id);
+    assert_eq!(&change.project, project.as_ref());
+}

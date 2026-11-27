@@ -101,9 +101,7 @@ pub(super) fn replace(
             continue;
         }
         let size = [0, 1].map(|i| (last[i] - first[i]) as usize);
-        let local = mask(Some(scene), style, first, size, |cell| {
-            scene.task_at(cell).map(|task| task.project)
-        });
+        let local = mask(Some(scene), style, first, size, |cell| scene.owner(cell));
         let offset = (first[0] - origin[0]) as usize + (first[1] - origin[1]) as usize * stride;
         for (y, row) in local.chunks_exact(size[0]).enumerate() {
             let start = offset + y * stride;

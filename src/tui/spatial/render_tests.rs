@@ -63,18 +63,21 @@ fn app() -> App {
             x: 0,
             y: 0,
             revision: 1,
+            hex: None,
         },
         Placement {
             target: Target::Project { id: "other".into() },
             x: 520,
             y: 320,
             revision: 1,
+            hex: None,
         },
         Placement {
             target: Target::Task { id: "task".into() },
             x: 0,
             y: 0,
             revision: 1,
+            hex: None,
         },
     ];
     app.histories.insert(

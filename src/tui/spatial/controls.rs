@@ -437,6 +437,7 @@ mod territory_tests {
             x: 900,
             y: -800,
             revision: 1,
+            hex: None,
         });
         let changed = state.territories(&Scene::new(&source));
         assert!(!std::sync::Arc::ptr_eq(&same, &changed));
@@ -460,12 +461,14 @@ mod territory_tests {
                 x: 123,
                 y: 456,
                 revision: 1,
+                hex: None,
             },
             Placement {
                 target: task.clone(),
                 x: 17,
                 y: -23,
                 revision: 1,
+                hex: None,
             },
         ];
         app.spatial.camera.x = 233.0;

@@ -189,7 +189,7 @@ impl Sheet {
                 }
                 Texture::Patch => {
                     for t in 0..band.changed.len() {
-                        let [x, y] = self.patches.offsets[i * self.scene.projects.len() + t];
+                        let [x, y] = self.patches.offsets[i * band.changed.len() + t];
                         let start = x + y * width;
                         let origin = band.patch_origin(t);
                         let size = band.patch_size(t);
@@ -270,8 +270,7 @@ impl Band {
                 .map(|p| island::stroke_bounds(period, stroke, &p.cells))
                 .collect()
         } else {
-            // A saved task can be moved far from its neighbors. Do not allocate
-            // a single texture rectangle spanning all the empty space between them.
+            // A live territory can grow large or have holes. Patch only occupied cells.
             scene
                 .projects
                 .iter()
@@ -397,7 +396,7 @@ impl Frame {
         if self.scene.demo {
             return self.covers[territory].is_some();
         }
-        let (q, r) = self.scene.projects[territory].cells[0];
+        let (q, r) = self.scene.projects[territory].anchor;
         let x = self.cell(0, 1.5 * f64::from(q));
         let y = self.cell(1, ROOT3 * f64::from(2 * r + q) / 2.0);
         (-3.0..=self.axes[0].cells as f64 + 3.0).contains(&x)

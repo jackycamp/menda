@@ -248,6 +248,7 @@ mod tests {
             x: 384,
             y: 222,
             revision: 1,
+            hex: None,
         });
         let positions = source.placements.clone();
         let scene = Scene::new(&source);
@@ -292,6 +293,7 @@ mod tests {
             x: -1_000_000,
             y: 1_000_000,
             revision: 2,
+            hex: None,
         });
         let scene = Scene::new(&source);
         let territory = Territories::new(&scene);

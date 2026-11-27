@@ -256,13 +256,18 @@ impl Workflow {
                         };
                         let source = face.source(kind, word, dim);
                         if let Some(sprite) = projection.text(frame, source, origin, center_x) {
-                            sprite.put(out, view, detail_text::IMAGE, id, 0)?;
+                            let z = if scene.demo {
+                                0
+                            } else {
+                                super::display::LIVE_MAP_Z + 2
+                            };
+                            sprite.put(out, view, detail_text::IMAGE, id, z)?;
                             text.push(id);
                         }
                         Ok(())
                     };
                     let [cx, cy] = projection.center;
-                    if ordinal == 0 {
+                    if cell == territory.anchor {
                         place_text(
                             base + 1,
                             Kind::Project(project),

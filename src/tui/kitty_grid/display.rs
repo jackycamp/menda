@@ -1,11 +1,12 @@
 use super::atlas::{Camera, Frame, Placement, Sheet, Texture};
 use super::detail::Workflow;
-use super::focus::{self, Focus, Task};
+use super::focus::{self, Focus};
 use super::ink::Palette;
+use super::overlay::Panels;
 use super::pulse::Pulse;
-use super::scene::Scene;
 #[cfg(test)]
 use super::scene::TERRITORIES;
+use super::scene::{Cell, Scene};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -13,6 +14,8 @@ use std::sync::Arc;
 pub(super) const GRIDS: [u32; 2] = [370291, 370293];
 pub(super) const CROSSHAIR: u32 = 370292;
 pub(super) const PATCHES: [u32; 2] = [370294, 370295];
+// Kitty draws graphics below non-default terminal cell backgrounds at this depth.
+pub(super) const LIVE_MAP_Z: i32 = -1_073_741_830;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Viewport {
@@ -92,12 +95,24 @@ struct Label {
 impl Label {
     fn project(view: Viewport, frame: &Frame, territory: usize) -> Option<Self> {
         let map_rows = view.rows.saturating_sub(1);
-        if map_rows == 0 || frame.detail() || !frame.shows(territory) {
+        let project = &frame.scene.projects[territory];
+        let anchor_has_task = frame.scene.task_at(project.anchor).is_some();
+        if map_rows == 0
+            || (frame.detail() && (frame.scene.demo || anchor_has_task))
+            || !frame.shows(territory)
+        {
             return None;
         }
-        let name = &frame.scene.projects[territory].name;
-        let letters = name.len() as i32;
-        let (row, col) = super::label::position(frame, territory)?;
+        let name = &project.name;
+        let lengths = if frame.scene.demo {
+            name.len()..=name.len()
+        } else {
+            name.len().min(3)..=name.len()
+        };
+        let (letters, (row, col)) = lengths.rev().find_map(|length| {
+            super::label::position(frame, territory, length)
+                .map(|position| (length as i32, position))
+        })?;
         if row < 0.0
             || row >= f64::from(map_rows)
             || col >= f64::from(view.cols)
@@ -125,6 +140,8 @@ pub(super) struct Display {
     pub scene: Arc<Scene>,
     workflow: Workflow,
     pub pulse: Pulse,
+    panels: Panels,
+    pub minimap_hidden: bool,
 }
 
 impl Default for Display {
@@ -137,12 +154,14 @@ impl Default for Display {
             scene: Scene::demo(),
             workflow: Workflow::default(),
             pulse: Pulse::default(),
+            panels: Panels::default(),
+            minimap_hidden: false,
         }
     }
 }
 
 impl Display {
-    pub fn task_at(&self, view: Viewport, camera: Camera) -> io::Result<Option<Task>> {
+    pub fn hit(&self, view: Viewport, camera: Camera) -> io::Result<Option<Cell>> {
         let temporary;
         let sheet = if let Some((_, _, sheet)) =
             self.textures.iter().flatten().find(|(cached, _, sheet)| {
@@ -153,7 +172,7 @@ impl Display {
             temporary = Sheet::for_scene(view.pixels(), view.cells(), Arc::clone(&self.scene))?;
             &temporary
         };
-        Ok(focus::hit(view, &sheet.frame(camera)))
+        Ok(focus::crosshair_cell(view, &sheet.frame(camera)))
     }
 
     pub fn notice(out: &mut impl Write, view: Viewport, text: &str) -> io::Result<()> {
@@ -237,7 +256,8 @@ impl Display {
         }
         for (i, placement) in frame.placements().enumerate() {
             visible.active.push(placement.texture);
-            put(out, visible.image(placement.texture), i + 1, placement)?;
+            let z = if self.scene.demo { 0 } else { LIVE_MAP_Z };
+            put(out, visible.image(placement.texture), i + 1, placement, z)?;
         }
         if let Some(old) = &self.visible {
             old.remove_stale(out, &visible)?;
@@ -256,7 +276,12 @@ impl Display {
             })
             .collect();
         let running = self.workflow.update(out, view, &frame, focus)?;
-        if self.labels != labels {
+        let panels = Panels::new(view, &frame, focus, self.minimap_hidden);
+        let panels_changed = self.panels != panels;
+        if panels_changed {
+            self.panels.erase(out, view)?;
+        }
+        if self.labels != labels || panels_changed {
             for old in self.labels.iter().flatten() {
                 if old.row < view.rows && old.col <= view.cols {
                     write!(out, "\x1b[{};{}H\x1b[{}X", old.row, old.col, old.text.len())?;
@@ -274,6 +299,8 @@ impl Display {
                 }
             }
             self.labels = labels;
+            panels.draw(out)?;
+            self.panels = panels;
         }
         self.pulse
             .update(out, view, &frame, &running, pulse_phase, focus)?;
@@ -298,6 +325,9 @@ fn footer_for(cols: u16, zoom: f64, focus: Focus, scene: &Scene) -> String {
     if width <= scale.len() {
         return scale[scale.len() - width..].to_owned();
     }
+    if !scene.demo {
+        return saved_footer(width, &scale, focus, scene);
+    }
     let breadcrumb = focus.breadcrumb(scene);
     let short = breadcrumb.as_deref().unwrap_or("Enter focus");
     let tail = format!("q quit    {scale}");
@@ -315,8 +345,9 @@ fn footer_for(cols: u16, zoom: f64, focus: Focus, scene: &Scene) -> String {
     };
     let hint = match focus {
         Focus::None => "",
-        Focus::Project(_) => "Enter task  Esc back",
-        Focus::Task(_) => "Enter retarget  Esc back",
+        Focus::Project(_) if scene.demo => "Enter task  Esc back",
+        Focus::Task(_) if scene.demo => "Enter retarget  Esc back",
+        _ => "Esc back",
     };
     if !hint.is_empty() {
         if body.len() + hint.len() < limit {
@@ -326,9 +357,7 @@ fn footer_for(cols: u16, zoom: f64, focus: Focus, scene: &Scene) -> String {
             body.push_str(" Esc");
         }
     }
-    let open_hint = if !scene.demo {
-        "o open  O start  n new  Tab task"
-    } else if focus != Focus::None || cols >= 112 {
+    let open_hint = if focus != Focus::None || cols >= 112 {
         "o session"
     } else {
         ""
@@ -349,6 +378,38 @@ fn footer_for(cols: u16, zoom: f64, focus: Focus, scene: &Scene) -> String {
         format!("{legend} {footer}")
     } else {
         footer
+    }
+}
+
+fn saved_footer(width: usize, scale: &str, focus: Focus, scene: &Scene) -> String {
+    let mut controls = String::new();
+    let remaining = width - scale.len();
+    for key in [
+        "p project",
+        "n task",
+        "t territory",
+        "Tab task",
+        "m map",
+        "o open",
+        "Esc back",
+        "q quit",
+    ] {
+        if controls.len() + key.len() + 2 < remaining {
+            controls.push_str(key);
+            controls.push_str("  ");
+        }
+    }
+    let title = focus
+        .project()
+        .and_then(|i| scene.projects.get(i))
+        .map(|p| p.title.as_str());
+    if let Some(title) = title
+        && let limit = remaining.saturating_sub(controls.len() + 3)
+        && limit >= 4
+    {
+        format!("{}  {controls}{scale}", truncate(title, limit))
+    } else {
+        format!("{controls}{scale}")
     }
 }
 
@@ -386,12 +447,18 @@ impl Visible {
     }
 }
 
-fn put(out: &mut impl Write, image: u32, id: usize, placement: Placement) -> io::Result<()> {
+fn put(
+    out: &mut impl Write,
+    image: u32,
+    id: usize,
+    placement: Placement,
+    z: i32,
+) -> io::Result<()> {
     let [x, y, w, h] = placement.source;
     let [col, row, cols, rows] = placement.dest;
     write!(
         out,
-        "\x1b[{};{}H\x1b_Ga=p,i={image},p={id},x={x},y={y},w={w},h={h},c={cols},r={rows},C=1,q=2\x1b\\",
+        "\x1b[{};{}H\x1b_Ga=p,i={image},p={id},x={x},y={y},w={w},h={h},c={cols},r={rows},z={z},C=1,q=2\x1b\\",
         row + 1,
         col + 1,
     )
@@ -478,10 +545,16 @@ mod tests {
             y: (r + q / 2.0) * 3.0_f64.sqrt(),
             ..Camera::default()
         };
-        let first = Focus::None.enter(display.task_at(view, camera(0.0, 0.0)).unwrap());
+        let at = |q, r| {
+            display
+                .hit(view, camera(q, r))
+                .unwrap()
+                .and_then(|cell| display.scene.task_at(cell))
+        };
+        let first = Focus::None.enter(at(0.0, 0.0));
         assert_eq!(first, Focus::Project(0));
-        let selected = first.enter(display.task_at(view, camera(1.0, 0.0)).unwrap());
-        assert_eq!(display.task_at(view, camera(3.0, -1.0)).unwrap(), None);
+        let selected = first.enter(at(1.0, 0.0));
+        assert_eq!(at(3.0, -1.0), None);
         assert_eq!(
             selected,
             Focus::Task(focus::Task {
@@ -496,7 +569,10 @@ mod tests {
             height: 4,
         };
         let sheet = Sheet::new(view.pixels(), view.cells()).unwrap();
-        assert_eq!(focus::hit(tiny, &sheet.frame(camera(0.0, 0.0))), None);
+        assert_eq!(
+            focus::crosshair_cell(tiny, &sheet.frame(camera(0.0, 0.0))),
+            None
+        );
     }
 
     #[test]

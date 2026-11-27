@@ -65,6 +65,7 @@ pub(crate) fn fixtures() -> (Vec<Task>, Vec<Placement>) {
             x: center_x - 110,
             y: center_y - 40,
             revision: 1,
+            hex: None,
         });
         for work in 0..20 {
             let ordinal = project * 20 + work;
@@ -109,6 +110,7 @@ pub(crate) fn fixtures() -> (Vec<Task>, Vec<Placement>) {
                 x: 110 + (work % 5) as i32 * 320 - 640,
                 y: 40 + (work / 5) as i32 * 288 - 432,
                 revision: 1,
+                hex: None,
             });
         }
     }

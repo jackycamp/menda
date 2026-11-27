@@ -139,10 +139,17 @@ pub(crate) enum Operation {
     GetConfig,
     RegisterProject {
         repo_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     Ping,
     CreateTodo {
         draft: TodoDraft,
+    },
+    CreateTerritoryTask {
+        project_id: String,
+        title: String,
+        objective: String,
     },
     DeleteTodo {
         id: String,
@@ -175,6 +182,7 @@ impl Operation {
                 | Self::StartFixture { .. }
                 | Self::Cancel { .. }
                 | Self::CreateTodo { .. }
+                | Self::CreateTerritoryTask { .. }
                 | Self::UpdateTodo { .. }
                 | Self::DeleteTodo { .. }
                 | Self::RegisterProject { .. }

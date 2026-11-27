@@ -229,6 +229,7 @@ mod tests {
             x: -220,
             y: -160,
             revision: 2,
+            hex: None,
         });
         let parent = scene
             .islands

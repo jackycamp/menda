@@ -6,6 +6,8 @@ mod deletion;
 mod exec;
 #[path = "execution.rs"]
 mod execution;
+#[path = "hex_layout.rs"]
+mod hex_layout;
 #[path = "layout.rs"]
 mod layout;
 #[path = "main_session.rs"]
@@ -54,8 +56,8 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 11 {
-            bail!("unsupported database schema {version}; this daemon supports schema 11");
+        if version > 12 {
+            bail!("unsupported database schema {version}; this daemon supports schema 12");
         }
         if version != 0 {
             let saved_mode: Option<String> = connection
@@ -151,6 +153,13 @@ impl Store {
         if version < 11 {
             let transaction = connection.transaction()?;
             transaction.execute_batch(include_str!("migration-11.sql"))?;
+            transaction.commit()?;
+        }
+        if version < 12 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migration-12.sql"))?;
+            hex_layout::backfill(&transaction)
+                .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))?;
             transaction.commit()?;
         }
         let saved_mode: Option<String> = connection
@@ -485,12 +494,12 @@ impl Store {
             Operation::GetConfig => ResponseBody::Config {
                 config: Box::new(self.config.clone()),
             },
-            Operation::RegisterProject { repo_path } => {
+            Operation::RegisterProject { repo_path, name } => {
                 if !Path::new(repo_path).is_absolute() {
                     return Err(Fault::new("validation", "repo_path must be absolute"));
                 }
                 let now = timestamp()?;
-                let project = project(&transaction, repo_path, now, &self.config)?;
+                let project = project(&transaction, repo_path, name.as_deref(), now, &self.config)?;
                 transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,NULL,'ProjectRegistered',?2,?3)",
                     params![Uuid::new_v4().to_string(),now,serde_json::to_string(&crate::ipc::protocol::EventPayload::Project { project:project.clone() })?])?;
                 ResponseBody::Project {
@@ -502,9 +511,41 @@ impl Store {
                 &transaction,
                 &self.database_id,
                 draft,
+                None,
                 &self.config,
                 self.mode,
             )?,
+            Operation::CreateTerritoryTask {
+                project_id,
+                title,
+                objective,
+            } => {
+                let repo_path = transaction
+                    .query_row(
+                        "SELECT repo_path FROM projects WHERE id=?1",
+                        [project_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(|| {
+                        Fault::new("not_found", "Project territory no longer exists.")
+                    })?;
+                let draft = TodoDraft {
+                    repo_path,
+                    title: title.clone(),
+                    objective: objective.clone(),
+                    acceptance: String::new(),
+                    base_branch: None,
+                };
+                create(
+                    &transaction,
+                    &self.database_id,
+                    &draft,
+                    Some(project_id),
+                    &self.config,
+                    self.mode,
+                )?
+            }
             Operation::DeleteTodo {
                 id,
                 expected_revision,
@@ -577,9 +618,17 @@ fn timestamp() -> Result<i64, Fault> {
 fn project(
     transaction: &Transaction<'_>,
     repo_path: &str,
+    name: Option<&str>,
     now: i64,
     config: &crate::config::Config,
 ) -> Result<Project, Fault> {
+    let name = name.map(str::trim);
+    if name.is_some_and(|n| n.is_empty() || n.len() > 120 || n.chars().any(char::is_control)) {
+        return Err(Fault::new(
+            "validation",
+            "Use a project name between 1 and 120 bytes, without control characters.",
+        ));
+    }
     let original_path = repo_path.to_owned();
     let (repo_path, registration) = crate::git::inspect(repo_path, &config.default_base_branch)?;
     let repo_path = repo_path.as_str();
@@ -591,6 +640,12 @@ fn project(
         )
         .optional()?;
     if let Some(mut project) = existing {
+        if name.is_some_and(|name| name != project.name) {
+            return Err(Fault::new(
+                "project_exists",
+                format!("That repository already belongs to {}.", project.name),
+            ));
+        }
         project.registration = Some(registration);
         project.repo_path = repo_path.into();
         transaction.execute(
@@ -606,11 +661,16 @@ fn project(
     let project = Project {
         registration: Some(registration),
         id: Uuid::new_v4().to_string(),
-        name: Path::new(repo_path)
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
+        name: name.map_or_else(
+            || {
+                Path::new(repo_path)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            },
+            str::to_owned,
+        ),
         repo_path: repo_path.into(),
         created_at: now,
     };
@@ -625,6 +685,7 @@ fn project(
         ],
     )?;
     layout::initialize_project(transaction, &project.id)?;
+    hex_layout::project(transaction, &project.id)?;
     Ok(project)
 }
 
@@ -654,6 +715,7 @@ fn create(
     transaction: &Transaction<'_>,
     database_id: &str,
     draft: &TodoDraft,
+    expected_project: Option<&str>,
     config: &crate::config::Config,
     mode: crate::core::models::ExecutionMode,
 ) -> Result<ResponseBody, Fault> {
@@ -661,7 +723,13 @@ fn create(
         .validate()
         .map_err(|message| Fault::new("validation", message))?;
     let now = timestamp()?;
-    let project = project(transaction, &draft.repo_path, now, config)?;
+    let project = project(transaction, &draft.repo_path, None, now, config)?;
+    if expected_project.is_some_and(|id| id != project.id) {
+        return Err(Fault::new(
+            "repository",
+            "The selected project's repository now resolves to a different project.",
+        ));
+    }
     let todo = Todo {
         exec: None,
         checkout: None,
@@ -687,6 +755,7 @@ fn create(
     transaction.execute("INSERT INTO todos(id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![todo.id, todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.created_at, todo.updated_at,serde_json::to_string(&todo.planned)?])?;
     layout::initialize_task(transaction, &todo.id, &todo.project_id)?;
+    hex_layout::task(transaction, &todo.id, &todo.project_id)?;
     record_change(
         transaction,
         database_id,
@@ -727,13 +796,14 @@ fn update(
         ));
     }
     let now = timestamp()?;
-    let project = project(transaction, &draft.repo_path, now, config)?;
+    let project = project(transaction, &draft.repo_path, None, now, config)?;
     todo.planned = Some(prepare_planned(
         config,
         &project.repo_path,
         draft.base_branch.as_deref(),
         mode,
     )?);
+    let project_changed = todo.project_id != project.id;
     todo.project_id = project.id.clone();
     todo.title.clone_from(&draft.title);
     todo.objective.clone_from(&draft.objective);
@@ -742,6 +812,10 @@ fn update(
     todo.updated_at = now;
     transaction.execute("UPDATE todos SET project_id=?1,title=?2,objective=?3,acceptance=?4,revision=?5,updated_at=?6,planned=?8 WHERE id=?7 AND status='todo'",
         params![todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.updated_at, todo.id,serde_json::to_string(&todo.planned)?])?;
+    if project_changed {
+        hex_layout::task(transaction, &todo.id, &todo.project_id)?;
+        layout::record_hex_change(transaction, &todo.id, now)?;
+    }
     record_change(
         transaction,
         database_id,

@@ -1,5 +1,6 @@
 use super::atlas::{Camera, MAX_ZOOM, MIN_ZOOM};
 use super::focus::Action;
+use crate::ipc::Operation;
 use std::time::{Duration, Instant};
 
 // Each step is one eighth of an octave at two octaves per second.
@@ -23,58 +24,117 @@ pub(super) struct Input {
     pub saved: bool,
     pub repo_hint: String,
     form: Option<Form>,
-    pub draft: Option<crate::ipc::TodoDraft>,
+    pub draft: Option<Operation>,
+    pub minimap_hidden: bool,
 }
 
 struct Form {
-    values: [String; 3],
+    kind: FormKind,
+    values: Vec<String>,
     field: usize,
-    message: Option<&'static str>,
+    message: Option<String>,
+    pending: bool,
+}
+
+enum FormKind {
+    Project,
+    Task { project: String, project_id: String },
 }
 
 impl Form {
+    fn new(kind: FormKind, values: Vec<String>) -> Self {
+        Self {
+            kind,
+            values,
+            field: 0,
+            message: None,
+            pending: false,
+        }
+    }
+
     fn next(&mut self) {
         self.field = (self.field + 1) % self.values.len();
         self.message = None;
+    }
+
+    fn fields(&self) -> [&'static str; 2] {
+        match self.kind {
+            FormKind::Project => ["Repository", "Name"],
+            FormKind::Task { .. } => ["Title", "Summary"],
+        }
     }
 }
 
 impl Input {
     pub fn form_notice(&self) -> Option<String> {
         let form = self.form.as_ref()?;
-        let label = ["Repository", "Title", "Objective"][form.field];
+        if form.pending {
+            return Some("Saving...".into());
+        }
+        let heading = match &form.kind {
+            FormKind::Project => "New project".to_owned(),
+            FormKind::Task { project, .. } => format!("New task in {project}"),
+        };
+        let label = form.fields()[form.field];
         let value = &form.values[form.field];
-        Some(match form.message {
-            Some(message) => format!("{message}  |  {label}: {value}"),
-            None => format!("New task / {label}: {value}_  |  Tab next  Ctrl-S save  Esc cancel"),
+        Some(match &form.message {
+            Some(message) => format!("{message}  |  {label}: {value}_"),
+            None => format!("{heading} / {label}: {value}_  |  Tab next  Ctrl-S save  Esc cancel"),
         })
     }
 
+    pub fn task_form(&mut self, project: String, project_id: String) {
+        self.stop_zoom();
+        self.form = Some(Form::new(
+            FormKind::Task {
+                project,
+                project_id,
+            },
+            vec![String::new(); 2],
+        ));
+    }
+
+    pub fn saved(&mut self) {
+        self.form = None;
+    }
+
+    pub fn save_failed(&mut self, message: String) {
+        if let Some(form) = &mut self.form {
+            form.pending = false;
+            form.message = Some(message);
+        }
+    }
+
     fn submit(&mut self) {
-        let Some(form) = self.form.as_mut() else {
+        let Some(form) = self.form.as_mut().filter(|form| !form.pending) else {
             return;
         };
         if let Some(field) = form.values.iter().position(|value| value.trim().is_empty()) {
             form.field = field;
-            form.message = Some("Fill in this field");
+            form.message = Some("Fill in this field".into());
             return;
         }
-        if !std::path::Path::new(form.values[0].trim()).is_absolute() {
-            form.field = 0;
-            form.message = Some("Use an absolute repository path");
-            return;
-        }
-        let values = std::mem::take(&mut form.values);
-        let [repo_path, title, objective] = values.map(|value| value.trim().to_owned());
-        self.repo_hint.clone_from(&repo_path);
-        self.draft = Some(crate::ipc::TodoDraft {
-            repo_path,
-            title,
-            objective,
-            acceptance: String::new(),
-            base_branch: None,
+        let first = form.values[0].trim();
+        let second = form.values[1].trim();
+        self.draft = Some(match &form.kind {
+            FormKind::Project => {
+                if !std::path::Path::new(first).is_absolute() {
+                    form.field = 0;
+                    form.message = Some("Use an absolute repository path".into());
+                    return;
+                }
+                Operation::RegisterProject {
+                    repo_path: first.into(),
+                    name: Some(second.into()),
+                }
+            }
+            FormKind::Task { project_id, .. } => Operation::CreateTerritoryTask {
+                project_id: project_id.clone(),
+                title: first.into(),
+                objective: second.into(),
+            },
         });
-        self.form = None;
+        form.pending = true;
     }
 
     pub fn finish_open(&mut self) {
@@ -135,7 +195,7 @@ impl Input {
 impl vte::Perform for Input {
     fn print(&mut self, key: char) {
         if let Some(form) = &mut self.form {
-            if !key.is_control() && form.values[form.field].len() < 4096 {
+            if !form.pending && !key.is_control() && form.values[form.field].len() < 4096 {
                 form.values[form.field].push(key);
                 form.message = None;
             }
@@ -155,13 +215,15 @@ impl vte::Perform for Input {
                 self.opening = true;
                 self.stop_zoom();
             }
-            'n' if self.saved => {
+            'n' if self.saved => self.focus_actions.push(Action::NewTask(self.camera)),
+            't' if self.saved => self.focus_actions.push(Action::NextProject),
+            'm' if self.saved => self.minimap_hidden = !self.minimap_hidden,
+            'p' if self.saved => {
                 self.stop_zoom();
-                self.form = Some(Form {
-                    values: [self.repo_hint.clone(), String::new(), String::new()],
-                    field: 0,
-                    message: None,
-                });
+                self.form = Some(Form::new(
+                    FormKind::Project,
+                    vec![self.repo_hint.clone(), String::new()],
+                ));
             }
             '+' | '=' => self.press_zoom(1.0, None),
             '-' => self.press_zoom(-1.0, None),
@@ -175,6 +237,9 @@ impl vte::Perform for Input {
 
     fn execute(&mut self, byte: u8) {
         if let Some(form) = &mut self.form {
+            if form.pending && byte != 3 {
+                return;
+            }
             match byte {
                 3 => self.quit = true,
                 9 | 13 => form.next(),
@@ -223,7 +288,9 @@ impl vte::Perform for Input {
                     return;
                 }
                 match (code, flags & 4) {
-                    (27, _) if event == 1 => self.form = None,
+                    (27, _) if event == 1 && !self.form.as_ref().is_some_and(|f| f.pending) => {
+                        self.form = None
+                    }
                     (127, _) => self.execute(127),
                     (9 | 13, _) if event == 1 => self.execute(9),
                     (115, 4) if event == 1 => self.submit(),
@@ -231,7 +298,11 @@ impl vte::Perform for Input {
                     (99, 4) => self.quit = true,
                     (_, 0) => {
                         if let Some(ch) = char::from_u32(u32::from(code)) {
-                            self.print(ch);
+                            self.print(if flags & 1 != 0 {
+                                ch.to_ascii_uppercase()
+                            } else {
+                                ch
+                            });
                         }
                     }
                     _ => {}
@@ -255,15 +326,18 @@ impl vte::Perform for Input {
                 }
                 return;
             }
-            let Some(key) = char::from_u32(u32::from(code)) else {
+            let Some(mut key) = char::from_u32(u32::from(code)) else {
                 return;
             };
+            if key == 'o' && flags & 1 != 0 {
+                key = 'O';
+            }
             let direction = match key {
                 '+' | '=' => Some(1.0),
                 '-' => Some(-1.0),
                 _ => None,
             };
-            if matches!(key, 'o' | 'O' | 'n') && event != 1 {
+            if matches!(key, 'o' | 'O' | 'n' | 'p' | 'm' | 't') && event != 1 {
                 return;
             }
             if let Some(dir) = direction {

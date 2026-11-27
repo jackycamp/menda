@@ -157,6 +157,7 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
                     x: island.x as i32,
                     y: island.y as i32,
                     revision: 1,
+                    hex: None,
                 });
             }
         }
@@ -171,6 +172,7 @@ pub(in crate::tui) fn render(frame: &mut Frame, area: Rect, app: &mut App) {
                     x: (tile.x - parent.x) as i32,
                     y: (tile.y - parent.y) as i32,
                     revision: 1,
+                    hex: None,
                 });
             }
         }

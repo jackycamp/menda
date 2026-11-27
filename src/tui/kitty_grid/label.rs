@@ -119,15 +119,15 @@ impl Outline {
     }
 }
 
-pub(super) fn position(frame: &Frame, territory: usize) -> Option<Point> {
+pub(super) fn position(frame: &Frame, territory: usize, letters: usize) -> Option<Point> {
     let project = &frame.scene.projects[territory];
     let cells = if frame.scene.demo {
         &project.cells[..]
     } else {
-        &project.cells[..1]
+        std::slice::from_ref(&project.anchor)
     };
     Outline::from_cells(cells).position(
-        project.name.len(),
+        letters,
         |axis, cell| frame.world(axis, cell),
         |axis, world| frame.cell(axis, world),
     )

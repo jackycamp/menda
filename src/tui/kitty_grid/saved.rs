@@ -14,9 +14,14 @@ use crate::tui::{
     source::TaskCache,
 };
 use crate::{
-    ipc::{Operation, ResponseBody, TodoDraft},
+    ipc::{Operation, ResponseBody},
     paths::AppPaths,
 };
+
+enum Destination {
+    Project(String),
+    Task(String),
+}
 
 pub(super) struct SavedMap {
     live: Live,
@@ -25,7 +30,7 @@ pub(super) struct SavedMap {
     session_pending: bool,
     save_pending: bool,
     layout_pending: bool,
-    center_on: Option<String>,
+    center_on: Option<Destination>,
 }
 
 impl SavedMap {
@@ -41,19 +46,31 @@ impl SavedMap {
         }
     }
 
-    pub fn save(&mut self, draft: TodoDraft) -> String {
-        if !self.connected {
-            return "Wait for Menda to connect before saving.".into();
+    pub fn save(&mut self, draft: Operation) -> Result<(), String> {
+        if !self.connected || self.layout_pending {
+            return Err("Wait for the map to finish loading before saving.".into());
         }
-        if self.save_pending {
-            return "Already saving a task.".into();
-        }
-        match self.live.request(Operation::CreateTodo { draft }) {
-            Ok(()) => {
-                self.save_pending = true;
-                "Saving task...".into()
-            }
-            Err(error) => error.to_string(),
+        self.live
+            .request(draft)
+            .map_err(|error| error.to_string())?;
+        self.save_pending = true;
+        Ok(())
+    }
+
+    pub fn task_form(
+        &self,
+        input: &mut Input,
+        scene: &Scene,
+        index: Option<usize>,
+    ) -> Option<String> {
+        let project = index
+            .and_then(|i| scene.projects.get(i))
+            .and_then(|target| self.source.projects.iter().find(|p| p.id == target.id));
+        if let Some(project) = project {
+            input.task_form(project.name.clone(), project.id.clone());
+            None
+        } else {
+            Some("Select a territory with t or create one with p first.".into())
         }
     }
 
@@ -97,8 +114,8 @@ impl SavedMap {
                 Update::Connection { connected, message } => {
                     if !connected {
                         notice = Some(message);
-                    } else if !self.connected && self.source.tasks.is_empty() {
-                        notice = Some("No tasks yet. Press n to create one.".into());
+                    } else if !self.connected && self.source.projects.is_empty() {
+                        notice = Some("Press p to create a project territory.".into());
                     }
                     self.connected = connected;
                 }
@@ -108,23 +125,42 @@ impl SavedMap {
                 }
                 Update::Result(body @ ResponseBody::Mutation { .. }) => {
                     if let ResponseBody::Mutation { change, .. } = &body {
-                        self.center_on = Some(change.todo.id.clone());
+                        self.center_on = Some(Destination::Task(change.todo.id.clone()));
                         input.repo_hint.clone_from(&change.project.repo_path);
                     }
                     self.save_pending = false;
                     changed = true;
                     self.source.apply(body);
-                    notice = Some("Task saved. Shift-O starts its main session.".into());
+                }
+                Update::Result(body @ ResponseBody::Project { .. }) => {
+                    if let ResponseBody::Project { project, .. } = &body {
+                        self.center_on = Some(Destination::Project(project.id.clone()));
+                        input.repo_hint.clone_from(&project.repo_path);
+                    }
+                    self.save_pending = false;
+                    changed = true;
+                    self.source.apply(body);
                 }
                 Update::Result(body @ ResponseBody::Placements { .. }) => {
                     self.layout_pending = false;
                     changed = true;
                     self.source.apply(body);
+                    if self.source.placements.iter().any(|p| p.hex.is_none()) {
+                        return Some("Restart the old mendad with the newly built binaries to load hex coordinates.".into());
+                    }
                 }
                 Update::Result(ResponseBody::Error { message, .. }) => {
                     self.layout_pending = false;
-                    self.save_pending = false;
-                    notice = Some(message);
+                    if self.center_on.take().is_some() {
+                        input.saved();
+                        notice = Some(format!("Saved, but could not load its hex: {message}"));
+                    } else if std::mem::take(&mut self.save_pending) {
+                        changed = true;
+                        input.save_failed(message.clone());
+                    }
+                    if notice.is_none() {
+                        notice = Some(message);
+                    }
                 }
                 Update::Result(_) => {}
                 Update::MainSession(result) => {
@@ -142,50 +178,59 @@ impl SavedMap {
             }
         }
         if changed {
-            use crate::core::layout::Target;
-            let missing_layout = self.source.projects.iter().any(|project| {
-                !self.source.placements.iter().any(|p| {
-                    p.target
-                        == Target::Project {
-                            id: project.id.clone(),
-                        }
-                })
-            }) || self.source.tasks.iter().any(|task| {
-                !self
+            let available: std::collections::HashSet<_> = self
+                .source
+                .placements
+                .iter()
+                .filter(|p| p.hex.is_some())
+                .map(|p| (p.target.kind(), p.target.id()))
+                .collect();
+            let missing_layout = self
+                .source
+                .projects
+                .iter()
+                .any(|p| !available.contains(&("project", p.id.as_str())))
+                || self
                     .source
-                    .placements
+                    .tasks
                     .iter()
-                    .any(|p| matches!(&p.target,Target::Task { id } if id==task.key()))
-            });
+                    .any(|t| !available.contains(&("task", t.key())));
             if missing_layout {
-                if !self.layout_pending && self.live.request(Operation::GetLayout).is_ok() {
+                if !self.layout_pending
+                    && !self.save_pending
+                    && self.live.request(Operation::GetLayout).is_ok()
+                {
                     self.layout_pending = true;
                 }
                 return notice;
             }
-            if input.repo_hint.is_empty()
-                && let Some(project) = self.source.projects.first()
-            {
-                input.repo_hint.clone_from(&project.repo_path);
-            }
             let scene = Scene::saved(&self.source);
-            if *display.scene != scene {
+            if *display.scene != scene || self.center_on.is_some() {
                 let old_empty = display.scene.projects.is_empty();
                 *focus = remap_focus(*focus, &display.scene, &scene);
-                let center = self
-                    .center_on
-                    .take()
-                    .as_ref()
-                    .and_then(|id| scene.tasks().find(|&task| &scene.tile(task).id == id))
-                    .or_else(|| {
-                        if old_empty {
-                            scene.tasks().next()
-                        } else {
-                            None
+                match self.center_on.take() {
+                    Some(Destination::Task(id)) => {
+                        input.saved();
+                        notice = Some("Task saved. Shift-O starts its main session.".into());
+                        if let Some(task) = scene.tasks().find(|&task| scene.tile(task).id == id) {
+                            center_task(&mut input.camera, focus, &scene, task);
                         }
-                    });
-                if let Some(task) = center {
-                    center_task(&mut input.camera, focus, &scene, task);
+                    }
+                    Some(Destination::Project(id)) => {
+                        input.saved();
+                        notice = Some("Project saved. Press n to add a task.".into());
+                        if let Some(project) = scene.projects.iter().position(|p| p.id == id) {
+                            center_project(&mut input.camera, focus, &scene, project);
+                        }
+                    }
+                    None if old_empty => {
+                        if let Some(task) = scene.tasks().next() {
+                            center_task(&mut input.camera, focus, &scene, task);
+                        } else if !scene.projects.is_empty() {
+                            center_project(&mut input.camera, focus, &scene, 0);
+                        }
+                    }
+                    None => {}
                 }
                 display.scene = Arc::new(scene);
             }
@@ -226,9 +271,21 @@ pub(super) fn next_task(camera: &mut Camera, focus: &mut Focus, scene: &Scene) {
     }
 }
 
+pub(super) fn next_project(camera: &mut Camera, focus: &mut Focus, scene: &Scene) {
+    if !scene.projects.is_empty() {
+        let next = focus
+            .project()
+            .map_or(0, |i| (i + 1) % scene.projects.len());
+        center_project(camera, focus, scene, next);
+    }
+}
+
+fn center_project(camera: &mut Camera, focus: &mut Focus, scene: &Scene, project: usize) {
+    [camera.x, camera.y] = super::scene::world(scene.projects[project].anchor);
+    *focus = Focus::Project(project);
+}
+
 fn center_task(camera: &mut Camera, focus: &mut Focus, scene: &Scene, task: Task) {
-    let (q, r) = scene.projects[task.project].cells[task.ordinal];
-    camera.x = 1.5 * f64::from(q);
-    camera.y = f64::from(2 * r + q) * 3.0_f64.sqrt() / 2.0;
+    [camera.x, camera.y] = super::scene::world(scene.projects[task.project].cells[task.ordinal]);
     *focus = Focus::Task(task);
 }

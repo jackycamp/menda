@@ -1,18 +1,28 @@
 //! Data and geometry shared by the saved and demonstration Kitty maps.
-use super::focus::{Task, round_axial};
+use super::focus::Task;
+use crate::core::layout::HexCell;
 use crate::tui::source::TaskCache;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, LazyLock},
 };
 
-pub(super) type Cell = (i32, i32);
+pub(super) type Cell = HexCell;
+
+pub(super) fn world((q, r): Cell) -> [f64; 2] {
+    [
+        1.5 * f64::from(q),
+        f64::from(2 * r + q) * 3.0_f64.sqrt() / 2.0,
+    ]
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Project {
     pub id: String,
     pub name: String,
+    pub title: String,
     pub cells: Vec<Cell>,
+    pub anchor: Cell,
     pub tasks: Vec<Tile>,
 }
 
@@ -21,6 +31,8 @@ pub(super) struct Tile {
     pub id: String,
     pub title: String,
     pub caption: String,
+    pub summary: String,
+    pub status_text: &'static str,
     pub status: TaskState,
 }
 
@@ -28,7 +40,7 @@ pub(super) struct Tile {
 pub(super) struct Scene {
     pub projects: Vec<Project>,
     pub demo: bool,
-    occupied: HashMap<Cell, Task>,
+    occupied: HashMap<Cell, (usize, Option<usize>)>,
 }
 
 static DEMO: LazyLock<Arc<Scene>> = LazyLock::new(|| {
@@ -38,7 +50,9 @@ static DEMO: LazyLock<Arc<Scene>> = LazyLock::new(|| {
             .map(|t| Project {
                 id: t.name.into(),
                 name: t.name.into(),
+                title: t.name.into(),
                 cells: t.cells.into(),
+                anchor: t.cells[0],
                 tasks: t
                     .cells
                     .iter()
@@ -47,6 +61,8 @@ static DEMO: LazyLock<Arc<Scene>> = LazyLock::new(|| {
                         id: String::new(),
                         title: title.into(),
                         caption: title.into(),
+                        summary: String::new(),
+                        status_text: task_state(cell).label(),
                         status: task_state(cell),
                     })
                     .collect(),
@@ -62,10 +78,12 @@ impl Scene {
             .iter()
             .enumerate()
             .flat_map(|(project, p)| {
-                p.cells
-                    .iter()
-                    .enumerate()
-                    .map(move |(ordinal, &cell)| (cell, Task { project, ordinal }))
+                p.cells.iter().enumerate().map(move |(ordinal, &cell)| {
+                    (
+                        cell,
+                        (project, (ordinal < p.tasks.len()).then_some(ordinal)),
+                    )
+                })
             })
             .collect();
         Self {
@@ -80,13 +98,11 @@ impl Scene {
     }
 
     pub fn saved(source: &TaskCache) -> Self {
-        use crate::core::layout::Target;
         use crate::model::Status;
-        let mut reserved = HashSet::new();
         let positions: HashMap<_, _> = source
             .placements
             .iter()
-            .map(|p| (&p.target, (p.x, p.y)))
+            .filter_map(|p| p.hex.map(|hex| ((p.target.kind(), p.target.id()), hex)))
             .collect();
         let mut projects = Vec::new();
         let mut records = source
@@ -96,13 +112,14 @@ impl Scene {
             .collect::<Vec<_>>();
         records.sort_by_key(|(r, _)| (r.created_at, &r.id));
         for p in &source.projects {
-            let origin = positions
-                .get(&Target::Project { id: p.id.clone() })
-                .copied()
-                .unwrap_or((0, 0));
+            let Some(&anchor) = positions.get(&("project", p.id.as_str())) else {
+                continue;
+            };
             let mut project = Project {
                 id: p.id.clone(),
                 name: caption(&p.name, "PROJECT"),
+                title: p.name.split_whitespace().collect::<Vec<_>>().join(" "),
+                anchor,
                 cells: vec![],
                 tasks: vec![],
             };
@@ -111,17 +128,9 @@ impl Scene {
                 .copied()
                 .filter(|(r, _)| r.project_id == p.id)
             {
-                let local = positions
-                    .get(&Target::Task { id: r.id.clone() })
-                    .copied()
-                    .unwrap_or((0, 0));
-                let world_x = f64::from(origin.0) / 52.0 + 1.5 * f64::from(local.0) / 110.0;
-                let world_y =
-                    f64::from(origin.1) / 32.0 + f64::from(local.1) * 3.0_f64.sqrt() / 80.0;
-                let cell = unused_cell(
-                    &mut reserved,
-                    round_axial(world_x / 1.5, world_y / 3.0_f64.sqrt() - world_x / 3.0),
-                );
+                let Some(&cell) = positions.get(&("task", r.id.as_str())) else {
+                    continue;
+                };
                 let status = match tile.status {
                     Status::Queued | Status::Running | Status::Cancelling => TaskState::Running,
                     Status::Blocked | Status::NeedsReview => TaskState::Blocked,
@@ -131,19 +140,33 @@ impl Scene {
                 project.cells.push(cell);
                 project.tasks.push(Tile {
                     id: r.id.clone(),
-                    title: r.title.chars().filter(|c| !c.is_control()).collect(),
+                    title: r.title.split_whitespace().collect::<Vec<_>>().join(" "),
                     caption: caption(&r.title, "TASK"),
+                    summary: r.objective.clone(),
                     status,
+                    status_text: if tile.status == Status::Todo {
+                        "Not started"
+                    } else {
+                        tile.status.label()
+                    },
                 });
             }
-            if !project.tasks.is_empty() {
-                projects.push(project);
+            if !project.cells.contains(&anchor) {
+                project.cells.push(anchor);
             }
+            projects.push(project);
         }
         Self::new(projects, false)
     }
+    pub fn owner(&self, cell: Cell) -> Option<usize> {
+        self.occupied.get(&cell).map(|&(project, _)| project)
+    }
     pub fn task_at(&self, cell: Cell) -> Option<Task> {
-        self.occupied.get(&cell).copied()
+        let &(project, ordinal) = self.occupied.get(&cell)?;
+        Some(Task {
+            project,
+            ordinal: ordinal?,
+        })
     }
     pub fn tile(&self, task: Task) -> &Tile {
         &self.projects[task.project].tasks[task.ordinal]
@@ -203,24 +226,6 @@ fn caption(text: &str, fallback: &str) -> String {
     }
 }
 
-fn unused_cell(used: &mut HashSet<Cell>, (q, r): Cell) -> Cell {
-    if used.insert((q, r)) {
-        return (q, r);
-    }
-    for radius in 1_i32.. {
-        for dq in -radius..=radius {
-            for dr in -radius..=radius {
-                if dq.abs().max(dr.abs()).max((dq + dr).abs()) == radius
-                    && used.insert((q + dq, r + dr))
-                {
-                    return (q + dq, r + dr);
-                }
-            }
-        }
-    }
-    unreachable!("finite map")
-}
-
 pub(super) struct Territory {
     pub name: &'static str,
     pub cells: &'static [(i32, i32)],
@@ -234,6 +239,17 @@ pub(super) enum TaskState {
     Paused,
     Running,
     Blocked,
+}
+
+impl TaskState {
+    fn label(self) -> &'static str {
+        match self {
+            Self::NotStarted => "Not started",
+            Self::Paused => "Paused",
+            Self::Running => "Running",
+            Self::Blocked => "Blocked",
+        }
+    }
 }
 
 pub(super) const BRANCH_TASK: (i32, i32) = (0, 0);
@@ -642,16 +658,17 @@ mod tests {
             x,
             y,
             revision: 1,
+            hex: Some((x, y)),
         };
         let pos = [
-            placement(Target::Project { id: "noli".into() }, 520, 320),
-            placement(Target::Task { id: "first".into() }, 0, 0),
+            placement(Target::Project { id: "noli".into() }, 7, 2),
+            placement(Target::Task { id: "first".into() }, 7, 2),
             placement(
                 Target::Task {
                     id: "second".into(),
                 },
-                110,
-                0,
+                8,
+                2,
             ),
         ];
         let snapshot = |todos, placements| ResponseBody::Snapshot {
@@ -689,5 +706,14 @@ mod tests {
         );
         assert_ne!(later.projects[0].cells[1], cell);
         assert_eq!(later.running(), vec![later.projects[0].cells[1]]);
+
+        use super::super::atlas::{Sheet, Texture};
+        let atlas =
+            Sheet::for_scene([320, 224], [40, 14], Arc::new(later)).expect("grown map atlas");
+        let patch = atlas.pixels(Texture::Patch);
+        assert!(
+            patch.iter().any(|&pixel| pixel != 0),
+            "grown territory has rasterized edges"
+        );
     }
 }
