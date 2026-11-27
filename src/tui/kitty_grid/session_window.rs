@@ -5,7 +5,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use uuid::Uuid;
 
 // Demo tasks are fictional. Only PLAN ROUTE can be bound to an existing session.
@@ -17,6 +17,7 @@ const ATLAS_MAIN: Task = Task {
 pub(super) struct Binding {
     id: Uuid,
     workspace: PathBuf,
+    child: Option<NonZeroU32>,
 }
 
 impl Binding {
@@ -34,7 +35,11 @@ impl Binding {
                 if !workspace.is_absolute() || !workspace.is_dir() {
                     return Err("Session workspace must be an existing absolute path");
                 }
-                Ok(Some(Self { id, workspace }))
+                Ok(Some(Self {
+                    id,
+                    workspace,
+                    child: None,
+                }))
             }
             _ => Err("Set both demo session variables"),
         }
@@ -51,8 +56,8 @@ impl Binding {
         cmd.args([
             "@",
             "launch",
-            "--type=overlay",
-            "--title=Menda main session",
+            "--type=os-window",
+            "--os-window-title=Menda main session",
         ])
         .arg(format!("--match=window_id:{window}"))
         .arg(format!("--source-window=id:{window}"))
@@ -72,7 +77,19 @@ impl Binding {
         cmd
     }
 
-    fn open(&self) -> Result<(), &'static str> {
+    fn open(&mut self, map_cells: [u16; 2]) -> Result<(), &'static str> {
+        // Unlike an overlay, this window can remain open while the map is focused.
+        if let Some(child) = self.child {
+            let target = format!("id:{child}");
+            let output = remote(&["focus-window", "--match", &target])?;
+            if output.status.success() {
+                return Ok(());
+            }
+            if !String::from_utf8_lossy(&output.stderr).contains("No matching windows") {
+                return Err("Could not focus the existing session window");
+            }
+            self.child = None;
+        }
         let window = env::var("KITTY_WINDOW_ID")
             .ok()
             .and_then(|id| id.parse().ok())
@@ -86,19 +103,56 @@ impl Binding {
             .command(window, &codex, &path, env::var_os("CODEX_HOME").as_deref())
             .output()
             .map_err(|_| "Could not run kitten")?;
-        if output.status.success() {
-            Ok(())
-        } else if String::from_utf8_lossy(&output.stderr).contains("Remote control is disabled") {
-            Err("Kitty remote control is disabled")
-        } else {
-            Err("Kitty launch failed. Check remote control")
+        if !output.status.success() {
+            return Err(
+                if String::from_utf8_lossy(&output.stderr).contains("Remote control is disabled") {
+                    "Kitty remote control is disabled"
+                } else {
+                    "Kitty launch failed. Check remote control"
+                },
+            );
         }
+        let child: NonZeroU32 = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&id| id != window)
+            .ok_or("Session opened, but Kitty did not return its window ID")?;
+        self.child = Some(child);
+        let target = format!("id:{child}");
+        let [cols, rows] = window_size(map_cells);
+        let resized = remote(&[
+            "resize-os-window",
+            "--match",
+            &target,
+            "--unit=cells",
+            &format!("--width={cols}"),
+            &format!("--height={rows}"),
+        ])?;
+        if !resized.status.success() {
+            return Err("Session opened, but Kitty could not resize its window");
+        }
+        Ok(())
     }
+}
+
+fn window_size([cols, rows]: [u16; 2]) -> [u16; 2] {
+    let size = |extent: u16, min, max| (extent - extent / 4).clamp(min, max).min(extent);
+    [size(cols, 40, 90), size(rows, 14, 26)]
+}
+
+fn remote(args: &[&str]) -> Result<Output, &'static str> {
+    Command::new("kitten")
+        .arg("@")
+        .args(args)
+        .output()
+        .map_err(|_| "Could not run kitten")
 }
 
 pub(super) fn open(
     task: Option<Task>,
-    binding: &Result<Option<Binding>, &'static str>,
+    binding: &mut Result<Option<Binding>, &'static str>,
+    map_cells: [u16; 2],
 ) -> Result<(), String> {
     let task = task.ok_or("No task under the crosshair")?;
     let title = TERRITORIES[task.project].titles[task.ordinal];
@@ -108,7 +162,7 @@ pub(super) fn open(
         ));
     }
     match binding {
-        Ok(Some(binding)) => binding.open().map_err(str::to_owned),
+        Ok(Some(binding)) => binding.open(map_cells).map_err(str::to_owned),
         Ok(None) => Err(format!("{title}: launch Menda with a saved session")),
         Err(error) => Err((*error).to_owned()),
     }
@@ -120,11 +174,12 @@ mod tests {
     use std::ffi::OsStr;
 
     #[test]
-    fn overlay_targets_the_exact_window_workspace_and_session() {
+    fn separate_window_uses_the_exact_workspace_and_session() {
         let id = Uuid::parse_str("01900000-0000-7000-8000-000000000002").unwrap();
         let binding = Binding {
             id,
             workspace: "/tmp/work space".into(),
+            child: None,
         };
         let cmd = binding.command(
             7.try_into().unwrap(),
@@ -135,7 +190,7 @@ mod tests {
         assert_eq!(cmd.get_program(), "kitten");
         let args: Vec<_> = cmd.get_args().collect();
         assert!(args.contains(&OsStr::new("--match=window_id:7")));
-        assert!(args.contains(&OsStr::new("--type=overlay")));
+        assert!(args.contains(&OsStr::new("--type=os-window")));
         assert!(args.contains(&OsStr::new("PATH=/tools:/bin")));
         assert!(args.contains(&OsStr::new("CODEX_HOME=/store with spaces")));
         assert!(
@@ -156,7 +211,7 @@ mod tests {
     #[test]
     fn errors_distinguish_empty_unlinked_and_unconfigured_hexes() {
         assert_eq!(
-            open(None, &Ok(None)).unwrap_err(),
+            open(None, &mut Ok(None), [100, 32]).unwrap_err(),
             "No task under the crosshair"
         );
         let other = Task {
@@ -164,14 +219,21 @@ mod tests {
             ordinal: 1,
         };
         assert!(
-            open(Some(other), &Ok(None))
+            open(Some(other), &mut Ok(None), [100, 32])
                 .unwrap_err()
                 .starts_with("BUILD INDEX:")
         );
         assert!(
-            open(Some(ATLAS_MAIN), &Ok(None))
+            open(Some(ATLAS_MAIN), &mut Ok(None), [100, 32])
                 .unwrap_err()
                 .starts_with("PLAN ROUTE: launch")
         );
+    }
+
+    #[test]
+    fn floating_window_is_smaller_than_an_ordinary_or_wide_map() {
+        assert_eq!(window_size([100, 32]), [75, 24]);
+        assert_eq!(window_size([234, 66]), [90, 26]);
+        assert_eq!(window_size([30, 12]), [30, 12]);
     }
 }

@@ -8,10 +8,10 @@ mod ink;
 mod input;
 mod island;
 mod label;
-mod overlay;
 mod packing;
 mod pulse;
 mod scene;
+mod session_window;
 mod sprite;
 
 use display::{CROSSHAIR, Display, GRIDS, PATCHES, Viewport};
@@ -77,7 +77,7 @@ pub(super) fn run() -> io::Result<()> {
     let mut display = Display::default();
     let mut previous = None;
     let mut focus = Focus::None;
-    let binding = overlay::Binding::from_env();
+    let mut binding = session_window::Binding::from_env();
     let mut notice = None;
     let started = Instant::now();
     let deadline = started + Duration::from_millis(180);
@@ -102,7 +102,11 @@ pub(super) fn run() -> io::Result<()> {
                     Action::Enter(camera) => focus = focus.enter(display.task_at(view, camera)?),
                     Action::Back => focus = focus.back(),
                     Action::Open(camera) => {
-                        opened = Some(overlay::open(display.task_at(view, camera)?, &binding));
+                        opened = Some(session_window::open(
+                            display.task_at(view, camera)?,
+                            &mut binding,
+                            view.cells(),
+                        ));
                         break;
                     }
                 }
