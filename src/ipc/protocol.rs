@@ -291,6 +291,8 @@ pub(crate) enum ResponseBody {
     },
     Config {
         config: Box<crate::config::Config>,
+        #[serde(default)]
+        kitty_hex_layout: bool,
     },
     Project {
         project: Box<Project>,

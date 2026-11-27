@@ -98,6 +98,7 @@ fn run(mut saved: Option<saved::SavedMap>) -> io::Result<()> {
         .saved
         .then(|| "Connecting to saved tasks...".to_owned());
     let mut last_footer = None;
+    let mut editing = false;
     let started = Instant::now();
     let deadline = started + Duration::from_millis(180);
     const FRAME: Duration = Duration::from_nanos(16_666_667);
@@ -181,6 +182,13 @@ fn run(mut saved: Option<saved::SavedMap>) -> io::Result<()> {
                 }
             }
             input.finish_open();
+            if editing != input.editing() {
+                editing = input.editing();
+                // Keep Kitty's event reporting for map controls, but let Kitty
+                // deliver composed UTF-8 text directly when editing a form.
+                out.write_all(if editing { b"\x1b[=3u" } else { b"\x1b[=11u" })?;
+                out.flush()?;
+            }
             let state = (view, input.camera, color, focus, input.minimap_hidden);
             display.minimap_hidden = input.minimap_hidden;
             let phase = pulse::phase(now.duration_since(started));

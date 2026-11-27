@@ -160,7 +160,7 @@ impl App {
                     }
                     self.notice = message;
                 }
-                Update::Data(ResponseBody::Config { config }) => self.config = Some(*config),
+                Update::Data(ResponseBody::Config { config, .. }) => self.config = Some(*config),
                 Update::Data(body) => self.apply(body),
                 Update::MainSession(result) => {
                     self.main_session_pending = false;

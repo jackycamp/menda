@@ -66,6 +66,10 @@ impl Form {
 }
 
 impl Input {
+    pub fn editing(&self) -> bool {
+        self.form.is_some()
+    }
+
     pub fn form_notice(&self) -> Option<String> {
         let form = self.form.as_ref()?;
         if form.pending {
@@ -195,6 +199,10 @@ impl Input {
 impl vte::Perform for Input {
     fn print(&mut self, key: char) {
         if let Some(form) = &mut self.form {
+            if key == '\x7f' {
+                self.execute(127);
+                return;
+            }
             if !form.pending && !key.is_control() && form.values[form.field].len() < 4096 {
                 form.values[form.field].push(key);
                 form.message = None;
@@ -296,7 +304,9 @@ impl vte::Perform for Input {
                     (115, 4) if event == 1 => self.submit(),
                     (117, 4) => self.execute(21),
                     (99, 4) => self.quit = true,
-                    (_, 0) => {
+                    // Key reports still in flight from map mode can include
+                    // Kitty's private-use codes for Shift and other modifiers.
+                    (_, 0) if !matches!(code, 0xe000..=0xf8ff) => {
                         if let Some(ch) = char::from_u32(u32::from(code)) {
                             self.print(if flags & 1 != 0 {
                                 ch.to_ascii_uppercase()
@@ -395,6 +405,29 @@ fn parse_rgb(value: &[u8]) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn form_discards_kitty_modifier_reports_and_keeps_terminal_text() {
+        let mut parser = vte::Parser::<64>::new_with_size();
+        let mut input = Input {
+            saved: true,
+            repo_hint: "/tmp/work".into(),
+            ..Input::default()
+        };
+        parser.advance(&mut input, b"p\t\x1b[57441;2:1u");
+        parser.advance(&mut input, "Noli & Café!\x7f".as_bytes());
+        parser.advance(
+            &mut input,
+            b"\x1b[57441;1:3u\x1b[57447;2:1u\x1b[57447;1:3u\x1b[115;5u",
+        );
+        assert_eq!(
+            input.draft,
+            Some(Operation::RegisterProject {
+                repo_path: "/tmp/work".into(),
+                name: Some("Noli & Café".into()),
+            })
+        );
+    }
 
     #[test]
     fn open_key_freezes_navigation_until_the_launch_attempt_finishes() {

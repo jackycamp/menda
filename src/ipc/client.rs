@@ -74,7 +74,7 @@ async fn handshake(
     let response: Response = serde_json::from_slice(&frame)?;
     anyhow::ensure!(
         response.version == VERSION,
-        "incompatible daemon protocol (client {VERSION}, daemon {}); restart the existing mendad after building both binaries; no second daemon was started",
+        "Restart mendad: incompatible daemon protocol (client {VERSION}, daemon {}). Build both binaries first. No second daemon was started.",
         response.version
     );
     match response.body {

@@ -291,7 +291,8 @@ fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
         "incompatible daemon protocol (client {version}, daemon {})",
         version + 1
     )));
-    assert!(error.contains("restart the existing mendad after building both binaries"));
+    assert!(error.contains("Restart mendad"));
+    assert!(error.contains("Build both binaries first"));
     assert!(
         !daemon.directory.path().join("menda.db").exists(),
         "client must not start a second writer"

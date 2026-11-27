@@ -493,6 +493,7 @@ impl Store {
             }
             Operation::GetConfig => ResponseBody::Config {
                 config: Box::new(self.config.clone()),
+                kitty_hex_layout: true,
             },
             Operation::RegisterProject { repo_path, name } => {
                 if !Path::new(repo_path).is_absolute() {

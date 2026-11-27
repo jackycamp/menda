@@ -18,6 +18,9 @@ use crate::{
     paths::AppPaths,
 };
 
+const UPDATE_DAEMON: &str =
+    "Restart mendad with the new build. The running daemon has no hex layout support.";
+
 enum Destination {
     Project(String),
     Task(String),
@@ -27,6 +30,8 @@ pub(super) struct SavedMap {
     live: Live,
     source: TaskCache,
     connected: bool,
+    connection_error: Option<String>,
+    layout_supported: bool,
     session_pending: bool,
     save_pending: bool,
     layout_pending: bool,
@@ -39,6 +44,8 @@ impl SavedMap {
             live: Live::start(paths),
             source: TaskCache::default(),
             connected: false,
+            connection_error: None,
+            layout_supported: true,
             session_pending: false,
             save_pending: false,
             layout_pending: false,
@@ -47,8 +54,16 @@ impl SavedMap {
     }
 
     pub fn save(&mut self, draft: Operation) -> Result<(), String> {
-        if !self.connected || self.layout_pending {
-            return Err("Wait for the map to finish loading before saving.".into());
+        if !self.connected {
+            return Err(self.connection_error.clone().unwrap_or_else(|| {
+                "Connecting to mendad. Try saving again when connected.".into()
+            }));
+        }
+        if !self.layout_supported {
+            return Err(UPDATE_DAEMON.into());
+        }
+        if self.layout_pending {
+            return Err("Map layout is loading. Retry Ctrl-S in a moment.".into());
         }
         self.live
             .request(draft)
@@ -113,11 +128,22 @@ impl SavedMap {
             match update {
                 Update::Connection { connected, message } => {
                     if !connected {
+                        self.connection_error = Some(message.clone());
                         notice = Some(message);
-                    } else if !self.connected && self.source.projects.is_empty() {
-                        notice = Some("Press p to create a project territory.".into());
+                    } else {
+                        self.connection_error = None;
+                        if !self.layout_supported {
+                            notice = Some(UPDATE_DAEMON.into());
+                        } else if !self.connected && self.source.projects.is_empty() {
+                            notice = Some("Press p to create a project territory.".into());
+                        }
                     }
                     self.connected = connected;
+                }
+                Update::Data(ResponseBody::Config {
+                    kitty_hex_layout, ..
+                }) => {
+                    self.layout_supported = kitty_hex_layout;
                 }
                 Update::Data(body) => {
                     changed = true;
@@ -145,9 +171,6 @@ impl SavedMap {
                     self.layout_pending = false;
                     changed = true;
                     self.source.apply(body);
-                    if self.source.placements.iter().any(|p| p.hex.is_none()) {
-                        return Some("Restart the old mendad with the newly built binaries to load hex coordinates.".into());
-                    }
                 }
                 Update::Result(ResponseBody::Error { message, .. }) => {
                     self.layout_pending = false;
@@ -177,7 +200,7 @@ impl SavedMap {
                 }
             }
         }
-        if changed {
+        if changed && self.layout_supported {
             let available: std::collections::HashSet<_> = self
                 .source
                 .placements
