@@ -19,16 +19,17 @@ pub(super) struct Input {
     pub foreground: Option<[u8; 3]>,
     pub quit: bool,
     pub focus_actions: Vec<Action>,
-    modal: bool,
+    opening: bool,
 }
 
 impl Input {
-    pub fn set_modal(&mut self, modal: bool) {
-        self.modal = modal;
-        if modal {
-            self.held = None;
-            self.tap_target = self.camera.zoom;
-        }
+    pub fn finish_open(&mut self) {
+        self.opening = false;
+    }
+
+    fn stop_zoom(&mut self) {
+        self.held = None;
+        self.tap_target = self.camera.zoom;
     }
 
     fn destination(&self) -> f64 {
@@ -79,14 +80,15 @@ impl Input {
 
 impl vte::Perform for Input {
     fn print(&mut self, key: char) {
-        if self.modal && key != 'q' {
+        if self.opening && key != 'q' {
             return;
         }
         match key {
             'q' => self.quit = true,
             'o' => {
                 self.focus_actions.push(Action::Open(self.camera));
-                self.set_modal(true);
+                self.opening = true;
+                self.stop_zoom();
             }
             '+' | '=' => self.press_zoom(1.0, None),
             '-' => self.press_zoom(-1.0, None),
@@ -126,8 +128,7 @@ impl vte::Perform for Input {
         let event = modifiers.get(1).copied().unwrap_or(1);
         if key == 'O' {
             // Focus loss can prevent the corresponding key release from arriving.
-            self.held = None;
-            self.tap_target = self.camera.zoom;
+            self.stop_zoom();
         } else if key == 'u' {
             if matches!(code, 13 | 27) {
                 if event == 1 {
@@ -152,7 +153,7 @@ impl vte::Perform for Input {
                 return;
             }
             if let Some(dir) = direction {
-                if self.modal {
+                if self.opening {
                     return;
                 }
                 match event {
@@ -209,7 +210,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hex_menu_freezes_navigation_and_queues_only_control_presses() {
+    fn open_key_freezes_navigation_until_the_launch_attempt_finishes() {
         let mut parser = vte::Parser::<64>::new_with_size();
         let mut input = Input::default();
         parser.advance(&mut input, b"l\x1b[111;1:1ul+\x1b[61;1:1u\r\x1b[27;1:1u");
@@ -220,6 +221,9 @@ mod tests {
         assert_eq!(hit.x, input.camera.x);
         assert_eq!(hit.x, 0.5);
         assert!(!input.moving());
+        input.finish_open();
+        parser.advance(&mut input, b"l");
+        assert_eq!(input.camera.x, 1.0);
     }
 
     #[test]

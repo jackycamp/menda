@@ -72,7 +72,7 @@ impl Binding {
         cmd
     }
 
-    pub fn open(&self) -> Result<(), &'static str> {
+    fn open(&self) -> Result<(), &'static str> {
         let window = env::var("KITTY_WINDOW_ID")
             .ok()
             .and_then(|id| id.parse().ok())
@@ -88,47 +88,29 @@ impl Binding {
             .map_err(|_| "Could not run kitten")?;
         if output.status.success() {
             Ok(())
+        } else if String::from_utf8_lossy(&output.stderr).contains("Remote control is disabled") {
+            Err("Kitty remote control is disabled")
         } else {
             Err("Kitty launch failed. Check remote control")
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Menu {
-    task: Task,
-    error: Option<&'static str>,
-}
-
-impl Menu {
-    pub fn new(task: Task) -> Self {
-        Self { task, error: None }
+pub(super) fn open(
+    task: Option<Task>,
+    binding: &Result<Option<Binding>, &'static str>,
+) -> Result<(), String> {
+    let task = task.ok_or("No task under the crosshair")?;
+    let title = TERRITORIES[task.project].titles[task.ordinal];
+    if task != ATLAS_MAIN {
+        return Err(format!(
+            "{title}: only PLAN ROUTE can link to a demo session"
+        ));
     }
-
-    pub fn confirm(&mut self, binding: &Result<Option<Binding>, &'static str>) -> bool {
-        if self.task == ATLAS_MAIN
-            && let Ok(Some(binding)) = binding
-        {
-            match binding.open() {
-                Ok(()) => return true,
-                Err(error) => self.error = Some(error),
-            }
-        }
-        false
-    }
-
-    pub fn text(self, binding: &Result<Option<Binding>, &'static str>) -> String {
-        let status = if self.task != ATLAS_MAIN {
-            "No saved session"
-        } else {
-            self.error.unwrap_or(match binding {
-                Ok(Some(_)) => "Enter open",
-                Ok(None) => "No saved session",
-                Err(error) => error,
-            })
-        };
-        let title = TERRITORIES[self.task.project].titles[self.task.ordinal];
-        format!("[Main session] {status}  Esc back  |  {title}")
+    match binding {
+        Ok(Some(binding)) => binding.open().map_err(str::to_owned),
+        Ok(None) => Err(format!("{title}: launch Menda with a saved session")),
+        Err(error) => Err((*error).to_owned()),
     }
 }
 
@@ -172,9 +154,24 @@ mod tests {
     }
 
     #[test]
-    fn an_unbound_hex_cannot_launch_a_session() {
-        let mut menu = Menu::new(ATLAS_MAIN);
-        assert!(!menu.confirm(&Ok(None)));
-        assert!(menu.text(&Ok(None)).contains("No saved session"));
+    fn errors_distinguish_empty_unlinked_and_unconfigured_hexes() {
+        assert_eq!(
+            open(None, &Ok(None)).unwrap_err(),
+            "No task under the crosshair"
+        );
+        let other = Task {
+            project: 0,
+            ordinal: 1,
+        };
+        assert!(
+            open(Some(other), &Ok(None))
+                .unwrap_err()
+                .starts_with("BUILD INDEX:")
+        );
+        assert!(
+            open(Some(ATLAS_MAIN), &Ok(None))
+                .unwrap_err()
+                .starts_with("PLAN ROUTE: launch")
+        );
     }
 }

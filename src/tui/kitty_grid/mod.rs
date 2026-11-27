@@ -78,7 +78,7 @@ pub(super) fn run() -> io::Result<()> {
     let mut previous = None;
     let mut focus = Focus::None;
     let binding = overlay::Binding::from_env();
-    let mut menu: Option<overlay::Menu> = None;
+    let mut notice = None;
     let started = Instant::now();
     let deadline = started + Duration::from_millis(180);
     const FRAME: Duration = Duration::from_nanos(16_666_667);
@@ -92,43 +92,39 @@ pub(super) fn run() -> io::Result<()> {
         if input.foreground.is_some() || Instant::now() >= deadline {
             let color = input.foreground.unwrap_or([150; 3]);
             let view = Viewport::current()?;
-            let old_menu = menu;
+            let had_notice = notice.is_some();
+            let mut opened = None;
+            if !input.focus_actions.is_empty() {
+                notice = None;
+            }
             for action in input.focus_actions.drain(..) {
-                if let Some(open) = &mut menu {
-                    match action {
-                        Action::Open(_) => {}
-                        Action::Enter(_) if !open.confirm(&binding) => {}
-                        Action::Enter(_) | Action::Back => {
-                            menu = None;
-                            break;
-                        }
-                    }
-                } else {
-                    match action {
-                        Action::Enter(camera) => {
-                            focus = focus.enter(display.task_at(view, camera)?)
-                        }
-                        Action::Back => focus = focus.back(),
-                        Action::Open(camera) => {
-                            menu = display.task_at(view, camera)?.map(overlay::Menu::new)
-                        }
+                match action {
+                    Action::Enter(camera) => focus = focus.enter(display.task_at(view, camera)?),
+                    Action::Back => focus = focus.back(),
+                    Action::Open(camera) => {
+                        opened = Some(overlay::open(display.task_at(view, camera)?, &binding));
+                        break;
                     }
                 }
             }
-            input.set_modal(menu.is_some());
+            input.finish_open();
             let state = (view, input.camera, color, focus);
             let phase = pulse::phase(now.duration_since(started));
-            let map_changed = previous != Some(state) || (old_menu.is_some() && menu.is_none());
-            if map_changed {
+            if previous != Some(state) {
+                notice = None;
+            }
+            let new_notice = opened.is_some();
+            if let Some(result) = opened {
+                notice = result.err();
+            }
+            if previous != Some(state) || (had_notice && notice.is_none()) {
                 display.frame(&mut out, view, input.camera, color, phase, focus)?;
                 previous = Some(state);
             } else {
                 display.pulse.tick(&mut out, phase)?;
             }
-            if let Some(open) = menu
-                && (map_changed || old_menu != menu)
-            {
-                Display::menu(&mut out, view, &open.text(&binding))?;
+            if new_notice && let Some(text) = &notice {
+                Display::notice(&mut out, view, text)?;
             }
         }
         let wait = if input.moving() {

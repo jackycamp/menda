@@ -141,9 +141,9 @@ impl Display {
         Ok(focus::hit(view, &sheet.frame(camera)))
     }
 
-    pub fn menu(out: &mut impl Write, view: Viewport, text: &str) -> io::Result<()> {
+    pub fn notice(out: &mut impl Write, view: Viewport, text: &str) -> io::Result<()> {
         let width = usize::from(view.cols.saturating_sub(1));
-        // The menu strings and demo task titles are ASCII.
+        // The notices and demo task titles are ASCII.
         let text = &text[..text.len().min(width)];
         write!(
             out,
@@ -303,7 +303,7 @@ fn footer(cols: u16, zoom: f64, focus: Focus) -> String {
         }
     }
     let open_hint = if focus != Focus::None || cols >= 112 {
-        "o open hex"
+        "o session"
     } else {
         ""
     };
