@@ -611,11 +611,17 @@ pub(crate) fn run_demo() -> io::Result<()> {
 }
 pub(crate) fn run_demo_large() -> io::Result<()> {
     if kitty_grid::available() {
-        return kitty_grid::run();
+        return kitty_grid::run_demo();
     }
     run(App::demo_large())
 }
-pub(crate) fn run_live(paths: crate::paths::AppPaths) -> io::Result<()> {
+pub(crate) fn run_live(paths: crate::paths::AppPaths, graphical: bool) -> io::Result<()> {
+    if graphical
+        && paths.mode == crate::core::models::ExecutionMode::Preparation
+        && kitty_grid::available()
+    {
+        return kitty_grid::run_saved(paths);
+    }
     run(App::live(paths))
 }
 

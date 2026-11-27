@@ -4,7 +4,6 @@ use super::detail::RunningNodes;
 use super::display::{Viewport, transmit};
 use super::focus::Focus;
 use super::ink::{Palette, TEAL};
-use super::scene::running_tasks;
 use super::sprite::{self, Sprite};
 use std::io::{self, Write};
 use std::time::Duration;
@@ -120,14 +119,17 @@ impl Pulse {
         phase: usize,
         focus: Focus,
     ) -> io::Result<()> {
-        let positions: Vec<_> = running_tasks()
+        let positions: Vec<_> = frame
+            .scene
+            .running()
+            .into_iter()
             .map(|cell| {
-                if frame.detail() {
+                if frame.detail() && frame.scene.demo {
                     running
                         .iter()
                         .find(|&&(at, _)| at == cell)
                         .and_then(|&(_, center)| Mark::halo(view, center))
-                } else if focus.cell_dim(cell) {
+                } else if focus.cell_dim(cell, &frame.scene) {
                     None
                 } else {
                     Mark::dot(view, frame, cell)
@@ -144,6 +146,11 @@ impl Pulse {
                 }
                 None if previous.is_some() => sprite::remove(out, ID, i + 1)?,
                 _ => {}
+            }
+        }
+        for i in positions.len()..self.positions.len() {
+            if self.positions[i].is_some() {
+                sprite::remove(out, ID, i + 1)?;
             }
         }
         self.positions = positions;

@@ -3,15 +3,16 @@ use std::io;
 
 const MAX_SIDE: usize = 8192;
 
-pub(super) struct Packing<const N: usize> {
-    pub offsets: [[usize; 2]; N],
+pub(super) struct Packing {
+    pub offsets: Vec<[usize; 2]>,
     pub size: [usize; 2],
 }
 
-pub(super) fn pack<const N: usize>(sizes: [[usize; 2]; N]) -> io::Result<Packing<N>> {
+pub(super) fn pack(sizes: &[[usize; 2]]) -> io::Result<Packing> {
     let rows = pack_rows(sizes);
-    let columns = pack_rows(sizes.map(|[w, h]| [h, w])).map(|packing| Packing {
-        offsets: packing.offsets.map(|[x, y]| [y, x]),
+    let flipped: Vec<_> = sizes.iter().map(|&[w, h]| [h, w]).collect();
+    let columns = pack_rows(&flipped).map(|packing| Packing {
+        offsets: packing.offsets.into_iter().map(|[x, y]| [y, x]).collect(),
         size: [packing.size[1], packing.size[0]],
     });
     rows.into_iter()
@@ -25,8 +26,8 @@ pub(super) fn pack<const N: usize>(sizes: [[usize; 2]; N]) -> io::Result<Packing
         })
 }
 
-fn pack_rows<const N: usize>(sizes: [[usize; 2]; N]) -> Option<Packing<N>> {
-    let mut order: [usize; N] = std::array::from_fn(|i| i);
+fn pack_rows(sizes: &[[usize; 2]]) -> Option<Packing> {
+    let mut order: Vec<_> = (0..sizes.len()).collect();
     order.sort_unstable_by_key(|&i| (std::cmp::Reverse(sizes[i][1]), i));
     let widest = sizes.iter().map(|s| s[0]).max().unwrap_or(0);
     // A wider shelf can leave less empty area between the actual rectangles.
@@ -34,18 +35,14 @@ fn pack_rows<const N: usize>(sizes: [[usize; 2]; N]) -> Option<Packing<N>> {
         .step_by(256)
         .chain([MAX_SIDE])
         .filter(|&width| width >= widest)
-        .filter_map(|width| shelves(&sizes, &order, width))
+        .filter_map(|width| shelves(sizes, &order, width))
         .min_by_key(|layout| layout.size[0] * layout.size[1])
 }
 
-fn shelves<const N: usize>(
-    sizes: &[[usize; 2]; N],
-    order: &[usize; N],
-    limit: usize,
-) -> Option<Packing<N>> {
+fn shelves(sizes: &[[usize; 2]], order: &[usize], limit: usize) -> Option<Packing> {
     // A shelf stores used width and its top y. Heights are in descending order.
     let mut shelves: Vec<[usize; 2]> = Vec::new();
-    let mut offsets = [[0, 0]; N];
+    let mut offsets = vec![[0, 0]; sizes.len()];
     let mut height = 0;
     for &i in order {
         let [w, h] = sizes[i];

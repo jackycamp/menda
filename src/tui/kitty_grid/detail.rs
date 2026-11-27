@@ -5,10 +5,11 @@ use super::display::{Viewport, transmit};
 use super::focus::{Focus, Task};
 use super::ink::{self, Line, Palette};
 use super::island;
-use super::scene::{BRANCH_TASK, TERRITORIES, TaskState, task_state};
+use super::scene::{BRANCH_TASK, Scene, TaskState};
 use super::sprite::{self, Sprite};
 use std::io::{self, Write};
 use std::ops::Range;
+use std::sync::Arc;
 
 type Point = [f64; 2];
 const NODE: Point = [0.145, 0.17];
@@ -173,15 +174,21 @@ fn upload(out: &mut impl Write, foreground: [u8; 3]) -> io::Result<()> {
 #[derive(Default)]
 pub(super) struct Workflow {
     graph_color: Option<[u8; 3]>,
-    text_style: Option<(Face, [u8; 3])>,
+    text_style: Option<(Face, [u8; 3], Arc<Scene>)>,
     graphs: Vec<usize>,
     text: Vec<usize>,
 }
 
 impl Workflow {
     /// Replace shared assets inside the same synchronized update as their placements.
-    pub fn load(&mut self, out: &mut impl Write, view: Viewport, color: [u8; 3]) -> io::Result<()> {
-        if self.graph_color != Some(color) {
+    pub fn load(
+        &mut self,
+        out: &mut impl Write,
+        view: Viewport,
+        color: [u8; 3],
+        scene: &Arc<Scene>,
+    ) -> io::Result<()> {
+        if scene.demo && self.graph_color != Some(color) {
             if self.graph_color.is_some() {
                 sprite::free_image(out, IMAGE)?;
                 self.graphs.clear();
@@ -189,14 +196,18 @@ impl Workflow {
             upload(out, color)?;
             self.graph_color = Some(color);
         }
-        let face = Face::for_view(view);
-        if self.text_style != Some((face, color)) {
+        let face = Face::for_scene(view, scene);
+        if !self
+            .text_style
+            .as_ref()
+            .is_some_and(|(f, c, s)| *f == face && *c == color && Arc::ptr_eq(s, scene))
+        {
             if self.text_style.is_some() {
                 sprite::free_image(out, detail_text::IMAGE)?;
                 self.text.clear();
             }
-            face.upload(out, color)?;
-            self.text_style = Some((face, color));
+            face.upload(out, color, scene)?;
+            self.text_style = Some((face, color, Arc::clone(scene)));
         }
         Ok(())
     }
@@ -208,20 +219,21 @@ impl Workflow {
         frame: &Frame,
         focus: Focus,
     ) -> io::Result<RunningNodes> {
+        let scene = &frame.scene;
         let mut graphs = Vec::new();
         let mut text = Vec::new();
         let mut running = Vec::new();
         if frame.detail() {
-            let face = Face::for_view(view);
+            let face = Face::for_scene(view, scene);
             let mut task = 0;
-            for (project, territory) in TERRITORIES.iter().enumerate() {
-                for (ordinal, (&cell, &title)) in
-                    territory.cells.iter().zip(territory.titles).enumerate()
+            for (project, territory) in scene.projects.iter().enumerate() {
+                for (ordinal, (&cell, tile)) in
+                    territory.cells.iter().zip(&territory.tasks).enumerate()
                 {
                     let shape = if cell == BRANCH_TASK {
                         Shape::Branch
                     } else {
-                        Shape::Chain(task_state(cell))
+                        Shape::Chain(tile.status)
                     };
                     let projection = Projection::new(view, frame, cell);
                     let base = task * TEXT_PER_TASK;
@@ -230,7 +242,9 @@ impl Workflow {
                         continue;
                     }
                     let dim = focus.task_dim(Task { project, ordinal });
-                    if let Some(graph) = projection.graph(shape, dim) {
+                    if scene.demo
+                        && let Some(graph) = projection.graph(shape, dim)
+                    {
                         graph.put(out, view, IMAGE, task, -1)?;
                         graphs.push(task);
                     }
@@ -252,12 +266,21 @@ impl Workflow {
                         place_text(
                             base + 1,
                             Kind::Project(project),
-                            territory.name,
+                            &territory.name,
                             [cx, cy - 54],
                             true,
                         )?;
                     }
-                    place_text(base + 2, Kind::Task(task - 1), title, [cx, cy + 52], true)?;
+                    place_text(
+                        base + 2,
+                        Kind::Task(task - 1),
+                        &tile.caption,
+                        [cx, cy + if scene.demo { 52 } else { -4 }],
+                        true,
+                    )?;
+                    if !scene.demo {
+                        continue;
+                    }
                     let (nodes, count, _) = shape.graph();
                     for (i, node) in nodes[..count].iter().enumerate() {
                         let [x, y] = projection.node(node.at);

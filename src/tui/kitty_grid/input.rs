@@ -20,9 +20,63 @@ pub(super) struct Input {
     pub quit: bool,
     pub focus_actions: Vec<Action>,
     opening: bool,
+    pub saved: bool,
+    pub repo_hint: String,
+    form: Option<Form>,
+    pub draft: Option<crate::ipc::TodoDraft>,
+}
+
+struct Form {
+    values: [String; 3],
+    field: usize,
+    message: Option<&'static str>,
+}
+
+impl Form {
+    fn next(&mut self) {
+        self.field = (self.field + 1) % self.values.len();
+        self.message = None;
+    }
 }
 
 impl Input {
+    pub fn form_notice(&self) -> Option<String> {
+        let form = self.form.as_ref()?;
+        let label = ["Repository", "Title", "Objective"][form.field];
+        let value = &form.values[form.field];
+        Some(match form.message {
+            Some(message) => format!("{message}  |  {label}: {value}"),
+            None => format!("New task / {label}: {value}_  |  Tab next  Ctrl-S save  Esc cancel"),
+        })
+    }
+
+    fn submit(&mut self) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        if let Some(field) = form.values.iter().position(|value| value.trim().is_empty()) {
+            form.field = field;
+            form.message = Some("Fill in this field");
+            return;
+        }
+        if !std::path::Path::new(form.values[0].trim()).is_absolute() {
+            form.field = 0;
+            form.message = Some("Use an absolute repository path");
+            return;
+        }
+        let values = std::mem::take(&mut form.values);
+        let [repo_path, title, objective] = values.map(|value| value.trim().to_owned());
+        self.repo_hint.clone_from(&repo_path);
+        self.draft = Some(crate::ipc::TodoDraft {
+            repo_path,
+            title,
+            objective,
+            acceptance: String::new(),
+            base_branch: None,
+        });
+        self.form = None;
+    }
+
     pub fn finish_open(&mut self) {
         self.opening = false;
     }
@@ -80,15 +134,34 @@ impl Input {
 
 impl vte::Perform for Input {
     fn print(&mut self, key: char) {
+        if let Some(form) = &mut self.form {
+            if !key.is_control() && form.values[form.field].len() < 4096 {
+                form.values[form.field].push(key);
+                form.message = None;
+            }
+            return;
+        }
         if self.opening && key != 'q' {
             return;
         }
         match key {
             'q' => self.quit = true,
-            'o' => {
-                self.focus_actions.push(Action::Open(self.camera));
+            'o' | 'O' if key == 'o' || self.saved => {
+                self.focus_actions.push(if key == 'o' {
+                    Action::Open(self.camera)
+                } else {
+                    Action::StartSession(self.camera)
+                });
                 self.opening = true;
                 self.stop_zoom();
+            }
+            'n' if self.saved => {
+                self.stop_zoom();
+                self.form = Some(Form {
+                    values: [self.repo_hint.clone(), String::new(), String::new()],
+                    field: 0,
+                    message: None,
+                });
             }
             '+' | '=' => self.press_zoom(1.0, None),
             '-' => self.press_zoom(-1.0, None),
@@ -101,8 +174,22 @@ impl vte::Perform for Input {
     }
 
     fn execute(&mut self, byte: u8) {
+        if let Some(form) = &mut self.form {
+            match byte {
+                3 => self.quit = true,
+                9 | 13 => form.next(),
+                8 | 127 => {
+                    form.values[form.field].pop();
+                }
+                21 => form.values[form.field].clear(),
+                19 => self.submit(),
+                _ => {}
+            }
+            return;
+        }
         match byte {
             3 => self.quit = true,
+            9 if self.saved => self.focus_actions.push(Action::NextTask),
             13 => self.focus_actions.push(Action::Enter(self.camera)),
             _ => {}
         }
@@ -130,6 +217,33 @@ impl vte::Perform for Input {
             // Focus loss can prevent the corresponding key release from arriving.
             self.stop_zoom();
         } else if key == 'u' {
+            let flags = modifiers.first().copied().unwrap_or(1).saturating_sub(1);
+            if self.form.is_some() {
+                if event == 3 {
+                    return;
+                }
+                match (code, flags & 4) {
+                    (27, _) if event == 1 => self.form = None,
+                    (127, _) => self.execute(127),
+                    (9 | 13, _) if event == 1 => self.execute(9),
+                    (115, 4) if event == 1 => self.submit(),
+                    (117, 4) => self.execute(21),
+                    (99, 4) => self.quit = true,
+                    (_, 0) => {
+                        if let Some(ch) = char::from_u32(u32::from(code)) {
+                            self.print(ch);
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if code == 9 && self.saved {
+                if event == 1 {
+                    self.execute(9);
+                }
+                return;
+            }
             if matches!(code, 13 | 27) {
                 if event == 1 {
                     let action = if code == 13 {
@@ -149,7 +263,7 @@ impl vte::Perform for Input {
                 '-' => Some(-1.0),
                 _ => None,
             };
-            if key == 'o' && event != 1 {
+            if matches!(key, 'o' | 'O' | 'n') && event != 1 {
                 return;
             }
             if let Some(dir) = direction {
@@ -162,14 +276,13 @@ impl vte::Perform for Input {
                     _ => {} // The animation clock drives held movement.
                 }
             } else if event != 3 {
-                let flags = modifiers.first().copied().unwrap_or(1).saturating_sub(1);
                 if key == 'c' && flags & 4 != 0 {
                     self.quit = true;
                 } else {
                     self.print(key);
                 }
             }
-        } else if event != 3 {
+        } else if event != 3 && self.form.is_none() {
             match key {
                 'A' => self.print('k'),
                 'B' => self.print('j'),

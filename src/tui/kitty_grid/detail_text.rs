@@ -1,7 +1,7 @@
 //! Small, native-pixel text sprites shared by all workflow layouts.
 use super::display::{Viewport, transmit};
 use super::ink::{Palette, dim_alpha};
-use super::scene::{COUNT, TERRITORIES};
+use super::scene::{COUNT, Scene, TERRITORIES};
 use std::io::{self, Write};
 
 pub(super) const IMAGE: u32 = 370299;
@@ -22,6 +22,14 @@ const WIDTH: usize = COLUMNS * TILE[0];
 const BANK_HEIGHT: usize = (CAPTIONS.len() + COUNT + TASK_COUNT).div_ceil(COLUMNS) * TILE[1];
 pub(super) const DECODED_BYTES: usize = 4 * WIDTH * BANK_HEIGHT * 2;
 
+fn bank_height(scene: &Scene) -> usize {
+    (CAPTIONS.len() + scene.projects.len() + scene.tasks().count()).div_ceil(COLUMNS) * TILE[1]
+}
+
+pub(super) fn extra_bytes(scene: &Scene) -> usize {
+    (8 * WIDTH * bank_height(scene)).saturating_sub(DECODED_BYTES)
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Caption {
     Set,
@@ -38,11 +46,11 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    fn index(self) -> usize {
+    fn index(self, projects: usize) -> usize {
         match self {
             Self::Caption(caption) => caption as usize,
             Self::Project(project) => CAPTIONS.len() + project,
-            Self::Task(task) => CAPTIONS.len() + COUNT + task,
+            Self::Task(task) => CAPTIONS.len() + projects + task,
         }
     }
 
@@ -58,12 +66,16 @@ impl Kind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Face {
     wide: bool,
+    projects: usize,
+    bank_height: usize,
 }
 
 impl Face {
-    pub fn for_view(view: Viewport) -> Self {
+    pub fn for_scene(view: Viewport, scene: &Scene) -> Self {
         Self {
             wide: view.pixels()[1] / u32::from(view.cells()[1]) >= 24,
+            projects: scene.projects.len(),
+            bank_height: bank_height(scene),
         }
     }
 
@@ -76,29 +88,30 @@ impl Face {
 
     pub fn source(self, kind: Kind, text: &str, dim: bool) -> [usize; 4] {
         let [w, h] = self.glyph_size(kind);
-        let index = kind.index();
+        let index = kind.index(self.projects);
         [
             (index % COLUMNS) * TILE[0],
-            (index / COLUMNS) * TILE[1] + usize::from(dim) * BANK_HEIGHT,
+            (index / COLUMNS) * TILE[1] + usize::from(dim) * self.bank_height,
             text.len() * (w + 1) - 1,
             h,
         ]
     }
 
-    pub fn upload(self, out: &mut impl Write, color: [u8; 3]) -> io::Result<()> {
-        let mut pixels = vec![0; WIDTH * BANK_HEIGHT * 2];
+    pub fn upload(self, out: &mut impl Write, color: [u8; 3], scene: &Scene) -> io::Result<()> {
+        let mut pixels = vec![0; WIDTH * self.bank_height * 2];
         for (caption, text) in [Caption::Set, Caption::Run, Caption::Check, Caption::End]
             .into_iter()
             .zip(CAPTIONS)
         {
             self.paint(&mut pixels, Kind::Caption(caption), text);
         }
-        for (project, territory) in TERRITORIES.iter().enumerate() {
-            self.paint(&mut pixels, Kind::Project(project), territory.name);
+        for (project, territory) in scene.projects.iter().enumerate() {
+            self.paint(&mut pixels, Kind::Project(project), &territory.name);
         }
-        for (task, text) in TERRITORIES
+        for (task, text) in scene
+            .projects
             .iter()
-            .flat_map(|t| t.titles.iter().copied())
+            .flat_map(|t| t.tasks.iter().map(|tile| &tile.caption))
             .enumerate()
         {
             self.paint(&mut pixels, Kind::Task(task), text);
@@ -107,7 +120,7 @@ impl Face {
             out,
             IMAGE,
             WIDTH,
-            BANK_HEIGHT * 2,
+            self.bank_height * 2,
             &pixels,
             Palette::Mono(color),
         )
@@ -125,7 +138,7 @@ impl Face {
                         let index = (top + y) * WIDTH + left + letter * (w + 1) + x;
                         let alpha = kind.opacity();
                         pixels[index] = alpha;
-                        pixels[index + WIDTH * BANK_HEIGHT] = dim_alpha(alpha);
+                        pixels[index + WIDTH * self.bank_height] = dim_alpha(alpha);
                     }
                 }
             }
@@ -167,6 +180,17 @@ fn glyph(c: u8) -> [u8; 7] {
         b'X' => [17, 17, 10, 4, 10, 17, 17],
         b'Y' => [17, 17, 10, 4, 4, 4, 4],
         b'Z' => [31, 1, 2, 4, 8, 16, 31],
+        b'0' => [14, 17, 19, 21, 25, 17, 14],
+        b'1' => [4, 12, 4, 4, 4, 4, 14],
+        b'2' => [14, 17, 1, 2, 4, 8, 31],
+        b'3' => [30, 1, 1, 14, 1, 1, 30],
+        b'4' => [2, 6, 10, 18, 31, 2, 2],
+        b'5' => [31, 16, 16, 30, 1, 1, 30],
+        b'6' => [14, 16, 16, 30, 17, 17, 14],
+        b'7' => [31, 1, 2, 4, 8, 8, 8],
+        b'8' => [14, 17, 17, 14, 17, 17, 14],
+        b'9' => [14, 17, 17, 15, 1, 1, 14],
+        b'-' => [0, 0, 0, 31, 0, 0, 0],
         _ => [0; 7],
     }
 }
@@ -190,7 +214,11 @@ mod tests {
             }
         }
         for wide in [false, true] {
-            let face = Face { wide };
+            let face = Face {
+                wide,
+                projects: COUNT,
+                bank_height: BANK_HEIGHT,
+            };
             let mut pixels = vec![0; WIDTH * BANK_HEIGHT * 2];
             face.paint(&mut pixels, Kind::Task(0), "PLAN ROUTE");
             let [x, y, w, h] = face.source(Kind::Task(0), "PLAN ROUTE", false);

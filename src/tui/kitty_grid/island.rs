@@ -1,25 +1,15 @@
 //! Draw shared-edge territory masks for the direct Kitty demo.
 use super::detail::Mode;
 use super::ink::{self, Line};
-use super::scene::{COUNT, TERRITORIES, TaskState, Territory, task_state};
+#[cfg(test)]
+use super::scene::TERRITORIES;
+use super::scene::{Cell, Scene, TaskState};
 use crate::tui::spatial::{HEX_DIRECTIONS, HEX_VERTICES};
-use std::collections::HashMap;
-use std::sync::LazyLock;
 
-static OWNERS: LazyLock<HashMap<(i32, i32), usize>> = LazyLock::new(|| {
-    TERRITORIES
-        .iter()
-        .enumerate()
-        .flat_map(|(i, t)| t.cells.iter().map(move |&cell| (cell, i)))
-        .collect()
-});
-
-fn owner(cell: (i32, i32)) -> Option<usize> {
-    OWNERS.get(&cell).copied()
+#[cfg(test)]
+fn owner(cell: Cell) -> Option<usize> {
+    Scene::demo().task_at(cell).map(|task| task.project)
 }
-
-static PROJECT_STATES: LazyLock<[TaskState; COUNT]> =
-    LazyLock::new(|| TERRITORIES.each_ref().map(Territory::status));
 
 #[derive(Clone, Copy)]
 pub(super) struct Style {
@@ -34,7 +24,13 @@ pub(super) fn vertices(q: i32, r: i32) -> [(i32, i32); 6] {
     HEX_VERTICES.map(|(dx, dy)| (3 * q + dx, 2 * r + q + dy))
 }
 
-fn edge(q: i32, r: i32, side: usize, owner: impl Fn((i32, i32)) -> Option<usize>) -> Line {
+fn edge(
+    scene: &Scene,
+    q: i32,
+    r: i32,
+    side: usize,
+    owner: impl Fn((i32, i32)) -> Option<usize>,
+) -> Line {
     let (dq, dr) = HEX_DIRECTIONS[side];
     match (owner((q, r)), owner((q + dq, r + dr))) {
         (None, None) => Line::Grid,
@@ -42,7 +38,7 @@ fn edge(q: i32, r: i32, side: usize, owner: impl Fn((i32, i32)) -> Option<usize>
         (a, b) => Line::Outline(
             a.into_iter()
                 .chain(b)
-                .map(|i| PROJECT_STATES[i])
+                .map(|i| scene.projects[i].status())
                 .max()
                 .unwrap_or(TaskState::NotStarted),
         ),
@@ -59,10 +55,10 @@ fn source_points(q: i32, r: i32, period: [usize; 2]) -> [(f64, f64); 6] {
 }
 
 /// Bound every changed stroke and its texture-filtering neighborhood.
-pub(super) fn stroke_bounds(period: [usize; 2], stroke: f64, territory: &Territory) -> Bounds {
+pub(super) fn stroke_bounds(period: [usize; 2], stroke: f64, cells: &[Cell]) -> Bounds {
     let reach = (stroke + 1.0) / 2.0 + 1.0;
     let mut bounds = [[i64::MAX, i64::MIN]; 2];
-    for &(q, r) in territory.cells {
+    for &(q, r) in cells {
         for (x, y) in source_points(q, r, period) {
             for (extent, point) in bounds.iter_mut().zip([x, y]) {
                 extent[0] = extent[0].min((point - reach).floor() as i64);
@@ -75,6 +71,7 @@ pub(super) fn stroke_bounds(period: [usize; 2], stroke: f64, territory: &Territo
 
 pub(super) fn tile(period: [usize; 2], stroke: f64) -> Vec<u8> {
     mask(
+        None,
         Style {
             period,
             stroke,
@@ -93,7 +90,8 @@ pub(super) fn replace(
     stride: usize,
     size: [usize; 2],
     origin: [i64; 2],
-    changes: &[Bounds; COUNT],
+    changes: &[Bounds],
+    scene: &Scene,
     style: Style,
 ) {
     for change in changes {
@@ -103,7 +101,9 @@ pub(super) fn replace(
             continue;
         }
         let size = [0, 1].map(|i| (last[i] - first[i]) as usize);
-        let local = mask(style, first, size, owner);
+        let local = mask(Some(scene), style, first, size, |cell| {
+            scene.task_at(cell).map(|task| task.project)
+        });
         let offset = (first[0] - origin[0]) as usize + (first[1] - origin[1]) as usize * stride;
         for (y, row) in local.chunks_exact(size[0]).enumerate() {
             let start = offset + y * stride;
@@ -113,6 +113,7 @@ pub(super) fn replace(
 }
 
 fn mask(
+    scene: Option<&Scene>,
     Style {
         period,
         stroke,
@@ -138,20 +139,25 @@ fn mask(
                 && points[3].0 < origin[0] as f64 + width as f64
                 && points[1].1 >= origin[1] as f64
                 && points[4].1 < origin[1] as f64 + height as f64;
-            if mode == Mode::Overview && overlaps && owner((q, r)).is_some() {
+            if mode == Mode::Overview
+                && overlaps
+                && owner((q, r)).is_some()
+                && let Some(scene) = scene
+            {
                 paint_cell(
                     &mut pixels,
                     width,
                     origin,
                     period,
                     (q, r),
-                    task_state((q, r)),
+                    scene.state((q, r)),
                 );
             }
             for side in 0..3 {
-                let ink = match mode {
-                    Mode::Overview => edge(q, r, side, &owner),
-                    Mode::Detail => detail_edge(q, r, side, &owner),
+                let ink = match (scene, mode) {
+                    (Some(scene), Mode::Overview) => edge(scene, q, r, side, &owner),
+                    (Some(scene), Mode::Detail) => detail_edge(scene, q, r, side, &owner),
+                    (None, _) => Line::Grid,
                 };
                 edges.push(([points[side], points[side + 1]], ink));
             }
@@ -163,12 +169,18 @@ fn mask(
     pixels
 }
 
-fn detail_edge(q: i32, r: i32, side: usize, owner: impl Fn((i32, i32)) -> Option<usize>) -> Line {
+fn detail_edge(
+    scene: &Scene,
+    q: i32,
+    r: i32,
+    side: usize,
+    owner: impl Fn((i32, i32)) -> Option<usize>,
+) -> Line {
     let (dq, dr) = HEX_DIRECTIONS[side];
     [(q, r), (q + dq, r + dr)]
         .into_iter()
         .filter(|&cell| owner(cell).is_some())
-        .map(task_state)
+        .map(|cell| scene.state(cell))
         .max()
         .map_or(Line::Grid, Line::Outline)
 }
@@ -337,6 +349,7 @@ mod tests {
         let py = 52;
         let width = 3 * px;
         let patch = mask(
+            Some(&Scene::demo()),
             Style {
                 period: [px, py],
                 stroke: 1.35,
@@ -368,7 +381,7 @@ mod tests {
         for q in -1..=3 {
             for r in -2..=1 {
                 for side in 0..3 {
-                    match edge(q, r, side, |cell| {
+                    match edge(&Scene::demo(), q, r, side, |cell| {
                         TERRITORIES[0].cells.contains(&cell).then_some(0)
                     }) {
                         Line::Outline(TaskState::Running) => outer += 1,
@@ -386,6 +399,7 @@ mod tests {
         let [width, height] = [180, 140];
         let [left, top] = [240, 100];
         let pixels = mask(
+            Some(&Scene::demo()),
             Style {
                 period: [90, 52],
                 stroke: 1.35,
@@ -410,8 +424,14 @@ mod tests {
                 expected
             );
         }
-        assert_eq!(edge(6, 0, 3, owner), Line::Outline(TaskState::Blocked));
-        assert_eq!(edge(-18, 8, 0, owner), Line::Outline(TaskState::Paused));
+        assert_eq!(
+            edge(&Scene::demo(), 6, 0, 3, owner),
+            Line::Outline(TaskState::Blocked)
+        );
+        assert_eq!(
+            edge(&Scene::demo(), -18, 8, 0, owner),
+            Line::Outline(TaskState::Paused)
+        );
         assert_eq!(
             palette.rgba(Line::Outline(TaskState::Paused).sample(1.0)),
             palette.rgba(Line::Outline(TaskState::NotStarted).sample(1.0)),
@@ -424,6 +444,7 @@ mod tests {
         let origin = [-40, -40];
         let [w, h] = [130, 120];
         let pixels = mask(
+            Some(&Scene::demo()),
             Style {
                 period,
                 stroke: 1.35,
@@ -443,14 +464,14 @@ mod tests {
         assert_eq!(palette.rgba(at(22, 12)).0, ink::TEAL);
         // The blocked Delta cell wins on the shared edge in either direction.
         assert_eq!(
-            detail_edge(6, 0, 0, owner),
+            detail_edge(&Scene::demo(), 6, 0, 0, owner),
             Line::Outline(TaskState::Blocked)
         );
         assert_eq!(
-            detail_edge(7, 0, 3, owner),
+            detail_edge(&Scene::demo(), 7, 0, 3, owner),
             Line::Outline(TaskState::Blocked)
         );
-        assert_eq!(detail_edge(100, 100, 0, owner), Line::Grid);
+        assert_eq!(detail_edge(&Scene::demo(), 100, 100, 0, owner), Line::Grid);
     }
 
     #[test]

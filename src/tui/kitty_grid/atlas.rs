@@ -3,8 +3,10 @@ use super::detail::{DECODED_BYTES, Mode};
 use super::detail_text;
 use super::island::{self, Bounds, Style};
 use super::packing::{self, Packing};
-use super::scene::{COUNT, TERRITORIES};
-use std::io;
+#[cfg(test)]
+use super::scene::COUNT;
+use super::scene::Scene;
+use std::{io, sync::Arc};
 
 const MAX_WIDTH: usize = 2048;
 const MAX_HEIGHT: usize = 1365;
@@ -13,14 +15,12 @@ pub(super) const MAX_ZOOM: f64 = 28.0;
 const ROOT3: f64 = 1.732_050_807_568_877_2;
 const RADIUS: f64 = 30.0;
 const BANDS: usize = 6;
-const PATCH_COUNT: usize = BANDS * COUNT;
 const WORLD_PERIOD: [f64; 2] = [3.0, ROOT3];
 // Two viewports can coexist during a resize. Reserve room in each half of
 // Kitty's 320 MiB decoded limit for the native graph atlas and small marks.
 // The two viewport slots share one set of graph and title banks.
 const MAX_VIEWPORT_BYTES: usize =
     160 * 1024 * 1024 - (DECODED_BYTES + detail_text::DECODED_BYTES) / 2 - 64 * 1024;
-pub(super) const MAX_PLACEMENTS: usize = (2 * COUNT + 1).pow(2);
 const OCTAVES: [i32; BANDS] = [-1, 0, 1, 2, 3, 4];
 const FULL_DENSITY_OCTAVE: i32 = 1;
 
@@ -52,19 +52,25 @@ pub(super) struct Sheet {
     bands: [Band; BANDS],
     view: [u32; 2],
     cells: [u16; 2],
-    grids: Packing<BANDS>,
-    patches: Packing<PATCH_COUNT>,
+    grids: Packing,
+    patches: Packing,
+    scene: Arc<Scene>,
 }
 
 impl Sheet {
+    #[cfg(test)]
     pub fn new(view: [u32; 2], cells: [u16; 2]) -> io::Result<Self> {
+        Self::for_scene(view, cells, Scene::demo())
+    }
+
+    pub fn for_scene(view: [u32; 2], cells: [u16; 2], scene: Arc<Scene>) -> io::Result<Self> {
         let [a, b, c, d, e, f] =
-            OCTAVES.map(|octave| Band::new(view, cells, octave, f64::INFINITY));
+            OCTAVES.map(|octave| Band::for_scene(view, cells, octave, f64::INFINITY, &scene));
         let mut bands = [a?, b?, c?, d?, e?, f?];
         let minimum = RADIUS * 2_f64.powi(FULL_DENSITY_OCTAVE);
         let mut cap = RADIUS * 2_f64.powi(OCTAVES[BANDS - 1]);
         loop {
-            let packed = Self::pack(view, cells, bands);
+            let packed = Self::pack(view, cells, &bands, Arc::clone(&scene));
             if packed.is_ok() || cap <= minimum {
                 return packed;
             }
@@ -73,26 +79,36 @@ impl Sheet {
             cap = (cap * 0.85).max(minimum);
             for (band, octave) in bands.iter_mut().zip(OCTAVES) {
                 if octave > FULL_DENSITY_OCTAVE {
-                    *band = Band::new(view, cells, octave, cap)?;
+                    *band = Band::for_scene(view, cells, octave, cap, &scene)?;
                 }
             }
         }
     }
 
-    fn pack(view: [u32; 2], cells: [u16; 2], bands: [Band; BANDS]) -> io::Result<Self> {
-        let grids = packing::pack(bands.map(|band| band.grid_size))?;
-        let patches = packing::pack(std::array::from_fn(|i| {
-            bands[i / COUNT].patch_size(i % COUNT)
-        }))?;
+    fn pack(
+        view: [u32; 2],
+        cells: [u16; 2],
+        bands: &[Band; BANDS],
+        scene: Arc<Scene>,
+    ) -> io::Result<Self> {
+        let grids = packing::pack(&bands.each_ref().map(|band| band.grid_size))?;
+        let sizes: Vec<_> = bands
+            .iter()
+            .flat_map(|band| (0..band.changed.len()).map(move |i| band.patch_size(i)))
+            .collect();
+        let patches = packing::pack(&sizes)?;
         let square = |[w, h]: [usize; 2]| w * h;
-        if 4 * (square(grids.size) + square(patches.size)) > MAX_VIEWPORT_BYTES {
+        if 4 * (square(grids.size) + square(patches.size))
+            > MAX_VIEWPORT_BYTES.saturating_sub(detail_text::extra_bytes(&scene) / 2)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Kitty textures exceed the viewport memory budget",
             ));
         }
         Ok(Self {
-            bands,
+            bands: bands.clone(),
+            scene,
             view,
             cells,
             grids,
@@ -107,9 +123,13 @@ impl Sheet {
         }
     }
 
+    pub fn scene(&self) -> &Arc<Scene> {
+        &self.scene
+    }
+
     pub fn frame(&self, camera: Camera) -> Frame {
         let index = (((camera.zoom + 4.0) / 8.0).floor() as i32 + 1) as usize;
-        let band = self.bands[index];
+        let band = self.bands[index].clone();
         let ratio = band.period[0] as f64 / (3.0 * RADIUS * camera.scale());
         let length = self
             .view
@@ -121,11 +141,15 @@ impl Sheet {
             length: length[i],
             cells: usize::from(self.cells[i]),
         });
-        let covers = band.changed.map(|[x, y]| {
-            let [l, r] = axes[0].cells_covering(x)?;
-            let [t, b] = axes[1].cells_covering(y)?;
-            Some([l, t, r, b])
-        });
+        let covers: Vec<_> = band
+            .changed
+            .iter()
+            .map(|&[x, y]| {
+                let [l, r] = axes[0].cells_covering(x)?;
+                let [t, b] = axes[1].cells_covering(y)?;
+                Some([l, t, r, b])
+            })
+            .collect();
         let cuts = [0, 1].map(|i| {
             let mut cuts = vec![0, axes[i].cells];
             for cover in covers.iter().flatten() {
@@ -136,10 +160,12 @@ impl Sheet {
             cuts
         });
         Frame {
+            scene: Arc::clone(&self.scene),
             axes,
             band,
             grid: self.grids.offsets[index],
-            patches: std::array::from_fn(|i| self.patches.offsets[index * COUNT + i]),
+            patches: self.patches.offsets[index * covers.len()..(index + 1) * covers.len()]
+                .to_vec(),
             covers,
             cuts,
         }
@@ -162,8 +188,8 @@ impl Sheet {
                     );
                 }
                 Texture::Patch => {
-                    for t in 0..COUNT {
-                        let [x, y] = self.patches.offsets[i * COUNT + t];
+                    for t in 0..band.changed.len() {
+                        let [x, y] = self.patches.offsets[i * self.scene.projects.len() + t];
                         let start = x + y * width;
                         let origin = band.patch_origin(t);
                         let size = band.patch_size(t);
@@ -174,6 +200,7 @@ impl Sheet {
                             size,
                             origin,
                             &band.changed,
+                            &self.scene,
                             Style {
                                 period: band.period,
                                 stroke: band.stroke,
@@ -188,18 +215,28 @@ impl Sheet {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Band {
     grid_size: [usize; 2],
     period: [usize; 2],
-    changed: [Bounds; COUNT],
+    changed: Vec<Bounds>,
     apron: [usize; 2],
     stroke: f64,
     mode: Mode,
 }
 
 impl Band {
+    #[cfg(test)]
     fn new(view: [u32; 2], cells: [u16; 2], octave: i32, radius_cap: f64) -> io::Result<Self> {
+        Self::for_scene(view, cells, octave, radius_cap, &Scene::demo())
+    }
+    fn for_scene(
+        view: [u32; 2],
+        cells: [u16; 2],
+        octave: i32,
+        radius_cap: f64,
+        scene: &Scene,
+    ) -> io::Result<Self> {
         let radius = RADIUS * 2_f64.powi(octave);
         let min_radius = radius / 2_f64.sqrt();
         let [width, height] = view.map(f64::from);
@@ -226,9 +263,22 @@ impl Band {
         let stroke = 1.35 * px_per_radius / radius;
         let min_vertical = period[1] as f64 / (2.0 * ratio);
         let mode = Mode::from_min_radius([min_radius, min_vertical]);
-        let changed = TERRITORIES
-            .each_ref()
-            .map(|territory| island::stroke_bounds(period, stroke, territory));
+        let changed = if scene.demo {
+            scene
+                .projects
+                .iter()
+                .map(|p| island::stroke_bounds(period, stroke, &p.cells))
+                .collect()
+        } else {
+            // A saved task can be moved far from its neighbors. Do not allocate
+            // a single texture rectangle spanning all the empty space between them.
+            scene
+                .projects
+                .iter()
+                .flat_map(|p| p.cells.iter())
+                .map(|cell| island::stroke_bounds(period, stroke, std::slice::from_ref(cell)))
+                .collect()
+        };
         // Allow the patch to extend to the next full cell and still have
         // matching grid texels outside every source cut for bilinear sampling.
         let apron = [0, 1].map(|i| crop[i].div_ceil(usize::from(cells[i])) + 2);
@@ -242,11 +292,11 @@ impl Band {
         })
     }
 
-    fn patch_origin(self, territory: usize) -> [i64; 2] {
+    fn patch_origin(&self, territory: usize) -> [i64; 2] {
         [0, 1].map(|i| self.changed[territory][i][0] - self.apron[i] as i64)
     }
 
-    fn patch_size(self, territory: usize) -> [usize; 2] {
+    fn patch_size(&self, territory: usize) -> [usize; 2] {
         [0, 1].map(|i| {
             let [lo, hi] = self.changed[territory][i];
             (hi - lo) as usize + 2 * self.apron[i]
@@ -254,7 +304,7 @@ impl Band {
     }
 
     fn draw(
-        self,
+        &self,
         pixels: &mut [u8],
         stride: usize,
         tile: &[u8],
@@ -329,11 +379,12 @@ pub(super) struct Placement {
 }
 
 pub(super) struct Frame {
+    pub scene: Arc<Scene>,
     axes: [Axis; 2],
     band: Band,
     grid: [usize; 2],
-    patches: [[usize; 2]; COUNT],
-    covers: [Option<[usize; 4]>; COUNT],
+    patches: Vec<[usize; 2]>,
+    covers: Vec<Option<[usize; 4]>>,
     cuts: [Vec<usize>; 2],
 }
 
@@ -343,7 +394,14 @@ impl Frame {
     }
 
     pub fn shows(&self, territory: usize) -> bool {
-        self.covers[territory].is_some()
+        if self.scene.demo {
+            return self.covers[territory].is_some();
+        }
+        let (q, r) = self.scene.projects[territory].cells[0];
+        let x = self.cell(0, 1.5 * f64::from(q));
+        let y = self.cell(1, ROOT3 * f64::from(2 * r + q) / 2.0);
+        (-3.0..=self.axes[0].cells as f64 + 3.0).contains(&x)
+            && (-2.0..=self.axes[1].cells as f64 + 2.0).contains(&y)
     }
 
     /// Project terminal cell coordinates through the same pieces Kitty scales.
@@ -447,7 +505,7 @@ mod tests {
                 w * h
             };
             assert!(4 * (area(Texture::Grid) + area(Texture::Patch)) <= MAX_VIEWPORT_BYTES);
-            for (index, band) in sheet.bands.into_iter().enumerate() {
+            for (index, band) in sheet.bands.iter().enumerate() {
                 let octave = index as i32 - 1;
                 let original = Band::new(view, cells, octave, f64::INFINITY).unwrap();
                 if octave <= FULL_DENSITY_OCTAVE {
@@ -467,7 +525,7 @@ mod tests {
     fn packing_overflow_preserves_overview_bands() {
         let (view, cells) = ([300, 360], [25, 15]);
         let sheet = Sheet::new(view, cells).unwrap();
-        for (index, band) in sheet.bands.into_iter().enumerate() {
+        for (index, band) in sheet.bands.iter().enumerate() {
             let octave = index as i32 - 1;
             let original = Band::new(view, cells, octave, f64::INFINITY).unwrap();
             if octave == OCTAVES[BANDS - 1] {
@@ -539,7 +597,7 @@ mod tests {
                         let frame = sheet.frame(Camera { x, y, zoom });
                         let placements: Vec<_> = frame.placements().collect();
                         let mut area = 0;
-                        assert!(placements.len() <= MAX_PLACEMENTS);
+                        assert!(placements.len() <= (2 * COUNT + 1).pow(2));
                         for (i, p) in placements.iter().enumerate() {
                             let [l, t, w, h] = p.dest;
                             let [sx, sy, sw, sh] = p.source;

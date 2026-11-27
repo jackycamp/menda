@@ -1,9 +1,7 @@
 //! Find a snapped text rectangle inside the territories' exterior edges.
 use super::atlas::Frame;
 use super::island::vertices;
-use super::scene::{COUNT, TERRITORIES};
 use crate::tui::spatial::HEX_DIRECTIONS;
-use std::sync::LazyLock;
 
 type Point = (f64, f64);
 type Segment = [Point; 2];
@@ -13,9 +11,6 @@ struct Outline {
     min: Point,
     max: Point,
 }
-
-static OUTLINES: LazyLock<[Outline; COUNT]> =
-    LazyLock::new(|| TERRITORIES.each_ref().map(|t| Outline::from_cells(t.cells)));
 
 impl Outline {
     fn from_cells(cells: &[(i32, i32)]) -> Self {
@@ -125,8 +120,14 @@ impl Outline {
 }
 
 pub(super) fn position(frame: &Frame, territory: usize) -> Option<Point> {
-    OUTLINES[territory].position(
-        TERRITORIES[territory].name.len(),
+    let project = &frame.scene.projects[territory];
+    let cells = if frame.scene.demo {
+        &project.cells[..]
+    } else {
+        &project.cells[..1]
+    };
+    Outline::from_cells(cells).position(
+        project.name.len(),
         |axis, cell| frame.world(axis, cell),
         |axis, world| frame.cell(axis, world),
     )

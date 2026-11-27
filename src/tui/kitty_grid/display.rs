@@ -1,11 +1,14 @@
-use super::atlas::{Camera, Frame, MAX_PLACEMENTS, Placement, Sheet, Texture};
+use super::atlas::{Camera, Frame, Placement, Sheet, Texture};
 use super::detail::Workflow;
 use super::focus::{self, Focus, Task};
 use super::ink::Palette;
 use super::pulse::Pulse;
-use super::scene::{COUNT, TERRITORIES};
+use super::scene::Scene;
+#[cfg(test)]
+use super::scene::TERRITORIES;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{self, Write};
+use std::sync::Arc;
 
 pub(super) const GRIDS: [u32; 2] = [370291, 370293];
 pub(super) const CROSSHAIR: u32 = 370292;
@@ -78,11 +81,11 @@ impl Viewport {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Label {
     row: u16,
     col: u16,
-    text: &'static str,
+    text: String,
     dim: bool,
 }
 
@@ -92,7 +95,7 @@ impl Label {
         if map_rows == 0 || frame.detail() || !frame.shows(territory) {
             return None;
         }
-        let name = TERRITORIES[territory].name;
+        let name = &frame.scene.projects[territory].name;
         let letters = name.len() as i32;
         let (row, col) = super::label::position(frame, territory)?;
         if row < 0.0
@@ -108,34 +111,46 @@ impl Label {
         Some(Self {
             row: row as u16 + 1,
             col: col.max(0) as u16 + 1,
-            text: &name[start..end],
+            text: name[start..end].to_owned(),
             dim: false,
         })
     }
 }
 
-#[derive(Default)]
 pub(super) struct Display {
     textures: [Option<(Viewport, [u8; 3], Sheet)>; 2],
     visible: Option<Visible>,
     marker: Option<(Viewport, [u8; 3])>,
-    labels: [Option<Label>; COUNT],
+    labels: Vec<Option<Label>>,
+    pub scene: Arc<Scene>,
     workflow: Workflow,
     pub pulse: Pulse,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Self {
+            textures: Default::default(),
+            visible: None,
+            marker: None,
+            labels: vec![],
+            scene: Scene::demo(),
+            workflow: Workflow::default(),
+            pulse: Pulse::default(),
+        }
+    }
 }
 
 impl Display {
     pub fn task_at(&self, view: Viewport, camera: Camera) -> io::Result<Option<Task>> {
         let temporary;
-        let sheet = if let Some((_, _, sheet)) = self
-            .textures
-            .iter()
-            .flatten()
-            .find(|(cached, _, _)| *cached == view)
-        {
+        let sheet = if let Some((_, _, sheet)) =
+            self.textures.iter().flatten().find(|(cached, _, sheet)| {
+                *cached == view && Arc::ptr_eq(sheet.scene(), &self.scene)
+            }) {
             sheet
         } else {
-            temporary = Sheet::new(view.pixels(), view.cells())?;
+            temporary = Sheet::for_scene(view.pixels(), view.cells(), Arc::clone(&self.scene))?;
             &temporary
         };
         Ok(focus::hit(view, &sheet.frame(camera)))
@@ -143,8 +158,8 @@ impl Display {
 
     pub fn notice(out: &mut impl Write, view: Viewport, text: &str) -> io::Result<()> {
         let width = usize::from(view.cols.saturating_sub(1));
-        // The notices and demo task titles are ASCII.
-        let text = &text[..text.len().min(width)];
+        let safe: String = text.chars().filter(|c| !c.is_control()).collect();
+        let text = truncate(&safe, width);
         write!(
             out,
             "\x1b[?2026h\x1b[{};1H\x1b[2K{text}\x1b[?2026l",
@@ -163,13 +178,13 @@ impl Display {
         focus: Focus,
     ) -> io::Result<()> {
         let cached = self.textures.iter().position(|entry| {
-            entry
-                .as_ref()
-                .is_some_and(|(v, c, _)| (*v, *c) == (view, color))
+            entry.as_ref().is_some_and(|(v, c, sheet)| {
+                (*v, *c) == (view, color) && Arc::ptr_eq(sheet.scene(), &self.scene)
+            })
         });
-        let slot = cached.unwrap_or_else(|| self.visible.map_or(0, |old| 1 - old.slot));
+        let slot = cached.unwrap_or_else(|| self.visible.as_ref().map_or(0, |old| 1 - old.slot));
         if cached.is_none() {
-            let sheet = Sheet::new(view.pixels(), view.cells())?;
+            let sheet = Sheet::for_scene(view.pixels(), view.cells(), Arc::clone(&self.scene))?;
             let images = [
                 (Texture::Grid, GRIDS[slot]),
                 (Texture::Patch, PATCHES[slot]),
@@ -183,6 +198,9 @@ impl Display {
             }
             for (texture, image) in images {
                 let [width, height] = sheet.size(texture);
+                if width == 0 || height == 0 {
+                    continue;
+                }
                 let palette = match texture {
                     Texture::Grid => Palette::Mono(color),
                     Texture::Patch => Palette::Tasks(color),
@@ -206,11 +224,11 @@ impl Display {
         let frame = sheet.frame(camera);
         let mut visible = Visible {
             slot,
-            active: [None; MAX_PLACEMENTS],
+            active: Vec::new(),
         };
         // All strips and the label must change in the same terminal update.
         out.write_all(b"\x1b[?2026h")?;
-        self.workflow.load(out, view, color)?;
+        self.workflow.load(out, view, color, &self.scene)?;
         if let Some((previous, _)) = self.marker
             && previous.rows < view.rows
         {
@@ -218,7 +236,7 @@ impl Display {
             write!(out, "\x1b[{};1H\x1b[2K", previous.rows)?;
         }
         for (i, placement) in frame.placements().enumerate() {
-            visible.active[i] = Some(placement.texture);
+            visible.active.push(placement.texture);
             put(out, visible.image(placement.texture), i + 1, placement)?;
         }
         if let Some(old) = &self.visible {
@@ -229,20 +247,22 @@ impl Display {
             view.crosshair(out)?;
             self.marker = Some((view, color));
         }
-        let labels = std::array::from_fn(|i| {
-            Label::project(view, &frame, i).map(|mut label| {
-                label.dim = focus.project_dim(i);
-                label
+        let labels: Vec<_> = (0..frame.scene.projects.len())
+            .map(|i| {
+                Label::project(view, &frame, i).map(|mut label| {
+                    label.dim = focus.project_dim(i);
+                    label
+                })
             })
-        });
+            .collect();
         let running = self.workflow.update(out, view, &frame, focus)?;
         if self.labels != labels {
-            for old in self.labels.into_iter().flatten() {
+            for old in self.labels.iter().flatten() {
                 if old.row < view.rows && old.col <= view.cols {
                     write!(out, "\x1b[{};{}H\x1b[{}X", old.row, old.col, old.text.len())?;
                 }
             }
-            for text in labels.into_iter().flatten() {
+            for text in labels.iter().flatten() {
                 if text.dim {
                     write!(
                         out,
@@ -261,20 +281,24 @@ impl Display {
             out,
             "\x1b[{};1H\x1b[2K{}",
             view.rows,
-            footer(view.cols, camera.scale(), focus)
+            footer_for(view.cols, camera.scale(), focus, &self.scene)
         )?;
         out.write_all(b"\x1b[?2026l")?;
         out.flush()
     }
 }
 
+#[cfg(test)]
 fn footer(cols: u16, zoom: f64, focus: Focus) -> String {
+    footer_for(cols, zoom, focus, &Scene::demo())
+}
+fn footer_for(cols: u16, zoom: f64, focus: Focus, scene: &Scene) -> String {
     let width = usize::from(cols.saturating_sub(1));
     let scale = format!("{zoom:.2}x");
     if width <= scale.len() {
         return scale[scale.len() - width..].to_owned();
     }
-    let breadcrumb = focus.breadcrumb();
+    let breadcrumb = focus.breadcrumb(scene);
     let short = breadcrumb.as_deref().unwrap_or("Enter focus");
     let tail = format!("q quit    {scale}");
     let tail = if short.len() + tail.len() < width {
@@ -287,7 +311,7 @@ fn footer(cols: u16, zoom: f64, focus: Focus) -> String {
     {
         format!("Focus: {short}")
     } else {
-        short[..short.len().min(limit)].to_owned()
+        truncate(short, limit).to_owned()
     };
     let hint = match focus {
         Focus::None => "",
@@ -302,7 +326,9 @@ fn footer(cols: u16, zoom: f64, focus: Focus) -> String {
             body.push_str(" Esc");
         }
     }
-    let open_hint = if focus != Focus::None || cols >= 112 {
+    let open_hint = if !scene.demo {
+        "o open  O start  n new  Tab task"
+    } else if focus != Focus::None || cols >= 112 {
         "o session"
     } else {
         ""
@@ -326,10 +352,17 @@ fn footer(cols: u16, zoom: f64, focus: Focus) -> String {
     }
 }
 
-#[derive(Clone, Copy)]
+fn truncate(text: &str, width: usize) -> &str {
+    let mut end = width.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 struct Visible {
     slot: usize,
-    active: [Option<Texture>; MAX_PLACEMENTS],
+    active: Vec<Texture>,
 }
 
 impl Visible {
@@ -341,10 +374,8 @@ impl Visible {
     }
 
     fn remove_stale(&self, out: &mut impl Write, next: &Self) -> io::Result<()> {
-        for (index, old) in self.active.into_iter().enumerate() {
-            if let Some(texture) = old
-                && (self.slot != next.slot || old != next.active[index])
-            {
+        for (index, &texture) in self.active.iter().enumerate() {
+            if self.slot != next.slot || next.active.get(index) != Some(&texture) {
                 let image = self.image(texture);
                 let id = index + 1;
                 // Lowercase i removes the placement but keeps its texture.
@@ -650,10 +681,10 @@ mod tests {
         let mut display = Display::default();
         let mut camera = Camera::default();
         assert!(render(&mut display, view, camera).contains("Atlas"));
-        let original = display.labels[0].unwrap();
+        let original = display.labels[0].clone().unwrap();
         camera.pan(1.0, 0.0);
         let next = render(&mut display, view, camera);
-        let moved = display.labels[0].unwrap();
+        let moved = display.labels[0].clone().unwrap();
         assert!(moved.col < original.col);
         assert!(next.contains(&format!("\x1b[{};{}H\x1b[5X", original.row, original.col)));
         camera.x = 1000.0;
@@ -681,7 +712,7 @@ mod tests {
         };
         let mut display = Display::default();
         let start = render(&mut display, view, Camera::default());
-        let labels = display.labels;
+        let labels = display.labels.clone();
         for territory in &TERRITORIES[..5] {
             assert!(start.contains(territory.name), "missing {}", territory.name);
         }
@@ -694,9 +725,9 @@ mod tests {
                 ..Camera::default()
             },
         );
-        assert_eq!(display.labels.map(|l| l.is_none()), [true; COUNT]);
+        assert!(display.labels.iter().all(Option::is_none));
         assert!(panned.contains("a=d,d=i,i=370294,"));
-        for old in labels.into_iter().flatten() {
+        for old in labels.iter().flatten() {
             assert!(panned.contains(&format!(
                 "\x1b[{};{}H\x1b[{}X",
                 old.row,
@@ -707,8 +738,8 @@ mod tests {
         let restored = render(&mut display, view, Camera::default());
         assert!(!restored.contains("_Ga=t"));
         assert!(display.labels == labels);
-        for label in labels.into_iter().flatten() {
-            assert!(restored.contains(label.text));
+        for label in labels.iter().flatten() {
+            assert!(restored.contains(&label.text));
         }
     }
 
@@ -772,7 +803,7 @@ mod tests {
         let index = TERRITORIES.iter().position(|t| t.name == "Bay").unwrap();
         assert_eq!(
             Label::project(view, &sheet.frame(camera), index).map(|label| label.text),
-            Some("Bay"),
+            Some("Bay".to_owned()),
         );
     }
 

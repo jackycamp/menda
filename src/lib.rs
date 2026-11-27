@@ -29,7 +29,7 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
     match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: menda --demo | menda --demo-large | menda [--data-dir PATH] [ipc | config validate] | menda --simulate --data-dir PATH [ipc] | menda --fixture-execution --data-dir PATH [ipc]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. --demo-large opens a zoomable hex grid in direct Kitty windows. Other terminals show 24 projects and 480 tasks with fictional graphs. Changes are lost on exit.\nRun without --demo for persistent tasks and explicit Codex workflows.\nDemo uses no database, daemon, or Git commands. Start offers Current/New branch and requires agent authorization. Worktree is Coming soon."
+                "Usage: menda --demo | menda --demo-large | menda [--data-dir PATH] [--text | ipc | config validate] | menda --simulate --data-dir PATH [ipc] | menda --fixture-execution --data-dir PATH [ipc]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. --demo-large opens a zoomable hex grid in direct Kitty windows. Other terminals show 24 projects and 480 tasks with fictional graphs. Changes are lost on exit.\nRun without --demo for persistent tasks and explicit Codex workflows.\nDemo uses no database, daemon, or Git commands. Start offers Current/New branch and requires agent authorization. Worktree is Coming soon."
             );
             ExitCode::SUCCESS
         }
@@ -72,16 +72,16 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
                         );
                         Ok(())
                     }
-                    [] => {
+                    args if args.is_empty() || args == ["--text"] => {
                         anyhow::ensure!(
                             io::stdin().is_terminal() && io::stdout().is_terminal(),
                             "menda requires an interactive terminal; use --demo, config validate, or ipc"
                         );
-                        tui::run_live(paths::AppPaths::with_mode(&root, mode)?)?;
+                        tui::run_live(paths::AppPaths::with_mode(&root, mode)?, args.is_empty())?;
                         Ok(())
                     }
                     _ => anyhow::bail!(
-                        "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate] | --demo | --demo-large"
+                        "usage: menda [--data-dir ABSOLUTE_PATH] [--text | ipc | config validate] | --demo | --demo-large"
                     ),
                 }
             })(),

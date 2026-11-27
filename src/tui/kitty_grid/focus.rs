@@ -1,12 +1,14 @@
 //! Crosshair hit testing and non-modal focus for the direct Kitty demo.
 use super::atlas::{Camera, Frame};
 use super::display::Viewport;
-use super::scene::TERRITORIES;
+use super::scene::Scene;
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Enter(Camera),
     Open(Camera),
+    StartSession(Camera),
+    NextTask,
     Back,
 }
 
@@ -25,7 +27,7 @@ pub(super) enum Focus {
 }
 
 impl Focus {
-    fn project(self) -> Option<usize> {
+    pub fn project(self) -> Option<usize> {
         match self {
             Self::None => None,
             Self::Project(project) | Self::Task(Task { project, .. }) => Some(project),
@@ -58,30 +60,26 @@ impl Focus {
         self.project_dim(task.project) || matches!(self, Self::Task(focused) if focused != task)
     }
 
-    pub fn cell_dim(self, cell: (i32, i32)) -> bool {
-        self != Self::None && found(cell).is_some_and(|task| self.task_dim(task))
+    pub fn cell_dim(self, cell: (i32, i32), scene: &Scene) -> bool {
+        self != Self::None && scene.task_at(cell).is_some_and(|task| self.task_dim(task))
     }
 
-    pub fn breadcrumb(self) -> Option<String> {
-        let project = &TERRITORIES[self.project()?];
+    pub fn breadcrumb(self, scene: &Scene) -> Option<String> {
+        let project = scene.projects.get(self.project()?)?;
         Some(match self {
-            Self::Task(task) => format!("{} / {}", project.name, project.titles[task.ordinal]),
-            _ => project.name.to_owned(),
+            Self::Task(task) => format!(
+                "{} / {}",
+                project.name,
+                project.tasks.get(task.ordinal)?.title
+            ),
+            _ => project.name.clone(),
         })
     }
 }
 
+#[cfg(test)]
 fn found(cell: (i32, i32)) -> Option<Task> {
-    TERRITORIES
-        .iter()
-        .enumerate()
-        .find_map(|(project, territory)| {
-            territory
-                .cells
-                .iter()
-                .position(|&at| at == cell)
-                .map(|ordinal| Task { project, ordinal })
-        })
+    Scene::demo().task_at(cell)
 }
 
 pub(super) fn hit(view: Viewport, frame: &Frame) -> Option<Task> {
@@ -94,10 +92,12 @@ pub(super) fn hit(view: Viewport, frame: &Frame) -> Option<Task> {
     }
     let [x, y] =
         [0, 1].map(|i| frame.world(i, center[i] * f64::from(cells[i]) / f64::from(pixels[i])));
-    found(round_axial(x / 1.5, y / 3.0_f64.sqrt() - x / 3.0))
+    frame
+        .scene
+        .task_at(round_axial(x / 1.5, y / 3.0_f64.sqrt() - x / 3.0))
 }
 
-fn round_axial(q: f64, r: f64) -> (i32, i32) {
+pub(super) fn round_axial(q: f64, r: f64) -> (i32, i32) {
     let s = -q - r;
     let (mut q1, mut r1, s1) = (q.round(), r.round(), s.round());
     let [dq, dr, ds] = [(q1 - q).abs(), (r1 - r).abs(), (s1 - s).abs()];

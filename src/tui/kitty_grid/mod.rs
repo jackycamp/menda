@@ -1,4 +1,4 @@
-//! Pixel-grid checkpoint for the large demo in direct Kitty windows.
+//! The graphical map for direct Kitty windows.
 mod atlas;
 mod detail;
 mod detail_text;
@@ -10,6 +10,7 @@ mod island;
 mod label;
 mod packing;
 mod pulse;
+mod saved;
 mod scene;
 pub(super) mod session_window;
 mod sprite;
@@ -68,17 +69,34 @@ impl Drop for Session {
     }
 }
 
-pub(super) fn run() -> io::Result<()> {
+pub(super) fn run_demo() -> io::Result<()> {
+    run(None)
+}
+pub(super) fn run_saved(paths: crate::paths::AppPaths) -> io::Result<()> {
+    run(Some(saved::SavedMap::new(paths)))
+}
+fn run(mut saved: Option<saved::SavedMap>) -> io::Result<()> {
     let _session = Session::enter()?;
     let mut out = BufWriter::new(io::stdout().lock());
     let stdin = io::stdin();
     let mut parser = vte::Parser::<64>::new_with_size();
     let mut input = Input::default();
     let mut display = Display::default();
+    input.saved = saved.is_some();
+    if input.saved {
+        input.repo_hint = env::current_dir().map_or_else(
+            |_| String::new(),
+            |path| path.to_string_lossy().into_owned(),
+        );
+        display.scene = std::sync::Arc::new(scene::Scene::saved(&Default::default()));
+    }
     let mut previous = None;
     let mut focus = Focus::None;
     let binding = session_window::Binding::from_env();
-    let mut notice = None;
+    let mut notice = input
+        .saved
+        .then(|| "Connecting to saved tasks...".to_owned());
+    let mut last_footer = None;
     let started = Instant::now();
     let deadline = started + Duration::from_millis(180);
     const FRAME: Duration = Duration::from_nanos(16_666_667);
@@ -92,21 +110,42 @@ pub(super) fn run() -> io::Result<()> {
         if input.foreground.is_some() || Instant::now() >= deadline {
             let color = input.foreground.unwrap_or([150; 3]);
             let view = Viewport::current()?;
-            let had_notice = notice.is_some();
-            let mut opened = None;
-            if !input.focus_actions.is_empty() {
-                notice = None;
+            let old_scene = std::sync::Arc::clone(&display.scene);
+            let mut update = saved
+                .as_mut()
+                .and_then(|live| live.poll(&mut display, &mut input, &mut focus, view));
+            if !std::sync::Arc::ptr_eq(&old_scene, &display.scene) {
+                previous = None;
             }
-            for action in input.focus_actions.drain(..) {
+            if let Some(draft) = input.draft.take()
+                && let Some(live) = &mut saved
+            {
+                update = Some(live.save(draft));
+            }
+            let actions = std::mem::take(&mut input.focus_actions);
+            let acted = !actions.is_empty();
+            for action in actions {
                 match action {
                     Action::Enter(camera) => focus = focus.enter(display.task_at(view, camera)?),
                     Action::Back => focus = focus.back(),
-                    Action::Open(camera) => {
-                        opened = Some(session_window::open(
-                            display.task_at(view, camera)?,
-                            &binding,
-                            view.cells(),
-                        ));
+                    Action::NextTask => {
+                        saved::next_task(&mut input.camera, &mut focus, &display.scene)
+                    }
+                    Action::Open(camera) | Action::StartSession(camera) => {
+                        let hit = display.task_at(view, camera)?;
+                        update = if let Some(live) = &mut saved {
+                            let task = hit.or(match focus {
+                                Focus::Task(task) => Some(task),
+                                _ => None,
+                            });
+                            live.open(
+                                &display.scene,
+                                task,
+                                matches!(action, Action::StartSession(_)),
+                            )
+                        } else {
+                            session_window::open(hit, &binding, view.cells()).err()
+                        };
                         break;
                     }
                 }
@@ -114,22 +153,26 @@ pub(super) fn run() -> io::Result<()> {
             input.finish_open();
             let state = (view, input.camera, color, focus);
             let phase = pulse::phase(now.duration_since(started));
-            if previous != Some(state) {
+            let map_changed = previous != Some(state);
+            if map_changed || acted {
                 notice = None;
             }
-            let new_notice = opened.is_some();
-            if let Some(result) = opened {
-                notice = result.err();
+            if let Some(message) = update {
+                notice = Some(message);
             }
-            if previous != Some(state) || (had_notice && notice.is_none()) {
+            let footer = input.form_notice().or_else(|| notice.clone());
+            if map_changed || (last_footer.is_some() && footer.is_none()) {
                 display.frame(&mut out, view, input.camera, color, phase, focus)?;
                 previous = Some(state);
             } else {
                 display.pulse.tick(&mut out, phase)?;
             }
-            if new_notice && let Some(text) = &notice {
+            if (map_changed || last_footer != footer)
+                && let Some(text) = &footer
+            {
                 Display::notice(&mut out, view, text)?;
             }
+            last_footer = footer;
         }
         let wait = if input.moving() {
             FRAME.saturating_sub(last_frame.elapsed())
