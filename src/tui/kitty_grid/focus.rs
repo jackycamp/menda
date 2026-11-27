@@ -6,6 +6,7 @@ use super::scene::TERRITORIES;
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Enter(Camera),
+    Open(Camera),
     Back,
 }
 

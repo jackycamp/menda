@@ -1,6 +1,6 @@
 use super::atlas::{Camera, Frame, MAX_PLACEMENTS, Placement, Sheet, Texture};
 use super::detail::Workflow;
-use super::focus::{self, Action, Focus};
+use super::focus::{self, Focus, Task};
 use super::ink::Palette;
 use super::pulse::Pulse;
 use super::scene::{COUNT, TERRITORIES};
@@ -125,12 +125,7 @@ pub(super) struct Display {
 }
 
 impl Display {
-    pub fn resolve_focus(
-        &self,
-        view: Viewport,
-        mut focus: Focus,
-        actions: &[Action],
-    ) -> io::Result<Focus> {
+    pub fn task_at(&self, view: Viewport, camera: Camera) -> io::Result<Option<Task>> {
         let temporary;
         let sheet = if let Some((_, _, sheet)) = self
             .textures
@@ -143,13 +138,19 @@ impl Display {
             temporary = Sheet::new(view.pixels(), view.cells())?;
             &temporary
         };
-        for &action in actions {
-            focus = match action {
-                Action::Enter(camera) => focus.enter(focus::hit(view, &sheet.frame(camera))),
-                Action::Back => focus.back(),
-            };
-        }
-        Ok(focus)
+        Ok(focus::hit(view, &sheet.frame(camera)))
+    }
+
+    pub fn menu(out: &mut impl Write, view: Viewport, text: &str) -> io::Result<()> {
+        let width = usize::from(view.cols.saturating_sub(1));
+        // The menu strings and demo task titles are ASCII.
+        let text = &text[..text.len().min(width)];
+        write!(
+            out,
+            "\x1b[?2026h\x1b[{};1H\x1b[2K{text}\x1b[?2026l",
+            view.rows
+        )?;
+        out.flush()
     }
 
     pub fn frame(
@@ -301,8 +302,13 @@ fn footer(cols: u16, zoom: f64, focus: Focus) -> String {
             body.push_str(" Esc");
         }
     }
-    for control in ["+/- zoom", "h/j/k/l pan"] {
-        if body.len() + control.len() < limit {
+    let open_hint = if focus != Focus::None || cols >= 112 {
+        "o open hex"
+    } else {
+        ""
+    };
+    for control in [open_hint, "+/- zoom", "h/j/k/l pan"] {
+        if !control.is_empty() && body.len() + control.len() < limit {
             body.push(' ');
             body.push_str(control);
         }
@@ -428,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn crosshair_hits_the_containing_cell_and_focus_actions_use_sampled_cameras() {
+    fn crosshair_hits_the_containing_cell_at_each_sampled_camera() {
         let view = Viewport {
             rows: 32,
             cols: 100,
@@ -441,16 +447,12 @@ mod tests {
             y: (r + q / 2.0) * 3.0_f64.sqrt(),
             ..Camera::default()
         };
-        let first = display
-            .resolve_focus(view, Focus::None, &[Action::Enter(camera(0.0, 0.0))])
-            .unwrap();
+        let first = Focus::None.enter(display.task_at(view, camera(0.0, 0.0)).unwrap());
         assert_eq!(first, Focus::Project(0));
-        let actions = [
-            Action::Enter(camera(1.0, 0.0)),
-            Action::Enter(camera(3.0, -1.0)),
-        ];
+        let selected = first.enter(display.task_at(view, camera(1.0, 0.0)).unwrap());
+        assert_eq!(display.task_at(view, camera(3.0, -1.0)).unwrap(), None);
         assert_eq!(
-            display.resolve_focus(view, first, &actions).unwrap(),
+            selected,
             Focus::Task(focus::Task {
                 project: 0,
                 ordinal: 1

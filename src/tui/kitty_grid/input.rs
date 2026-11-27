@@ -19,9 +19,18 @@ pub(super) struct Input {
     pub foreground: Option<[u8; 3]>,
     pub quit: bool,
     pub focus_actions: Vec<Action>,
+    modal: bool,
 }
 
 impl Input {
+    pub fn set_modal(&mut self, modal: bool) {
+        self.modal = modal;
+        if modal {
+            self.held = None;
+            self.tap_target = self.camera.zoom;
+        }
+    }
+
     fn destination(&self) -> f64 {
         match self.held {
             Some(key) if key.direction > 0.0 => MAX_ZOOM,
@@ -70,8 +79,15 @@ impl Input {
 
 impl vte::Perform for Input {
     fn print(&mut self, key: char) {
+        if self.modal && key != 'q' {
+            return;
+        }
         match key {
             'q' => self.quit = true,
+            'o' => {
+                self.focus_actions.push(Action::Open(self.camera));
+                self.set_modal(true);
+            }
             '+' | '=' => self.press_zoom(1.0, None),
             '-' => self.press_zoom(-1.0, None),
             'h' => self.camera.pan(-1.0, 0.0),
@@ -132,7 +148,13 @@ impl vte::Perform for Input {
                 '-' => Some(-1.0),
                 _ => None,
             };
+            if key == 'o' && event != 1 {
+                return;
+            }
             if let Some(dir) = direction {
+                if self.modal {
+                    return;
+                }
                 match event {
                     1 => self.press_zoom(dir, Some(Instant::now())),
                     3 => self.release_zoom(dir, Instant::now()),
@@ -185,6 +207,20 @@ fn parse_rgb(value: &[u8]) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hex_menu_freezes_navigation_and_queues_only_control_presses() {
+        let mut parser = vte::Parser::<64>::new_with_size();
+        let mut input = Input::default();
+        parser.advance(&mut input, b"l\x1b[111;1:1ul+\x1b[61;1:1u\r\x1b[27;1:1u");
+        let [Action::Open(hit), Action::Enter(_), Action::Back] = input.focus_actions.as_slice()
+        else {
+            panic!("expected open, confirm and back");
+        };
+        assert_eq!(hit.x, input.camera.x);
+        assert_eq!(hit.x, 0.5);
+        assert!(!input.moving());
+    }
 
     #[test]
     fn combined_focus_keys_keep_event_order_and_enter_camera() {

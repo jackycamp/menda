@@ -8,13 +8,14 @@ mod ink;
 mod input;
 mod island;
 mod label;
+mod overlay;
 mod packing;
 mod pulse;
 mod scene;
 mod sprite;
 
 use display::{CROSSHAIR, Display, GRIDS, PATCHES, Viewport};
-use focus::Focus;
+use focus::{Action, Focus};
 use input::Input;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcsetattr};
@@ -76,6 +77,8 @@ pub(super) fn run() -> io::Result<()> {
     let mut display = Display::default();
     let mut previous = None;
     let mut focus = Focus::None;
+    let binding = overlay::Binding::from_env();
+    let mut menu: Option<overlay::Menu> = None;
     let started = Instant::now();
     let deadline = started + Duration::from_millis(180);
     const FRAME: Duration = Duration::from_nanos(16_666_667);
@@ -89,17 +92,43 @@ pub(super) fn run() -> io::Result<()> {
         if input.foreground.is_some() || Instant::now() >= deadline {
             let color = input.foreground.unwrap_or([150; 3]);
             let view = Viewport::current()?;
-            if !input.focus_actions.is_empty() {
-                focus = display.resolve_focus(view, focus, &input.focus_actions)?;
-                input.focus_actions.clear();
+            let old_menu = menu;
+            for action in input.focus_actions.drain(..) {
+                if let Some(open) = &mut menu {
+                    match action {
+                        Action::Open(_) => {}
+                        Action::Enter(_) if !open.confirm(&binding) => {}
+                        Action::Enter(_) | Action::Back => {
+                            menu = None;
+                            break;
+                        }
+                    }
+                } else {
+                    match action {
+                        Action::Enter(camera) => {
+                            focus = focus.enter(display.task_at(view, camera)?)
+                        }
+                        Action::Back => focus = focus.back(),
+                        Action::Open(camera) => {
+                            menu = display.task_at(view, camera)?.map(overlay::Menu::new)
+                        }
+                    }
+                }
             }
+            input.set_modal(menu.is_some());
             let state = (view, input.camera, color, focus);
             let phase = pulse::phase(now.duration_since(started));
-            if previous != Some(state) {
+            let map_changed = previous != Some(state) || (old_menu.is_some() && menu.is_none());
+            if map_changed {
                 display.frame(&mut out, view, input.camera, color, phase, focus)?;
                 previous = Some(state);
             } else {
                 display.pulse.tick(&mut out, phase)?;
+            }
+            if let Some(open) = menu
+                && (map_changed || old_menu != menu)
+            {
+                Display::menu(&mut out, view, &open.text(&binding))?;
             }
         }
         let wait = if input.moving() {
