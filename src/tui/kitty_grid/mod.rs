@@ -11,7 +11,7 @@ mod label;
 mod packing;
 mod pulse;
 mod scene;
-mod session_window;
+pub(super) mod session_window;
 mod sprite;
 
 use display::{CROSSHAIR, Display, GRIDS, PATCHES, Viewport};
@@ -77,7 +77,7 @@ pub(super) fn run() -> io::Result<()> {
     let mut display = Display::default();
     let mut previous = None;
     let mut focus = Focus::None;
-    let mut binding = session_window::Binding::from_env();
+    let binding = session_window::Binding::from_env();
     let mut notice = None;
     let started = Instant::now();
     let deadline = started + Duration::from_millis(180);
@@ -104,7 +104,7 @@ pub(super) fn run() -> io::Result<()> {
                     Action::Open(camera) => {
                         opened = Some(session_window::open(
                             display.task_at(view, camera)?,
-                            &mut binding,
+                            &binding,
                             view.cells(),
                         ));
                         break;

@@ -17,7 +17,7 @@ const ATLAS_MAIN: Task = Task {
 pub(super) struct Binding {
     id: Uuid,
     workspace: PathBuf,
-    child: Option<NonZeroU32>,
+    read_only: bool,
 }
 
 impl Binding {
@@ -38,7 +38,7 @@ impl Binding {
                 Ok(Some(Self {
                     id,
                     workspace,
-                    child: None,
+                    read_only: false,
                 }))
             }
             _ => Err("Set both demo session variables"),
@@ -61,6 +61,8 @@ impl Binding {
         ])
         .arg(format!("--match=window_id:{window}"))
         .arg(format!("--source-window=id:{window}"))
+        .arg("--var")
+        .arg(format!("menda_session={}", self.id))
         .arg("--cwd")
         .arg(&self.workspace);
         for (name, value) in [("PATH", Some(path)), ("CODEX_HOME", codex_home)] {
@@ -74,26 +76,38 @@ impl Binding {
             .arg(codex)
             .arg("resume")
             .arg(self.id.to_string());
+        if self.read_only {
+            cmd.args([
+                "--no-daemon",
+                "--sandbox",
+                "read-only",
+                "--ask-for-approval",
+                "never",
+            ]);
+            for feature in crate::adapters::codex::interactive::DISABLED_FEATURES {
+                cmd.args(["--disable", feature]);
+            }
+        }
         cmd
     }
 
-    fn open(&mut self, map_cells: [u16; 2]) -> Result<(), &'static str> {
-        // Unlike an overlay, this window can remain open while the map is focused.
-        if let Some(child) = self.child {
-            let target = format!("id:{child}");
-            let output = remote(&["focus-window", "--match", &target])?;
-            if output.status.success() {
-                return Ok(());
-            }
-            if !String::from_utf8_lossy(&output.stderr).contains("No matching windows") {
-                return Err("Could not focus the existing session window");
-            }
-            self.child = None;
-        }
+    fn open(&self, map_cells: [u16; 2]) -> Result<(), &'static str> {
         let window = env::var("KITTY_WINDOW_ID")
             .ok()
             .and_then(|id| id.parse().ok())
             .ok_or("No Kitty window")?;
+        // The tag lets a new Menda frontend find an existing window in this Kitty instance.
+        let target = format!("var:menda_session={}", self.id);
+        let focused = remote(&["focus-window", "--match", &target])?;
+        if focused.status.success() {
+            return Ok(());
+        }
+        if !String::from_utf8_lossy(&focused.stderr).contains("No matching windows") {
+            return Err(remote_error(
+                &focused,
+                "Kitty could not look up the session window",
+            ));
+        }
         let path = env::var_os("PATH").ok_or("Codex is not on PATH")?;
         let codex = env::split_paths(&path)
             .map(|dir| dir.join("codex"))
@@ -104,13 +118,7 @@ impl Binding {
             .output()
             .map_err(|_| "Could not run kitten")?;
         if !output.status.success() {
-            return Err(
-                if String::from_utf8_lossy(&output.stderr).contains("Remote control is disabled") {
-                    "Kitty remote control is disabled"
-                } else {
-                    "Kitty launch failed. Check remote control"
-                },
-            );
+            return Err(remote_error(&output, "Kitty launch failed"));
         }
         let child: NonZeroU32 = String::from_utf8_lossy(&output.stdout)
             .trim()
@@ -118,7 +126,6 @@ impl Binding {
             .ok()
             .filter(|&id| id != window)
             .ok_or("Session opened, but Kitty did not return its window ID")?;
-        self.child = Some(child);
         let target = format!("id:{child}");
         let [cols, rows] = window_size(map_cells);
         let resized = remote(&[
@@ -133,6 +140,28 @@ impl Binding {
             return Err("Session opened, but Kitty could not resize its window");
         }
         Ok(())
+    }
+}
+
+pub(in crate::tui) fn open_saved(
+    id: &str,
+    workspace: PathBuf,
+    map_cells: [u16; 2],
+) -> Result<(), &'static str> {
+    let id = Uuid::parse_str(id).map_err(|_| "Invalid saved Codex session ID")?;
+    Binding {
+        id,
+        workspace,
+        read_only: true,
+    }
+    .open(map_cells)
+}
+
+fn remote_error(output: &Output, fallback: &'static str) -> &'static str {
+    if String::from_utf8_lossy(&output.stderr).contains("Remote control is disabled") {
+        "Kitty remote control is disabled"
+    } else {
+        fallback
     }
 }
 
@@ -151,7 +180,7 @@ fn remote(args: &[&str]) -> Result<Output, &'static str> {
 
 pub(super) fn open(
     task: Option<Task>,
-    binding: &mut Result<Option<Binding>, &'static str>,
+    binding: &Result<Option<Binding>, &'static str>,
     map_cells: [u16; 2],
 ) -> Result<(), String> {
     let task = task.ok_or("No task under the crosshair")?;
@@ -179,7 +208,7 @@ mod tests {
         let binding = Binding {
             id,
             workspace: "/tmp/work space".into(),
-            child: None,
+            read_only: false,
         };
         let cmd = binding.command(
             7.try_into().unwrap(),
@@ -211,7 +240,7 @@ mod tests {
     #[test]
     fn errors_distinguish_empty_unlinked_and_unconfigured_hexes() {
         assert_eq!(
-            open(None, &mut Ok(None), [100, 32]).unwrap_err(),
+            open(None, &Ok(None), [100, 32]).unwrap_err(),
             "No task under the crosshair"
         );
         let other = Task {
@@ -219,12 +248,12 @@ mod tests {
             ordinal: 1,
         };
         assert!(
-            open(Some(other), &mut Ok(None), [100, 32])
+            open(Some(other), &Ok(None), [100, 32])
                 .unwrap_err()
                 .starts_with("BUILD INDEX:")
         );
         assert!(
-            open(Some(ATLAS_MAIN), &mut Ok(None), [100, 32])
+            open(Some(ATLAS_MAIN), &Ok(None), [100, 32])
                 .unwrap_err()
                 .starts_with("PLAN ROUTE: launch")
         );

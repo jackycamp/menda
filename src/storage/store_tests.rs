@@ -52,6 +52,69 @@ pub(super) fn request(id: &str, operation: Operation) -> Request {
     }
 }
 
+#[test]
+fn main_session_binding_survives_restart_and_is_not_replaced() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("db");
+    let mut store = Store::open(&path).unwrap();
+    let created = store
+        .handle(&request(
+            "save",
+            Operation::CreateTodo {
+                draft: draft(folder.path()),
+            },
+        ))
+        .unwrap();
+    let ResponseBody::Mutation { change, .. } = created else {
+        panic!("saved Todo")
+    };
+    let id = change.todo.id.clone();
+    let read = request("read-session", Operation::GetMainSession { id: id.clone() });
+    let ResponseBody::MainSession {
+        revision,
+        workspace,
+        session_id: None,
+        ..
+    } = store.handle(&read).unwrap()
+    else {
+        panic!("a new task does not start a session")
+    };
+    let first = Uuid::new_v4().to_string();
+    let bind = |session_id, revision| Operation::BindMainSession {
+        id: id.clone(),
+        expected_revision: revision,
+        workspace: workspace.clone(),
+        session_id,
+    };
+    assert_eq!(
+        store
+            .handle(&request("stale", bind(first.clone(), revision - 1)))
+            .unwrap_err()
+            .code,
+        "stale"
+    );
+    store
+        .handle(&request("bind", bind(first.clone(), revision)))
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(&path).unwrap();
+    let saved = store.handle(&read).unwrap();
+    assert!(
+        matches!(&saved, ResponseBody::MainSession { session_id: Some(found), .. } if found == &first)
+    );
+    assert_eq!(
+        store
+            .handle(&request("race", bind(Uuid::new_v4().to_string(), revision)))
+            .unwrap(),
+        saved
+    );
+    store
+        .connection
+        .execute("UPDATE todos SET status='running' WHERE id=?1", [&id])
+        .unwrap();
+    assert_eq!(store.handle(&read).unwrap_err().code, "busy");
+}
+
 fn counts(store: &Store) -> (i64, i64, i64, i64) {
     store.connection.query_row("SELECT (SELECT count(*) FROM projects), (SELECT count(*) FROM todos), (SELECT count(*) FROM events), (SELECT count(*) FROM requests)", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).expect("count fixture rows")
 }

@@ -8,6 +8,8 @@ mod exec;
 mod execution;
 #[path = "layout.rs"]
 mod layout;
+#[path = "main_session.rs"]
+mod main_session;
 #[path = "managed.rs"]
 mod managed;
 #[path = "reservations.rs"]
@@ -52,8 +54,8 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 10 {
-            bail!("unsupported database schema {version}; this daemon supports schema 10");
+        if version > 11 {
+            bail!("unsupported database schema {version}; this daemon supports schema 11");
         }
         if version != 0 {
             let saved_mode: Option<String> = connection
@@ -144,6 +146,11 @@ impl Store {
         if version < 10 {
             let transaction = connection.transaction()?;
             transaction.execute_batch(include_str!("migration-10.sql"))?;
+            transaction.commit()?;
+        }
+        if version < 11 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migration-11.sql"))?;
             transaction.commit()?;
         }
         let saved_mode: Option<String> = connection
@@ -263,6 +270,20 @@ impl Store {
             ));
         }
         let body = match &request.operation {
+            Operation::GetMainSession { id } => main_session::get(&transaction, self.mode, id)?,
+            Operation::BindMainSession {
+                id,
+                expected_revision,
+                workspace,
+                session_id,
+            } => main_session::bind(
+                &transaction,
+                self.mode,
+                id,
+                *expected_revision,
+                workspace,
+                session_id,
+            )?,
             Operation::GetLayout => ResponseBody::Placements {
                 placements: layout::list(&transaction)?,
             },

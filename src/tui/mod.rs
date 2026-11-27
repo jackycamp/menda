@@ -45,6 +45,7 @@ struct App {
     simulation: bool,
     fixture_execution: bool,
     large_demo: bool,
+    main_session_pending: bool,
     graph_node: Option<task_graph::NodeKey>,
     graph_area: ratatui::layout::Rect,
     histories: std::collections::HashMap<String, Vec<crate::core::models::Attempt>>,
@@ -69,6 +70,7 @@ impl App {
             simulation: false,
             fixture_execution: false,
             large_demo: false,
+            main_session_pending: false,
             graph_node: None,
             graph_area: ratatui::layout::Rect::default(),
             histories: std::collections::HashMap::new(),
@@ -96,6 +98,7 @@ impl App {
             simulation: paths.mode == crate::core::models::ExecutionMode::Simulation,
             fixture_execution: paths.mode == crate::core::models::ExecutionMode::FixtureExecution,
             large_demo: false,
+            main_session_pending: false,
             graph_node: None,
             graph_area: ratatui::layout::Rect::default(),
             histories: std::collections::HashMap::new(),
@@ -159,6 +162,23 @@ impl App {
                 }
                 Update::Data(ResponseBody::Config { config }) => self.config = Some(*config),
                 Update::Data(body) => self.apply(body),
+                Update::MainSession(result) => {
+                    self.main_session_pending = false;
+                    self.notice = match result {
+                        Ok(session) => {
+                            let (cols, rows) = crossterm::terminal::size().unwrap_or((100, 32));
+                            match kitty_grid::session_window::open_saved(
+                                &session.id,
+                                session.workspace,
+                                [cols, rows],
+                            ) {
+                                Ok(()) => "Main session opened in Kitty.".into(),
+                                Err(error) => format!("Session is saved. {error}"),
+                            }
+                        }
+                        Err(error) => error,
+                    };
+                }
                 Update::Result(ResponseBody::Error { code, message }) => {
                     self.spatial.pending_move = None;
                     self.spatial.history_revision.clear();
@@ -335,6 +355,34 @@ impl App {
             .and_then(|id| self.source.tasks.iter().position(|task| task.key() == id))
     }
 
+    fn main_session(&mut self, start: bool) {
+        let Some(live) = &self.live else { return };
+        if self.simulation || self.fixture_execution {
+            self.notice = "Main sessions are only available in normal mode.".into();
+        } else if !kitty_grid::available() {
+            self.notice = "Open Menda directly in Kitty to use main sessions.".into();
+        } else if !self.connected {
+            self.notice = "Wait for Menda to connect first.".into();
+        } else if !self.main_session_pending {
+            let Some(index) = self.selected() else {
+                self.notice = "Select a task to use its main session.".into();
+                return;
+            };
+            match live.main_session(self.source.tasks[index].key().to_owned(), start) {
+                Ok(()) => {
+                    self.main_session_pending = true;
+                    self.notice = if start {
+                        "Preparing read-only main session…"
+                    } else {
+                        "Opening main session…"
+                    }
+                    .into();
+                }
+                Err(error) => self.notice = error.to_string(),
+            }
+        }
+    }
+
     /// Returns true only when the user requests exit.
     fn key(&mut self, key: KeyEvent) -> bool {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -468,7 +516,9 @@ impl App {
             (Screen::Details, KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right) => {
                 self.move_graph(key.code);
             }
-            (Screen::Details, KeyCode::Char('o')) => {}
+            (Screen::Map | Screen::Details, KeyCode::Char('o' | 'O')) => {
+                self.main_session(key.code == KeyCode::Char('O'));
+            }
             (Screen::Details | Screen::Review, KeyCode::Char('h')) => self.load_history(),
             (Screen::Map, KeyCode::Char('n')) => {
                 let mut draft = Draft::default();

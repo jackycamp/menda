@@ -1,6 +1,6 @@
 //! Network worker for the synchronous terminal loop; never writes the database directly.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result};
 use tokio::io::BufReader;
@@ -16,11 +16,24 @@ pub(super) enum Update {
     Data(ResponseBody),
     Result(ResponseBody),
     Connection { connected: bool, message: String },
+    MainSession(std::result::Result<OpenedSession, String>),
+}
+
+#[derive(Debug)]
+pub(super) struct OpenedSession {
+    pub id: String,
+    pub workspace: PathBuf,
+}
+
+#[derive(Debug)]
+enum Command {
+    Request(Request),
+    MainSession { id: String, start: bool },
 }
 
 #[derive(Debug)]
 pub(super) struct Live {
-    commands: mpsc::Sender<Request>,
+    commands: mpsc::Sender<Command>,
     pub(super) updates: mpsc::Receiver<Update>,
 }
 
@@ -49,18 +62,28 @@ impl Live {
     }
     pub(super) fn request(&self, operation: Operation) -> Result<()> {
         self.commands
-            .try_send(Request {
-                version: VERSION,
-                request_id: uuid::Uuid::new_v4().to_string(),
-                operation,
-            })
+            .try_send(Command::Request(request(operation)))
             .context("connection is busy; try again")
+    }
+
+    pub(super) fn main_session(&self, id: String, start: bool) -> Result<()> {
+        self.commands
+            .try_send(Command::MainSession { id, start })
+            .context("connection is busy; try again")
+    }
+}
+
+fn request(operation: Operation) -> Request {
+    Request {
+        version: VERSION,
+        request_id: uuid::Uuid::new_v4().to_string(),
+        operation,
     }
 }
 
 async fn worker(
     paths: AppPaths,
-    mut commands: mpsc::Receiver<Request>,
+    mut commands: mpsc::Receiver<Command>,
     updates: mpsc::Sender<Update>,
 ) {
     let mut cursor = None;
@@ -95,7 +118,7 @@ async fn complete(
 
 async fn session(
     paths: &AppPaths,
-    commands: &mut mpsc::Receiver<Request>,
+    commands: &mut mpsc::Receiver<Command>,
     updates: &mpsc::Sender<Update>,
     cursor: &mut Option<Cursor>,
     pending: &mut Option<Request>,
@@ -146,11 +169,90 @@ async fn session(
                     break;
                 }
                 command=commands.recv()=> {
-                    let Some(command)=command else { return Ok(()); };
-                    *pending=Some(command);
-                    complete(paths,pending,updates).await?;
+                    match command {
+                        Some(Command::Request(request)) => {
+                            *pending=Some(request);
+                            complete(paths,pending,updates).await?;
+                        }
+                        Some(Command::MainSession { id, start }) => {
+                            let result=main_session(paths,&id,start).await.map_err(|error|format!("{error:#}"));
+                            updates.send(Update::MainSession(result)).await?;
+                        }
+                        None => return Ok(()),
+                    }
                 }
             }
         }
     }
+}
+
+async fn main_session(paths: &AppPaths, id: &str, start: bool) -> Result<OpenedSession> {
+    let lock = if start {
+        let task = uuid::Uuid::parse_str(id).context("invalid task ID")?;
+        let file = crate::paths::private_file(
+            &paths
+                .root
+                .join("run")
+                .join(format!("main-session-{task}.lock")),
+        )?;
+        fs2::FileExt::try_lock_exclusive(&file)
+            .context("Another Menda window is starting this session")?;
+        Some(file)
+    } else {
+        None
+    };
+    let response = lookup(paths, Operation::GetMainSession { id: id.to_owned() }).await?;
+    let ResponseBody::MainSession {
+        revision,
+        workspace,
+        title,
+        objective,
+        session_id,
+        ..
+    } = response
+    else {
+        anyhow::bail!("Unexpected response for main session")
+    };
+    if let Some(id) = session_id {
+        return Ok(OpenedSession {
+            id,
+            workspace: workspace.path,
+        });
+    }
+    anyhow::ensure!(
+        lock.is_some(),
+        "No main session yet. Press Shift-O to start one."
+    );
+    let context = format!("Menda task: {title}\nObjective: {objective}");
+    let session_id = crate::adapters::codex::interactive::create(&workspace.path, &context).await?;
+    let response = lookup(
+        paths,
+        Operation::BindMainSession {
+            id: id.to_owned(),
+            expected_revision: revision,
+            workspace,
+            session_id,
+        },
+    )
+    .await?;
+    let ResponseBody::MainSession {
+        workspace,
+        session_id: Some(id),
+        ..
+    } = response
+    else {
+        anyhow::bail!("Menda did not save the new session")
+    };
+    Ok(OpenedSession {
+        id,
+        workspace: workspace.path,
+    })
+}
+
+async fn lookup(paths: &AppPaths, operation: Operation) -> Result<ResponseBody> {
+    let response = exchange(paths, &request(operation)).await?;
+    if let ResponseBody::Error { message, .. } = response.body {
+        anyhow::bail!("{message}")
+    }
+    Ok(response.body)
 }

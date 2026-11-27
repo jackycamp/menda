@@ -48,6 +48,15 @@ pub(crate) enum EventPayload {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
+    GetMainSession {
+        id: String,
+    },
+    BindMainSession {
+        id: String,
+        expected_revision: i64,
+        workspace: crate::core::workspace::Identity,
+        session_id: String,
+    },
     GetLayout,
     MoveLayout {
         target: crate::core::layout::Target,
@@ -161,6 +170,7 @@ impl Operation {
         matches!(
             self,
             Self::MoveLayout { .. }
+                | Self::BindMainSession { .. }
                 | Self::ApproveSnapshot { .. }
                 | Self::StartFixture { .. }
                 | Self::Cancel { .. }
@@ -230,6 +240,14 @@ impl Response {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
+    MainSession {
+        id: String,
+        revision: i64,
+        workspace: crate::core::workspace::Identity,
+        title: String,
+        objective: String,
+        session_id: Option<String>,
+    },
     Placements {
         placements: Vec<crate::core::layout::Placement>,
     },

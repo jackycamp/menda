@@ -85,6 +85,9 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         header,
     );
     let help = match &app.screen {
+        Screen::Map if app.live.is_some() && !app.simulation && !app.fixture_execution => {
+            "Arrows/hjkl pan  +/- zoom  Tab next  Home focus  g move/place\nEnter details  n new  p repo  e edit  d delete  s Start  r review\no open session  O start session  a approve  f feedback  c cancel  q quit"
+        }
         Screen::Map => {
             "Arrows/hjkl pan  +/- zoom  Tab next  Home focus  g move/place\nEnter details  n new  p repo  e edit  d delete  s Start  r review\na approve  f feedback  c cancel  q quit"
         }
