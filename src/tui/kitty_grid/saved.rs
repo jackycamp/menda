@@ -32,6 +32,7 @@ pub(super) struct SavedMap {
     connected: bool,
     connection_error: Option<String>,
     layout_supported: bool,
+    project_placement_supported: bool,
     session_pending: bool,
     save_pending: bool,
     layout_pending: bool,
@@ -46,6 +47,7 @@ impl SavedMap {
             connected: false,
             connection_error: None,
             layout_supported: true,
+            project_placement_supported: false,
             session_pending: false,
             save_pending: false,
             layout_pending: false,
@@ -61,6 +63,11 @@ impl SavedMap {
         }
         if !self.layout_supported {
             return Err(UPDATE_DAEMON.into());
+        }
+        if matches!(&draft, Operation::RegisterProject { hex: Some(_), .. })
+            && !self.project_placement_supported
+        {
+            return Err("Restart mendad with the new build before placing a project.".into());
         }
         if self.layout_pending {
             return Err("Map layout is loading. Retry Ctrl-S in a moment.".into());
@@ -141,9 +148,12 @@ impl SavedMap {
                     self.connected = connected;
                 }
                 Update::Data(ResponseBody::Config {
-                    kitty_hex_layout, ..
+                    kitty_hex_layout,
+                    kitty_project_placement,
+                    ..
                 }) => {
                     self.layout_supported = kitty_hex_layout;
+                    self.project_placement_supported = kitty_project_placement;
                 }
                 Update::Data(body) => {
                     changed = true;

@@ -152,6 +152,17 @@ fn run(mut saved: Option<saved::SavedMap>) -> io::Result<()> {
                     Action::NextProject => {
                         saved::next_project(&mut input.camera, &mut focus, &display.scene)
                     }
+                    Action::NewProject(camera) => {
+                        if let Some(cell) = display.hit(view, camera)? {
+                            if display.scene.owner(cell).is_some() {
+                                update = Some(
+                                    "That hex is occupied. Pan to an empty hex and press p.".into(),
+                                );
+                            } else {
+                                input.project_form(cell);
+                            }
+                        }
+                    }
                     Action::NewTask(camera) => {
                         if let Some(live) = &saved {
                             let project = focus.project().or(display

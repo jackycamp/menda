@@ -37,7 +37,7 @@ struct Form {
 }
 
 enum FormKind {
-    Project,
+    Project(super::scene::Cell),
     Task { project: String, project_id: String },
 }
 
@@ -59,7 +59,7 @@ impl Form {
 
     fn fields(&self) -> [&'static str; 2] {
         match self.kind {
-            FormKind::Project => ["Repository", "Name"],
+            FormKind::Project(_) => ["Repository", "Name"],
             FormKind::Task { .. } => ["Title", "Summary"],
         }
     }
@@ -76,7 +76,7 @@ impl Input {
             return Some("Saving...".into());
         }
         let heading = match &form.kind {
-            FormKind::Project => "New project".to_owned(),
+            FormKind::Project(_) => "New project".to_owned(),
             FormKind::Task { project, .. } => format!("New task in {project}"),
         };
         let label = form.fields()[form.field];
@@ -85,6 +85,13 @@ impl Input {
             Some(message) => format!("{message}  |  {label}: {value}_"),
             None => format!("{heading} / {label}: {value}_  |  Tab next  Ctrl-S save  Esc cancel"),
         })
+    }
+
+    pub fn project_form(&mut self, cell: super::scene::Cell) {
+        self.form = Some(Form::new(
+            FormKind::Project(cell),
+            vec![self.repo_hint.clone(), String::new()],
+        ));
     }
 
     pub fn task_form(&mut self, project: String, project_id: String) {
@@ -121,7 +128,7 @@ impl Input {
         let first = form.values[0].trim();
         let second = form.values[1].trim();
         self.draft = Some(match &form.kind {
-            FormKind::Project => {
+            FormKind::Project(hex) => {
                 if !std::path::Path::new(first).is_absolute() {
                     form.field = 0;
                     form.message = Some("Use an absolute repository path".into());
@@ -130,6 +137,7 @@ impl Input {
                 Operation::RegisterProject {
                     repo_path: first.into(),
                     name: Some(second.into()),
+                    hex: Some(*hex),
                 }
             }
             FormKind::Task { project_id, .. } => Operation::CreateTerritoryTask {
@@ -228,10 +236,7 @@ impl vte::Perform for Input {
             'm' if self.saved => self.minimap_hidden = !self.minimap_hidden,
             'p' if self.saved => {
                 self.stop_zoom();
-                self.form = Some(Form::new(
-                    FormKind::Project,
-                    vec![self.repo_hint.clone(), String::new()],
-                ));
+                self.focus_actions.push(Action::NewProject(self.camera));
             }
             '+' | '=' => self.press_zoom(1.0, None),
             '-' => self.press_zoom(-1.0, None),
@@ -414,7 +419,8 @@ mod tests {
             repo_hint: "/tmp/work".into(),
             ..Input::default()
         };
-        parser.advance(&mut input, b"p\t\x1b[57441;2:1u");
+        input.project_form((-2, 1));
+        parser.advance(&mut input, b"\t\x1b[57441;2:1u");
         parser.advance(&mut input, "Noli & Café!\x7f".as_bytes());
         parser.advance(
             &mut input,
@@ -425,6 +431,7 @@ mod tests {
             Some(Operation::RegisterProject {
                 repo_path: "/tmp/work".into(),
                 name: Some("Noli & Café".into()),
+                hex: Some((-2, 1)),
             })
         );
     }

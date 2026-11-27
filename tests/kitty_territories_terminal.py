@@ -101,6 +101,9 @@ def main():
             assert len(initial["projects"]) == 1 and initial["todos"] == []
             assert "ORCH" in terminal.screen(), terminal.screen()
             new_task(terminal, "Orchard", "Audit build configuration", "Inspect options for nightly builds.")
+            terminal.send("p")
+            terminal.wait(visible("That hex is occupied"), "cannot place a project on a task")
+            terminal.send("hhhhhh")
             new_project(terminal, second, "Harbor")
             new_task(terminal, "Harbor", "Check release notes", "Read the release notes.")
             terminal.send("t")
@@ -115,6 +118,8 @@ def main():
             )
             assert first_task["project_id"] == second_task["project_id"] == owner["Orchard"]
             assert todos["Check release notes"]["project_id"] == owner["Harbor"]
+            assert cells["project", owner["Harbor"]] == (-2, 1)
+            assert cells["task", todos["Check release notes"]["id"]] == (-2, 1)
             assert cells["task", first_task["id"]] == origin
             assert origin == coords(initial)["project", owner["Orchard"]]
             q, r = cells["task", second_task["id"]]

@@ -141,6 +141,8 @@ pub(crate) enum Operation {
         repo_path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hex: Option<crate::core::layout::HexCell>,
     },
     Ping,
     CreateTodo {
@@ -293,6 +295,8 @@ pub(crate) enum ResponseBody {
         config: Box<crate::config::Config>,
         #[serde(default)]
         kitty_hex_layout: bool,
+        #[serde(default)]
+        kitty_project_placement: bool,
     },
     Project {
         project: Box<Project>,

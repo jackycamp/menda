@@ -450,6 +450,7 @@ impl App {
                     };
                     let operation = if form.repository_only {
                         Operation::RegisterProject {
+                            hex: None,
                             name: None,
                             repo_path: repo_path.clone(),
                         }

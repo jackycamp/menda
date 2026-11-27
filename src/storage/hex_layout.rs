@@ -1,5 +1,5 @@
 //! Allocate durable Kitty map cells without relocating existing territories.
-use crate::core::layout::{HexCell, Target};
+use crate::core::layout::{HexCell, MAX_COORDINATE, Target};
 use crate::ipc::Fault;
 use rusqlite::{Transaction, params};
 use std::collections::HashSet;
@@ -30,7 +30,7 @@ pub(super) fn backfill(tx: &Transaction<'_>) -> Result<(), Fault> {
     )?;
     for id in projects.query_map([], |r| r.get::<_, String>(0))? {
         let id = id?;
-        project(tx, &id)?;
+        project(tx, &id, None)?;
         for task_id in tasks.query_map([&id], |r| r.get::<_, String>(0))? {
             task(tx, &task_id?, &id)?;
         }
@@ -38,7 +38,11 @@ pub(super) fn backfill(tx: &Transaction<'_>) -> Result<(), Fault> {
     Ok(())
 }
 
-pub(super) fn project(tx: &Transaction<'_>, id: &str) -> Result<(), Fault> {
+pub(super) fn project(
+    tx: &Transaction<'_>,
+    id: &str,
+    requested: Option<HexCell>,
+) -> Result<(), Fault> {
     let mut query = tx.prepare(
         "SELECT p.q,p.r FROM map_positions p LEFT JOIN todos t ON p.kind='task' AND t.id=p.entity_id
          WHERE p.q IS NOT NULL AND (p.kind='project' OR t.deleted_at IS NULL)",
@@ -46,6 +50,24 @@ pub(super) fn project(tx: &Transaction<'_>, id: &str) -> Result<(), Fault> {
     let occupied = query
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<Vec<HexCell>, _>>()?;
+
+    let target = Target::Project { id: id.into() };
+    if let Some((q, r)) = requested {
+        let bounds = -MAX_COORDINATE..=MAX_COORDINATE;
+        if !bounds.contains(&q) || !bounds.contains(&r) {
+            return Err(Fault::new(
+                "validation",
+                "That hex is outside the map bounds.",
+            ));
+        }
+        if occupied.contains(&(q, r)) {
+            return Err(Fault::new(
+                "hex_occupied",
+                "That hex is occupied. Choose an empty hex.",
+            ));
+        }
+        return set(tx, &target, (q, r));
+    }
 
     // Rings of well-spaced sites let a second project appear near the first,
     // without reserving the empty land between them against future task growth.
@@ -57,11 +79,7 @@ pub(super) fn project(tx: &Transaction<'_>, id: &str) -> Result<(), Fault> {
             .map(|(q, r)| (q * PROJECT_SPACING, r * PROJECT_SPACING))
             .find(|&cell| occupied.iter().all(|&other| distance(cell, other) >= 5))
     });
-    set(
-        tx,
-        &Target::Project { id: id.into() },
-        candidate.ok_or_else(full)?,
-    )
+    set(tx, &target, candidate.ok_or_else(full)?)
 }
 
 pub(super) fn task(tx: &Transaction<'_>, id: &str, owner: &str) -> Result<(), Fault> {

@@ -218,6 +218,7 @@ fn named_project_comes_before_its_tasks_and_creation_uses_the_project_id() {
     let registration = request(
         "register",
         Operation::RegisterProject {
+            hex: None,
             name: Some("Night market".into()),
             repo_path: repo_path.clone(),
         },
@@ -232,6 +233,7 @@ fn named_project_comes_before_its_tasks_and_creation_uses_the_project_id() {
     let duplicate = request(
         "duplicate",
         Operation::RegisterProject {
+            hex: None,
             name: Some("Different name".into()),
             repo_path,
         },
@@ -263,4 +265,49 @@ fn named_project_comes_before_its_tasks_and_creation_uses_the_project_id() {
     };
     assert_eq!(change.todo.project_id, project.id);
     assert_eq!(&change.project, project.as_ref());
+}
+
+#[test]
+fn registration_uses_the_requested_hex_and_rejects_occupied_hexes_atomically() {
+    let temp = tempfile::tempdir().expect("private app");
+    let path = temp.path().join("db");
+    let mut store = Store::open(&path).expect("store");
+    let first = draft(temp.path()).repo_path;
+    let second = draft(&temp.path().join("neighbor")).repo_path;
+    let place = |repo_path: String, cell| Operation::RegisterProject {
+        repo_path,
+        name: None,
+        hex: Some(cell),
+    };
+    let ResponseBody::Project { project, .. } = store
+        .handle(&request("first", place(first, (2, -1))))
+        .expect("first territory")
+    else {
+        panic!("project registration");
+    };
+    let original = layout::list(&store.connection).expect("first placement");
+    assert_eq!(original[0].hex, Some((2, -1)));
+    assert_eq!(
+        store
+            .handle(&request("occupied", place(second.clone(), (2, -1))))
+            .expect_err("occupied hex")
+            .code,
+        "hex_occupied"
+    );
+    assert_eq!(
+        projects(&store.connection).expect("registered projects"),
+        [*project]
+    );
+    assert_eq!(
+        layout::list(&store.connection).expect("unchanged map"),
+        original
+    );
+    store
+        .handle(&request("free", place(second, (1, -1))))
+        .expect("left neighbor");
+    drop(store);
+    let store = Store::open(&path).expect("reopened map");
+    let saved = layout::list(&store.connection).expect("saved hexes");
+    assert!(saved.contains(&original[0]));
+    assert!(saved.iter().any(|placement| placement.hex == Some((1, -1))));
 }

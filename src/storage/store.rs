@@ -494,13 +494,25 @@ impl Store {
             Operation::GetConfig => ResponseBody::Config {
                 config: Box::new(self.config.clone()),
                 kitty_hex_layout: true,
+                kitty_project_placement: true,
             },
-            Operation::RegisterProject { repo_path, name } => {
+            Operation::RegisterProject {
+                repo_path,
+                name,
+                hex,
+            } => {
                 if !Path::new(repo_path).is_absolute() {
                     return Err(Fault::new("validation", "repo_path must be absolute"));
                 }
                 let now = timestamp()?;
-                let project = project(&transaction, repo_path, name.as_deref(), now, &self.config)?;
+                let project = project(
+                    &transaction,
+                    repo_path,
+                    name.as_deref(),
+                    *hex,
+                    now,
+                    &self.config,
+                )?;
                 transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,NULL,'ProjectRegistered',?2,?3)",
                     params![Uuid::new_v4().to_string(),now,serde_json::to_string(&crate::ipc::protocol::EventPayload::Project { project:project.clone() })?])?;
                 ResponseBody::Project {
@@ -620,6 +632,7 @@ fn project(
     transaction: &Transaction<'_>,
     repo_path: &str,
     name: Option<&str>,
+    hex: Option<crate::core::layout::HexCell>,
     now: i64,
     config: &crate::config::Config,
 ) -> Result<Project, Fault> {
@@ -641,7 +654,7 @@ fn project(
         )
         .optional()?;
     if let Some(mut project) = existing {
-        if name.is_some_and(|name| name != project.name) {
+        if hex.is_some() || name.is_some_and(|name| name != project.name) {
             return Err(Fault::new(
                 "project_exists",
                 format!("That repository already belongs to {}.", project.name),
@@ -686,7 +699,7 @@ fn project(
         ],
     )?;
     layout::initialize_project(transaction, &project.id)?;
-    hex_layout::project(transaction, &project.id)?;
+    hex_layout::project(transaction, &project.id, hex)?;
     Ok(project)
 }
 
@@ -724,7 +737,7 @@ fn create(
         .validate()
         .map_err(|message| Fault::new("validation", message))?;
     let now = timestamp()?;
-    let project = project(transaction, &draft.repo_path, None, now, config)?;
+    let project = project(transaction, &draft.repo_path, None, None, now, config)?;
     if expected_project.is_some_and(|id| id != project.id) {
         return Err(Fault::new(
             "repository",
@@ -797,7 +810,7 @@ fn update(
         ));
     }
     let now = timestamp()?;
-    let project = project(transaction, &draft.repo_path, None, now, config)?;
+    let project = project(transaction, &draft.repo_path, None, None, now, config)?;
     todo.planned = Some(prepare_planned(
         config,
         &project.repo_path,
