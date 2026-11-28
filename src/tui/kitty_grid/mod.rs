@@ -123,7 +123,11 @@ fn run(mut saved: Option<saved::SavedMap>) -> io::Result<()> {
                 && let Some(live) = &mut saved
                 && let Err(message) = live.save(draft)
             {
-                input.save_failed(message);
+                if input.finish_deletion() {
+                    update = Some(message);
+                } else {
+                    input.save_failed(message);
+                }
             }
             let actions = std::mem::take(&mut input.focus_actions);
             let acted = !actions.is_empty();
@@ -172,6 +176,18 @@ fn run(mut saved: Option<saved::SavedMap>) -> io::Result<()> {
                             update = live.task_form(&mut input, &display.scene, project);
                         }
                     }
+                    Action::DeleteTask(camera) => {
+                        if let Some(live) = &saved {
+                            let task = display
+                                .hit(view, camera)?
+                                .and_then(|cell| display.scene.task_at(cell));
+                            match live.confirm_deletion(&mut input, &display.scene, task) {
+                                Ok(task) => focus = Focus::Task(task),
+                                Err(message) => update = Some(message),
+                            }
+                        }
+                        break;
+                    }
                     Action::Open(camera) | Action::StartSession(camera) => {
                         let hit = display
                             .hit(view, camera)?
@@ -211,7 +227,10 @@ fn run(mut saved: Option<saved::SavedMap>) -> io::Result<()> {
             if let Some(message) = update {
                 notice = Some(message);
             }
-            let footer = input.form_notice().or_else(|| notice.clone());
+            let footer = input
+                .deletion_notice()
+                .or_else(|| input.form_notice())
+                .or_else(|| notice.clone());
             if map_changed || (last_footer.is_some() && footer.is_none()) {
                 display.frame(&mut out, view, input.camera, color, phase, focus)?;
                 previous = Some(state);

@@ -70,7 +70,7 @@ impl SavedMap {
             return Err("Restart mendad with the new build before placing a project.".into());
         }
         if self.layout_pending {
-            return Err("Map layout is loading. Retry Ctrl-S in a moment.".into());
+            return Err("Map layout is loading. Try again in a moment.".into());
         }
         self.live
             .request(draft)
@@ -94,6 +94,25 @@ impl SavedMap {
         } else {
             Some("Point the crosshair at a territory. t jumps to one, p creates one.".into())
         }
+    }
+
+    pub fn confirm_deletion(
+        &self,
+        input: &mut Input,
+        scene: &Scene,
+        target: Option<Task>,
+    ) -> Result<Task, String> {
+        let target =
+            target.ok_or_else(|| "Point the crosshair at a task before pressing d.".to_owned())?;
+        let tile = scene.tile(target);
+        let record = self
+            .source
+            .tasks
+            .iter()
+            .find_map(|task| task.record.as_ref().filter(|record| record.id == tile.id))
+            .ok_or_else(|| "That task is no longer available.".to_owned())?;
+        input.confirm_deletion(tile.title.clone(), record.id.clone(), record.revision);
+        Ok(target)
     }
 
     pub fn open(&mut self, scene: &Scene, task: Option<Task>, start: bool) -> Option<String> {
@@ -177,6 +196,13 @@ impl SavedMap {
                     changed = true;
                     self.source.apply(body);
                 }
+                Update::Result(body @ ResponseBody::Deleted { .. }) => {
+                    self.save_pending = false;
+                    input.finish_deletion();
+                    changed = true;
+                    self.source.apply(body);
+                    notice = Some("Task deleted.".into());
+                }
                 Update::Result(body @ ResponseBody::Placements { .. }) => {
                     self.layout_pending = false;
                     changed = true;
@@ -189,7 +215,9 @@ impl SavedMap {
                         notice = Some(format!("Saved, but could not load its hex: {message}"));
                     } else if std::mem::take(&mut self.save_pending) {
                         changed = true;
-                        input.save_failed(message.clone());
+                        if !input.finish_deletion() {
+                            input.save_failed(message.clone());
+                        }
                     }
                     if notice.is_none() {
                         notice = Some(message);
@@ -239,7 +267,6 @@ impl SavedMap {
             }
             let scene = Scene::saved(&self.source);
             if *display.scene != scene || self.center_on.is_some() {
-                let old_empty = display.scene.projects.is_empty();
                 *focus = remap_focus(*focus, &display.scene, &scene);
                 match self.center_on.take() {
                     Some(Destination::Task(id)) => {
@@ -254,13 +281,6 @@ impl SavedMap {
                         notice = Some("Project saved. Press n to add a task.".into());
                         if let Some(project) = scene.projects.iter().position(|p| p.id == id) {
                             center_project(&mut input.camera, focus, &scene, project);
-                        }
-                    }
-                    None if old_empty => {
-                        if let Some(task) = scene.tasks().next() {
-                            center_task(&mut input.camera, focus, &scene, task);
-                        } else if !scene.projects.is_empty() {
-                            center_project(&mut input.camera, focus, &scene, 0);
                         }
                     }
                     None => {}

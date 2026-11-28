@@ -24,8 +24,14 @@ pub(super) struct Input {
     pub saved: bool,
     pub repo_hint: String,
     form: Option<Form>,
+    deletion: Option<Deletion>,
     pub draft: Option<Operation>,
     pub minimap_hidden: bool,
+}
+
+enum Deletion {
+    Confirm { title: String, request: Operation },
+    Pending,
 }
 
 struct Form {
@@ -68,6 +74,46 @@ impl Form {
 impl Input {
     pub fn editing(&self) -> bool {
         self.form.is_some()
+    }
+
+    pub fn confirm_deletion(&mut self, title: String, id: String, revision: i64) {
+        self.deletion = Some(Deletion::Confirm {
+            title,
+            request: Operation::DeleteTodo {
+                id,
+                expected_revision: revision,
+            },
+        });
+    }
+
+    pub fn finish_deletion(&mut self) -> bool {
+        self.deletion.take().is_some()
+    }
+
+    pub fn deletion_notice(&self) -> Option<String> {
+        Some(match self.deletion.as_ref()? {
+            Deletion::Confirm { title, .. } => {
+                format!("Delete task? y confirm  Esc cancel | {title}")
+            }
+            Deletion::Pending => "Deleting task...".into(),
+        })
+    }
+
+    fn deletion_key(&mut self, key: char) {
+        if !matches!(self.deletion, Some(Deletion::Confirm { .. })) {
+            return;
+        }
+        match key {
+            'n' | '\x1b' => self.deletion = None,
+            'y' => {
+                if let Some(Deletion::Confirm { request, .. }) =
+                    self.deletion.replace(Deletion::Pending)
+                {
+                    self.draft = Some(request);
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn form_notice(&self) -> Option<String> {
@@ -206,6 +252,10 @@ impl Input {
 
 impl vte::Perform for Input {
     fn print(&mut self, key: char) {
+        if self.deletion.is_some() {
+            self.deletion_key(key);
+            return;
+        }
         if let Some(form) = &mut self.form {
             if key == '\x7f' {
                 self.execute(127);
@@ -235,6 +285,11 @@ impl vte::Perform for Input {
                 self.stop_zoom();
                 self.focus_actions.push(Action::NewTask(self.camera));
             }
+            'd' if self.saved => {
+                self.stop_zoom();
+                self.opening = true;
+                self.focus_actions.push(Action::DeleteTask(self.camera));
+            }
             't' if self.saved => self.focus_actions.push(Action::NextProject),
             'm' if self.saved => self.minimap_hidden = !self.minimap_hidden,
             'p' if self.saved => {
@@ -252,6 +307,12 @@ impl vte::Perform for Input {
     }
 
     fn execute(&mut self, byte: u8) {
+        if self.deletion.is_some() {
+            if byte == 3 {
+                self.quit = true;
+            }
+            return;
+        }
         if let Some(form) = &mut self.form {
             if form.pending && byte != 3 {
                 return;
@@ -299,6 +360,18 @@ impl vte::Perform for Input {
             self.stop_zoom();
         } else if key == 'u' {
             let flags = modifiers.first().copied().unwrap_or(1).saturating_sub(1);
+            if self.deletion.is_some() {
+                if event == 1 {
+                    match (code, flags) {
+                        (99, flags) if flags & 4 != 0 => self.quit = true,
+                        (27, _) => self.deletion_key('\x1b'),
+                        (110, 0) => self.deletion_key('n'),
+                        (121, 0) => self.deletion_key('y'),
+                        _ => {}
+                    }
+                }
+                return;
+            }
             if self.form.is_some() {
                 if event == 3 {
                     return;
@@ -355,7 +428,7 @@ impl vte::Perform for Input {
                 '-' => Some(-1.0),
                 _ => None,
             };
-            if matches!(key, 'o' | 'O' | 'n' | 'p' | 'm' | 't') && event != 1 {
+            if matches!(key, 'o' | 'O' | 'n' | 'p' | 'm' | 't' | 'd') && event != 1 {
                 return;
             }
             if let Some(dir) = direction {
@@ -413,6 +486,29 @@ fn parse_rgb(value: &[u8]) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deletion_requires_an_unmodified_press_and_keeps_the_confirmed_target() {
+        let mut parser = vte::Parser::<64>::new_with_size();
+        let mut input = Input::default();
+        input.confirm_deletion("A task".into(), "task-id".into(), 2);
+        parser.advance(&mut input, b"\r\x1b[121;5:1u\x1b[121;1:2u\x1b[121;1:3u");
+        assert!(input.draft.is_none());
+        parser.advance(&mut input, b"\x1b[27u");
+        assert!(input.deletion_notice().is_none());
+        input.confirm_deletion("A task".into(), "task-id".into(), 2);
+        parser.advance(&mut input, b"\x1b[121;1:1u");
+        assert_eq!(
+            input.draft.take(),
+            Some(Operation::DeleteTodo {
+                id: "task-id".into(),
+                expected_revision: 2,
+            })
+        );
+        parser.advance(&mut input, b"y\x1b[27u");
+        assert!(input.draft.is_none());
+        assert_eq!(input.deletion_notice().as_deref(), Some("Deleting task..."));
+    }
 
     #[test]
     fn form_discards_kitty_modifier_reports_and_keeps_terminal_text() {

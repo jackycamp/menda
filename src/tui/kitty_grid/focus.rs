@@ -12,6 +12,7 @@ pub(super) enum Action {
     NextProject,
     NewTask(Camera),
     NewProject(Camera),
+    DeleteTask(Camera),
     Back,
 }
 

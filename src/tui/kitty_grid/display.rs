@@ -387,6 +387,7 @@ fn saved_footer(width: usize, scale: &str, focus: Focus, scene: &Scene) -> Strin
     for key in [
         "p project",
         "n task",
+        "d delete",
         "t territory",
         "Tab task",
         "m map",

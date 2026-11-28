@@ -169,17 +169,47 @@ def main():
 
             shutdown()
             terminal = open_map()
-            terminal.wait(visible("Minimap", "Not started"), "task card after daemon restart")
+            terminal.wait(visible("Minimap", "ORCH"), "territories after daemon restart")
+            assert "Not started" not in terminal.screen(), "startup must not select a task"
             reopened = ipc("snapshot")
             assert coords(reopened) == cells
             assert reopened["projects"] == snapshot["projects"]
             assert reopened["todos"] == snapshot["todos"]
+            # Leave Orchard focused and aim the crosshair at the Harbor task.
+            for _ in range(len(todos)):
+                terminal.send("\t")
+                if "Inspect options for nightly builds." in terminal.screen():
+                    break
+            assert "Inspect options for nightly builds." in terminal.screen(), "select Orchard"
+            terminal.send("hhhhhh")
+            terminal.send("d")
+            terminal.wait(visible("Delete task?", "Check release notes"), "confirm exact crosshair task")
+            terminal.send("\r")
+            assert ipc("snapshot")["todos"] == reopened["todos"], "Enter does not confirm deletion"
+            terminal.send(b"\x1b[27u")
+            terminal.wait(lambda screen: "Delete task?" not in screen, "cancel task deletion")
+            assert ipc("snapshot")["todos"] == reopened["todos"], "Escape keeps the task"
+
+            terminal.send("d")
+            terminal.wait(visible("Delete task?", "Check release notes"), "request deletion again")
+            terminal.send(b"\x1b[121;1:1u\x1b[121;1:2u\x1b[121;1:3u")
+            terminal.wait(visible("Task deleted."), "delete after deliberate confirmation")
+            deleted_id = todos["Check release notes"]["id"]
+            remaining = ipc("snapshot")
+            assert remaining["projects"] == reopened["projects"]
+            assert remaining["todos"] == [t for t in reopened["todos"] if t["id"] != deleted_id]
+            assert coords(remaining) == {key: cell for key, cell in cells.items()
+                                         if key != ("task", deleted_id)}
+            assert "Read the release notes." not in terminal.screen()
+            terminal.send("d")
+            terminal.wait(visible("Point the crosshair at a task"), "empty territory has no task to delete")
+
             terminal.quit("q")
         finally:
             if terminal is not None:
                 terminal.close()
             shutdown()
-    print("Kitty territories, adjacent task growth, card, minimap, and restart passed")
+    print("Kitty territories, no startup selection, crosshair deletion, cancellation, and restart passed")
 
 
 if __name__ == "__main__":
