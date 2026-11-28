@@ -1,11 +1,11 @@
-//! An opt-in native session binding for the Atlas prototype.
+//! Open saved sessions in separate Kitty windows.
 use super::focus::Task;
 use super::scene::TERRITORIES;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use uuid::Uuid;
 
 // Demo tasks are fictional. Only PLAN ROUTE can be bound to an existing session.
@@ -92,10 +92,7 @@ impl Binding {
     }
 
     fn open(&self, map_cells: [u16; 2]) -> Result<(), &'static str> {
-        let window = env::var("KITTY_WINDOW_ID")
-            .ok()
-            .and_then(|id| id.parse().ok())
-            .ok_or("No Kitty window")?;
+        let window = window_id()?;
         // The tag lets a new Menda frontend find an existing window in this Kitty instance.
         let target = format!("var:menda_session={}", self.id);
         let focused = remote(&["focus-window", "--match", &target])?;
@@ -143,6 +140,31 @@ impl Binding {
     }
 }
 
+fn window_id() -> Result<NonZeroU32, &'static str> {
+    env::var("KITTY_WINDOW_ID")
+        .ok()
+        .and_then(|id| id.parse().ok())
+        .ok_or("No Kitty window")
+}
+
+/// Check the same remote-control transport used to open the session window.
+pub(in crate::tui) fn check_remote_control() -> Result<(), &'static str> {
+    let target = format!("id:{}", window_id()?);
+    let output = Command::new("kitten")
+        .args(["@", "ls", "--match", &target])
+        .stdout(Stdio::null())
+        .output()
+        .map_err(|_| "Could not run kitten")?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(remote_error(
+            &output,
+            "Could not reach Kitty remote control",
+        ))
+    }
+}
+
 pub(in crate::tui) fn open_saved(
     id: &str,
     workspace: PathBuf,
@@ -159,7 +181,7 @@ pub(in crate::tui) fn open_saved(
 
 fn remote_error(output: &Output, fallback: &'static str) -> &'static str {
     if String::from_utf8_lossy(&output.stderr).contains("Remote control is disabled") {
-        "Kitty remote control is disabled"
+        "Kitty remote control is disabled. Relaunch with a private Kitty socket."
     } else {
         fallback
     }

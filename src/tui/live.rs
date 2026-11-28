@@ -223,6 +223,9 @@ async fn main_session(paths: &AppPaths, id: &str, start: bool) -> Result<OpenedS
         lock.is_some(),
         "No main session yet. Press Shift-O to start one."
     );
+    tokio::task::spawn_blocking(super::kitty_grid::session_window::check_remote_control)
+        .await?
+        .map_err(|message| anyhow::anyhow!("No new session created. {message}"))?;
     let context = format!("Menda task: {title}\nObjective: {objective}");
     let session_id = crate::adapters::codex::interactive::create(&workspace.path, &context).await?;
     let response = lookup(
