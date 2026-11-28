@@ -1,4 +1,4 @@
-//! Draw shared-edge territory masks for the direct Kitty demo.
+//! Draw shared-edge territory masks for the direct Kitty map.
 use super::detail::Mode;
 use super::ink::{self, Line};
 #[cfg(test)]
@@ -24,6 +24,16 @@ pub(super) fn vertices(q: i32, r: i32) -> [(i32, i32); 6] {
     HEX_VERTICES.map(|(dx, dy)| (3 * q + dx, 2 * r + q + dy))
 }
 
+// A populated neighbor keeps its solid shared boundary. The other sides
+// still identify the empty territory, and two empty neighbors share dashes.
+fn reserved_edge(scene: &Scene, owners: [Option<usize>; 2]) -> bool {
+    owners != [None, None]
+        && owners
+            .into_iter()
+            .flatten()
+            .all(|i| scene.projects[i].tasks.is_empty())
+}
+
 fn edge(
     scene: &Scene,
     q: i32,
@@ -35,6 +45,7 @@ fn edge(
     match (owner((q, r)), owner((q + dq, r + dr))) {
         (None, None) => Line::Grid,
         (a, b) if a == b => Line::Seam,
+        (a, b) if reserved_edge(scene, [a, b]) => Line::Reserved,
         (a, b) => Line::Outline(
             a.into_iter()
                 .chain(b)
@@ -141,6 +152,7 @@ fn mask(
                 && overlaps
                 && owner((q, r)).is_some()
                 && let Some(scene) = scene
+                && scene.task_at((q, r)).is_some()
             {
                 paint_cell(
                     &mut pixels,
@@ -175,7 +187,11 @@ fn detail_edge(
     owner: impl Fn((i32, i32)) -> Option<usize>,
 ) -> Line {
     let (dq, dr) = HEX_DIRECTIONS[side];
-    [(q, r), (q + dq, r + dr)]
+    let cells = [(q, r), (q + dq, r + dr)];
+    if reserved_edge(scene, cells.map(&owner)) {
+        return Line::Reserved;
+    }
+    cells
         .into_iter()
         .filter(|&cell| owner(cell).is_some())
         .map(|cell| scene.state(cell))
@@ -194,6 +210,7 @@ fn draw_edge(
 ) {
     let (width_factor, strength) = match (mode, ink) {
         (Mode::Overview, Line::Seam) => (0.72, 1.0),
+        (_, Line::Reserved) => (1.0, 0.85),
         (Mode::Detail, Line::Outline(TaskState::NotStarted)) => (1.0, 0.70),
         (Mode::Detail, Line::Outline(TaskState::Paused)) => (1.12, 0.86),
         (Mode::Detail, Line::Outline(_)) => (1.14, 1.0),
@@ -201,15 +218,24 @@ fn draw_edge(
     };
     let sample = |coverage| ink.sample(coverage * strength);
     let stroke = stroke * width_factor;
-    if mode == Mode::Detail && ink == Line::Outline(TaskState::Paused) {
+    if ink == Line::Reserved || (mode == Mode::Detail && ink == Line::Outline(TaskState::Paused)) {
         let at = |t: f64| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
-        for dash in 0..4 {
-            let t = f64::from(dash) / 4.0;
+        let (count, start, end) = if ink == Line::Reserved {
+            // Two broad strokes keep a visible gap even in the smallest band.
+            (2, 0.16, 0.74)
+        } else {
+            (4, 0.10, 0.76)
+        };
+        for dash in 0..count {
+            let t = f64::from(dash);
             line(
                 pixels,
                 width,
                 origin,
-                [at(t + 0.025), at(t + 0.19)],
+                [
+                    at((t + start) / f64::from(count)),
+                    at((t + end) / f64::from(count)),
+                ],
                 stroke,
                 sample,
             );

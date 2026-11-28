@@ -639,6 +639,73 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn empty_territory_border_has_real_gaps_until_its_first_task() {
+        use super::super::{detail::Mode, ink, island};
+
+        let scene = |tasks| {
+            Scene::new(
+                vec![Project {
+                    id: "noli".into(),
+                    name: "NOLI".into(),
+                    title: "Noli".into(),
+                    cells: vec![(0, 0)],
+                    anchor: (0, 0),
+                    tasks,
+                }],
+                false,
+            )
+        };
+        let empty = scene(vec![]);
+        let one_task = scene(vec![Tile {
+            id: "task".into(),
+            title: "First task".into(),
+            caption: "FIRST TASK".into(),
+            summary: String::new(),
+            status_text: "Not started",
+            status: TaskState::NotStarted,
+        }]);
+
+        let origin = [-40, -40];
+        let size = [80, 80];
+        let period = [90, 52];
+        let stroke = 1.35;
+        let bounds = island::stroke_bounds(period, stroke, &[(0, 0)]);
+        let raster = |scene: &Scene, mode| {
+            let mut pixels = vec![0; size[0] * size[1]];
+            island::replace(
+                &mut pixels,
+                size[0],
+                size,
+                origin,
+                &[bounds],
+                scene,
+                island::Style {
+                    period,
+                    stroke,
+                    mode,
+                },
+            );
+            pixels
+        };
+        let alpha = |pixels: &[u8], x: i64, y: i64| {
+            ink::alpha(pixels[(y - origin[1]) as usize * size[0] + (x - origin[0]) as usize])
+        };
+        for mode in [Mode::Overview, Mode::Detail] {
+            let dashed = raster(&empty, mode);
+            let solid = raster(&one_task, mode);
+            assert_eq!(
+                alpha(&dashed, 0, 26),
+                0,
+                "the border has a fully transparent gap"
+            );
+            assert!(alpha(&dashed, -8, 26) > 51 && alpha(&dashed, 7, 26) > 51);
+            assert!(alpha(&solid, 0, 26) > 51 && alpha(&solid, 7, 26) > 51);
+            assert_eq!(alpha(&dashed, 0, 0), 0, "no paint inside the reserved hex");
+        }
+        assert_eq!(empty.projects[0].anchor, one_task.projects[0].anchor);
+    }
+
+    #[test]
     fn saved_grid_uses_task_ids_and_positions_without_fictional_nodes_or_projects() {
         let project = SavedProject {
             id: "noli".into(),

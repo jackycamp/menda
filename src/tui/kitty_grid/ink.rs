@@ -20,6 +20,7 @@ const GRAPH_RAMP: u8 = 120;
 pub(super) enum Line {
     Grid,
     Seam,
+    Reserved,
     Outline(TaskState),
 }
 
@@ -33,7 +34,7 @@ impl Line {
             Self::Seam => (SEAM, NEUTRAL - SEAM),
             Self::Outline(TaskState::Running) => (RUNNING, BLOCKED - RUNNING),
             Self::Outline(TaskState::Blocked) => (BLOCKED, 40),
-            Self::Outline(_) => (NEUTRAL, RUNNING - NEUTRAL),
+            Self::Reserved | Self::Outline(_) => (NEUTRAL, RUNNING - NEUTRAL),
         };
         let level = (f64::from(len) * coverage).round() as u8;
         if level == 0 { 0 } else { start + level - 1 }
