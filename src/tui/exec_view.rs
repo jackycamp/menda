@@ -110,7 +110,7 @@ pub(super) fn review(task: &Task, pages: &snapshot_view::View) -> String {
                 ""
             };
             format!(
-                "{prefix}{body}\n\n{approval}{}[: first page | Esc: board",
+                "{prefix}{body}\n\n{approval}{}[: first page | Esc: map",
                 if page.eof { "" } else { "]: next page | " }
             )
         })

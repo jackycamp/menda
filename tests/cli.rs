@@ -2,7 +2,11 @@ use std::process::Command;
 
 #[test]
 fn production_and_unknown_arguments_never_open_fixtures() {
-    for args in [vec!["--unknown"], vec!["--demo", "--unknown"]] {
+    for args in [
+        vec!["--unknown"],
+        vec!["--demo", "--unknown"],
+        vec!["--demo-large", "--unknown"],
+    ] {
         let output = Command::new(env!("CARGO_BIN_EXE_menda"))
             .args(args)
             .output()
@@ -89,7 +93,7 @@ fn simulation_requires_explicit_isolated_data_and_never_opens_the_normal_directo
     use std::io::Write;
     writeln!(
         child.stdin.take().expect("stdin"),
-        "{{\"version\":7,\"kind\":\"ping\",\"request_id\":\"check\"}}"
+        "{{\"version\":8,\"kind\":\"ping\",\"request_id\":\"check\"}}"
     )
     .expect("ping request");
     let output = child.wait_with_output().expect("rejected normal directory");
@@ -123,4 +127,25 @@ fn fixture_execution_requires_an_explicit_isolated_directory() {
         assert!(!output.status.success());
     }
     assert!(!directory.path().join(".menda").exists());
+}
+
+#[test]
+fn large_demo_requires_a_terminal_without_creating_application_state() {
+    let directory = tempfile::tempdir().expect("isolated demo root");
+    let output = Command::new(env!("CARGO_BIN_EXE_menda"))
+        .arg("--demo-large")
+        .current_dir(directory.path())
+        .env("HOME", directory.path())
+        .output()
+        .expect("large demo without TTY");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--demo-large requires an interactive terminal")
+    );
+    assert!(!output.stdout.contains(&0x1b));
+    assert_eq!(
+        std::fs::read_dir(directory.path()).expect("root").count(),
+        0
+    );
 }

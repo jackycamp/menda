@@ -1,27 +1,24 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
-    text::{Line, Span, Text},
+    style::{Modifier, Style},
+    text::{Line, Text},
     widgets::{Block, Paragraph, Wrap},
 };
 
-use super::{App, COLUMNS, Screen};
+use super::{App, Screen};
 use crate::model::{Status, Task};
 
-pub(super) const ACCENT: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+pub(super) const ACCENT: Style = super::style::EMPHASIS;
 
-fn status_style(status: Status) -> Style {
-    let color = match status {
-        Status::Todo => Color::Reset,
-        Status::Queued | Status::Paused => Color::Gray,
-        Status::Blocked => Color::Red,
-        Status::Cancelling | Status::Cancelled => Color::Gray,
-        Status::Running => Color::Rgb(168, 85, 247),
-        Status::NeedsReview => Color::Rgb(245, 158, 11),
-        Status::Completed => Color::Green,
-    };
-    Style::new().fg(color)
+pub(super) fn status_style(status: Status) -> Style {
+    match status {
+        Status::Blocked | Status::Running | Status::NeedsReview => super::style::EMPHASIS,
+        Status::Queued | Status::Paused | Status::Cancelling | Status::Cancelled => {
+            super::style::MUTED
+        }
+        Status::Todo | Status::Completed => super::style::NORMAL,
+    }
 }
 
 pub(super) fn render(frame: &mut Frame, app: &mut App) {
@@ -54,28 +51,45 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
     ])
     .areas(area);
     frame.render_widget(
-        Paragraph::new(if app.live.is_none() {
-            "Menda | Demo | fixtures only; nothing runs or persists"
-        } else if app.simulation {
-            if app.connected {
-                "Menda | SIMULATION | no real agents, code changes, or tests"
+        Paragraph::new(vec![
+            Line::from(if app.large_demo {
+                format!(
+                    "Menda | Large Demo | {} projects / {} tasks | fictional graphs",
+                    app.source
+                        .tasks
+                        .iter()
+                        .map(|task| task.draft.repo.as_str())
+                        .collect::<std::collections::HashSet<_>>()
+                        .len(),
+                    app.source.tasks.len()
+                )
+            } else if app.live.is_none() {
+                "Menda | Demo | fixtures only; nothing runs or persists".to_owned()
+            } else if app.simulation {
+                if app.connected {
+                    "Menda | SIMULATION | no real agents, code changes, or tests".to_owned()
+                } else {
+                    "Menda | SIMULATION | reconnecting; input retained".to_owned()
+                }
+            } else if app.fixture_execution {
+                "Menda | FIXTURE EXECUTION | real local subprocess; no provider".to_owned()
+            } else if app.connected {
+                "Menda | Connected | durable Todo preparation".to_owned()
             } else {
-                "Menda | SIMULATION | reconnecting; input retained"
-            }
-        } else if app.fixture_execution {
-            "Menda | FIXTURE EXECUTION | real local subprocess; no provider"
-        } else if app.connected {
-            "Menda | Connected | durable Todo preparation"
-        } else {
-            "Menda | Disconnected | reconnecting; input retained"
-        })
-        .style(ACCENT)
+                "Menda | Disconnected | reconnecting; input retained".to_owned()
+            })
+            .style(ACCENT),
+            Line::from(selected_context(app, usize::from(header.width))),
+        ])
         .wrap(Wrap { trim: false }),
         header,
     );
     let help = match &app.screen {
-        Screen::Board => {
-            "Arrows/hjkl: select | Enter: details | n: new Todo | p: register repo | e: edit | d/Del: delete | s: Start/Resume | r: review | a: approve | f: feedback | q/Ctrl-C: quit"
+        Screen::Map if app.live.is_some() && !app.simulation && !app.fixture_execution => {
+            "Arrows/hjkl pan  +/- zoom  Tab next  Home focus  g move/place\nEnter details  n new  p repo  e edit  d delete  s Start  r review\no open session  O start session  a approve  f feedback  c cancel  q quit"
+        }
+        Screen::Map => {
+            "Arrows/hjkl pan  +/- zoom  Tab next  Home focus  g move/place\nEnter details  n new  p repo  e edit  d delete  s Start  r review\na approve  f feedback  c cancel  q quit"
         }
         Screen::Workflow(_) if !app.simulation && !app.fixture_execution => {
             "Enter: confirm | Ctrl-S: submit feedback | Esc: cancel"
@@ -93,22 +107,36 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         Screen::Details if area.width < 48 => "↑↓ move  Esc back",
         Screen::Details => "Arrows: move | o: Open | Esc: back",
         Screen::Review => {
-            "Up/Down/PgUp/PgDn: scroll | Home: top | e: edit Todo | d/Del: delete task | r: review | Esc: board | q/Ctrl-C: quit"
+            "Up/Down/PgUp/PgDn: scroll | Home: top | e: edit Todo | d/Del: delete task | r: review | Esc: map | q/Ctrl-C: quit"
         }
     };
+    let help = if matches!(app.screen, Screen::Map) {
+        format!(
+            "{}\n{help}",
+            super::spatial::short_line(&app.notice, usize::from(footer.width))
+        )
+    } else {
+        help.into()
+    };
     frame.render_widget(Paragraph::new(help).wrap(Wrap { trim: false }), footer);
+    if !matches!(app.screen, Screen::Review) {
+        let map_body = Rect::new(
+            area.x,
+            area.y + 2,
+            area.width,
+            area.height.saturating_sub(6),
+        );
+        super::spatial::render(frame, map_body, app);
+    }
     match &app.screen {
-        Screen::Board => board(frame, body, app),
+        Screen::Map => {}
         Screen::Workflow(dialog) => {
-            board(frame, body, app);
             dialog.render(frame, area);
         }
         Screen::Delete(dialog) => {
-            board(frame, body, app);
             dialog.render(frame, area, app.live.is_none());
         }
         Screen::Form(form) => {
-            board(frame, body, app);
             let preview=app.config.as_ref().map(|c|format!("Workspace: {} | Roles: {}/{}/{}\nBase: {} | Save grants no execution permission",c.default_workspace_mode,c.default_agent,c.review_agent,c.lead_agent,c.default_base_branch))
                 .unwrap_or_else(||if app.live.is_none() {"* Required. Demo repo path; not opened or validated.".into()} else {"Waiting for daemon defaults; input stays editable.".into()});
             let preview = if app.live.is_some() && !app.simulation && !app.fixture_execution {
@@ -119,12 +147,10 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
             form.render(frame, area, app.live.is_none(), &preview);
         }
         Screen::Details => {
-            board(frame, body, app);
             for y in body.y..body.bottom() {
                 for x in body.x..body.right() {
                     frame.buffer_mut()[(x, y)].set_style(
                         Style::new()
-                            .fg(Color::DarkGray)
                             .add_modifier(Modifier::DIM)
                             .remove_modifier(Modifier::BOLD),
                     );
@@ -202,114 +228,6 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
     }
 }
 
-// Two title lines, three metadata lines, and a border above and below.
-const CARD_HEIGHT: u16 = 7;
-
-fn board(frame: &mut Frame, area: Rect, app: &App) {
-    let [notice, columns] =
-        Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
-    frame.render_widget(
-        Paragraph::new(format!(
-            "{} | {}/3: {}",
-            app.notice,
-            app.column + 1,
-            COLUMNS[app.column]
-        ))
-        .wrap(Wrap { trim: false }),
-        notice,
-    );
-    let count = usize::from(columns.width / 26).clamp(1, COLUMNS.len());
-    let first = app.column.saturating_sub(count - 1);
-    let areas = Layout::horizontal(vec![Constraint::Ratio(1, count as u32); count]).split(columns);
-    for (offset, area) in areas.iter().enumerate() {
-        let column = first + offset;
-        let indices = app.column_tasks(column);
-        let active = column == app.column;
-        let [heading, cards] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(*area);
-        frame.render_widget(
-            Paragraph::new(format!(
-                "{} ({}){}",
-                COLUMNS[column],
-                indices.len(),
-                if active && !indices.is_empty() {
-                    format!("  {}/{}", app.row + 1, indices.len())
-                } else {
-                    String::new()
-                }
-            ))
-            .style(if active { ACCENT } else { Style::default() }),
-            heading,
-        );
-        if indices.is_empty() {
-            frame.render_widget(
-                Paragraph::new("No tasks\nn: new Todo").block(Block::bordered()),
-                cards,
-            );
-            continue;
-        }
-        let capacity = usize::from(cards.height / CARD_HEIGHT).max(1);
-        let start = if active {
-            app.row.saturating_sub(capacity - 1)
-        } else {
-            0
-        };
-        for (slot, (row, index)) in indices
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(capacity)
-            .enumerate()
-        {
-            let y = cards.y + slot as u16 * CARD_HEIGHT;
-            let card_area = Rect::new(
-                cards.x,
-                y,
-                cards.width,
-                CARD_HEIGHT.min(cards.bottom().saturating_sub(y)),
-            );
-            card(
-                frame,
-                card_area,
-                &app.source.tasks[*index],
-                active && row == app.row,
-            );
-        }
-    }
-}
-
-fn card(frame: &mut Frame, area: Rect, task: &Task, selected: bool) {
-    let block = Block::bordered().border_style(if selected {
-        ACCENT
-    } else {
-        status_style(task.status)
-    });
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [title, metadata] =
-        Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
-    frame.render_widget(
-        Paragraph::new(task.draft.title.as_str())
-            .style(Style::new().add_modifier(Modifier::BOLD))
-            .wrap(Wrap { trim: false }),
-        title,
-    );
-    frame.render_widget(
-        Paragraph::new(vec![
-            Line::from(format!("Repo: {}", task.draft.repo)),
-            Line::from(vec![
-                Span::raw("Status: "),
-                Span::styled(
-                    task.status.label(),
-                    status_style(task.status).add_modifier(Modifier::BOLD),
-                ),
-            ]),
-            Line::from(format!("Time: {}", task.elapsed)),
-        ]),
-        metadata,
-    );
-}
-
 fn optional(value: &str) -> &str {
     if value.is_empty() {
         "Not specified"
@@ -320,9 +238,36 @@ fn optional(value: &str) -> &str {
 
 fn review(task: &Task) -> String {
     format!(
-        "{}\n\nOriginal requirements\n{}\nAcceptance: {}\n\nImplementation summary (fixture)\nAdded greeting() and a unit test.\n\nSnapshot: demo-review-1 (illustrative; no retained artifact)\nCombined diff / new file src/greeting.rs (fixture)\n+pub fn greeting() -> &'static str {{\n+    \"Hello\"\n+}}\n+#[test]\n+fn greets() {{ assert_eq!(greeting(), \"Hello\"); }}\n\nAutomated review findings (fixture)\nNo blocking findings.\nAccepted: keep the greeting API small.\nDisputed: none.\n\nVerification (agent-reported fixture; commands were NOT run)\ncargo test: reported pass\nSupporting log: fixture only; no log file\nFailed checks: none reported\nSkipped: integration test; no service in demo\nUnavailable: provider checks; no provider connected\nUnknown: platform coverage\nVerification gap: this screen provides no real execution evidence.\n\nTask Lead readiness rationale (fixture)\nThe illustrative change meets the fixture acceptance criterion.\n\nReview actions are unavailable in task 01.\nApproval, feedback, and cancellation require later workflow and snapshot tasks.\nEsc: board\n",
+        "{}\n\nOriginal requirements\n{}\nAcceptance: {}\n\nImplementation summary (fixture)\nAdded greeting() and a unit test.\n\nSnapshot: demo-review-1 (illustrative; no retained artifact)\nCombined diff / new file src/greeting.rs (fixture)\n+pub fn greeting() -> &'static str {{\n+    \"Hello\"\n+}}\n+#[test]\n+fn greets() {{ assert_eq!(greeting(), \"Hello\"); }}\n\nAutomated review findings (fixture)\nNo blocking findings.\nAccepted: keep the greeting API small.\nDisputed: none.\n\nVerification (agent-reported fixture; commands were NOT run)\ncargo test: reported pass\nSupporting log: fixture only; no log file\nFailed checks: none reported\nSkipped: integration test; no service in demo\nUnavailable: provider checks; no provider connected\nUnknown: platform coverage\nVerification gap: this screen provides no real execution evidence.\n\nTask Lead readiness rationale (fixture)\nThe illustrative change meets the fixture acceptance criterion.\n\nReview actions are unavailable in task 01.\nApproval, feedback, and cancellation require later workflow and snapshot tasks.\nEsc: map\n",
         task.draft.title,
         task.draft.objective,
         optional(&task.draft.acceptance)
     )
+}
+
+fn selected_context(app: &App, width: usize) -> String {
+    if let Some(index) = app.selected() {
+        let task = &app.source.tasks[index];
+        let title = super::spatial::short_line(&task.draft.title, width / 3);
+        let project = app
+            .source
+            .projects
+            .iter()
+            .find(|p| p.repo_path == task.draft.repo)
+            .map(|p| p.name.as_str())
+            .unwrap_or_else(|| task.draft.repo.rsplit('/').next().unwrap_or("Project"));
+        let project = super::spatial::short_line(project, width / 5);
+        let reason = super::task_graph::blocked_reason(task)
+            .map(|reason| format!(" | {reason}"))
+            .unwrap_or_default();
+        super::spatial::short_line(
+            &format!(
+                "SELECTED TASK: [{project}] {title} | {}{reason}",
+                task.status.label()
+            ),
+            width,
+        )
+    } else {
+        "Tab: next task | Home: focus".into()
+    }
 }

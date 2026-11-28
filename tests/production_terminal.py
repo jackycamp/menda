@@ -21,20 +21,38 @@ BINARY = Path(__file__).resolve().parents[1] / "target/debug/menda"
 
 
 class Terminal:
-    def __init__(self, root, repo, data, demo=False, simulation=False, fixture_execution=False, native_auth=False):
+    def __init__(self, root, repo, data, demo=False, simulation=False, fixture_execution=False, native_auth=False, term_name="xterm-256color", demo_large=False, capture_ansi=False, initial_size=(110, 38), kitty_graphics=False):
         self.master, self.slave = pty.openpty()
         self.before = termios.tcgetattr(self.slave)
-        self.width, self.height = 110, 38
+        self.kitty_graphics = kitty_graphics
+        self.width, self.height = initial_size
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", self.height, self.width, 0, 0))
         self.grid = [[" "] * self.width for _ in range(self.height)]
         self.x = self.y = 0
         self.alternate = False
         self.pending = ""
+        self.ansi = bytearray() if capture_ansi else None
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        self.process = subprocess.Popen(
-            ([str(BINARY), "--demo"] if demo else ([str(BINARY), "--simulate", "--data-dir", str(data)] if simulation else ([str(BINARY), "--fixture-execution", "--data-dir", str(data)] if fixture_execution else [str(BINARY), "--data-dir", str(data)]))), stdin=self.slave,
+        if demo_large:
+            arguments = [str(BINARY), "--demo-large"]
+        elif demo:
+            arguments = [str(BINARY), "--demo"]
+        elif simulation:
+            arguments = [str(BINARY), "--simulate", "--data-dir", str(data)]
+        elif fixture_execution:
+            arguments = [str(BINARY), "--fixture-execution", "--data-dir", str(data)]
+        else:
+            arguments = [str(BINARY), "--data-dir", str(data)]
+        env = dict(os.environ, TERM=term_name, HOME=os.environ.get("HOME", str(root / "home")) if native_auth else str(root / "home"))
+        if kitty_graphics:
+            env["KITTY_WINDOW_ID"] = "1"
+            env.pop("TMUX", None)
+            env.pop("STY", None)
+        else:
+            env.pop("KITTY_WINDOW_ID", None)
+        self.process = subprocess.Popen(arguments, stdin=self.slave,
             stdout=self.slave, stderr=self.slave, cwd=repo,
-            env=dict(os.environ, TERM="xterm-256color", HOME=os.environ.get("HOME", str(root / "home")) if native_auth else str(root / "home")),
+            env=env,
         )
 
     def screen(self):
@@ -44,7 +62,10 @@ class Terminal:
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if select.select([self.master], [], [], 0.02)[0]:
-                self.pending += self.decoder.decode(os.read(self.master, 65536))
+                chunk = os.read(self.master, 65536)
+                if self.ansi is not None:
+                    self.ansi.extend(chunk)
+                self.pending += self.decoder.decode(chunk)
                 self.parse()
 
     def parse(self):
@@ -52,6 +73,16 @@ class Terminal:
         while i < len(self.pending):
             c = self.pending[i]
             if c == "\x1b":
+                if self.pending[i + 1:i + 2] in ("_", "]"):
+                    end = self.pending.find("\x1b\\", i + 2)
+                    bell = self.pending.find("\x07", i + 2) if self.pending[i + 1] == "]" else -1
+                    if bell >= 0 and (end < 0 or bell < end):
+                        i = bell + 1
+                        continue
+                    if end < 0:
+                        break
+                    i = end + 2
+                    continue
                 match = re.match(r"\x1b\[([0-?]*)([ -/]*)([@-~])", self.pending[i:])
                 if not match:
                     if i + 1 == len(self.pending) or self.pending[i + 1] == "[":
@@ -59,7 +90,7 @@ class Terminal:
                     i += 2
                     continue
                 parameters, _, command = match.groups()
-                numbers = [int(n or 0) for n in parameters.split(";")] if not parameters.startswith("?") else []
+                numbers = [int(n or 0) for n in parameters.split(";")] if re.fullmatch(r"[0-9;]*", parameters) else []
                 if parameters == "?1049" and command in ("h", "l"):
                     self.alternate = command == "h"
                 if command in ("H", "f"):
@@ -67,8 +98,14 @@ class Terminal:
                     self.x = max(0, (numbers[1] if len(numbers) > 1 else 1) - 1)
                 elif command == "J" and numbers == [2]:
                     self.grid = [[" "] * self.width for _ in range(self.height)]
-                elif command == "K":
-                    for x in range(self.x, self.width):
+                elif command in ("K", "X"):
+                    number = numbers[0] if numbers else 0
+                    start = 0 if command == "K" and number in (1, 2) else self.x
+                    if command == "X":
+                        stop = min(self.width, self.x + (number or 1))
+                    else:
+                        stop = self.x + 1 if number == 1 else self.width
+                    for x in range(start, stop):
                         if self.y < self.height:
                             self.grid[self.y][x] = " "
                 i += len(match.group())
@@ -100,6 +137,8 @@ class Terminal:
 
     def resize(self, width, height):
         self.drain()
+        if (width,height)==(self.width,self.height):
+            return
         self.width, self.height = width, height
         self.grid = [[" "] * width for _ in range(height)]
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
@@ -112,7 +151,15 @@ class Terminal:
         self.drain()
         assert self.process.returncode == 0, self.screen()
         assert not self.alternate, "alternate screen not restored"
-        assert termios.tcgetattr(self.slave) == self.before, "terminal not restored"
+        after = termios.tcgetattr(self.slave)
+        before = self.before.copy()
+        if self.kitty_graphics:
+            # Darwin can set PENDIN when raw input is restored to canonical mode.
+            # It's a pending line discipline flag, not part of the app's mode.
+            pending = getattr(termios, "PENDIN", 0)
+            before[3] &= ~pending
+            after[3] &= ~pending
+        assert after == before, ("terminal not restored", before, after)
 
     def close(self):
         if self.process.poll() is None:
@@ -143,7 +190,7 @@ def main():
         terminals = []
 
         def call(kind, **fields):
-            request = dict(version=7, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)
+            request = dict(version=8, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(5)
                 stream.connect(str(data / "run/menda.sock"))
@@ -226,8 +273,8 @@ def main():
             second.send("d")
             second.wait(lambda screen: "Delete task?" in screen, "delete confirmation again")
             second.send("y")
-            second.wait(lambda screen: "Todo (0)" in screen and "Delete task?" not in screen, "deleted Todo removed from board")
-            observer.wait(lambda screen: "Todo (0)" in screen and "Task details" not in screen, "remote deletion closes details")
+            second.wait(lambda screen: "Surveyor" in screen and "Reconnected greeting" not in screen and "Delete task?" not in screen, "deleted Todo removed from board")
+            observer.wait(lambda screen: "Surveyor" in screen and "Reconnected greeting" not in screen and "Task details" not in screen, "remote deletion closes details")
             assert call("list_todos")["todos"] == []
             assert len(call("list_projects")["projects"]) == 1
             second.quit()
@@ -237,7 +284,7 @@ def main():
             while (data / "run/menda.sock").exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
             reopened = start()
-            reopened.wait(lambda screen: "Todo (0)" in screen, "deletion survives reopen and restart")
+            reopened.wait(lambda screen: "Surveyor" in screen and "Reconnected greeting" not in screen, "deletion survives reopen and restart")
             reopened.quit()
             assert git("for-each-ref", "--format=%(refname) %(objectname)") == refs
             assert git("worktree", "list", "--porcelain") == worktrees

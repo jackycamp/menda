@@ -1,5 +1,6 @@
 //! One concrete subprocess supervisor with bounded raw pipes and runtime-owned process groups.
 pub(crate) mod artifacts;
+pub(crate) mod preview;
 mod process;
 pub(crate) use artifacts::log;
 

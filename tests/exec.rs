@@ -26,7 +26,7 @@ fn fixture(scenario: &str) -> Daemon {
 fn get(daemon: &Daemon, id: &Value) -> Value {
     daemon
         .client_with_timeout(Duration::from_secs(10))
-        .call(&json!({"version":7,"kind":"get_todo","request_id":"read","id":id}))["todo"]
+        .call(&json!({"version":8,"kind":"get_todo","request_id":"read","id":id}))["todo"]
         .clone()
 }
 fn save(daemon: &Daemon) -> Value {
@@ -35,7 +35,7 @@ fn save(daemon: &Daemon) -> Value {
     response["change"]["todo"].clone()
 }
 fn start(daemon: &Daemon, task: &Value, new: bool) -> Value {
-    let request = json!({"version":7,"kind":"start","request_id":"start","id":task["id"],"expected_revision":task["revision"],"consent":true,"choice":if new{json!({"mode":"new_branch","name":"task/greeting"})}else{json!({"mode":"current"})}});
+    let request = json!({"version":8,"kind":"start","request_id":"start","id":task["id"],"expected_revision":task["revision"],"consent":true,"choice":if new{json!({"mode":"new_branch","name":"task/greeting"})}else{json!({"mode":"current"})}});
     let response = daemon
         .client_with_timeout(Duration::from_secs(10))
         .call(&request);
@@ -73,13 +73,13 @@ fn count(daemon: &Daemon, table: &str) -> i64 {
         .expect("count")
 }
 fn approve(daemon: &Daemon, task: &Value, id: &str) -> Value {
-    daemon.client_with_timeout(Duration::from_secs(10)).call(&json!({"version":7,"kind":"approve_snapshot","request_id":id,"id":task["id"],"expected_revision":task["revision"],"snapshot_id":task["production"]["pending_snapshot"]}))
+    daemon.client_with_timeout(Duration::from_secs(10)).call(&json!({"version":8,"kind":"approve_snapshot","request_id":id,"id":task["id"],"expected_revision":task["revision"],"snapshot_id":task["production"]["pending_snapshot"]}))
 }
 fn review(daemon: &Daemon, task: &Value, snapshot: &Value) -> String {
     let mut offset = 0;
     let mut text = String::new();
     loop {
-        let response=daemon.client_with_timeout(Duration::from_secs(10)).call(&json!({"version":7,"kind":"read_snapshot","request_id":"review-page","id":task["id"],"snapshot_id":snapshot,"offset":offset,"limit":4096}));
+        let response=daemon.client_with_timeout(Duration::from_secs(10)).call(&json!({"version":8,"kind":"read_snapshot","request_id":"review-page","id":task["id"],"snapshot_id":snapshot,"offset":offset,"limit":4096}));
         assert_eq!(response["kind"], "review_page", "{response}");
         text.push_str(response["page"]["text"].as_str().expect("review text"));
         if response["page"]["eof"] == true {
@@ -125,7 +125,7 @@ fn native_current_and_new_complete_only_after_exact_retained_snapshot_approval()
         assert_eq!(ready["status"], "needs_review", "{ready}");
         assert_eq!(count(&daemon, "workspace_reservations"), 1);
         let history = daemon.client().call(
-            &json!({"version":7,"kind":"get_executions","request_id":"history","id":task["id"]}),
+            &json!({"version":8,"kind":"get_executions","request_id":"history","id":task["id"]}),
         );
         let history = history["executions"].as_array().expect("native history");
         assert_eq!(history.len(), 4);
@@ -192,7 +192,7 @@ fn native_current_and_new_complete_only_after_exact_retained_snapshot_approval()
 fn missing_authorization_and_old_protocol_never_switch_or_launch() {
     let daemon = fixture("happy");
     let task = save(&daemon);
-    let response=daemon.client().call(&json!({"version":7,"kind":"start","request_id":"unconsented","id":task["id"],"expected_revision":task["revision"],"choice":{"mode":"new_branch","name":"must-not-exist"}}));
+    let response=daemon.client().call(&json!({"version":8,"kind":"start","request_id":"unconsented","id":task["id"],"expected_revision":task["revision"],"choice":{"mode":"new_branch","name":"must-not-exist"}}));
     assert_eq!(response["code"], "consent_required", "{response}");
     assert_eq!(count(&daemon, "workspace_reservations"), 0);
     assert_eq!(count(&daemon, "executions"), 0);
@@ -280,7 +280,7 @@ fn approval_write_failure_rolls_back_completion_decision_and_reservation_release
     assert_eq!(task["status"], "needs_review");
     let db =
         rusqlite::Connection::open(daemon.directory.path().join("menda.db")).expect("fault DB");
-    let wrong=daemon.client().call(&json!({"version":7,"kind":"approve_snapshot","request_id":"wrong-snapshot","id":task["id"],"expected_revision":task["revision"],"snapshot_id":"another-snapshot"}));
+    let wrong=daemon.client().call(&json!({"version":8,"kind":"approve_snapshot","request_id":"wrong-snapshot","id":task["id"],"expected_revision":task["revision"],"snapshot_id":"another-snapshot"}));
     assert_eq!(wrong["code"], "stale_snapshot");
     assert_eq!(count(&daemon, "workspace_reservations"), 1);
     db.execute(
@@ -325,7 +325,7 @@ fn cancellation_during_native_implementation_stops_before_releasing_and_retains_
                 .join("native-running")
                 .exists()
     });
-    let response=daemon.client().call(&json!({"version":7,"kind":"cancel","request_id":"cancel","id":task["id"],"expected_revision":task["revision"]}));
+    let response=daemon.client().call(&json!({"version":8,"kind":"cancel","request_id":"cancel","id":task["id"],"expected_revision":task["revision"]}));
     assert_eq!(
         response["change"]["todo"]["status"], "cancelling",
         "{response}"
@@ -363,7 +363,7 @@ fn restart_fences_native_invocation_without_signalling_or_launching_replacement(
     assert_eq!(count(&daemon, "executions"), 2);
     let pid = rustix::process::Pid::from_raw(pid).expect("test-owned native PID");
     let survived = rustix::process::test_kill_process(pid).is_ok();
-    let response=daemon.client().call(&json!({"version":7,"kind":"cancel","request_id":"cancel-interrupted","id":task["id"],"expected_revision":interrupted["revision"]}));
+    let response=daemon.client().call(&json!({"version":8,"kind":"cancel","request_id":"cancel-interrupted","id":task["id"],"expected_revision":interrupted["revision"]}));
     assert_eq!(response["change"]["todo"]["status"], "blocked");
     assert_eq!(count(&daemon, "workspace_reservations"), 1);
     std::thread::sleep(Duration::from_millis(200));
@@ -430,9 +430,9 @@ fn a_blocked_queued_task_is_published_and_does_not_strand_later_work() {
             );
             fs::write(Path::new(repo).join("user.txt"), b"original user content")
                 .expect("original dirty source");
-            let saved=daemon.client().call(&json!({"version":7,"kind":"create_todo","request_id":format!("save-{label}"),"draft":{"repo_path":repo,"title":label,"objective":"Add a greeting and a test","acceptance":"Tests pass"}}));
+            let saved=daemon.client().call(&json!({"version":8,"kind":"create_todo","request_id":format!("save-{label}"),"draft":{"repo_path":repo,"title":label,"objective":"Add a greeting and a test","acceptance":"Tests pass"}}));
             let task = saved["change"]["todo"].clone();
-            let queued=daemon.client_with_timeout(Duration::from_secs(10)).call(&json!({"version":7,"kind":"start","request_id":format!("start-{label}"),"id":task["id"],"expected_revision":task["revision"],"consent":true}));
+            let queued=daemon.client_with_timeout(Duration::from_secs(10)).call(&json!({"version":8,"kind":"start","request_id":format!("start-{label}"),"id":task["id"],"expected_revision":task["revision"],"consent":true}));
             assert_eq!(queued["change"]["todo"]["status"], "queued", "{queued}");
             tasks.push(task);
             repos.push(repo.to_owned());
@@ -440,7 +440,7 @@ fn a_blocked_queued_task_is_published_and_does_not_strand_later_work() {
         let mut subscriber = daemon.client_with_timeout(Duration::from_secs(30));
         assert_eq!(
             subscriber.call(
-                &json!({"version":7,"kind":"subscribe","request_id":"observe-queue","after":null})
+                &json!({"version":8,"kind":"subscribe","request_id":"observe-queue","after":null})
             )["kind"],
             "snapshot"
         );
@@ -458,7 +458,7 @@ fn a_blocked_queued_task_is_published_and_does_not_strand_later_work() {
             "happy",
         )
         .expect("future test invocations complete normally");
-        let cancelled=daemon.client().call(&json!({"version":7,"kind":"cancel","request_id":"release-first-slot","id":first["id"],"expected_revision":running["revision"]}));
+        let cancelled=daemon.client().call(&json!({"version":8,"kind":"cancel","request_id":"release-first-slot","id":first["id"],"expected_revision":running["revision"]}));
         assert_eq!(cancelled["change"]["todo"]["status"], "cancelling");
         let deadline = Instant::now() + Duration::from_secs(45);
         let mut blocked_seen = false;
@@ -499,4 +499,39 @@ fn a_blocked_queued_task_is_published_and_does_not_strand_later_work() {
             "blocked and review owners remain reserved"
         );
     }
+}
+
+#[test]
+fn retained_native_output_preview_uses_validated_results_and_checks_task_ownership() {
+    let mut daemon = fixture("happy");
+    let original = save(&daemon);
+    start(&daemon, &original, false);
+    let task = ready(&daemon, &original["id"]);
+    assert_eq!(task["status"], "needs_review", "{task}");
+    let records=daemon.client().call(&json!({"version":8,"kind":"get_executions","request_id":"history-for-preview","id":task["id"]}));
+    let execution = records["executions"]
+        .as_array()
+        .expect("executions")
+        .last()
+        .expect("assessment");
+    let preview=daemon.client().call(&json!({"version":8,"kind":"read_preview","request_id":"preview","id":task["id"],"execution_id":execution["id"]}));
+    assert_eq!(preview["kind"], "preview", "{preview}");
+    assert_eq!(preview["preview"]["source"], "last_result");
+    assert_eq!(
+        preview["preview"]["session_id"],
+        execution["native_result"]["session_id"]
+    );
+    assert_eq!(
+        preview["preview"]["text"],
+        "Greeting and verification satisfy the requirements"
+    );
+    let other = daemon.client().call(&create(&daemon, "other-task"));
+    let unowned=daemon.client().call(&json!({"version":8,"kind":"read_preview","request_id":"unowned","id":other["change"]["todo"]["id"],"execution_id":execution["id"]}));
+    assert_eq!(unowned["code"], "not_found");
+    assert_eq!(
+        get(&daemon, &task["id"]),
+        task,
+        "reading output cannot approve a snapshot or mutate execution state"
+    );
+    daemon.stop();
 }

@@ -3,7 +3,6 @@
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Style},
     text::Line,
     widgets::{Block, Clear, Paragraph, Wrap},
 };
@@ -20,17 +19,33 @@ use crate::model::Task;
 
 mod layout;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::tui) enum NodeKey {
+    Role(Step),
+    Demo(u32),
+    Task,
+}
+impl NodeKey {
+    pub fn step(self) -> Option<Step> {
+        if let Self::Role(step) = self {
+            Some(step)
+        } else {
+            None
+        }
+    }
+}
 #[derive(Debug)]
-struct Node {
-    step: Option<Step>,
-    label: &'static str,
-    status: &'static str,
+pub(super) struct Node {
+    pub(super) step: Option<Step>,
+    pub(super) label: String,
+    pub(super) key: NodeKey,
+    pub(super) status: &'static str,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Graph {
-    nodes: Vec<Node>,
-    edges: Vec<(usize, usize)>,
+    pub(super) nodes: Vec<Node>,
+    pub(super) edges: Vec<(usize, usize)>,
 }
 
 impl Graph {
@@ -39,7 +54,8 @@ impl Graph {
         let index = index.unwrap_or_else(|| {
             self.nodes.push(Node {
                 step: Some(step),
-                label: step.label(),
+                label: step.label().into(),
+                key: NodeKey::Role(step),
                 status,
             });
             self.nodes.len() - 1
@@ -53,7 +69,7 @@ impl Graph {
         *previous = Some(index);
     }
 
-    fn recorded(task: &Task, executions: &[Execution], attempts: &[Attempt]) -> Self {
+    pub(super) fn recorded(task: &Task, executions: &[Execution], attempts: &[Attempt]) -> Self {
         let mut graph = Self::default();
         let mut previous = None;
         if let Some(record) = &task.record {
@@ -95,6 +111,18 @@ impl Graph {
                     graph.visit(*step, "Running", &mut previous);
                 }
             }
+        } else if let Some(fixture) = &task.demo_graph {
+            graph.nodes = fixture
+                .nodes
+                .iter()
+                .map(|node| Node {
+                    step: None,
+                    key: NodeKey::Demo(node.id),
+                    label: node.label.clone(),
+                    status: node.status,
+                })
+                .collect();
+            graph.edges = fixture.edges.clone();
         } else {
             // Demo history is explicitly static; it never represents provider sessions.
             for (step, _) in [Step::Plan, Step::Implement, Step::Review, Step::Assess]
@@ -118,7 +146,8 @@ impl Graph {
         if graph.nodes.is_empty() {
             graph.nodes.push(Node {
                 step: None,
-                label: "Task",
+                label: "Task".into(),
+                key: NodeKey::Task,
                 status: task.status.label(),
             });
         }
@@ -175,7 +204,7 @@ pub(super) fn branch(task: &Task) -> &str {
         .unwrap_or("—")
 }
 
-fn blocked_reason(task: &Task) -> Option<&str> {
+pub(super) fn blocked_reason(task: &Task) -> Option<&str> {
     if task.status != crate::model::Status::Blocked {
         return None;
     }
@@ -223,10 +252,10 @@ impl App {
         let index = graph
             .nodes
             .iter()
-            .position(|node| node.step == self.graph_node)
+            .position(|node| Some(node.key) == self.graph_node)
             .unwrap_or(0);
         let next = layout::move_selection(self.graph_area, &graph, index, code);
-        self.graph_node = graph.nodes.get(next).and_then(|node| node.step);
+        self.graph_node = graph.nodes.get(next).map(|node| node.key);
     }
 }
 
@@ -279,9 +308,9 @@ pub(super) fn render(frame: &mut Frame, body: Rect, app: &mut App) {
     let selected = graph
         .nodes
         .iter()
-        .position(|node| node.step == app.graph_node)
+        .position(|node| Some(node.key) == app.graph_node)
         .unwrap_or(0);
-    app.graph_node = graph.nodes[selected].step;
+    app.graph_node = Some(graph.nodes[selected].key);
     let open_row = if inner.width < 24 { 0 } else { 1 };
     let title_width = if open_row == 0 {
         inner.width.saturating_sub(6)
@@ -304,7 +333,7 @@ pub(super) fn render(frame: &mut Frame, body: Rect, app: &mut App) {
         ),
     );
     frame.render_widget(
-        Paragraph::new("Open").style(Style::new().fg(Color::DarkGray)),
+        Paragraph::new("Open").style(super::style::MUTED),
         Rect::new(
             inner.right().saturating_sub(4),
             inner.y + open_row,
@@ -322,8 +351,20 @@ pub(super) fn render(frame: &mut Frame, body: Rect, app: &mut App) {
     } else {
         0
     };
-    let results_text = Paragraph::new(format!("Results:\nPR: —\nBranch: {}", branch(task)))
-        .wrap(Wrap { trim: false });
+    let (session, source, text) = super::spatial::node_text(app, task, app.graph_node);
+    let preview = if inner.height >= 22 {
+        format!(
+            "\n{session}\n{}",
+            super::spatial::short_line(&format!("{source}: {text}"), usize::from(inner.width))
+        )
+    } else {
+        String::new()
+    };
+    let results_text = Paragraph::new(format!(
+        "Results:\nPR: —\nBranch: {}{preview}",
+        branch(task)
+    ))
+    .wrap(Wrap { trim: false });
     // Reserve the selected graph node and all three result labels at compact sizes.
     let results_height = results_text.line_count(inner.width).min(usize::from(
         inner.height.saturating_sub(6 + attention_height),

@@ -1,9 +1,12 @@
 mod checkout_view;
 mod delete_dialog;
 mod exec_view;
+mod kitty_grid;
 mod live;
 mod snapshot_view;
 mod source;
+mod spatial;
+mod style;
 mod task_form;
 mod task_graph;
 mod view;
@@ -19,15 +22,13 @@ use crate::ipc::{Operation, ResponseBody, TodoDraft};
 use crate::model::{Draft, Status};
 use delete_dialog::{DeleteDialog, Target};
 use live::{Live, Update};
-use source::BoardCache;
+use source::TaskCache;
 use task_form::TaskForm;
 use workflow_dialog::{Action as WorkflowAction, WorkflowDialog};
 
-const COLUMNS: [&str; 3] = ["Todo", "In Progress", "Done"];
-
 #[derive(Debug)]
 enum Screen {
-    Board,
+    Map,
     Form(TaskForm),
     Details,
     Review,
@@ -37,51 +38,67 @@ enum Screen {
 
 #[derive(Debug)]
 struct App {
-    source: BoardCache,
+    source: TaskCache,
     live: Option<Live>,
     config: Option<crate::config::Config>,
     connected: bool,
     simulation: bool,
     fixture_execution: bool,
-    graph_node: Option<crate::core::workflow::Step>,
+    large_demo: bool,
+    main_session_pending: bool,
+    graph_node: Option<task_graph::NodeKey>,
     graph_area: ratatui::layout::Rect,
     histories: std::collections::HashMap<String, Vec<crate::core::models::Attempt>>,
     executions: std::collections::HashMap<String, Vec<crate::core::execution::Execution>>,
     review: snapshot_view::View,
     screen: Screen,
-    column: usize,
-    row: usize,
+    spatial: spatial::State,
     scroll: u16,
     notice: String,
 }
 
 impl App {
     fn demo() -> Self {
+        let source = TaskCache::demo();
+        let mut spatial = spatial::State::default();
+        spatial.selection = source.tasks.first().map(|task| task.key().to_owned());
         Self {
-            source: BoardCache::demo(),
+            source,
             live: None,
             config: None,
             connected: true,
             simulation: false,
             fixture_execution: false,
+            large_demo: false,
+            main_session_pending: false,
             graph_node: None,
             graph_area: ratatui::layout::Rect::default(),
             histories: std::collections::HashMap::new(),
             executions: Default::default(),
             review: Default::default(),
-            screen: Screen::Board,
-            column: 0,
-            row: 0,
+            screen: Screen::Map,
+            spatial,
             scroll: 0,
             notice: "In-memory fixtures. All changes are lost on exit.".into(),
         }
     }
 
+    fn demo_large() -> Self {
+        let mut app = Self::demo();
+        app.source = TaskCache::demo_large();
+        app.large_demo = true;
+        app.spatial.selection = app.source.tasks.first().map(|task| task.key().to_owned());
+        app.notice =
+            "Large Demo: 24 projects, 480 tasks; every graph and session is fictional.".into();
+        app
+    }
     fn live(paths: crate::paths::AppPaths) -> Self {
         Self {
-            source: BoardCache::default(),
+            source: TaskCache::default(),
             simulation: paths.mode == crate::core::models::ExecutionMode::Simulation,
             fixture_execution: paths.mode == crate::core::models::ExecutionMode::FixtureExecution,
+            large_demo: false,
+            main_session_pending: false,
             graph_node: None,
             graph_area: ratatui::layout::Rect::default(),
             histories: std::collections::HashMap::new(),
@@ -90,9 +107,8 @@ impl App {
             live: Some(Live::start(paths)),
             config: None,
             connected: false,
-            screen: Screen::Board,
-            column: 0,
-            row: 0,
+            screen: Screen::Map,
+            spatial: spatial::State::default(),
             scroll: 0,
             notice: "Connecting to local daemon…".into(),
         }
@@ -130,6 +146,9 @@ impl App {
             dirty = true;
             match update {
                 Update::Connection { connected, message } => {
+                    if connected && !self.connected {
+                        self.spatial.history_revision.clear();
+                    }
                     self.connected = connected;
                     if !connected
                         && let Screen::Form(form) = &mut self.screen
@@ -141,9 +160,28 @@ impl App {
                     }
                     self.notice = message;
                 }
-                Update::Data(ResponseBody::Config { config }) => self.config = Some(*config),
+                Update::Data(ResponseBody::Config { config, .. }) => self.config = Some(*config),
                 Update::Data(body) => self.apply(body),
+                Update::MainSession(result) => {
+                    self.main_session_pending = false;
+                    self.notice = match result {
+                        Ok(session) => {
+                            let (cols, rows) = crossterm::terminal::size().unwrap_or((100, 32));
+                            match kitty_grid::session_window::open_saved(
+                                &session.id,
+                                session.workspace,
+                                [cols, rows],
+                            ) {
+                                Ok(()) => "Main session opened in Kitty.".into(),
+                                Err(error) => format!("Session is saved. {error}"),
+                            }
+                        }
+                        Err(error) => error,
+                    };
+                }
                 Update::Result(ResponseBody::Error { code, message }) => {
+                    self.spatial.pending_move = None;
+                    self.spatial.history_revision.clear();
                     self.notice = format!("{code}: {message}");
                     match &mut self.screen {
                         Screen::Form(form) => {
@@ -160,6 +198,18 @@ impl App {
                         }
                         _ => {}
                     }
+                }
+                Update::Result(
+                    body @ (ResponseBody::Layout { .. }
+                    | ResponseBody::Placements { .. }
+                    | ResponseBody::Preview { .. }),
+                ) => {
+                    if matches!(body, ResponseBody::Layout { .. }) {
+                        self.spatial.pending_move = None;
+                        self.notice = "Map position saved.".into();
+                    }
+                    self.spatial.accept(&body);
+                    self.apply(body);
                 }
                 Update::Result(ResponseBody::StartOptions { id, preview }) => {
                     if let Screen::Workflow(dialog) = &mut self.screen
@@ -189,32 +239,9 @@ impl App {
                         _ => None,
                     };
                     self.apply(body);
-                    self.screen = Screen::Board;
-                    self.column = id
-                        .as_ref()
-                        .and_then(|id| {
-                            self.source
-                                .tasks
-                                .iter()
-                                .find(|task| task.record.as_ref().is_some_and(|r| &r.id == id))
-                        })
-                        .map(|task| match task.status {
-                            Status::Todo => 0,
-                            Status::Completed => 2,
-                            _ => 1,
-                        })
-                        .unwrap_or(0);
+                    self.screen = Screen::Map;
                     if let Some(id) = id {
-                        self.row = self
-                            .column_tasks(self.column)
-                            .iter()
-                            .position(|i| {
-                                self.source.tasks[*i]
-                                    .record
-                                    .as_ref()
-                                    .is_some_and(|r| r.id == id)
-                            })
-                            .unwrap_or(0);
+                        self.spatial.focus(&self.source, &id);
                     }
                     self.notice = if deleting {
                         "Task deleted. Files and branches are kept."
@@ -258,32 +285,19 @@ impl App {
                 .any(|task| task.record.as_ref().is_some_and(|r| &r.id == id))
         }) && matches!(self.screen, Screen::Details | Screen::Review)
         {
-            self.screen = Screen::Board;
+            self.screen = Screen::Map;
         }
-        if let Some(id) = selected
-            && let Some(task) = self
-                .source
-                .tasks
-                .iter()
-                .find(|task| task.record.as_ref().is_some_and(|r| r.id == id))
-        {
-            self.column = match task.status {
-                Status::Todo => 0,
-                Status::Completed => 2,
-                _ => 1,
-            };
-            if let Some(row) = self.column_tasks(self.column).iter().position(|i| {
-                self.source.tasks[*i]
-                    .record
-                    .as_ref()
-                    .is_some_and(|r| r.id == id)
-            }) {
-                self.row = row;
+        if let Some(id) = selected {
+            if !self.source.tasks.iter().any(|task| task.key() == id) {
+                self.spatial.selection = None;
+                self.graph_node = None;
             }
+        } else if !self.spatial.initialized {
+            self.spatial.selection = self.source.tasks.first().map(|task| task.key().to_owned());
         }
-        self.row = self
-            .row
-            .min(self.column_tasks(self.column).len().saturating_sub(1));
+        if let Some(message) = self.spatial.reconcile(&self.source) {
+            self.notice = message.into();
+        }
         if matches!(self.screen, Screen::Details)
             && revision
                 != self
@@ -334,24 +348,39 @@ impl App {
             .ok_or_else(|| anyhow::anyhow!("repository path must be UTF-8"))
     }
 
-    fn column_tasks(&self, column: usize) -> Vec<usize> {
-        self.source
-            .tasks
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| {
-                (match t.status {
-                    Status::Todo => 0,
-                    Status::Completed => 2,
-                    _ => 1,
-                } == column)
-                    .then_some(i)
-            })
-            .collect()
+    fn selected(&self) -> Option<usize> {
+        self.spatial
+            .selection
+            .as_deref()
+            .and_then(|id| self.source.tasks.iter().position(|task| task.key() == id))
     }
 
-    fn selected(&self) -> Option<usize> {
-        self.column_tasks(self.column).get(self.row).copied()
+    fn main_session(&mut self, start: bool) {
+        let Some(live) = &self.live else { return };
+        if self.simulation || self.fixture_execution {
+            self.notice = "Main sessions are only available in normal mode.".into();
+        } else if !kitty_grid::available() {
+            self.notice = "Open Menda directly in Kitty to use main sessions.".into();
+        } else if !self.connected {
+            self.notice = "Wait for Menda to connect first.".into();
+        } else if !self.main_session_pending {
+            let Some(index) = self.selected() else {
+                self.notice = "Select a task to use its main session.".into();
+                return;
+            };
+            match live.main_session(self.source.tasks[index].key().to_owned(), start) {
+                Ok(()) => {
+                    self.main_session_pending = true;
+                    self.notice = if start {
+                        "Preparing read-only main session…"
+                    } else {
+                        "Opening main session…"
+                    }
+                    .into();
+                }
+                Err(error) => self.notice = error.to_string(),
+            }
+        }
     }
 
     /// Returns true only when the user requests exit.
@@ -366,7 +395,7 @@ impl App {
         if let Screen::Delete(dialog) = &mut self.screen {
             match key.code {
                 KeyCode::Char('q') => return true,
-                KeyCode::Esc | KeyCode::Char('n') if !dialog.pending => self.screen = Screen::Board,
+                KeyCode::Esc | KeyCode::Char('n') if !dialog.pending => self.screen = Screen::Map,
                 KeyCode::Char('y') | KeyCode::Enter if !dialog.pending => match &dialog.target {
                     Target::Persistent { id, revision } => {
                         if let Some(live) = &self.live {
@@ -384,10 +413,8 @@ impl App {
                     }
                     Target::Demo(index) => match self.source.delete_demo(*index) {
                         Ok(()) => {
-                            self.screen = Screen::Board;
-                            self.row = self
-                                .row
-                                .min(self.column_tasks(self.column).len().saturating_sub(1));
+                            self.screen = Screen::Map;
+                            self.spatial.selection = None;
                             self.notice = "Demo task deleted.".into();
                         }
                         Err(error) => dialog.error = Some(error.into()),
@@ -399,7 +426,7 @@ impl App {
         }
         if let Screen::Form(form) = &mut self.screen {
             if key.code == KeyCode::Esc && !form.saving {
-                self.screen = Screen::Board;
+                self.screen = Screen::Map;
             } else if key.code == KeyCode::Char('s')
                 && key.modifiers.contains(KeyModifiers::CONTROL)
             {
@@ -423,6 +450,8 @@ impl App {
                     };
                     let operation = if form.repository_only {
                         Operation::RegisterProject {
+                            hex: None,
+                            name: None,
                             repo_path: repo_path.clone(),
                         }
                     } else {
@@ -458,13 +487,9 @@ impl App {
                 }
                 match self.source.save_demo(form.draft(), form.editing) {
                     Ok(index) => {
-                        self.column = 0;
-                        self.row = self
-                            .column_tasks(0)
-                            .iter()
-                            .position(|i| *i == index)
-                            .unwrap_or(0);
-                        self.screen = Screen::Board;
+                        self.spatial
+                            .focus(&self.source, self.source.tasks[index].key());
+                        self.screen = Screen::Map;
                         self.notice = "Saved demo Todo in memory. No execution was started.".into();
                     }
                     Err(message) => form.error = Some(message.into()),
@@ -477,9 +502,12 @@ impl App {
         if key.code == KeyCode::Char('q') {
             return true;
         }
+        if self.spatial_key(key) {
+            return false;
+        }
         match (&self.screen, key.code) {
             (
-                Screen::Board | Screen::Details | Screen::Review,
+                Screen::Map | Screen::Details | Screen::Review,
                 KeyCode::Char('s') | KeyCode::Char('a') | KeyCode::Char('f') | KeyCode::Char('c'),
             ) => {
                 self.open_workflow(key);
@@ -490,24 +518,11 @@ impl App {
             (Screen::Details, KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right) => {
                 self.move_graph(key.code);
             }
-            (Screen::Details, KeyCode::Char('o')) => {}
+            (Screen::Map | Screen::Details, KeyCode::Char('o' | 'O')) => {
+                self.main_session(key.code == KeyCode::Char('O'));
+            }
             (Screen::Details | Screen::Review, KeyCode::Char('h')) => self.load_history(),
-            (Screen::Board, KeyCode::Left | KeyCode::Char('h')) => {
-                self.column = self.column.saturating_sub(1);
-                self.row = 0;
-            }
-            (Screen::Board, KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab) => {
-                self.column = (self.column + 1).min(COLUMNS.len() - 1);
-                self.row = 0;
-            }
-            (Screen::Board, KeyCode::Down | KeyCode::Char('j')) => {
-                self.row =
-                    (self.row + 1).min(self.column_tasks(self.column).len().saturating_sub(1));
-            }
-            (Screen::Board, KeyCode::Up | KeyCode::Char('k')) => {
-                self.row = self.row.saturating_sub(1)
-            }
-            (Screen::Board, KeyCode::Char('n')) => {
+            (Screen::Map, KeyCode::Char('n')) => {
                 let mut draft = Draft::default();
                 if self.live.is_some() {
                     draft.repo = self
@@ -519,13 +534,13 @@ impl App {
                 }
                 self.screen = Screen::Form(self.form(draft, None));
             }
-            (Screen::Board, KeyCode::Char('p')) if self.live.is_some() => {
+            (Screen::Map, KeyCode::Char('p')) if self.live.is_some() => {
                 let mut form = TaskForm::new(Draft::default(), None);
                 form.repository_only = true;
                 form.values.truncate(1);
                 self.screen = Screen::Form(form);
             }
-            (Screen::Board | Screen::Details, KeyCode::Char('d') | KeyCode::Delete) => {
+            (Screen::Map | Screen::Details, KeyCode::Char('d') | KeyCode::Delete) => {
                 if let Some(index) = self.selected() {
                     let task = &self.source.tasks[index];
                     let target = task
@@ -555,9 +570,8 @@ impl App {
                     }
                 }
             }
-            (Screen::Board, KeyCode::Enter) if self.selected().is_some() => {
+            (Screen::Map, KeyCode::Enter) if self.selected().is_some() => {
                 self.screen = Screen::Details;
-                self.graph_node = None;
                 self.scroll = 0;
                 self.load_history();
             }
@@ -576,7 +590,7 @@ impl App {
                 self.request_review(false);
             }
             (Screen::Details | Screen::Review, KeyCode::Esc) => {
-                self.screen = Screen::Board;
+                self.screen = Screen::Map;
                 self.scroll = 0;
             }
             (Screen::Review, KeyCode::Down | KeyCode::Char('j')) => {
@@ -597,7 +611,19 @@ impl App {
 pub(crate) fn run_demo() -> io::Result<()> {
     run(App::demo())
 }
-pub(crate) fn run_live(paths: crate::paths::AppPaths) -> io::Result<()> {
+pub(crate) fn run_demo_large() -> io::Result<()> {
+    if kitty_grid::available() {
+        return kitty_grid::run_demo();
+    }
+    run(App::demo_large())
+}
+pub(crate) fn run_live(paths: crate::paths::AppPaths, graphical: bool) -> io::Result<()> {
+    if graphical
+        && paths.mode == crate::core::models::ExecutionMode::Preparation
+        && kitty_grid::available()
+    {
+        return kitty_grid::run_saved(paths);
+    }
     run(App::live(paths))
 }
 
@@ -606,6 +632,7 @@ fn run(mut app: App) -> io::Result<()> {
         let mut dirty = true;
         loop {
             dirty |= app.updates();
+            dirty |= app.spatial_tick();
             if dirty {
                 terminal.draw(|frame| view::render(frame, &mut app))?;
                 dirty = false;
@@ -627,293 +654,16 @@ fn run(mut app: App) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ratatui::{Terminal, backend::TestBackend};
-
-    fn press(app: &mut App, code: KeyCode) {
-        app.key(KeyEvent::new(code, KeyModifiers::NONE));
-    }
-
-    fn save(app: &mut App) {
-        app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
-    }
-
-    fn type_text(app: &mut App, text: &str) {
-        for character in text.chars() {
-            press(app, KeyCode::Char(character));
-        }
-    }
-
-    #[test]
-    fn disconnected_save_keeps_the_form_editable_and_can_be_retried() {
-        let mut app = App::demo();
-        let initial_count = app.source.tasks.len();
-        press(&mut app, KeyCode::Char('n'));
-        for value in ["/demo/repository", "Title", "Objective"] {
-            type_text(&mut app, value);
-            press(&mut app, KeyCode::Tab);
-        }
-        app.connected = false;
-        app.notice = "Restart the existing daemon.".into();
-        save(&mut app);
-        assert!(matches!(&app.screen, Screen::Form(form)
-            if !form.saving && form.values[1] == "Title"
-                && form.error.as_deref().is_some_and(|e| e.contains("Cannot save while disconnected"))));
-        assert_eq!(app.source.tasks.len(), initial_count);
-        type_text(&mut app, "Still editable");
-        app.connected = true;
-        save(&mut app);
-        assert!(matches!(app.screen, Screen::Board));
-        assert_eq!(app.source.tasks.len(), initial_count + 1);
-        assert_eq!(
-            app.source.tasks[app.selected().expect("saved task")]
-                .draft
-                .acceptance,
-            "Still editable"
-        );
-    }
-
-    #[test]
-    fn form_requires_repo_title_and_objective_before_saving() {
-        let mut app = App::demo();
-        let initial_count = app.source.tasks.len();
-        press(&mut app, KeyCode::Char('n'));
-        for value in ["/demo/repository", "Title", "Objective"] {
-            save(&mut app);
-            assert!(matches!(&app.screen, Screen::Form(form) if form.error.is_some()));
-            assert_eq!(app.source.tasks.len(), initial_count);
-            type_text(&mut app, value);
-            press(&mut app, KeyCode::Tab);
-        }
-        save(&mut app);
-        assert!(matches!(app.screen, Screen::Board));
-        let task = &app.source.tasks[app.selected().expect("saved task is selected")];
-        assert_eq!(task.status, Status::Todo);
-        assert_eq!(task.draft.objective, "Objective");
-        assert_eq!(task.draft.repo, "/demo/repository");
-        assert!(task.history.is_empty());
-        assert_eq!(task.step, None);
-    }
-
-    #[test]
-    fn edit_preserves_optional_notes_and_discard_leaves_saved_task_unchanged() {
-        let mut app = App::demo();
-        let original = app.source.tasks[0].draft.clone();
-        press(&mut app, KeyCode::Char('e'));
-        press(&mut app, KeyCode::Tab);
-        type_text(&mut app, " edited 🦀");
-        save(&mut app);
-        assert_eq!(
-            app.source.tasks[0].draft.title,
-            format!("{} edited 🦀", original.title)
-        );
-        assert_eq!(app.source.tasks[0].draft.acceptance, original.acceptance);
-        let saved = app.source.tasks[0].draft.clone();
-        press(&mut app, KeyCode::Char('e'));
-        type_text(&mut app, "discarded");
-        press(&mut app, KeyCode::Esc);
-        assert_eq!(app.source.tasks[0].draft, saved);
-    }
-
-    #[test]
-    fn navigation_opens_running_details_and_read_only_review() {
-        let mut app = App::demo();
-        press(&mut app, KeyCode::Right);
-        press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
-        assert!(matches!(app.screen, Screen::Details));
-        press(&mut app, KeyCode::Char('e'));
-        assert!(matches!(app.screen, Screen::Details));
-        press(&mut app, KeyCode::Esc);
-        for _ in 0..2 {
-            press(&mut app, KeyCode::Down);
-        }
-        press(&mut app, KeyCode::Char('r'));
-        assert!(matches!(app.screen, Screen::Review));
-        assert_eq!(
-            app.source.tasks[app.selected().expect("review selected")].status,
-            Status::NeedsReview
-        );
-    }
-
-    #[test]
-    fn empty_board_and_boundaries_have_no_phantom_selection() {
-        let mut app = App::demo();
-        app.source.tasks.clear();
-        for code in [
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::Enter,
-            KeyCode::Char('e'),
-            KeyCode::Char('r'),
-        ] {
-            press(&mut app, code);
-        }
-        assert_eq!(app.selected(), None);
-        assert!(matches!(app.screen, Screen::Board));
-        press(&mut app, KeyCode::Char('n'));
-        assert!(matches!(app.screen, Screen::Form(_)));
-    }
-
-    #[test]
-    fn whitespace_is_invalid_and_running_task_cannot_be_overwritten() {
-        let mut source = BoardCache::demo();
-        let mut draft = source.tasks[0].draft.clone();
-        draft.title = " \t ".into();
-        assert!(source.save_demo(draft, None).is_err());
-        let draft = source.tasks[0].draft.clone();
-        assert!(source.save_demo(draft, Some(2)).is_err());
-        assert_eq!(source.tasks[2].status, Status::Running);
-    }
-
-    #[test]
-    fn grouped_board_keeps_all_active_states_selectable() {
-        let mut app = App::demo();
-        assert_eq!(app.column_tasks(0), vec![0]);
-        assert_eq!(app.column_tasks(2), vec![6]);
-        press(&mut app, KeyCode::Right);
-        let mut visited = Vec::new();
-        for _ in 0..5 {
-            visited.push(app.source.tasks[app.selected().expect("active task")].status);
-            press(&mut app, KeyCode::Down);
-        }
-        assert_eq!(
-            visited,
-            vec![
-                Status::Queued,
-                Status::Running,
-                Status::Paused,
-                Status::NeedsReview,
-                Status::Blocked
-            ]
-        );
-        assert_eq!(app.row, 4, "down stops at the final grouped task");
-    }
-
-    #[test]
-    fn board_is_compact_and_modal_shows_all_fields_together() {
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
-        let mut app = App::demo();
-        terminal
-            .draw(|frame| view::render(frame, &mut app))
-            .expect("board");
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
-        for label in [
-            "Todo (1)",
-            "In Progress (5)",
-            "Done (1)",
-            "Repo: /demo/menda",
-            "Status: Todo",
-            "Time:",
-        ] {
-            assert!(text.contains(label), "board should show {label}");
-        }
-        for label in ["Agent:", "Activity:", "Attention:", "Step:"] {
-            assert!(!text.contains(label), "card should omit {label}");
-        }
-        press(&mut app, KeyCode::Char('n'));
-        for _ in 0..4 {
-            terminal
-                .draw(|frame| view::render(frame, &mut app))
-                .expect("modal");
-            let text: String = terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .map(|cell| cell.symbol())
-                .collect();
-            for label in [
-                "Demo | New Todo",
-                "Repository path *",
-                "Title *",
-                "Objective *",
-                "Acceptance criteria",
-                "Ctrl-S: save",
-            ] {
-                assert!(
-                    text.contains(label),
-                    "modal should show {label} at every focus position"
-                );
-            }
-            assert!(!text.contains("Constraints"));
-            press(&mut app, KeyCode::Tab);
-        }
-    }
-
-    #[test]
-    fn screens_render_at_narrow_sizes_and_large_inputs_without_panicking() {
-        for (width, height) in [(0, 0), (12, 5), (20, 10), (40, 15), (80, 24), (180, 40)] {
-            let mut terminal =
-                Terminal::new(TestBackend::new(width, height)).expect("test terminal");
-            let mut app = App::demo();
-            for column in 0..COLUMNS.len() {
-                app.column = column;
-                for screen in [Screen::Board, Screen::Details, Screen::Review] {
-                    app.screen = screen;
-                    terminal
-                        .draw(|frame| view::render(frame, &mut app))
-                        .expect("render fixture");
-                }
-            }
-            let mut form = TaskForm::new(Draft::default(), None);
-            form.values[0] = "🦀 long input\n".repeat(200);
-            app.screen = Screen::Form(form);
-            terminal
-                .draw(|frame| view::render(frame, &mut app))
-                .expect("render large form");
-            app.screen = Screen::Board;
-            app.source.tasks.clear();
-            terminal
-                .draw(|frame| view::render(frame, &mut app))
-                .expect("render empty board");
-        }
-    }
-}
+mod tests;
 
 #[cfg(test)]
-mod deletion_tests {
-    use super::*;
-
-    fn key(app: &mut App, code: KeyCode) {
-        app.key(KeyEvent::new(code, KeyModifiers::NONE));
-    }
-
-    #[test]
-    fn deletion_requires_confirmation_from_board_and_started_details() {
-        let mut app = App::demo();
-        let count = app.source.tasks.len();
-        key(&mut app, KeyCode::Char('d'));
-        assert!(matches!(app.screen, Screen::Delete(_)));
-        assert_eq!(app.source.tasks.len(), count);
-        key(&mut app, KeyCode::Esc);
-        assert!(matches!(app.screen, Screen::Board));
-        assert_eq!(app.source.tasks.len(), count);
-        key(&mut app, KeyCode::Delete);
-        key(&mut app, KeyCode::Char('y'));
-        assert_eq!(app.source.tasks.len(), count - 1);
-        assert_eq!(app.selected(), None);
-        key(&mut app, KeyCode::Right);
-        key(&mut app, KeyCode::Down);
-        key(&mut app, KeyCode::Char('d'));
-        assert!(matches!(app.screen, Screen::Delete(_)));
-        key(&mut app, KeyCode::Esc);
-        key(&mut app, KeyCode::Enter);
-        assert!(matches!(app.screen, Screen::Details));
-        key(&mut app, KeyCode::Char('d'));
-        assert!(matches!(app.screen, Screen::Delete(_)));
-        let count = app.source.tasks.len();
-        key(&mut app, KeyCode::Enter);
-        assert_eq!(app.source.tasks.len(), count - 1);
-    }
-}
+mod deletion_tests;
 
 #[cfg(test)]
 mod modal_tests;
+
+#[cfg(test)]
+mod style_tests;
+
+#[cfg(test)]
+mod large_demo_tests;

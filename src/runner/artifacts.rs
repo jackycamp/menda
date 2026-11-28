@@ -168,3 +168,43 @@ fn private_directory(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Open without following links; observations refer to the checked file descriptor.
+pub(super) fn preview_file(execution: &Execution) -> Result<(File, Observation), String> {
+    for path in execution.spec.artifacts.ancestors().take(4) {
+        private_directory(path)?;
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(execution.spec.artifacts.join("stdout.log"))
+        .map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+    {
+        return Err("preview log must be a private owned regular file".into());
+    }
+    if meta.len() > execution.spec.output_limit.min(8 * 1024 * 1024) {
+        return Err("preview log exceeds quota".into());
+    }
+    Ok((
+        file,
+        Observation {
+            device: meta.dev(),
+            inode: meta.ino(),
+            length: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        },
+    ))
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Observation {
+    device: u64,
+    inode: u64,
+    length: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}

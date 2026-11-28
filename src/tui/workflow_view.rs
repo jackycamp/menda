@@ -112,7 +112,7 @@ pub(super) fn details(task: &Task, attempts: &[Attempt], review_only: bool) -> S
     if attempts.is_empty() {
         text.push_str("No attempts loaded; press h to fetch history.\n");
     }
-    text.push_str("\ns: Start/Resume | r: review | a: approve simulation | f: feedback/clarification | Esc: board\n");
+    text.push_str("\ns: Start/Resume | r: review | a: approve simulation | f: feedback/clarification | Esc: map\n");
     text
 }
 fn effort(effort: Option<crate::core::settings::Effort>) -> &'static str {

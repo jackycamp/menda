@@ -285,7 +285,8 @@ fn retained_checkout_branch_remains_visible_after_completion() {
         .branch = long_branch.clone();
     let mut app = App::demo();
     app.source.tasks = vec![task];
-    app.column = 2;
+    app.spatial.selection = Some(app.source.tasks[0].key().to_owned());
+    app.spatial.selection = Some(app.source.tasks[0].key().to_owned());
     app.screen = crate::tui::Screen::Details;
     for (width, height) in [(80, 24), (40, 15)] {
         let mut terminal =
@@ -326,7 +327,7 @@ fn retained_checkout_branch_remains_visible_after_completion() {
         .state = State::Blocked {
         reason: "The checkout identity changed".into(),
     };
-    app.column = 1;
+    app.spatial.selection = Some(app.source.tasks[0].key().to_owned());
     let mut terminal =
         ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("terminal");
     terminal
@@ -407,7 +408,8 @@ fn late_history_keeps_the_selected_step_identity() {
         ExecutionPhase::Running,
     ));
     app.source.tasks = vec![task];
-    app.graph_node = Some(Step::Implement);
+    app.spatial.selection = Some(app.source.tasks[0].key().to_owned());
+    app.graph_node = Some(NodeKey::Role(Step::Implement));
     assert_eq!(app.task_graph().nodes.len(), 1);
     app.executions.insert(
         "task".into(),
@@ -423,11 +425,11 @@ fn late_history_keeps_the_selected_step_identity() {
         .expect("render");
     assert_eq!(
         app.graph_node,
-        Some(Step::Implement),
+        Some(NodeKey::Role(Step::Implement)),
         "new history must not move the selected role"
     );
     app.move_graph(KeyCode::Left);
-    assert_eq!(app.graph_node, Some(Step::Plan));
+    assert_eq!(app.graph_node, Some(NodeKey::Role(Step::Plan)));
 }
 
 #[test]
@@ -455,7 +457,8 @@ fn blocked_graph_and_response_dialog_retain_the_saved_reason_and_question() {
     let mut app = App::demo();
     app.simulation = true;
     app.source.tasks = vec![task];
-    app.column = 1;
+    app.spatial.selection = Some(app.source.tasks[0].key().to_owned());
+    app.spatial.selection = Some(app.source.tasks[0].key().to_owned());
     app.screen = Screen::Details;
     let mut terminal =
         ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("terminal");

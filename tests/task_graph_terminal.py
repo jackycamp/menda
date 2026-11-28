@@ -13,8 +13,8 @@ def main():
         root = Path(directory)
         terminal = Terminal(root, root, None, demo=True)
         try:
-            terminal.wait(lambda screen: "Demo" in screen and "Todo (1)" in screen, "demo board")
-            terminal.send("lj\r")
+            terminal.wait(lambda screen: "Demo" in screen and "Surveyor" in screen, "demo board")
+            terminal.send("\t\t\r")
             terminal.wait(lambda screen: "Demo details" in screen and "Results:" in screen, "task graph modal")
             for label in ("Add greeting function", "Running", "Plan", "Implement", "Open", "PR: —", "Branch: —"):
                 assert label in terminal.screen(), label

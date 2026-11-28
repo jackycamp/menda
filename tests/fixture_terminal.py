@@ -38,7 +38,7 @@ def main():
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(15)
                 stream.connect(str(data / "run/menda.sock"))
-                stream.sendall((json.dumps(dict(version=7, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)) + "\n").encode())
+                stream.sendall((json.dumps(dict(version=8, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)) + "\n").encode())
                 return json.loads(stream.makefile("rb").readline())
 
         def launch():
@@ -87,7 +87,7 @@ def main():
             terminal.quit()
             assert call("get_todo", id=active["id"])["todo"]["execution"]["id"] == execution_id
             terminal = launch()
-            terminal.send("l\r")
+            terminal.send(b"\x1b[H\r")  # Focus the saved task before opening details.
             terminal.wait(lambda screen: "FIXTURE EXECUTION" in screen and "Results:" in screen and "Running" in screen, "reconnected task graph")
             terminal.send("o")
             terminal.send("j")

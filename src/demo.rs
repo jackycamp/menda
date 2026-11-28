@@ -1,5 +1,8 @@
 //! Explicit in-memory fixtures, never a fallback for production state.
 
+pub(crate) mod graph;
+pub(crate) mod large;
+
 use crate::model::{Draft, Status, Task};
 
 pub(crate) fn fixtures() -> Vec<Task> {
@@ -54,6 +57,8 @@ pub(crate) fn fixtures() -> Vec<Task> {
         ),
     ] {
         tasks.push(Task {
+            demo_id: uuid::Uuid::new_v4().to_string(),
+            demo_graph: None,
             record: None,
             draft: Draft {
                 repo: "/demo/menda".into(),

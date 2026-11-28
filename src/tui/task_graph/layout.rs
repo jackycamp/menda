@@ -3,7 +3,7 @@
 use ratatui::{
     Frame,
     layout::{Position, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::Line,
     widgets::{Block, Padding, Paragraph, Wrap},
 };
@@ -244,18 +244,18 @@ pub(super) fn render(frame: &mut Frame, area: Rect, graph: &Graph, selected: usi
         let style = if selected {
             super::super::view::ACCENT
         } else {
-            Style::new().fg(Color::Gray)
+            super::super::style::MUTED
         };
         let padding = u16::from(rect.width >= CARD_WIDTH);
         let label = if rect.width < CARD_WIDTH && node.step == Some(Step::Assess) {
             "Assess"
         } else {
-            node.label
+            node.label.as_str()
         };
         frame.render_widget(
             Paragraph::new(vec![
                 Line::styled(label, Style::new().add_modifier(Modifier::BOLD)),
-                Line::styled(node.status, Style::new().fg(Color::Gray)),
+                Line::styled(node.status, super::super::style::MUTED),
             ])
             .wrap(Wrap { trim: false })
             .block(
@@ -327,7 +327,7 @@ fn draw_routes(frame: &mut Frame, area: Rect, routes: &[Route]) {
         };
         frame.buffer_mut()[(x, y)]
             .set_symbol(symbol)
-            .set_fg(Color::Gray);
+            .set_style(super::super::style::MUTED);
     }
     for route in routes {
         if let Some(&(x, y)) = route.points.last()
@@ -335,7 +335,7 @@ fn draw_routes(frame: &mut Frame, area: Rect, routes: &[Route]) {
         {
             frame.buffer_mut()[(x, y)]
                 .set_symbol(route.arrow)
-                .set_fg(Color::Gray);
+                .set_style(super::super::style::MUTED);
         }
     }
 }

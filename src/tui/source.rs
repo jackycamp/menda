@@ -7,17 +7,27 @@ use crate::ipc::{Change, Project, ResponseBody, Todo};
 use crate::model::{Draft, Status, Task};
 
 #[derive(Debug, Default)]
-pub(super) struct BoardCache {
+pub(super) struct TaskCache {
+    pub(super) placements: Vec<crate::core::layout::Placement>,
     pub(super) tasks: Vec<Task>,
     deleted: HashSet<String>,
     pub(super) projects: Vec<Project>,
 }
-impl BoardCache {
+impl TaskCache {
     pub(super) fn demo() -> Self {
         Self {
+            placements: vec![],
             tasks: crate::demo::fixtures(),
             projects: vec![],
             deleted: HashSet::new(),
+        }
+    }
+    pub(super) fn demo_large() -> Self {
+        let (tasks, placements) = crate::demo::large::fixtures();
+        Self {
+            tasks,
+            placements,
+            ..Self::default()
         }
     }
     pub(super) fn save_demo(
@@ -40,9 +50,19 @@ impl BoardCache {
     }
     pub(super) fn apply(&mut self, body: ResponseBody) {
         match body {
+            ResponseBody::Layout { placement, .. } => self.placement(placement),
+            ResponseBody::Placements { placements } => {
+                for placement in placements {
+                    self.placement(placement);
+                }
+            }
             ResponseBody::Snapshot {
-                projects, todos, ..
+                projects,
+                todos,
+                placements,
+                ..
             } => {
+                self.placements = placements;
                 self.projects = projects;
                 self.tasks.clear();
                 for todo in todos {
@@ -52,6 +72,7 @@ impl BoardCache {
             ResponseBody::Events { events, .. } => {
                 for event in events {
                     match event.payload {
+                        EventPayload::Layout { placement } => self.placement(placement),
                         EventPayload::Deleted { deleted_todo_id } => self.remove(&deleted_todo_id),
                         EventPayload::Todo(change) => self.change(*change),
                         EventPayload::Project { project } => self.project(project),
@@ -66,14 +87,41 @@ impl BoardCache {
             _ => {}
         }
     }
+    fn placement(&mut self, placement: crate::core::layout::Placement) {
+        if matches!(&placement.target, crate::core::layout::Target::Task { id } if self.deleted.contains(id))
+        {
+            return;
+        }
+        if let Some(old) = self
+            .placements
+            .iter_mut()
+            .find(|p| p.target == placement.target)
+        {
+            if old.revision <= placement.revision {
+                *old = placement;
+            }
+        } else {
+            self.placements.push(placement);
+        }
+    }
     pub(super) fn remove(&mut self, id: &str) {
+        self.placements.retain(
+            |p| !matches!(&p.target,crate::core::layout::Target::Task {id: value} if value==id),
+        );
         self.deleted.insert(id.into());
         self.tasks
             .retain(|task| task.record.as_ref().is_none_or(|record| record.id != id));
     }
 
     pub(super) fn delete_demo(&mut self, index: usize) -> Result<(), &'static str> {
-        self.tasks.get(index).ok_or("Task no longer exists.")?;
+        let key = self
+            .tasks
+            .get(index)
+            .ok_or("Task no longer exists.")?
+            .key()
+            .to_owned();
+        self.placements
+            .retain(|p| p.target != crate::core::layout::Target::Task { id: key.clone() });
         self.tasks.remove(index);
         Ok(())
     }
@@ -228,7 +276,7 @@ mod tests {
             database_id: "fixture".into(),
             sequence: 2,
         };
-        let mut cache = BoardCache::default();
+        let mut cache = TaskCache::default();
         cache.apply(ResponseBody::Mutation {
             change: Box::new(change.clone()),
             cursor: cursor.clone(),
@@ -262,7 +310,7 @@ mod ordering_tests {
             database_id: "fixture".into(),
             sequence: 3,
         };
-        let mut cache = BoardCache::default();
+        let mut cache = TaskCache::default();
         cache.apply(ResponseBody::Mutation {
             change: Box::new(Change {
                 project: project.clone(),

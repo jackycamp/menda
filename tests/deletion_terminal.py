@@ -32,7 +32,7 @@ def main():
             with socket.socket(socket.AF_UNIX) as stream:
                 stream.settimeout(15)
                 stream.connect(str(data / "run/menda.sock"))
-                stream.sendall((json.dumps(dict(version=7, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)) + "\n").encode())
+                stream.sendall((json.dumps(dict(version=8, request_id=f"check-{time.monotonic_ns()}", kind=kind, **fields)) + "\n").encode())
                 return json.loads(stream.makefile("rb").readline())
         def launch():
             terminal = Terminal(root, repo, data, fixture_execution=True)
@@ -51,7 +51,8 @@ def main():
             terminal.send("n")
             terminal.wait(lambda screen: "New Todo" in screen, "task form")
             terminal.send("\x15" + str(repo) + "\t" + title + "\tRetain workspace files\tKeep evidence\x13")
-            terminal.wait(lambda screen: "New Todo" not in screen and title in screen, "saved task")
+            terminal.wait(lambda screen: "New Todo" not in screen and "SELECTED TASK" in screen and title[:15] in screen, "saved task")
+            assert [task["title"] for task in call("list_todos")["todos"]] == [title], "saved full title"
         try:
             terminal = launch()
             save("Active deletion")
@@ -59,7 +60,7 @@ def main():
             terminal.wait(lambda screen: "Start FIXTURE subprocess?" in screen, "fixture Start")
             terminal.send("\t\t\r")
             active = task_status("running")
-            terminal.wait(lambda screen: "Status: Running" in screen, "running event applied")
+            terminal.wait(lambda screen: "Running" in screen, "running event applied")
             terminal.send("d")
             terminal.wait(lambda screen: "Delete task?" in screen, "active task confirmation on board")
             terminal.send("\r")
@@ -81,7 +82,10 @@ def main():
             terminal.send("d")
             terminal.wait(lambda screen: "Delete task?" in screen, "delete from started details")
             terminal.send("\r")
-            terminal.wait(lambda screen: "Delete task?" not in screen and "In Progress (0)" in screen, "cancelled task removed")
+            terminal.wait(lambda screen: "Delete task?" not in screen and "Surveyor" in screen and "Active deletion" not in screen and "SELECTED TASK" not in screen, "cancelled task removed")
+            terminal.send("\r")
+            terminal.drain(.1)
+            assert "Results:" not in terminal.screen(), "deleted task reopened"
             assert call("list_todos")["todos"] == []
             assert workspace.exists() and artifacts.joinpath("stdout.log").exists()
             save("Stopped blocked deletion")
@@ -91,11 +95,14 @@ def main():
             blocked = task_status("blocked")
             assert blocked["execution"]["phase"]["stopped"]
             blocked_workspace = Path(blocked["managed"]["path"])
-            terminal.wait(lambda screen: "Status: Blocked" in screen, "stopped event applied")
+            terminal.wait(lambda screen: "Blocked" in screen, "stopped event applied")
             terminal.send("d")
             terminal.wait(lambda screen: "Delete task?" in screen, "blocked deletion on board")
             terminal.send("\r")
-            terminal.wait(lambda screen: "Delete task?" not in screen and "In Progress (0)" in screen, "blocked deleted directly")
+            terminal.wait(lambda screen: "Delete task?" not in screen and "Surveyor" in screen and "Stopped blocked" not in screen and "SELECTED TASK" not in screen, "blocked deleted directly")
+            terminal.send("\r")
+            terminal.drain(.1)
+            assert "Results:" not in terminal.screen(), "deleted task reopened"
             assert call("list_todos")["todos"] == []
             assert blocked_workspace.joinpath("fixture-output.txt").exists()
             assert (repo / "original.txt").read_bytes() == b"original dirty bytes\0\xff"
@@ -110,6 +117,9 @@ def main():
             while (data / "run/menda.sock").exists() and time.monotonic() < deadline:
                 time.sleep(.02)
             terminal = launch()
+            terminal.send("\r")
+            terminal.drain(.1)
+            assert "Results:" not in terminal.screen(), "deleted task reopened"
             assert call("list_todos")["todos"] == []
             assert workspace.exists() and blocked_workspace.exists() and artifacts.exists()
             terminal.quit()

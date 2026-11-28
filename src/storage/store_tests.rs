@@ -1,7 +1,7 @@
 use super::*;
 use crate::ipc::VERSION;
 
-fn draft(directory: &std::path::Path) -> TodoDraft {
+pub(super) fn draft(directory: &std::path::Path) -> TodoDraft {
     let repo = directory.join("repo");
     if !repo.exists() {
         std::fs::create_dir_all(&repo).expect("fixture repo");
@@ -44,12 +44,75 @@ fn draft(directory: &std::path::Path) -> TodoDraft {
     }
 }
 
-fn request(id: &str, operation: Operation) -> Request {
+pub(super) fn request(id: &str, operation: Operation) -> Request {
     Request {
         version: VERSION,
         request_id: id.into(),
         operation,
     }
+}
+
+#[test]
+fn main_session_binding_survives_restart_and_is_not_replaced() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("db");
+    let mut store = Store::open(&path).unwrap();
+    let created = store
+        .handle(&request(
+            "save",
+            Operation::CreateTodo {
+                draft: draft(folder.path()),
+            },
+        ))
+        .unwrap();
+    let ResponseBody::Mutation { change, .. } = created else {
+        panic!("saved Todo")
+    };
+    let id = change.todo.id.clone();
+    let read = request("read-session", Operation::GetMainSession { id: id.clone() });
+    let ResponseBody::MainSession {
+        revision,
+        workspace,
+        session_id: None,
+        ..
+    } = store.handle(&read).unwrap()
+    else {
+        panic!("a new task does not start a session")
+    };
+    let first = Uuid::new_v4().to_string();
+    let bind = |session_id, revision| Operation::BindMainSession {
+        id: id.clone(),
+        expected_revision: revision,
+        workspace: workspace.clone(),
+        session_id,
+    };
+    assert_eq!(
+        store
+            .handle(&request("stale", bind(first.clone(), revision - 1)))
+            .unwrap_err()
+            .code,
+        "stale"
+    );
+    store
+        .handle(&request("bind", bind(first.clone(), revision)))
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(&path).unwrap();
+    let saved = store.handle(&read).unwrap();
+    assert!(
+        matches!(&saved, ResponseBody::MainSession { session_id: Some(found), .. } if found == &first)
+    );
+    assert_eq!(
+        store
+            .handle(&request("race", bind(Uuid::new_v4().to_string(), revision)))
+            .unwrap(),
+        saved
+    );
+    store
+        .connection
+        .execute("UPDATE todos SET status='running' WHERE id=?1", [&id])
+        .unwrap();
+    assert_eq!(store.handle(&read).unwrap_err().code, "busy");
 }
 
 fn counts(store: &Store) -> (i64, i64, i64, i64) {
@@ -182,14 +245,34 @@ fn stale_update_changes_neither_todo_nor_project_and_success_can_be_retried() {
         store.handle(&stale).expect_err("stale update").code,
         "stale_revision"
     );
-    assert_eq!(counts(&store), (2, 1, 2, 2));
-    let ResponseBody::Snapshot { todos, cursor, .. } = store
+    assert_eq!(counts(&store), (2, 1, 3, 2));
+    let ResponseBody::Snapshot {
+        todos,
+        cursor,
+        placements,
+        ..
+    } = store
         .handle(&request("snapshot", Operation::Snapshot))
         .expect("snapshot")
     else {
         panic!("expected snapshot")
     };
-    assert_eq!(cursor.sequence, 2);
+    assert_eq!(cursor.sequence, 3);
+    let position = |target: crate::core::layout::Target| {
+        placements
+            .iter()
+            .find(|p| p.target == target)
+            .expect("saved position")
+            .hex
+    };
+    assert_eq!(
+        position(crate::core::layout::Target::Task {
+            id: todos[0].id.clone()
+        }),
+        position(crate::core::layout::Target::Project {
+            id: todos[0].project_id.clone()
+        })
+    );
     assert_eq!(todos[0].title, "Edited");
     assert_eq!(todos[0].revision, 2);
 }
