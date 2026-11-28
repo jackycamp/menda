@@ -231,7 +231,10 @@ impl vte::Perform for Input {
                 self.opening = true;
                 self.stop_zoom();
             }
-            'n' if self.saved => self.focus_actions.push(Action::NewTask(self.camera)),
+            'n' if self.saved => {
+                self.stop_zoom();
+                self.focus_actions.push(Action::NewTask(self.camera));
+            }
             't' if self.saved => self.focus_actions.push(Action::NextProject),
             'm' if self.saved => self.minimap_hidden = !self.minimap_hidden,
             'p' if self.saved => {

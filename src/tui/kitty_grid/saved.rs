@@ -92,7 +92,7 @@ impl SavedMap {
             input.task_form(project.name.clone(), project.id.clone());
             None
         } else {
-            Some("Select a territory with t or create one with p first.".into())
+            Some("Point the crosshair at a territory. t jumps to one, p creates one.".into())
         }
     }
 

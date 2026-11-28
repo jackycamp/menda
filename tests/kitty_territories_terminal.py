@@ -95,7 +95,7 @@ def main():
             terminal = open_map()
             terminal.wait(visible("Press p"), "connection to the empty map")
             terminal.send("n")
-            terminal.wait(visible("Select a territory"), "task requires a project")
+            terminal.wait(visible("Point the crosshair at a territory"), "task requires a project")
             new_project(terminal, first, "Orchard")
             initial = ipc("snapshot")
             assert len(initial["projects"]) == 1 and initial["todos"] == []
@@ -106,7 +106,8 @@ def main():
             terminal.send("hhhhhh")
             new_project(terminal, second, "Harbor")
             new_task(terminal, "Harbor", "Check release notes", "Read the release notes.")
-            terminal.send("t")
+            # Pan directly back to Orchard without changing the Harbor focus.
+            terminal.send("llllll")
             new_task(terminal, "Orchard", "Verify config defaults", "Check the default target.")
             snapshot = ipc("snapshot")
             owner = {p["name"]: p["id"] for p in snapshot["projects"]}
@@ -125,6 +126,14 @@ def main():
             q, r = cells["task", second_task["id"]]
             dq, dr = q - origin[0], r - origin[1]
             assert max(abs(dq), abs(dr), abs(dq + dr)) == 1
+
+            # Focus still points at the new task, but empty land must not fall
+            # back to that project.
+            terminal.send("llllllllllll")
+            terminal.send("n")
+            terminal.wait(visible("Point the crosshair at a territory"), "empty crosshair rejects stale focus")
+            assert "New task in" not in terminal.screen()
+            assert ipc("snapshot")["todos"] == snapshot["todos"]
 
             terminal.send(b"\x1b[27u")
             terminal.wait(lambda screen: "Check the default target." not in screen, "dismissed task card")

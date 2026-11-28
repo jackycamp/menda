@@ -165,9 +165,10 @@ fn run(mut saved: Option<saved::SavedMap>) -> io::Result<()> {
                     }
                     Action::NewTask(camera) => {
                         if let Some(live) = &saved {
-                            let project = focus.project().or(display
+                            // Focus can remain on a different territory during panning.
+                            let project = display
                                 .hit(view, camera)?
-                                .and_then(|cell| display.scene.owner(cell)));
+                                .and_then(|cell| display.scene.owner(cell));
                             update = live.task_form(&mut input, &display.scene, project);
                         }
                     }
