@@ -140,9 +140,6 @@ fn spawn_daemon(paths: &AppPaths) -> Result<()> {
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(&log_path)?;
     let mut command = Command::new(&executable);
-    if paths.mode == crate::core::models::ExecutionMode::Simulation {
-        command.arg("--simulate");
-    }
     if paths.mode == crate::core::models::ExecutionMode::FixtureExecution {
         command.arg("--fixture-execution");
     }
@@ -182,7 +179,11 @@ pub(crate) fn data_directory(args: &[String]) -> Result<(PathBuf, &[String])> {
 
 #[cfg(feature = "desktop")]
 async fn exchange(paths: &AppPaths, request: &Request) -> Result<Response> {
-    let mut stream = connect_or_start(paths).await?;
+    exchange_on(connect_or_start(paths).await?, request).await
+}
+
+#[cfg(feature = "desktop")]
+async fn exchange_on(mut stream: UnixStream, request: &Request) -> Result<Response> {
     send(&mut stream, request).await?;
     let frame = timeout(
         IO_TIMEOUT,
@@ -216,6 +217,19 @@ pub(crate) async fn request(paths: &AppPaths, operation: Operation) -> Result<Re
 #[cfg(feature = "desktop")]
 pub(crate) async fn exchange_body(paths: &AppPaths, request: &Request) -> Result<ResponseBody> {
     match exchange(paths, request).await?.body {
+        ResponseBody::Error { message, .. } => bail!("{message}"),
+        body => Ok(body),
+    }
+}
+
+/// Read from an existing daemon without creating one from a background viewer.
+#[cfg(feature = "desktop")]
+pub(crate) async fn request_existing(
+    paths: &AppPaths,
+    operation: Operation,
+) -> Result<ResponseBody> {
+    let stream = handshake(UnixStream::connect(paths.socket()).await?, paths.mode).await?;
+    match exchange_on(stream, &new_request(operation)).await?.body {
         ResponseBody::Error { message, .. } => bail!("{message}"),
         body => Ok(body),
     }
@@ -269,20 +283,13 @@ async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
 pub(crate) fn mode_args(
     args: &[String],
 ) -> Result<(crate::core::models::ExecutionMode, &[String])> {
-    if args
-        .first()
-        .is_some_and(|arg| arg == "--simulate" || arg == "--fixture-execution")
-    {
+    if args.first().is_some_and(|arg| arg == "--fixture-execution") {
         anyhow::ensure!(
             args.get(1).is_some_and(|arg| arg == "--data-dir"),
-            "fixture/simulation mode requires an explicit --data-dir path"
+            "fixture mode requires an explicit --data-dir path"
         );
         Ok((
-            if args[0] == "--simulate" {
-                crate::core::models::ExecutionMode::Simulation
-            } else {
-                crate::core::models::ExecutionMode::FixtureExecution
-            },
+            crate::core::models::ExecutionMode::FixtureExecution,
             &args[1..],
         ))
     } else {

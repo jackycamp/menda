@@ -3,6 +3,7 @@ use crate::core::snapshot::Snapshot;
 use crate::ipc::Fault;
 use rusqlite::{Connection, Transaction, params};
 
+#[cfg(test)]
 pub(super) fn record(
     transaction: &Transaction<'_>,
     snapshot: &Snapshot,

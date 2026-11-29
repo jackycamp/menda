@@ -15,7 +15,6 @@ mod git_command;
 mod ipc;
 mod paths;
 mod runner;
-mod simulation;
 mod snapshots;
 mod storage;
 mod supervision;
@@ -25,7 +24,7 @@ use std::process::ExitCode;
 
 use core::models::ExecutionMode;
 
-const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate]\n       menda --simulate --data-dir ABSOLUTE_PATH ipc\n       menda --fixture-execution --data-dir ABSOLUTE_PATH ipc";
+const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate]\n       menda --fixture-execution --data-dir ABSOLUTE_PATH ipc";
 
 /// Open the saved desktop map or handle a headless command.
 pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
@@ -76,7 +75,7 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
                             desktop_unavailable()
                         }
                     }
-                    [] => anyhow::bail!("fixture and simulation modes require the ipc command"),
+                    [] => anyhow::bail!("fixture mode requires the ipc command"),
                     _ => anyhow::bail!("{USAGE}"),
                 }
             })(),
@@ -100,7 +99,7 @@ pub fn daemon(args: impl IntoIterator<Item = String>) -> ExitCode {
     }
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "Usage: mendad [--data-dir ABSOLUTE_PATH] | mendad --simulate --data-dir ABSOLUTE_PATH | mendad --fixture-execution --data-dir ABSOLUTE_PATH\n\nForeground local Todo daemon; default data directory: ~/.menda.\nAuthorized Start runs the configured Codex workflow. Use Ctrl-C or an IPC shutdown request to stop."
+            "Usage: mendad [--data-dir ABSOLUTE_PATH] | mendad --fixture-execution --data-dir ABSOLUTE_PATH\n\nForeground local Todo daemon; default data directory: ~/.menda.\nRun starts a supervised Codex session from a task prompt. Use Ctrl-C or an IPC shutdown request to stop."
         );
         return ExitCode::SUCCESS;
     }

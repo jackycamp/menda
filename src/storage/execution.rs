@@ -1,6 +1,10 @@
 //! Durable subprocess intent, cancellation precedence, result persistence, and restart fencing.
+#[path = "lead_runs.rs"]
+mod lead;
+pub(super) use lead::{run, session, stop};
+
 use super::{Store, read_project, record_change, timestamp, todo};
-use crate::core::execution::{Execution, FixtureScenario, Phase, Spec, Update};
+use crate::core::execution::{Dispatch, Execution, FixtureScenario, Phase, Spec, Update};
 use crate::core::models::{ExecutionMode, TodoStatus};
 use crate::ipc::{Change, Fault, ResponseBody, Todo};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -36,7 +40,7 @@ pub(super) fn prepare(
         .join("executions")
         .join(&id);
     let executable = std::env::current_exe().map_err(|e| Fault::new("execution", e.to_string()))?;
-    let execution=Execution { id:id.clone(),workstream_id:task.id.clone(),launch_token:token.clone(),fixture:true,scenario:Some(scenario),contract:Default::default(),native_result:None,
+    let execution=Execution { id:id.clone(),workstream_id:task.id.clone(),launch_token:token.clone(),fixture:true,scenario:Some(scenario),legacy_contract:None,native_result:None,lead:None,
         spec:Spec { executable,arguments:vec!["--fixture-child".into(),scenario.name().into(),id.clone(),token.clone(),artifacts.join("fixture-result.json").to_string_lossy().into_owned()],directory:managed.path.clone(),prompt:serde_json::json!({"fixture":true,"execution_id":id,"objective":task.objective,"acceptance":task.acceptance}).to_string(),timeout_seconds:managed.effective.step_timeout_seconds,output_limit:1024*1024,artifacts,permission:"fixed local fixture process; no provider; process-group supervision is not a filesystem sandbox".into() },
         phase:Phase::LaunchIntended,process:None,cancellation_requested:false,intended_at:timestamp()?,finished_at:None };
     transaction.execute(
@@ -93,7 +97,7 @@ fn persist(
         "UPDATE executions SET record=?1,active=?2 WHERE id=?3",
         params![
             serde_json::to_string(execution)?,
-            !matches!(execution.phase, Phase::Finished { stopped: true, .. }),
+            !execution.phase.stopped(),
             execution.id
         ],
     )?;
@@ -182,7 +186,7 @@ impl Store {
                 serde_json::from_str(&json)?,
             )));
         }
-        self.prepare_next_exec()
+        Ok(Dispatch::Idle)
     }
     pub(crate) fn execution_job(
         &mut self,
@@ -193,20 +197,26 @@ impl Store {
             load(&self.connection, id)?
         } else {
             match self.dispatch()? {
-                crate::core::execution::Dispatch::Launch(execution) => *execution,
-                crate::core::execution::Dispatch::Idle
-                | crate::core::execution::Dispatch::Changed => return Ok(None),
+                Dispatch::Launch(execution) => *execution,
+                Dispatch::Idle => return Ok(None),
             }
         };
+        if id.is_none() && matches!(update, Update::Interrupted { .. }) && execution.lead.is_none()
+        {
+            return Ok(None);
+        }
         if matches!(update, Update::Inspect)
             && id.is_some()
             && matches!(execution.phase, Phase::LaunchIntended)
         {
-            if matches!(
-                execution.contract,
-                crate::core::provider::ResultContract::Codex(_)
-            ) {
-                super::exec::validate_launch(&self.connection, &execution)?;
+            if let Some(lead) = &execution.lead {
+                lead::verify_workspace(&lead.workspace)?;
+                if lead.workspace.path != execution.spec.directory {
+                    return Err(Fault::new(
+                        "workspace",
+                        "Launch directory does not match the run.",
+                    ));
+                }
             } else {
                 let task = todo(&self.connection, &execution.workstream_id)?;
                 let managed = task
@@ -227,11 +237,8 @@ impl Store {
         if matches!(update, Update::Inspect) {
             return Ok(Some(execution));
         }
-        if matches!(
-            execution.contract,
-            crate::core::provider::ResultContract::Codex(_)
-        ) {
-            return self.native_update(execution, update);
+        if execution.lead.is_some() {
+            return self.lead_update(execution, update);
         }
         let mut execution = execution;
         let transaction = self.connection.transaction()?;
@@ -279,6 +286,12 @@ impl Store {
                 )
             }
             Update::Inspect => unreachable!("inspection returned before transaction"),
+            Update::SessionStarted(_) | Update::Interrupted { .. } => {
+                return Err(Fault::new(
+                    "execution",
+                    "Lead update on a fixture execution.",
+                ));
+            }
         };
         persist(&transaction, &self.database_id, &execution, status, kind)?;
         transaction.commit()?;
@@ -294,6 +307,9 @@ impl Store {
         };
         for record in records {
             let mut execution: Execution = serde_json::from_str(&record)?;
+            if matches!(execution.phase, Phase::Interrupted { .. }) {
+                continue;
+            }
             let observation = execution
                 .process
                 .as_ref()
@@ -306,18 +322,22 @@ impl Store {
                 })
                 .unwrap_or_else(|| "spawn ownership metadata absent".into());
             execution.phase = Phase::Interrupted {
+                stopped: false,
                 reason: format!(
-                    "Restart fenced execution; {observation}. Descendants and partial side effects are uncertain. No signals or replacement; Resume disabled; reservation retained."
+                    "The daemon restarted. Menda cannot confirm termination ({observation}). Menda kept ownership and did not start a replacement."
                 ),
             };
+            execution.finished_at = Some(timestamp()?);
             let transaction = self.connection.transaction()?;
-            persist(
-                &transaction,
-                &self.database_id,
-                &execution,
-                TodoStatus::Blocked,
-                "ExecutionInterrupted",
-            )?;
+            let (status, kind) = if execution.lead.is_some() {
+                (
+                    todo(&transaction, &execution.workstream_id)?.status,
+                    "RunInterrupted",
+                )
+            } else {
+                (TodoStatus::Blocked, "ExecutionInterrupted")
+            };
+            persist(&transaction, &self.database_id, &execution, status, kind)?;
             transaction.commit()?;
         }
         Ok(())

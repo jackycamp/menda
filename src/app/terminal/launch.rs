@@ -1,22 +1,13 @@
-//! Resolve an explicit terminal launch without changing task or session records.
+//! Resolve an exact, stopped Codex run for interactive resume.
 
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::config::Provider;
+use crate::adapters::codex;
+use crate::core::settings::Provider;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::paths::AppPaths;
-
-const RESUME_OPTIONS: [&str; 5] = [
-    "--no-daemon",
-    "--sandbox",
-    "read-only",
-    "--ask-for-approval",
-    "never",
-];
-const DISABLED_RESUME_FEATURES: [&str; 4] = ["hooks", "apps", "plugins", "multi_agent"];
 
 pub(super) struct Launch {
     pub(super) program: String,
@@ -25,74 +16,33 @@ pub(super) struct Launch {
 }
 
 impl Launch {
-    pub(super) fn prepare(id: String, paths: AppPaths, provider: Provider) -> Result<Self> {
-        let (config, cwd, linked) = crate::app::runtime()?.block_on(async {
-            let ResponseBody::Config { config, .. } =
-                client::request(&paths, Operation::GetConfig).await?
-            else {
-                bail!("expected the agent configuration");
-            };
-            let ResponseBody::MainSession {
-                workspace,
-                session_id,
-                ..
-            } = client::request(&paths, Operation::GetMainSession { id }).await?
-            else {
-                bail!("expected the task's workspace");
-            };
-            Ok((*config, workspace.path, session_id))
-        })?;
-        ensure!(cwd.is_dir(), "workspace does not exist: {}", cwd.display());
-        let executable = match provider {
-            Provider::Codex => &config.codex.command,
-            Provider::Claude => &config.claude.command,
+    pub(super) fn prepare(id: String, execution_id: String, paths: AppPaths) -> Result<Self> {
+        let ResponseBody::RunSession {
+            provider,
+            session_id,
+            directory,
+            executable,
+        } = crate::app::runtime()?.block_on(client::request_existing(
+            &paths,
+            Operation::GetRunSession { id, execution_id },
+        ))?
+        else {
+            bail!("Expected the saved agent session.");
         };
+        ensure!(
+            provider == Provider::Codex,
+            "This provider does not support interactive resume."
+        );
+        let program =
+            codex::executable(&executable).map_err(|fault| anyhow::anyhow!("{}", fault.message))?;
         Ok(Self {
-            program: resolve_program(executable)?,
-            args: arguments(provider, linked),
-            cwd,
+            program: program
+                .into_os_string()
+                .into_string()
+                .ok()
+                .context("Codex executable path is not UTF-8.")?,
+            args: codex::resume_arguments(session_id),
+            cwd: directory,
         })
     }
-}
-
-pub(super) fn label(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Codex => "Codex",
-        Provider::Claude => "Claude Code",
-    }
-}
-
-fn arguments(provider: Provider, linked: Option<String>) -> Vec<String> {
-    let Some(id) = linked.filter(|_| provider == Provider::Codex) else {
-        return Vec::new();
-    };
-    let mut args = vec!["resume".into(), id];
-    args.extend(RESUME_OPTIONS.map(str::to_owned));
-    for feature in DISABLED_RESUME_FEATURES {
-        args.extend(["--disable".into(), feature.into()]);
-    }
-    args
-}
-
-fn resolve_program(path: &Path) -> Result<String> {
-    let executable = |candidate: &Path| {
-        candidate
-            .metadata()
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-    };
-    let resolved = if path.is_absolute() {
-        executable(path).then(|| path.to_owned())
-    } else {
-        let dirs = std::env::var_os("PATH").context("PATH is not set")?;
-        std::env::split_paths(&dirs)
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(path))
-            .find(|candidate| executable(candidate))
-    };
-    resolved
-        .and_then(|path| path.into_os_string().into_string().ok())
-        .with_context(|| format!(
-            "could not find an executable at {}; install the CLI or set its command in menda.conf",
-            path.display()
-        ))
 }

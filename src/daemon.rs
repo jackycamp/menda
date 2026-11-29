@@ -1,4 +1,4 @@
-//! Single-owner local daemon. No scheduler or provider processes exist in task 02.
+//! Single-owner local daemon for task records and supervised provider runs.
 
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
@@ -29,42 +29,13 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
     std::fs::set_permissions(paths.socket(), std::fs::Permissions::from_mode(0o600))?;
     let (changes, _) = broadcast::channel(NOTIFICATION_QUEUE);
     let wake = Arc::new(Notify::new());
-    let scheduler = if mode == crate::core::models::ExecutionMode::Simulation {
-        let database = database.clone();
-        let changes = changes.clone();
-        let wake = wake.clone();
-        Some(tokio::spawn(async move {
-            loop {
-                wake.notified().await;
-                loop {
-                    match database.tick().await {
-                        Ok(Some(_)) => {
-                            let _ = changes.send(());
-                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                        }
-                        Ok(None) => break,
-                        Err(error) => {
-                            eprintln!("mendad: simulation stopped: {error:#}");
-                            break;
-                        }
-                    }
-                }
-            }
-        }))
-    } else {
-        None
-    };
     let (stop_sender, mut stop_receiver) = watch::channel(false);
-    let fixture_supervisor = if mode != crate::core::models::ExecutionMode::Simulation {
-        Some(tokio::spawn(crate::supervision::run(
-            database.clone(),
-            wake.clone(),
-            changes.clone(),
-            stop_receiver.clone(),
-        )))
-    } else {
-        None
-    };
+    let supervisor = tokio::spawn(crate::supervision::run(
+        database.clone(),
+        wake.clone(),
+        changes.clone(),
+        stop_receiver.clone(),
+    ));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let capacity = Arc::new(Semaphore::new(MAX_CLIENTS));
     let mut clients = JoinSet::new();
@@ -76,10 +47,11 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
                         if let Ok(permit) = capacity.clone().try_acquire_owned() {
                             let database = database.clone();
                             let changes = changes.clone();
-                            let stop = stop_sender.clone();let wake=wake.clone();
+                            let stop = stop_sender.clone();
+                            let wake = wake.clone();
                             clients.spawn(async move {
                                 let _permit = permit;
-                                if let Err(error) = connection(stream, database, changes, stop,wake,mode).await {
+                                if let Err(error) = connection(stream, database, changes, stop, wake, mode).await {
                                     eprintln!("mendad: connection closed: {error:#}");
                                 }
                             });
@@ -99,14 +71,8 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
     // Disconnect clients, then drain any already accepted database work before
     // releasing ownership. No work is dispatched on shutdown or subsequent start.
     drop(listener);
-    if let Some(scheduler) = scheduler {
-        scheduler.abort();
-        let _ = scheduler.await;
-    }
     let _ = stop_sender.send(true);
-    if let Some(supervisor) = fixture_supervisor {
-        let _ = supervisor.await;
-    }
+    let _ = supervisor.await;
     clients.abort_all();
     while clients.join_next().await.is_some() {}
     drop(database);

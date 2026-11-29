@@ -13,6 +13,7 @@ use crate::ipc::{Cursor, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
 use super::map::{Status, World};
+use super::run_card;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Activity {
@@ -27,9 +28,10 @@ impl Activity {
             TodoStatus::Queued => Self::new(Status::Queued, None),
             TodoStatus::Running => Self::new(Status::Running, None),
             TodoStatus::Blocked => Self::blocked(task),
-            TodoStatus::NeedsReview => {
-                Self::new(Status::Waiting, Some("Review and approve the result."))
-            }
+            TodoStatus::NeedsReview => Self::new(
+                Status::Waiting,
+                Some("The previous workflow left a review result."),
+            ),
             TodoStatus::Completed => Self::new(Status::Completed, None),
             TodoStatus::Cancelling => Self::new(Status::Cancelling, None),
             TodoStatus::Cancelled => Self::new(Status::Stopped, None),
@@ -48,7 +50,7 @@ impl Activity {
                 return Self::new(
                     Status::Waiting,
                     Some(if response.is_some() {
-                        "Answer saved. Resume the task to continue."
+                        "The previous workflow saved an answer."
                     } else {
                         question
                     }),
@@ -58,6 +60,7 @@ impl Activity {
             _ => None,
         };
         if let Some(run) = &task.execution
+            && run.lead.is_none()
             && !run.cancellation_requested
             && let execution::Phase::Finished {
                 success,
@@ -86,8 +89,14 @@ impl Activity {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct SavedState {
+    activity: Activity,
+    run: run_card::State,
+}
+
 struct Statuses {
-    by_task: HashMap<String, Activity>,
+    by_task: HashMap<String, SavedState>,
     cursor: Cursor,
 }
 
@@ -128,6 +137,15 @@ impl Feed {
         self.pending_creates.insert(id, cursor);
     }
 
+    pub fn run_state(&self, id: &str) -> Option<run_card::State> {
+        self.updates
+            .borrow()
+            .as_ref()?
+            .by_task
+            .get(id)
+            .map(|state| state.run.clone())
+    }
+
     pub fn sync(&mut self, world: &mut World) -> bool {
         let refresh =
             self.updates.has_changed().unwrap_or(false) || !self.pending_creates.is_empty();
@@ -140,7 +158,7 @@ impl Feed {
             world.sync_tasks(|task| {
                 let Some(id) = &task.id else { return true };
                 if let Some(status) = statuses.by_task.get(id) {
-                    task.activity.clone_from(status);
+                    task.activity.clone_from(&status.activity);
                     true
                 } else {
                     self.pending_creates.contains_key(id)
@@ -212,9 +230,10 @@ async fn subscribe(
     }
 }
 
-fn project_status(task: Todo) -> (String, Activity) {
+fn project_status(task: Todo) -> (String, SavedState) {
     let activity = Activity::saved(&task);
-    (task.id, activity)
+    let run = run_card::State::saved(&task);
+    (task.id, SavedState { activity, run })
 }
 
 #[cfg(test)]
@@ -303,6 +322,7 @@ mod tests {
 
         task.execution.as_mut().expect("fixture execution").phase = execution::Phase::Interrupted {
             reason: "Lost connection".into(),
+            stopped: false,
         };
         assert_eq!(Activity::saved(&task).kind, Status::Blocked);
         task.status = TodoStatus::Cancelled;

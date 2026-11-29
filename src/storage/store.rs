@@ -2,12 +2,12 @@
 mod checkout;
 #[path = "deletion.rs"]
 mod deletion;
-#[path = "exec/mod.rs"]
-mod exec;
 #[path = "execution.rs"]
 mod execution;
 #[path = "hex_layout.rs"]
 mod hex_layout;
+#[path = "history.rs"]
+mod history;
 #[path = "layout.rs"]
 mod layout;
 #[path = "main_session.rs"]
@@ -16,8 +16,6 @@ mod main_session;
 mod managed;
 #[path = "reservations.rs"]
 mod reservations;
-#[path = "simulation.rs"]
-mod simulation;
 #[path = "snapshots.rs"]
 mod snapshots;
 use std::path::Path;
@@ -28,6 +26,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::core::models::ExecutionMode;
 use crate::ipc::protocol::{EVENT_BATCH, MAX_RESPONSE, TodoStatus};
 use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
@@ -71,9 +70,11 @@ impl Store {
                 .map(|json| serde_json::from_str::<crate::core::models::ExecutionMode>(&json))
                 .transpose()?
                 .unwrap_or_default();
-            if saved_mode != mode {
+            let archived_simulation =
+                saved_mode == ExecutionMode::Simulation && mode == ExecutionMode::Preparation;
+            if saved_mode != mode && !archived_simulation {
                 bail!(
-                    "application directory mode mismatch; use a separate directory for --simulate or --fixture-execution"
+                    "application directory mode mismatch; use a separate directory for --fixture-execution"
                 );
             }
         }
@@ -188,26 +189,10 @@ impl Store {
             transaction.execute_batch(include_str!("migrations/014_rename_todos_to_tasks.sql"))?;
             transaction.commit()?;
         }
-        let saved_mode: Option<String> = connection
-            .query_row(
-                "SELECT value FROM metadata WHERE key='execution_mode'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let mode_json = serde_json::to_string(&mode)?;
-        let existing = saved_mode.unwrap_or_else(|| {
-            serde_json::to_string(&crate::core::models::ExecutionMode::Preparation)
-                .expect("mode enum serializes")
-        });
-        if version != 0 && existing != mode_json {
-            bail!(
-                "application directory mode mismatch; use a separate directory for --simulate or --fixture-execution"
-            );
-        }
         connection.execute(
-            "INSERT OR IGNORE INTO metadata(key,value) VALUES('execution_mode',?1)",
-            [mode_json],
+            "INSERT INTO metadata(key,value) VALUES('execution_mode',?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
+            [serde_json::to_string(&mode)?],
         )?;
         let config =
             crate::config::Config::load_or_create(path.parent().unwrap_or(Path::new(".")))?;
@@ -226,13 +211,9 @@ impl Store {
             mode,
             root: path.parent().unwrap_or(Path::new(".")).into(),
         };
-        if mode == crate::core::models::ExecutionMode::Simulation {
-            store.interrupt_simulations()?;
-        } else {
-            store
-                .reconcile_managed()
-                .map_err(|f| anyhow::anyhow!("{}", f.message))?;
-        }
+        store
+            .reconcile_managed()
+            .map_err(|f| anyhow::anyhow!("{}", f.message))?;
         store
             .reconcile_checkouts()
             .map_err(|fault| anyhow::anyhow!("{}", fault.message))?;
@@ -240,21 +221,20 @@ impl Store {
             .interrupt_executions()
             .map_err(|f| anyhow::anyhow!("{}", f.message))?;
         store
-            .interrupt_exec()
+            .archive_unfinished_workflows()
             .map_err(|f| anyhow::anyhow!("{}", f.message))?;
         Ok(store)
     }
 
     pub(super) fn handle(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
         request.validate()?;
-        if self.mode == crate::core::models::ExecutionMode::Preparation
-            && matches!(request.operation, Operation::Start { .. })
-        {
-            return self.start_checkout(request);
-        }
         if self.mode == crate::core::models::ExecutionMode::FixtureExecution
             && matches!(request.operation, Operation::StartFixture { .. })
         {
+            return self.start_managed(request);
+        }
+        #[cfg(test)]
+        if matches!(request.operation, Operation::PrepareLegacyFixture { .. }) {
             return self.start_managed(request);
         }
         // Reads, snapshots, state changes, durable events, and idempotency records all
@@ -292,16 +272,6 @@ impl Store {
             return Err(Fault::new(
                 "request_id_conflict",
                 "request_id belongs to a recorded provisioning intent",
-            ));
-        }
-        if matches!(
-            request.operation,
-            Operation::Approve { .. } | Operation::Respond { .. } | Operation::Resume { .. }
-        ) && self.mode != crate::core::models::ExecutionMode::Simulation
-        {
-            return Err(Fault::new(
-                "execution_disabled",
-                "real agents are not implemented; explicitly select --simulate with a separate --data-dir",
             ));
         }
         let body = match &request.operation {
@@ -354,40 +324,36 @@ impl Store {
                         .map_err(|reason| Fault::new("snapshot", reason))?,
                 }
             }
-            Operation::ApproveSnapshot {
+            Operation::Run {
                 id,
                 expected_revision,
-                snapshot_id,
-            } => exec::approve(
-                &transaction,
-                &self.database_id,
-                id,
-                *expected_revision,
-                snapshot_id,
-            )?,
-            Operation::GetStartOptions { id } => {
-                if self.mode != crate::core::models::ExecutionMode::Preparation {
+                prompt,
+            } => {
+                if self.mode != ExecutionMode::Preparation {
                     return Err(Fault::new(
                         "execution_disabled",
-                        "checkout options are available in normal mode",
+                        "Run requires normal mode.",
                     ));
                 }
-                let task = todo(&transaction, id)?;
-                let repo: String = transaction.query_row(
-                    "SELECT repo_path FROM projects WHERE id=?1",
-                    [&task.project_id],
-                    |row| row.get(0),
-                )?;
-                let mut preview = crate::checkout::preview(&repo)?;
-                let mut effective = self.config.planned(&repo, Some("current"))?;
-                effective.workspace_mode = crate::core::settings::WorkspaceMode::Existing;
-                effective.max_concurrent_agents = 1;
-                effective.max_process_retries = 0;
-                preview.execution = Some(Box::new(effective));
-                ResponseBody::StartOptions {
-                    id: id.clone(),
-                    preview,
-                }
+                execution::run(
+                    &transaction,
+                    &self.database_id,
+                    &self.root,
+                    &self.config,
+                    id,
+                    *expected_revision,
+                    prompt,
+                )?
+            }
+            Operation::Stop { id, execution_id } => {
+                execution::stop(&transaction, &self.database_id, id, execution_id)?
+            }
+            Operation::GetRunSession { id, execution_id } => {
+                execution::session(&transaction, id, execution_id)?
+            }
+            #[cfg(test)]
+            Operation::PrepareLegacyFixture { .. } => {
+                unreachable!("legacy fixture is handled before the transaction")
             }
             Operation::StartFixture { .. } => {
                 return Err(Fault::new(
@@ -400,11 +366,7 @@ impl Store {
                 expected_revision,
             } => {
                 if self.mode == crate::core::models::ExecutionMode::Preparation {
-                    if todo(&transaction, id)?.exec.is_some() {
-                        exec::cancel(&transaction, &self.database_id, id, *expected_revision)?
-                    } else {
-                        checkout::cancel(&transaction, &self.database_id, id, *expected_revision)?
-                    }
+                    checkout::cancel(&transaction, &self.database_id, id, *expected_revision)?
                 } else {
                     execution::cancel(
                         &transaction,
@@ -428,93 +390,11 @@ impl Store {
                     "log reads require daemon file worker",
                 ));
             }
-            Operation::Start {
-                id,
-                expected_revision,
-                scenario,
-                choice,
-                ..
-            } => {
-                if self.mode != crate::core::models::ExecutionMode::Simulation
-                    || !choice.is_current()
-                {
-                    return Err(Fault::new(
-                        "execution_disabled",
-                        "select the matching explicit mode and Start operation",
-                    ));
-                }
-                simulation::start(
-                    &transaction,
-                    &self.database_id,
-                    &self.config,
-                    id,
-                    *expected_revision,
-                    *scenario,
-                )?
-            }
-            Operation::RequestChanges {
-                id,
-                expected_revision,
-                feedback,
-            } if self.mode == crate::core::models::ExecutionMode::Preparation => exec::feedback(
-                &transaction,
-                &self.database_id,
-                id,
-                *expected_revision,
-                feedback.clone(),
-            )?,
-            Operation::RequestChanges {
-                id,
-                expected_revision,
-                feedback,
-            } => simulation::control(
-                &transaction,
-                &self.database_id,
-                id,
-                *expected_revision,
-                |wf| wf.request_changes(feedback.clone()),
-                "ReviewRequestedChanges",
-            )?,
-            Operation::Approve {
-                id,
-                expected_revision,
-                review_token,
-            } => simulation::control(
-                &transaction,
-                &self.database_id,
-                id,
-                *expected_revision,
-                |wf| wf.approve(review_token),
-                "HumanApproved",
-            )?,
-            Operation::Respond {
-                id,
-                expected_revision,
-                response,
-            } => simulation::control(
-                &transaction,
-                &self.database_id,
-                id,
-                *expected_revision,
-                |wf| wf.respond(response.clone()),
-                "ClarificationRecorded",
-            )?,
-            Operation::Resume {
-                id,
-                expected_revision,
-            } => simulation::control(
-                &transaction,
-                &self.database_id,
-                id,
-                *expected_revision,
-                |wf| wf.resume(),
-                "WorkstreamResumed",
-            )?,
             Operation::GetHistory { id } => {
                 let _ = todo(&transaction, id)?;
                 ResponseBody::History {
                     id: id.clone(),
-                    attempts: simulation::history(&transaction, id)?,
+                    attempts: history::attempts(&transaction, id)?,
                 }
             }
             Operation::GetConfig => ResponseBody::Config {
@@ -1055,10 +935,6 @@ mod managed_tests;
 #[cfg(test)]
 #[path = "execution_tests.rs"]
 mod execution_tests;
-
-#[cfg(test)]
-#[path = "checkout_tests.rs"]
-mod checkout_tests;
 
 #[cfg(test)]
 #[path = "layout_tests.rs"]

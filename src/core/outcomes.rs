@@ -100,25 +100,3 @@ pub(crate) enum Outcome {
         reason: String,
     },
 }
-
-impl Verification {
-    pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.checks.is_empty() && self.gaps.is_empty() {
-            return Err("verification must describe checks or an explicit gap".into());
-        }
-        for check in &self.checks {
-            if check.command.trim().is_empty() || check.working_directory.trim().is_empty() {
-                return Err("verification check requires command and working directory".into());
-            }
-            if matches!(check.status, CheckStatus::NotRun | CheckStatus::Unknown)
-                && check.reason.trim().is_empty()
-            {
-                return Err("not-run and unknown checks require a reason".into());
-            }
-            if check.status == CheckStatus::Passed && check.exit_code != Some(0) {
-                return Err("a passing check requires exit code zero".into());
-            }
-        }
-        Ok(())
-    }
-}

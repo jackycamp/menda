@@ -95,12 +95,9 @@ fn fixture() -> (tempfile::TempDir, Store, PathBuf, Todo) {
 fn start(store: &mut Store, task: &Todo) -> Result<ResponseBody, Fault> {
     store.start_managed(&request(
         "start",
-        Operation::Start {
-            consent: false,
-            choice: Default::default(),
+        Operation::PrepareLegacyFixture {
             id: task.id.clone(),
             expected_revision: task.revision,
-            scenario: crate::core::workflow::Scenario::Happy,
         },
     ))
 }
@@ -177,12 +174,9 @@ fn explicit_start_pins_selected_commit_and_preserves_all_dirty_source_state() {
     let duplicate = store
         .handle(&request(
             "start-again",
-            Operation::Start {
-                consent: false,
-                choice: Default::default(),
+            Operation::PrepareLegacyFixture {
                 id: task.id.clone(),
                 expected_revision: saved.revision,
-                scenario: crate::core::workflow::Scenario::Happy,
             },
         ))
         .expect_err("already started");
@@ -501,12 +495,9 @@ fn pending_intent(store: &mut Store, repo: &Path, task: &Todo) -> Managed {
         )
         .expect("intent");
     store.connection.execute("INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token) VALUES(?1,?2,?3,?4,?5)",params![task.id,serde_json::to_string(&managed.repository).expect("repo"),managed.branch,managed.path.to_string_lossy(),managed.token]).expect("reserve");
-    let operation = Operation::Start {
-        consent: false,
-        choice: Default::default(),
+    let operation = Operation::PrepareLegacyFixture {
         id: task.id.clone(),
         expected_revision: task.revision,
-        scenario: crate::core::workflow::Scenario::Happy,
     };
     store.connection.execute("INSERT INTO provisioning_requests(request_id,operation,workstream_id) VALUES('start',?1,?2)",params![serde_json::to_string(&operation).expect("operation"),task.id]).expect("receipt");
     managed

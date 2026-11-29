@@ -326,6 +326,7 @@ fn private_directory(path: &Path) -> Result<(), Fault> {
     Ok(())
 }
 /// Read a native lock only as exclusion evidence; this never establishes ownership.
+#[cfg(test)]
 pub(crate) fn reservation_lock(git_directory: &Path) -> Result<Option<String>, Fault> {
     let path = git_directory.join("locked");
     match fs::symlink_metadata(&path) {

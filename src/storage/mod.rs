@@ -23,7 +23,6 @@ enum Job {
         response:
             oneshot::Sender<Result<Option<crate::core::execution::Execution>, crate::ipc::Fault>>,
     },
-    Tick(oneshot::Sender<Result<Option<crate::ipc::ResponseBody>, crate::ipc::Fault>>),
 }
 
 #[derive(Clone, Debug)]
@@ -65,9 +64,6 @@ impl Database {
                     } => {
                         let _ = response.send(store.execution_job(id.as_deref(), update));
                     }
-                    Job::Tick(response) => {
-                        let _ = response.send(store.tick());
-                    }
                 }
             }
         });
@@ -105,17 +101,6 @@ impl Database {
             .await?
             .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))
     }
-    pub(crate) async fn tick(&self) -> Result<Option<crate::ipc::ResponseBody>> {
-        let (sender, receiver) = oneshot::channel();
-        self.sender
-            .send(Job::Tick(sender))
-            .await
-            .context("database worker unavailable")?;
-        receiver
-            .await?
-            .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))
-    }
-
     pub(crate) async fn request(&self, request: Request) -> Result<Response> {
         let (sender, receiver) = oneshot::channel();
         self.sender

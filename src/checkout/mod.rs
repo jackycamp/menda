@@ -1,10 +1,8 @@
-//! Read-only checkout discovery and constrained new-branch switching at the captured HEAD.
-mod baseline;
-use crate::core::checkout::{Checkout, Choice, Preview};
+//! Read-only identity checks for saved legacy checkouts.
+use crate::core::checkout::Checkout;
 use crate::core::workspace::Identity;
 use crate::git_command as git;
 use crate::ipc::Fault;
-pub(crate) use baseline::{Captured, capture, retain};
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,96 +38,6 @@ pub(crate) fn inspect(path: &str) -> Result<Inspection, Fault> {
         branch,
         commit,
     })
-}
-pub(crate) fn preview(path: &str) -> Result<Preview, Fault> {
-    let observed = inspect(path)?;
-    let status = baseline::status(&observed.workspace.path)?;
-    Ok(Preview {
-        execution: None,
-        directory: observed.workspace.path,
-        branch: observed.branch,
-        commit: observed.commit,
-        initial_changes: baseline::summary(&status)?,
-    })
-}
-pub(crate) fn validate_choice(observed: &Inspection, choice: &Choice) -> Result<String, Fault> {
-    match choice {
-        Choice::Current => Ok(observed.branch.clone()),
-        Choice::Worktree => Err(Fault::new(
-            "worktree_unavailable",
-            "Worktree is Coming soon; choose Current branch or New branch",
-        )),
-        Choice::NewBranch { name } => {
-            if name.trim().is_empty() {
-                return Err(fault("enter a new branch name"));
-            }
-            let checked = git::text(
-                &observed.workspace.path,
-                &["check-ref-format", "--branch", name],
-            )
-            .map_err(|_| fault("invalid new branch name"))?;
-            if checked != *name {
-                return Err(fault(
-                    "enter a literal new branch name, not a branch shorthand",
-                ));
-            }
-            let reference = format!("refs/heads/{name}");
-            let references = git::text(
-                &observed.workspace.path,
-                &["for-each-ref", "--format=%(refname)", "refs/heads/"],
-            )?;
-            if references.lines().any(|existing| {
-                existing == reference
-                    || existing.starts_with(&format!("{reference}/"))
-                    || reference.starts_with(&format!("{existing}/"))
-            }) {
-                return Err(fault(
-                    "new branch already exists or conflicts with an existing branch prefix",
-                ));
-            }
-            Ok(name.clone())
-        }
-    }
-}
-pub(crate) fn switch(checkout: &Checkout, initial: &Captured) -> Result<(), Fault> {
-    let before = inspect(
-        checkout
-            .workspace
-            .path
-            .to_str()
-            .ok_or_else(|| fault("checkout path must be UTF-8"))?,
-    )?;
-    let expected = Inspection {
-        workspace: checkout.workspace.clone(),
-        repository: checkout.repository.clone(),
-        git_directory: checkout.git_directory.clone(),
-        branch: checkout.original_branch.clone(),
-        commit: checkout.starting_commit.clone(),
-    };
-    if before != expected || capture(&checkout.workspace.path)? != *initial {
-        return Err(fault(
-            "checkout changed after Start intent; branch switching is blocked",
-        ));
-    }
-    validate_choice(&before, &checkout.choice)?;
-    git::run(
-        &checkout.workspace.path,
-        &[
-            "switch",
-            "--no-track",
-            "-c",
-            &checkout.branch,
-            &checkout.starting_commit,
-        ],
-        None,
-    )?;
-    reconcile(checkout)?;
-    if capture(&checkout.workspace.path)? != *initial {
-        return Err(fault(
-            "pre-existing checkout changes differ after branch preparation; evidence and ownership retained",
-        ));
-    }
-    Ok(())
 }
 pub(crate) fn reconcile(checkout: &Checkout) -> Result<(), Fault> {
     let observed = inspect(

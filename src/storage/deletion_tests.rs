@@ -61,22 +61,49 @@ fn fixture() -> (tempfile::TempDir, Store, Todo) {
     (root, store, change.todo)
 }
 fn prepare(store: &mut Store, task: &Todo) -> Todo {
-    let ResponseBody::Mutation { change, .. } = store
-        .preparation_request(&request(
-            "prepare",
-            Operation::Start {
-                id: task.id.clone(),
-                expected_revision: task.revision,
-                consent: false,
-                choice: Choice::Current,
-                scenario: Default::default(),
+    let repo = store.root.join("repo");
+    let observed =
+        crate::checkout::inspect(repo.to_str().expect("fixture path")).expect("workspace identity");
+    let baseline_dir = store.root.join("legacy-baseline");
+    fs::create_dir(&baseline_dir).expect("retained baseline");
+    let checkout = crate::core::checkout::Checkout {
+        owner: task.id.clone(),
+        token: "legacy-token".into(),
+        repository: observed.repository,
+        workspace: observed.workspace,
+        git_directory: observed.git_directory,
+        original_branch: observed.branch.clone(),
+        branch: observed.branch,
+        starting_commit: observed.commit,
+        choice: Choice::Current,
+        effective: task.planned.clone().expect("legacy settings"),
+        baseline: crate::core::checkout::Baseline {
+            directory: baseline_dir,
+            initial_changes: crate::core::checkout::InitialChanges {
+                staged: false,
+                unstaged: false,
+                untracked: 1,
             },
-        ))
-        .expect("legacy preparation")
-    else {
-        panic!("preparation")
+            hash_algorithm: "test fixture".into(),
+        },
+        state: crate::core::checkout::State::Ready,
+        preparation_completed_at: Some(1),
     };
-    change.todo
+    store
+        .connection
+        .execute(
+            "UPDATE tasks SET status='blocked',checkout=?1 WHERE id=?2",
+            params![
+                serde_json::to_string(&checkout).expect("legacy checkout"),
+                task.id
+            ],
+        )
+        .expect("save legacy checkout");
+    store.connection.execute(
+        "INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token) VALUES(?1,?2,?3,?4,?5)",
+        params![task.id, serde_json::to_string(&checkout.repository).expect("legacy repository"), checkout.branch, checkout.workspace.path.to_str(), checkout.token],
+    ).expect("legacy reservation");
+    todo(&store.connection, &task.id).expect("legacy task")
 }
 fn delete(task: &Todo) -> Request {
     request(
@@ -100,7 +127,8 @@ fn execution(task: &Todo, id: &str, phase: Phase, root: PathBuf) -> Execution {
         launch_token: format!("token-{id}"),
         fixture: true,
         scenario: None,
-        contract: Default::default(),
+        legacy_contract: None,
+        lead: None,
         native_result: None,
         spec: Spec {
             executable: "/never-spawn".into(),
@@ -183,6 +211,7 @@ fn all_execution_history_must_prove_stopped_even_when_inactive_and_latest_is_saf
         Phase::Cancelling,
         Phase::Interrupted {
             reason: "restart".into(),
+            stopped: false,
         },
         Phase::Finished {
             stopped: false,
@@ -318,42 +347,78 @@ fn incomplete_preparation_and_mismatched_owner_are_never_released() {
 }
 
 #[test]
-fn simulation_attempt_must_finish_before_deletion_and_history_is_retained() {
-    let (_root, mut store, task) = fixture();
-    store.mode = crate::core::models::ExecutionMode::Simulation;
+fn unfinished_legacy_attempt_is_archived_and_its_history_remains_readable() {
+    let (root, store, task) = fixture();
+    let workflow = serde_json::json!({
+        "started_at": 1,
+        "identifier": "implement-review",
+        "version": 1,
+        "simulated": true,
+        "phase": {"state":"running","step":"plan","attempt_id":"old-attempt"},
+        "scenario": "happy",
+        "effective": task.planned,
+        "revision_round": 0,
+        "process_retries_used": 0,
+        "invocation_count": 1,
+        "clarified": false,
+        "lead_session_id": "legacy-lead",
+        "implementation_session_id": "legacy-implementation",
+        "feedback_history": [],
+        "clarification_history": []
+    });
     store
-        .handle(&request(
-            "simulate",
-            Operation::Start {
-                id: task.id.clone(),
-                expected_revision: task.revision,
-                consent: false,
-                choice: Default::default(),
-                scenario: Default::default(),
-            },
-        ))
-        .expect("explicit test simulation");
-    store.tick().expect("begin simulated attempt");
-    let running = todo(&store.connection, &task.id).expect("running task");
+        .connection
+        .execute(
+            "UPDATE metadata SET value=?1 WHERE key='execution_mode'",
+            [r#""simulation""#],
+        )
+        .expect("archived mode");
+    store
+        .connection
+        .execute(
+            "UPDATE tasks SET status='running',workflow=?1 WHERE id=?2",
+            params![workflow.to_string(), task.id],
+        )
+        .expect("old workflow");
+    store.connection.execute(
+        "INSERT INTO attempts(id,workstream_id,step,pass,attempt_number,session_id,started_at,artifact_path) VALUES('old-attempt',?1,?2,1,1,'legacy-lead',1,'legacy-artifact')",
+        params![task.id, r#""plan""#],
+    ).expect("old attempt");
+    fs::write(root.path().join("legacy-artifact"), b"old exchange").expect("old artifact");
     assert_eq!(
         store
-            .handle(&delete(&running))
-            .expect_err("unfinished attempt")
-            .code,
-        "delete_active"
+            .connection
+            .query_row("SELECT result FROM attempts", [], |r| r
+                .get::<_, Option<String>>(0))
+            .expect("saved attempt"),
+        None
     );
-    store.tick().expect("finish simulated attempt");
-    let queued = todo(&store.connection, &task.id).expect("queued next step");
-    assert_eq!(count(&store, "attempts"), 1);
-    let artifact: String = store
-        .connection
-        .query_row("SELECT artifact_path FROM attempts", [], |r| r.get(0))
-        .expect("artifact");
-    assert!(store.root.join(&artifact).exists());
+    drop(store);
+
+    let mut store = Store::open(&root.path().join("db")).expect("reopen archived mode");
+    let archived = todo(&store.connection, &task.id).expect("archived task");
+    assert_eq!(archived.status, TodoStatus::Blocked);
+    let ResponseBody::History { attempts, .. } = store
+        .handle(&request(
+            "legacy-history",
+            Operation::GetHistory { id: task.id },
+        ))
+        .expect("legacy history")
+    else {
+        panic!("expected legacy history")
+    };
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].id, "old-attempt");
+    assert!(matches!(
+        attempts[0].result,
+        Some(crate::core::models::AttemptResult::Interrupted)
+    ));
     store
-        .handle(&delete(&queued))
-        .expect("queued simulation deletion");
-    assert!(store.tick().expect("no dispatch for tombstone").is_none());
+        .handle(&delete(&archived))
+        .expect("archived task can be deleted");
+    assert_eq!(
+        fs::read(root.path().join("legacy-artifact")).expect("retained artifact"),
+        b"old exchange"
+    );
     assert_eq!(count(&store, "attempts"), 1);
-    assert!(store.root.join(artifact).exists());
 }

@@ -11,21 +11,6 @@ pub(crate) enum Policy {
     ReadOnly,
     WorkspaceWrite,
 }
-impl Policy {
-    pub(crate) fn for_step(step: Step) -> Self {
-        if step == Step::Implement {
-            Self::WorkspaceWrite
-        } else {
-            Self::ReadOnly
-        }
-    }
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::ReadOnly => "read-only",
-            Self::WorkspaceWrite => "workspace-write",
-        }
-    }
-}
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Session {
     pub(crate) id: String,

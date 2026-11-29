@@ -21,7 +21,7 @@ fn stopped(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
             ));
         }
         match execution.phase {
-            Phase::Finished { stopped: true, .. } if !active => {}
+            ref phase if phase.stopped() && !active => {}
             Phase::LaunchIntended | Phase::Running | Phase::Cancelling => {
                 return Err(Fault::new(
                     "delete_active",
@@ -88,7 +88,7 @@ fn release(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
                     .workflow
                     .as_ref()
                     .is_none_or(|workflow| workflow.simulated)
-                && task.execution.is_none() =>
+                && task.execution.as_ref().is_none_or(|run| run.lead.is_some()) =>
         {
             None
         }

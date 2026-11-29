@@ -1,5 +1,9 @@
 use super::*;
+use crate::core::snapshot::Entry;
+use std::fs;
+use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 use std::process::Command;
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")

@@ -453,7 +453,8 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
                 launch_token: format!("{id}-token"),
                 fixture: true,
                 scenario: None,
-                contract: Default::default(),
+                legacy_contract: None,
+                lead: None,
                 native_result: None,
                 spec: Spec {
                     executable: "/unused/fixture".into(),

@@ -24,6 +24,7 @@ pub(crate) struct Outcome {
     pub(crate) stopped: bool,
     pub(crate) reason: String,
     pub(crate) exit_code: Option<i32>,
+    pub(crate) interrupted: bool,
 }
 impl Outcome {
     fn failure(reason: String, stopped: bool) -> Self {
@@ -32,6 +33,7 @@ impl Outcome {
             stopped,
             reason,
             exit_code: None,
+            interrupted: false,
         }
     }
 }
@@ -62,10 +64,10 @@ fn execute(
 ) -> Result<Outcome, String> {
     let current = update(Update::Inspect)?;
     if current.cancellation_requested || stop.load(Ordering::SeqCst) != 0 {
-        return Ok(Outcome::failure(
-            "stopped before spawn; no process launched".into(),
-            true,
-        ));
+        let mut outcome =
+            Outcome::failure("Stopped before spawn. No process launched.".into(), true);
+        outcome.interrupted = stop.load(Ordering::SeqCst) == SHUTDOWN;
+        return Ok(outcome);
     }
     if !matches!(current.phase, crate::core::execution::Phase::LaunchIntended) {
         return Err("launch intent no longer permits spawn".into());
@@ -120,10 +122,8 @@ fn execute(
         stdout = None;
         stderr = None;
     }
-    let native = matches!(
-        execution.contract,
-        crate::core::provider::ResultContract::Codex(_)
-    );
+    let native = execution.lead.is_some();
+    let mut events = crate::adapters::codex::Events::default();
     let first_signal = if native { Signal::INT } else { Signal::TERM };
     let grace = if native {
         Duration::from_secs(2)
@@ -144,6 +144,7 @@ fn execute(
     let mut terminated = !native;
     let mut status = None;
     let mut stopped = false;
+    let mut interrupted = false;
     let mut descendants = process::Descendants::default();
     let mut next_observation = Instant::now();
     loop {
@@ -161,12 +162,14 @@ fn execute(
             }
             next_observation = Instant::now() + Duration::from_millis(100);
         }
-        if stop.load(Ordering::SeqCst) != 0 && reason.is_none() {
+        let stop_request = stop.load(Ordering::SeqCst);
+        if stop_request != 0 && reason.is_none() {
+            interrupted = stop_request == SHUTDOWN;
             reason = Some(
-                if stop.load(Ordering::SeqCst) == CANCEL {
-                    "cancellation requested"
+                if interrupted {
+                    "Daemon shutdown interrupted the run."
                 } else {
-                    "daemon shutdown; manual recovery required"
+                    "Cancellation requested."
                 }
                 .into(),
             );
@@ -179,6 +182,12 @@ fn execute(
             &mut stdout_log,
             &mut total,
             execution.spec.output_limit,
+            |bytes| {
+                if native {
+                    events.push(bytes, |id| update(Update::SessionStarted(id)).map(|_| ()))?;
+                }
+                Ok(())
+            },
         ) {
             reason.get_or_insert(error);
         }
@@ -187,6 +196,7 @@ fn execute(
             &mut stderr_log,
             &mut total,
             execution.spec.output_limit,
+            |_| Ok(()),
         ) {
             reason.get_or_insert(error);
         }
@@ -280,13 +290,15 @@ fn execute(
         reason = Some("required log retention failed".into());
     }
     if !stopped {
-        return Ok(Outcome::failure(
+        let mut outcome = Outcome::failure(
             format!(
-                "{}; termination not proven; ownership retained",
-                reason.unwrap_or_else(|| "execution interrupted".into())
+                "{} Termination is unproven. Menda kept ownership.",
+                reason.unwrap_or_else(|| "Run interrupted.".into())
             ),
             false,
-        ));
+        );
+        outcome.interrupted = interrupted;
+        return Ok(outcome);
     }
     let exit_code = status.as_ref().and_then(|status| status.code());
     if reason.is_none() && !status.as_ref().is_some_and(|status| status.success()) {
@@ -296,16 +308,10 @@ fn execute(
         reason = Some("child exited before full prompt input".into());
     }
     if reason.is_none() {
-        let validation = match &execution.contract {
-            crate::core::provider::ResultContract::Fixture => artifacts::validate(execution),
-            crate::core::provider::ResultContract::Codex(contract) => {
-                crate::adapters::codex::validate(execution, contract).and_then(|result| {
-                    let mut file =
-                        artifacts::create(&execution.spec.artifacts.join("validated-result.json"))?;
-                    serde_json::to_writer(&mut file, &result).map_err(|e| e.to_string())?;
-                    file.sync_all().map_err(|e| e.to_string())
-                })
-            }
+        let validation = if native {
+            events.finish()
+        } else {
+            artifacts::validate(execution)
         };
         if let Err(error) = validation {
             reason = Some(error);
@@ -314,13 +320,14 @@ fn execute(
     let success_reason = if execution.fixture {
         "fixture process finished; evidence validated; no provider work or production completion"
     } else {
-        "Codex turn finished; native identity and role result validated"
+        "Codex turn finished."
     };
     Ok(Outcome {
         success: reason.is_none(),
         stopped,
         reason: reason.unwrap_or_else(|| success_reason.into()),
         exit_code,
+        interrupted,
     })
 }
 fn drain<T: Read>(
@@ -328,6 +335,7 @@ fn drain<T: Read>(
     log: &mut File,
     total: &mut u64,
     limit: u64,
+    mut observe: impl FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     let Some(reader) = pipe.as_mut() else {
         return Ok(());
@@ -350,6 +358,7 @@ fn drain<T: Read>(
                     log.write_all(&buffer[..n])
                         .map_err(|e| format!("required log write failed: {e}"))?;
                     *total += n as u64;
+                    observe(&buffer[..n])?;
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,

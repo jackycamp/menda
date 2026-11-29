@@ -47,7 +47,7 @@ fn old_demo_flags_are_unlisted_and_do_not_open_the_desktop() {
     let help = String::from_utf8(help.stdout).expect("UTF-8 help");
     assert!(!help.contains("--demo"));
 
-    for flag in ["--demo", "--demo-large"] {
+    for flag in ["--demo", "--demo-large", "--simulate"] {
         let mut child = command()
             .arg(flag)
             .stdout(Stdio::piped())
@@ -135,38 +135,6 @@ fn config_validate_reports_path_and_line_without_starting_a_daemon() {
 }
 
 #[test]
-fn simulation_requires_explicit_isolated_data_and_never_opens_the_normal_directory() {
-    let directory = tempfile::tempdir().expect("isolated HOME");
-    let output = Command::new(env!("CARGO_BIN_EXE_menda"))
-        .arg("--simulate")
-        .env("HOME", directory.path())
-        .output()
-        .expect("missing explicit path");
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("requires an explicit --data-dir"));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_menda"))
-        .args(["--simulate", "--data-dir"])
-        .arg(directory.path().join(".menda"))
-        .arg("ipc")
-        .env("HOME", directory.path())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("simulation against normal directory");
-    use std::io::Write;
-    writeln!(
-        child.stdin.take().expect("stdin"),
-        "{{\"version\":8,\"kind\":\"ping\",\"request_id\":\"check\"}}"
-    )
-    .expect("ping request");
-    let output = child.wait_with_output().expect("rejected normal directory");
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot use the normal"));
-    assert!(!directory.path().join(".menda").exists());
-}
-
-#[test]
 fn fixture_execution_requires_an_explicit_isolated_directory() {
     let directory = tempfile::tempdir().expect("isolated HOME");
     for args in [
@@ -194,19 +162,19 @@ fn fixture_execution_requires_an_explicit_isolated_directory() {
 }
 
 #[test]
-fn fixture_and_simulation_do_not_open_the_desktop() {
+fn fixture_mode_does_not_open_the_desktop() {
     let directory = tempfile::tempdir().expect("isolated data directory");
     let data = directory.path().join("no-command");
-    for flag in ["--simulate", "--fixture-execution"] {
+    {
         let output = Command::new(env!("CARGO_BIN_EXE_menda"))
-            .args([flag, "--data-dir"])
+            .args(["--fixture-execution", "--data-dir"])
             .arg(&data)
             .current_dir(directory.path())
             .env_remove("HOME")
             .output()
             .expect("run isolated mode without a command");
         assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("require the ipc command"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("requires the ipc command"));
         assert!(!data.exists(), "no application state should be created");
     }
 }

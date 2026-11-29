@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 8;
+pub(crate) const VERSION: u32 = 9;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
@@ -68,6 +68,11 @@ pub(crate) enum Operation {
         id: String,
         execution_id: String,
     },
+    #[cfg(test)]
+    PrepareLegacyFixture {
+        id: String,
+        expected_revision: i64,
+    },
     StartFixture {
         id: String,
         expected_revision: i64,
@@ -87,51 +92,24 @@ pub(crate) enum Operation {
         offset: u64,
         limit: u32,
     },
-    GetStartOptions {
-        id: String,
-    },
-    Start {
-        #[serde(default)]
-        consent: bool,
-        #[serde(
-            default,
-            skip_serializing_if = "crate::core::checkout::Choice::is_current"
-        )]
-        choice: crate::core::checkout::Choice,
+    Run {
         id: String,
         expected_revision: i64,
-        #[serde(default)]
-        scenario: crate::core::workflow::Scenario,
+        prompt: String,
+    },
+    Stop {
+        id: String,
+        execution_id: String,
+    },
+    GetRunSession {
+        id: String,
+        execution_id: String,
     },
     ReadSnapshot {
         id: String,
         snapshot_id: String,
         offset: u64,
         limit: u32,
-    },
-    ApproveSnapshot {
-        id: String,
-        expected_revision: i64,
-        snapshot_id: String,
-    },
-    RequestChanges {
-        id: String,
-        expected_revision: i64,
-        feedback: String,
-    },
-    Approve {
-        id: String,
-        expected_revision: i64,
-        review_token: String,
-    },
-    Respond {
-        id: String,
-        expected_revision: i64,
-        response: String,
-    },
-    Resume {
-        id: String,
-        expected_revision: i64,
     },
     GetHistory {
         id: String,
@@ -183,7 +161,6 @@ impl Operation {
             self,
             Self::MoveLayout { .. }
                 | Self::BindMainSession { .. }
-                | Self::ApproveSnapshot { .. }
                 | Self::StartFixture { .. }
                 | Self::Cancel { .. }
                 | Self::CreateTodo { .. }
@@ -191,11 +168,8 @@ impl Operation {
                 | Self::UpdateTodo { .. }
                 | Self::DeleteTodo { .. }
                 | Self::RegisterProject { .. }
-                | Self::Start { .. }
-                | Self::RequestChanges { .. }
-                | Self::Approve { .. }
-                | Self::Respond { .. }
-                | Self::Resume { .. }
+                | Self::Run { .. }
+                | Self::Stop { .. }
         )
     }
 }
@@ -275,9 +249,11 @@ pub(crate) enum ResponseBody {
         id: String,
         page: crate::core::snapshot::Page,
     },
-    StartOptions {
-        id: String,
-        preview: crate::core::checkout::Preview,
+    RunSession {
+        provider: crate::core::settings::Provider,
+        session_id: String,
+        directory: std::path::PathBuf,
+        executable: std::path::PathBuf,
     },
     Executions {
         id: String,
@@ -296,7 +272,7 @@ pub(crate) enum ResponseBody {
     },
     Config {
         config: Box<crate::config::Config>,
-        // Keep the layout capability names for IPC version 8 clients.
+        // Keep the established layout capability names.
         #[serde(default)]
         kitty_hex_layout: bool,
         #[serde(default)]
