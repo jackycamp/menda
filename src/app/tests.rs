@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, FullOutput, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
+use eframe::egui::{
+    Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2,
+};
 
 use super::*;
 
@@ -587,3 +589,6 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
         .expect("join fixture daemon")
         .expect("fixture daemon result");
 }
+
+#[path = "terminal/integration_tests.rs"]
+mod terminal_tests;
