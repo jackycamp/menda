@@ -5,6 +5,11 @@ use eframe::egui::{Event, Key, Modifiers};
 
 pub(super) fn encode(event: &Event, mode: TermMode) -> Option<Vec<u8>> {
     match event {
+        // egui-winit consumes the original Linux Ctrl+C and Ctrl+X key events.
+        #[cfg(target_os = "linux")]
+        Event::Copy => Some(vec![0x03]),
+        #[cfg(target_os = "linux")]
+        Event::Cut => Some(vec![0x18]),
         Event::Text(text) | Event::Ime(eframe::egui::ImeEvent::Commit(text)) => {
             Some(text.as_bytes().to_vec())
         }
@@ -88,6 +93,17 @@ fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_shortcuts_keep_linux_control_bytes_but_not_macos_command_keys() {
+        let (copy, cut) = if cfg!(target_os = "linux") {
+            (Some(vec![0x03]), Some(vec![0x18]))
+        } else {
+            (None, None)
+        };
+        assert_eq!(encode(&Event::Copy, TermMode::empty()), copy);
+        assert_eq!(encode(&Event::Cut, TermMode::empty()), cut);
+    }
 
     #[test]
     fn paste_preserves_multiple_lines_without_sending_an_embedded_escape() {
