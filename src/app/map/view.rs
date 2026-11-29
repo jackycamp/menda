@@ -11,14 +11,14 @@ use crate::core::layout::HexCell;
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
-/// Open a native Surveyor window with the production renderer and theme.
+/// Open a native Menda window.
 ///
 /// # Errors
 ///
 /// Returns an error if the application or native renderer cannot start.
 pub fn run_window(create: eframe::AppCreator<'_>) -> Result<()> {
     eframe::run_native(
-        "Menda • Surveyor",
+        "Menda",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1280.0, 825.0])
