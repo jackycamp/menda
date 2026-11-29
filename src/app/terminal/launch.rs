@@ -34,6 +34,11 @@ impl Launch {
     ) -> Result<Self> {
         let (config, cwd, linked) = match (key, paths) {
             (TaskKey::Saved(id), Some(paths)) => crate::app::runtime()?.block_on(async {
+                let ResponseBody::Config { config, .. } =
+                    client::request(&paths, Operation::GetConfig).await?
+                else {
+                    bail!("expected the agent configuration");
+                };
                 let ResponseBody::MainSession {
                     workspace,
                     session_id,
@@ -41,11 +46,6 @@ impl Launch {
                 } = client::request(&paths, Operation::GetMainSession { id }).await?
                 else {
                     bail!("expected the task's workspace");
-                };
-                let ResponseBody::Config { config, .. } =
-                    client::request(&paths, Operation::GetConfig).await?
-                else {
-                    bail!("expected the agent configuration");
                 };
                 Ok((*config, workspace.path, session_id))
             })?,

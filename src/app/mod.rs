@@ -216,14 +216,6 @@ impl App {
             }
         }
 
-        let selected_task = (!form_open).then(|| self.selected_task()).flatten();
-        self.terminals.sync(ctx, selected_task.as_ref(), |id| {
-            self.world
-                .tasks
-                .iter()
-                .any(|task| task.id.as_deref() == Some(id))
-        });
-
         let animation_time = confirmed.then(|| ctx.input(|input| input.time));
         egui::CentralPanel::default()
             .frame(Frame::NONE)
@@ -239,6 +231,14 @@ impl App {
                     ui.ctx().request_repaint();
                 }
             });
+        let selected_task = (!form_open).then(|| self.selected_task()).flatten();
+        self.terminals.sync(ctx, selected_task.as_ref(), |id| {
+            self.world
+                .tasks
+                .iter()
+                .any(|task| task.id.as_deref() == Some(id))
+        });
+
         if self.selected.is_none() && !self.terminals.shown() {
             return;
         }

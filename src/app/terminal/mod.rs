@@ -240,10 +240,11 @@ impl Sessions {
     }
 
     fn hide(&mut self, ctx: &Context) {
-        if let Some(key) = self.shown.take()
-            && let Some(Slot::Open(session)) = self.slots.get(&key)
-        {
-            session.terminal.release_focus(ctx);
+        if let Some(key) = self.shown.take() {
+            if let Some(Slot::Open(session)) = self.slots.get(&key) {
+                session.terminal.release_focus(ctx);
+            }
+            ctx.request_repaint();
         }
         self.focus = false;
     }
