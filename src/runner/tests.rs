@@ -171,3 +171,75 @@ while True: time.sleep(.1)
     );
     assert!(!outcome.success);
 }
+
+fn native_exit_with_helper(
+    root: &std::path::Path,
+    delay: &str,
+    turn_end: &str,
+) -> (Execution, Outcome) {
+    let mut execution = specification(root);
+    execution.lead = Some(crate::core::execution::Lead {
+        provider: crate::core::settings::Provider::Codex,
+        workspace: crate::worktrees::identity(&execution.spec.directory).expect("fixture identity"),
+        session_id: None,
+    });
+    execution.fixture = false;
+    execution.scenario = None;
+    execution.spec.arguments = vec![
+        "-c".into(),
+        r#"cat >/dev/null
+printf '%s\n' '{"type":"thread.started","thread_id":"01900000-0000-7000-8000-000000000001"}' '{"type":"turn.started"}'
+printf '{"type":"%s"}\n' "$2"
+(
+    /bin/sleep "$1"
+    printf 'helper output after leader exit\n' >&2
+) &
+exit 0
+"#.into(),
+        "native fixture".into(),
+        delay.into(),
+        turn_end.into(),
+    ];
+    let mut observed = execution.clone();
+    let outcome = run(execution.clone(), Arc::new(AtomicU8::new(0)), |update| {
+        apply(&mut observed, update)
+    });
+    (execution, outcome)
+}
+
+#[test]
+fn native_exit_allows_a_short_helper_to_finish_and_drains_its_output() {
+    let root = tempfile::tempdir().expect("isolated native-lifetime fixture");
+    let (execution, outcome) = native_exit_with_helper(root.path(), "0.35", "turn.completed");
+    assert!(outcome.success, "{outcome:?}");
+    assert!(outcome.stopped, "{outcome:?}");
+    assert_eq!(outcome.exit_code, Some(0));
+    assert_eq!(
+        fs::read_to_string(execution.spec.artifacts.join("stderr.log")).expect("retained stderr"),
+        "helper output after leader exit\n"
+    );
+}
+
+#[test]
+fn a_completed_native_run_stays_successful_after_proven_helper_cleanup() {
+    let root = tempfile::tempdir().expect("isolated native-lifetime fixture");
+    let (execution, outcome) = native_exit_with_helper(root.path(), "60", "turn.completed");
+    assert!(outcome.success, "{outcome:?}");
+    assert!(outcome.stopped, "{outcome:?}");
+    assert_eq!(outcome.exit_code, Some(0));
+    assert_eq!(outcome.reason, "Codex turn finished after process cleanup.");
+    assert!(
+        fs::read(execution.spec.artifacts.join("stderr.log"))
+            .expect("retained stderr")
+            .is_empty()
+    );
+}
+
+#[test]
+fn helper_cleanup_does_not_make_a_failed_native_turn_successful() {
+    let root = tempfile::tempdir().expect("isolated native-lifetime fixture");
+    let (_, outcome) = native_exit_with_helper(root.path(), "60", "turn.failed");
+    assert!(!outcome.success, "{outcome:?}");
+    assert!(outcome.stopped, "{outcome:?}");
+    assert_eq!(outcome.exit_code, Some(0));
+}

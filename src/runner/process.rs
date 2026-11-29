@@ -1,20 +1,19 @@
 //! Runtime process-group ownership is anchored by an unreaped Child, never a stored PID.
-use rustix::process::{self, Pid, Signal, WaitId, WaitIdOptions};
+use rustix::process::{self, Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus};
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub(super) fn exited(child: &Child) -> Result<bool, String> {
+pub(super) fn observe_exit(child: &Child) -> Result<Option<WaitIdStatus>, String> {
     let pid = Pid::from_raw(child.id() as i32).ok_or("invalid child ID")?;
     process::waitid(
         WaitId::Pid(pid),
         WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
     )
-    .map(|status| status.is_some())
     .map_err(|e| e.to_string())
 }
 pub(super) fn signal(child: &Child, signal: Signal) -> Result<(), String> {
-    let _ = exited(child)?; // ECHILD or unknown ownership never authorizes a signal.
+    let _ = observe_exit(child)?; // ECHILD or unknown ownership never authorizes a signal.
     let group = Pid::from_raw(child.id() as i32).ok_or("invalid owned process group")?;
     process::kill_process_group(group, signal)
         .or_else(|e| {
@@ -114,6 +113,11 @@ pub(super) struct Descendants {
     uncertain: bool,
 }
 impl Descendants {
+    pub(super) fn remember_group_members(&mut self, members: Vec<u32>) {
+        // A helper can be reparented before its first descendant observation.
+        self.seen.extend(members);
+    }
+
     pub(super) fn observe(&mut self, leader: &Child) -> Result<bool, String> {
         let records = match table() {
             Ok(records) => records,

@@ -20,6 +20,7 @@ pub(crate) const CANCEL: u8 = 1;
 pub(crate) const SHUTDOWN: u8 = 2;
 const GRACE: Duration = Duration::from_millis(300);
 const STOP_LIMIT: Duration = Duration::from_secs(3);
+const NATIVE_EXIT_SETTLE: Duration = Duration::from_secs(1);
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct Outcome {
     pub(crate) success: bool,
@@ -149,6 +150,7 @@ fn execute(
     let mut interrupted = false;
     let mut descendants = process::Descendants::default();
     let mut next_observation = Instant::now();
+    let mut exit_observed = None;
     loop {
         if native
             && (Instant::now() >= next_observation
@@ -228,18 +230,29 @@ fn execute(
                 }
             }
         }
-        let exited = match process::exited(&child) {
-            Ok(exited) => exited,
+        let exit = match process::observe_exit(&child) {
+            Ok(exit) => exit,
             Err(error) => {
                 reason.get_or_insert(format!("child ownership observation failed: {error}"));
-                false
+                None
             }
         };
-        if exited {
+        let mut clean_up_completed_turn = false;
+        if let Some(exit_status) = &exit {
+            let normal_native_exit =
+                native && reason.is_none() && exit_status.exit_status() == Some(0);
+            // Keep the leader unreaped while native helpers close their pipes and exit.
+            let settling = normal_native_exit
+                && exit_observed.get_or_insert_with(Instant::now).elapsed() < NATIVE_EXIT_SETTLE;
             match process::live_members(child.id()) {
-                Ok(members) if members.is_empty() => {
-                    // An unreaped leader still anchors group identity while proving no live members.
-                    if stdout.is_none()
+                Ok(members) => {
+                    let group_is_live = !members.is_empty();
+                    if native && group_is_live {
+                        descendants.remember_group_members(members);
+                    }
+                    // Reap only after the group's lifetime and both output streams are settled.
+                    if !group_is_live
+                        && stdout.is_none()
                         && stderr.is_none()
                         && (!native || descendants.observe(&child).unwrap_or(false))
                     {
@@ -247,21 +260,31 @@ fn execute(
                         status = child.wait().ok();
                         break;
                     }
-                    reason.get_or_insert(
-                        "pipes or native descendants remain after group exit; descendant ownership uncertain".into(),
-                    );
-                }
-                Ok(_) => {
-                    reason.get_or_insert(
-                        "leader exited while descendants remained; owned group terminated".into(),
-                    );
+                    if !settling {
+                        // The result and cleanup are separate. Successful cleanup still requires
+                        // closed pipes and proof that all observed descendants have stopped.
+                        if normal_native_exit
+                            && (group_is_live || stop_started.is_some())
+                            && events.finish().is_ok()
+                        {
+                            clean_up_completed_turn = true;
+                        } else {
+                            reason.get_or_insert_with(|| {
+                                if group_is_live {
+                                    "leader exited while descendants remained; owned group terminated".into()
+                                } else {
+                                    "pipes or native descendants remain after group exit; descendant ownership uncertain".into()
+                                }
+                            });
+                        }
+                    }
                 }
                 Err(error) => {
                     reason.get_or_insert(format!("group termination uncertain: {error}"));
                 }
             }
         }
-        if reason.is_some() && stop_started.is_none() {
+        if (reason.is_some() || clean_up_completed_turn) && stop_started.is_none() {
             stop_started = Some(Instant::now());
             if let Err(error) = process::signal(&child, first_signal) {
                 reason = Some(format!("group initial stop signal failed: {error}"));
@@ -282,7 +305,7 @@ fn execute(
                 }
             }
             if stopping.elapsed() >= stop_limit {
-                if exited {
+                if exit.is_some() {
                     status = child.wait().ok();
                 }
                 break;
@@ -301,7 +324,7 @@ fn execute(
         let mut outcome = Outcome::failure(
             format!(
                 "{} Termination is unproven. Menda kept ownership.",
-                reason.unwrap_or_else(|| "Run interrupted.".into())
+                reason.unwrap_or_else(|| "Owned process cleanup did not complete.".into())
             ),
             false,
         );
@@ -327,6 +350,8 @@ fn execute(
     }
     let success_reason = if execution.fixture {
         "fixture process finished; evidence validated; no provider work or production completion"
+    } else if stop_started.is_some() {
+        "Codex turn finished after process cleanup."
     } else {
         "Codex turn finished."
     };
