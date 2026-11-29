@@ -1,0 +1,622 @@
+//! Draw raised hexes in a fixed, tilted projection with stable click targets.
+
+use std::time::Duration;
+
+use eframe::egui::{
+    self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
+};
+
+use super::scene::World;
+use crate::app::activity::Kind;
+use crate::core::layout::{HexCell, neighbors};
+
+const TILT: f32 = 0.64;
+const ROOT_3: f32 = 1.732_050_8;
+const LIFT: f32 = 0.23;
+const MIN_SCALE: f32 = 3.0;
+const GRID_SCALE: f32 = 12.0;
+const DEFAULT_SCALE: f32 = 60.0;
+const MAX_SCALE: f32 = 118.0;
+const CORNERS: [(f32, f32); 6] = [
+    (1.0, 0.0),
+    (0.5, ROOT_3 / 2.0),
+    (-0.5, ROOT_3 / 2.0),
+    (-1.0, 0.0),
+    (-0.5, -ROOT_3 / 2.0),
+    (0.5, -ROOT_3 / 2.0),
+];
+const PROJECT_COLORS: [Color32; 4] = [
+    Color32::from_rgb(52, 88, 77),
+    Color32::from_rgb(86, 68, 51),
+    Color32::from_rgb(62, 77, 103),
+    Color32::from_rgb(83, 67, 88),
+];
+const GRID_OUTLINE: Color32 = Color32::from_gray(58);
+const GOLD: Color32 = Color32::from_rgb(240, 187, 107);
+const GREEN_HEX: Color32 = Color32::from_rgb(46, 132, 75);
+const RED_HEX: Color32 = Color32::from_rgb(165, 61, 70);
+const RED_MARK: Color32 = Color32::from_rgb(145, 54, 62);
+const YELLOW_HEX: Color32 = Color32::from_rgb(164, 125, 36);
+const YELLOW_MARK: Color32 = Color32::from_rgb(144, 110, 32);
+const PULSE_PERIOD: f64 = 3.2;
+
+pub(in crate::app) struct Camera {
+    center: Vec2,
+    scale: f32,
+    fit_on_open: bool,
+    grid_texture: Option<egui::TextureHandle>,
+}
+
+impl Camera {
+    pub fn new(world: &World) -> Self {
+        let center = world
+            .projects
+            .first()
+            .map_or(Vec2::ZERO, |value| basis(value.anchor));
+        Self {
+            center,
+            scale: DEFAULT_SCALE,
+            fit_on_open: world.projects.len() >= 10,
+            grid_texture: None,
+        }
+    }
+
+    fn origin(&self, rect: Rect) -> Pos2 {
+        rect.center() - self.center * self.scale
+    }
+
+    fn center_of(&self, rect: Rect, cell: HexCell) -> Pos2 {
+        self.origin(rect) + basis(cell) * self.scale
+    }
+
+    fn zoom(&mut self, rect: Rect, pointer: Pos2, amount: f32) {
+        let focus = (pointer - self.origin(rect)) / self.scale;
+        self.scale = (self.scale * amount).clamp(MIN_SCALE, MAX_SCALE);
+        self.center = focus - (pointer - rect.center()) / self.scale;
+    }
+
+    fn visible(&self, rect: Rect) -> Vec<HexCell> {
+        let origin = self.origin(rect);
+        // Derive the visible ranges analytically. Empty land requires no data or cache.
+        let q_min = ((rect.left() - origin.x) / (1.5 * self.scale)).floor() as i32 - 1;
+        let q_max = ((rect.right() - origin.x) / (1.5 * self.scale)).ceil() as i32 + 1;
+        let dy = ROOT_3 * TILT * self.scale;
+        let mut out = Vec::new();
+        for q in q_min..=q_max {
+            let base = origin.y + dy * q as f32 * 0.5;
+            let r_min = ((rect.top() - base) / dy).floor() as i32 - 1;
+            let r_max = ((rect.bottom() - base) / dy).ceil() as i32 + 1;
+            out.extend((r_min..=r_max).map(|r| (q, r)));
+        }
+        out.sort_unstable_by_key(|&(q, r)| (q + 2 * r, q));
+        out
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        world: &World,
+        selected: Option<HexCell>,
+        animation_time: Option<f64>,
+    ) -> Option<HexCell> {
+        let (view, painter) =
+            ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
+        if self.fit_on_open && view.rect.is_positive() {
+            self.fit_on_open = false;
+            self.fit(view.rect, world);
+        }
+        if view.dragged() {
+            self.center -= view.drag_delta() / self.scale;
+        }
+        if view.hovered()
+            && let Some(pointer) = view.hover_pos()
+        {
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            self.zoom(view.rect, pointer, (scroll * 0.0038).exp());
+        }
+        let visible = if self.scale >= GRID_SCALE {
+            self.visible(view.rect)
+        } else {
+            // The repeated grid texture does not need individual empty hexes.
+            let margin = view.rect.expand(self.scale * 2.0);
+            let mut cells: Vec<_> = world
+                .tiles
+                .keys()
+                .copied()
+                .filter(|&cell| margin.contains(self.center_of(view.rect, cell)))
+                .collect();
+            cells.sort_unstable_by_key(|&(q, r)| (q + 2 * r, q));
+            cells
+        };
+        let pick = |pointer: Pos2| {
+            visible
+                .iter()
+                .rev()
+                .find(|&&cell| {
+                    world.tiles.contains_key(&cell)
+                        && contains(&self.top(view.rect, cell, LIFT), pointer)
+                })
+                .copied()
+                .or_else(|| {
+                    let ground = self.ground_hex(view.rect, pointer);
+                    (!world.tiles.contains_key(&ground)).then_some(ground)
+                })
+        };
+        let hover = view.hover_pos().and_then(pick);
+        let clicked = if view.clicked() {
+            view.interact_pointer_pos().and_then(pick)
+        } else {
+            None
+        };
+        painter.rect_filled(view.rect, 0.0, Color32::BLACK);
+        let outline = Stroke::new(0.8, GRID_OUTLINE);
+        if self.scale >= GRID_SCALE {
+            for &cell in &visible {
+                let corners = self.top(view.rect, cell, 0.0);
+                // Adjacent hexes share an edge. Draw just one side of each pair.
+                for i in 0..3 {
+                    painter.line_segment([corners[i], corners[i + 1]], outline);
+                }
+            }
+        } else {
+            self.paint_far_grid(&painter, view.rect);
+        }
+        self.paint_reserves(&painter, view.rect, world, hover, selected);
+        for cell in [hover, selected].into_iter().flatten() {
+            if !world.tiles.contains_key(&cell) && !world.reserves.contains_key(&cell) {
+                polygon(
+                    &painter,
+                    &self.top(view.rect, cell, 0.0),
+                    Color32::TRANSPARENT,
+                    Stroke::new(
+                        1.6,
+                        if Some(cell) == selected {
+                            GOLD
+                        } else {
+                            GRID_OUTLINE
+                        },
+                    ),
+                );
+            }
+        }
+        let mut animating = false;
+        for &cell in &visible {
+            let Some(tile) = world.tiles.get(&cell) else {
+                continue;
+            };
+            let task = tile.task.map(|index| &world.tasks[index]);
+            let kind = task.map_or(Kind::Idle, |task| task.activity.kind);
+            let lift = if let Some(time) = animation_time
+                && kind == Kind::Running
+                && view
+                    .rect
+                    .expand(self.scale)
+                    .contains(self.center_of(view.rect, cell))
+            {
+                animating = true;
+                running_lift(self.scale, time, cell)
+            } else {
+                LIFT
+            };
+            let base = self.top(view.rect, cell, 0.0);
+            let top = self.top(view.rect, cell, lift);
+            let color = tile_color(kind, PROJECT_COLORS[world.projects[tile.project].color]);
+            for i in 0..3 {
+                polygon(
+                    &painter,
+                    &[top[i], top[i + 1], base[i + 1], base[i]],
+                    color.gamma_multiply(if i == 0 { 0.65 } else { 0.42 }),
+                    Stroke::NONE,
+                );
+            }
+            let highlighted = Some(cell) == selected || Some(cell) == hover;
+            let edge = if Some(cell) == selected {
+                GOLD
+            } else if highlighted {
+                Color32::WHITE
+            } else {
+                color.gamma_multiply(1.5)
+            };
+            polygon(
+                &painter,
+                &top,
+                color,
+                Stroke::new(if highlighted { 2.5 } else { 1.1 }, edge),
+            );
+            if let Some(task) = task {
+                let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
+                let has_mark = paint_status_mark(&painter, center, self.scale, kind);
+                if self.scale >= 42.0 {
+                    let caption: String = task.title.chars().take(17).collect();
+                    let text = painter.layout_no_wrap(
+                        caption,
+                        FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
+                        Color32::PLACEHOLDER,
+                    );
+                    let origin = Align2::CENTER_CENTER.anchor_size(center, text.size()).min;
+                    if has_mark {
+                        painter.galley(
+                            origin + vec2(0.0, 1.0),
+                            text.clone(),
+                            Color32::from_black_alpha(225),
+                        );
+                    }
+                    painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
+                }
+            }
+        }
+        if animating {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+        for cell in [hover.filter(|&cell| Some(cell) != selected), selected]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(&owner) = world.reserves.get(&cell) {
+                let color = PROJECT_COLORS[world.projects[owner].color];
+                let (fill, border) = if Some(cell) == selected {
+                    (0.84, 1.55)
+                } else {
+                    (0.68, 1.35)
+                };
+                polygon(
+                    &painter,
+                    &self.top(view.rect, cell, 0.0),
+                    color.gamma_multiply(fill),
+                    Stroke::new(1.6, color.gamma_multiply(border)),
+                );
+            }
+        }
+        for project in &world.projects {
+            let at = self.center_of(view.rect, project.anchor) - vec2(0.0, self.scale * 0.92);
+            if view.rect.expand(40.0).contains(at) {
+                painter.text(
+                    at,
+                    Align2::CENTER_CENTER,
+                    project.name.to_uppercase(),
+                    FontId::proportional(14.0),
+                    Color32::WHITE,
+                );
+            }
+        }
+        self.paint_zoom_readout(&painter, view.rect);
+        clicked
+    }
+
+    fn paint_zoom_readout(&self, painter: &Painter, rect: Rect) {
+        let color = Color32::from_gray(168);
+        let zoom = self.scale / DEFAULT_SCALE * 100.0;
+        let text =
+            painter.layout_no_wrap(format!("Zoom {zoom:.0}%"), FontId::monospace(11.0), color);
+        let padding = vec2(8.0, 5.0);
+        let size = text.size() + 2.0 * padding;
+        let origin = rect.left_bottom() + vec2(18.0, -18.0 - size.y);
+        let card = Rect::from_min_size(origin, size);
+        painter.rect(
+            card,
+            4,
+            Color32::BLACK,
+            Stroke::new(1.0, Color32::from_gray(47)),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(origin + padding, text, color);
+    }
+
+    fn paint_reserves(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        world: &World,
+        hover: Option<HexCell>,
+        selected: Option<HexCell>,
+    ) {
+        let margin = rect.expand(self.scale * 2.0);
+        let mut dashes = Vec::new();
+        let width = if self.scale >= GRID_SCALE { 1.2 } else { 0.75 };
+        for (&cell, &owner) in &world.reserves {
+            if Some(cell) == hover
+                || Some(cell) == selected
+                || !margin.contains(self.center_of(rect, cell))
+            {
+                continue;
+            }
+            let points = self.top(rect, cell, 0.0);
+            let color = PROJECT_COLORS[world.projects[owner].color].gamma_multiply(1.15);
+            for edge in reserve_frontier(world, cell) {
+                let start = points[edge];
+                let end = points[(edge + 1) % points.len()];
+                let count = (start.distance(end) / 13.0).round().max(1.0) as u32;
+                let step = (end - start) / count as f32;
+                for dash in 0..count {
+                    let start = start + step * dash as f32;
+                    dashes.push(Shape::line_segment(
+                        [start + step * 0.28, start + step * 0.72],
+                        Stroke::new(width, color),
+                    ));
+                }
+            }
+        }
+        painter.extend(dashes);
+    }
+
+    fn paint_far_grid(&mut self, painter: &Painter, rect: Rect) {
+        let origin = self.origin(rect);
+        let period = self.scale * vec2(3.0, ROOT_3 * TILT);
+        let uv = |point: Pos2| {
+            let delta = point - origin;
+            egui::pos2(delta.x / period.x, delta.y / period.y)
+        };
+        let texture = self.grid_texture.get_or_insert_with(|| {
+            painter.ctx().load_texture(
+                "surveyor-grid-tile",
+                grid_tile(),
+                egui::TextureOptions {
+                    wrap_mode: egui::TextureWrapMode::Repeat,
+                    ..egui::TextureOptions::LINEAR
+                },
+            )
+        });
+        painter.image(
+            texture.id(),
+            rect,
+            Rect::from_min_max(uv(rect.min), uv(rect.max)),
+            Color32::from_gray(52),
+        );
+    }
+
+    fn ground_hex(&self, rect: Rect, pointer: Pos2) -> HexCell {
+        let point = (pointer - self.origin(rect)) / self.scale;
+        let q = point.x / 1.5;
+        let r = point.y / (ROOT_3 * TILT) - q * 0.5;
+        let third = -q - r;
+        let (a, b, c) = (q.round(), r.round(), third.round());
+        let (dq, dr, dc) = ((a - q).abs(), (b - r).abs(), (c - third).abs());
+        if dq > dr && dq > dc {
+            ((-b - c) as i32, b as i32)
+        } else if dr > dc {
+            (a as i32, (-a - c) as i32)
+        } else {
+            (a as i32, b as i32)
+        }
+    }
+
+    fn fit(&mut self, rect: Rect, world: &World) {
+        let Some(&first) = world.tiles.keys().next() else {
+            return;
+        };
+        let (mut min, mut max) = (basis(first), basis(first));
+        for cell in world.tiles.keys().copied() {
+            let point = basis(cell);
+            min = min.min(point);
+            max = max.max(point);
+        }
+        self.center = (min + max) / 2.0;
+        let span = max - min + vec2(10.0, 9.0);
+        self.scale = (rect.width() / span.x)
+            .min(rect.height() / span.y)
+            .clamp(MIN_SCALE, MAX_SCALE);
+    }
+
+    fn top(&self, rect: Rect, cell: HexCell, height: f32) -> [Pos2; 6] {
+        let center = self.center_of(rect, cell);
+        CORNERS.map(|(x, y)| center + self.scale * vec2(x, y * TILT - height))
+    }
+}
+
+fn reserve_frontier(world: &World, cell: HexCell) -> impl Iterator<Item = usize> + '_ {
+    // The clockwise order of the six neighbor offsets matches the sides of CORNERS.
+    neighbors(cell).enumerate().filter_map(move |(edge, next)| {
+        (!world.tiles.contains_key(&next) && !world.reserves.contains_key(&next)).then_some(edge)
+    })
+}
+
+fn basis((q, r): HexCell) -> Vec2 {
+    vec2(1.5 * q as f32, ROOT_3 * TILT * (r as f32 + q as f32 * 0.5))
+}
+
+// The projected lattice repeats every two columns and one row.
+fn grid_tile() -> egui::ColorImage {
+    let dimensions = [144, 54];
+    let mut image = egui::ColorImage::new(dimensions, Color32::TRANSPARENT);
+    let mut edges = Vec::new();
+    for q in -1..=3 {
+        for r in -2..=2 {
+            let base = basis((q, r));
+            let corners = CORNERS.map(|(x, y)| base + vec2(x, y * TILT));
+            edges.extend((0..3).map(|i| (corners[i], corners[i + 1])));
+        }
+    }
+    for y in 0..dimensions[1] {
+        for x in 0..dimensions[0] {
+            let point = vec2(
+                (x as f32 + 0.5) / dimensions[0] as f32 * 3.0,
+                (y as f32 + 0.5) / dimensions[1] as f32 * ROOT_3 * TILT,
+            );
+            let distance_sq = edges
+                .iter()
+                .map(|&(a, b)| {
+                    let edge = b - a;
+                    let fraction = ((point - a).dot(edge) / edge.length_sq()).clamp(0.0, 1.0);
+                    (point - a - fraction * edge).length_sq()
+                })
+                .fold(f32::INFINITY, f32::min);
+            let alpha = ((0.09 - distance_sq.sqrt()) / 0.035).clamp(0.0, 1.0);
+            image.pixels[y * dimensions[0] + x] = Color32::from_white_alpha((255.0 * alpha) as u8);
+        }
+    }
+    image
+}
+
+fn running_lift(scale: f32, time: f64, (q, r): HexCell) -> f32 {
+    let offset = (i64::from(q) * 37 + i64::from(r) * 53).rem_euclid(97) as f64 / 97.0;
+    let angle = (time / PULSE_PERIOD + offset) * std::f64::consts::TAU;
+    let height = (scale * 0.10).clamp(0.6, 8.0) / scale;
+    LIFT + height * (0.5 - 0.5 * angle.cos()) as f32
+}
+
+fn tile_color(kind: Kind, territory: Color32) -> Color32 {
+    match kind {
+        Kind::Running => GREEN_HEX,
+        Kind::Blocked | Kind::Failed => RED_HEX,
+        Kind::Waiting => YELLOW_HEX,
+        _ => territory,
+    }
+}
+
+/// Returns true when a symbol occupies the center behind the task title.
+fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Kind) -> bool {
+    if scale < 7.0 {
+        return false;
+    }
+    // Diameter is 70% of the projected face height, including the stroke.
+    let radius = scale * ROOT_3 * TILT * 0.35;
+    let stroke = Stroke::new((radius * 0.31).max(1.0), RED_MARK);
+    let extent = radius - stroke.width * 0.5;
+    match kind {
+        Kind::Blocked => {
+            let offset = extent * std::f32::consts::FRAC_1_SQRT_2;
+            let slash = vec2(offset, -offset);
+            painter.circle_stroke(center, extent, stroke);
+            painter.line_segment([center - slash, center + slash], stroke);
+        }
+        Kind::Failed => {
+            let rising = vec2(extent, -extent);
+            let falling = vec2(extent, extent);
+            painter.line_segment([center - rising, center + rising], stroke);
+            painter.line_segment([center - falling, center + falling], stroke);
+        }
+        Kind::Waiting => paint_waiting_hand(painter, center, radius),
+        _ => return false,
+    }
+    true
+}
+
+fn paint_waiting_hand(painter: &Painter, center: Pos2, radius: f32) {
+    let at = |x, y| center + vec2(x, y) * radius;
+    let fingers = [(-0.42, -0.72), (-0.12, -1.0), (0.18, -0.87), (0.48, -0.64)];
+    for (x, tip) in fingers {
+        painter.rect_filled(
+            Rect::from_min_max(at(x - 0.12, tip), at(x + 0.12, 0.18)),
+            radius * 0.12,
+            YELLOW_MARK,
+        );
+    }
+    let thumb = at(-0.79, -0.12);
+    let thumb_radius = radius * 0.14;
+    painter.line_segment(
+        [thumb, at(-0.43, 0.48)],
+        Stroke::new(2.0 * thumb_radius, YELLOW_MARK),
+    );
+    painter.circle_filled(thumb, thumb_radius, YELLOW_MARK);
+    let palm = [
+        (-0.54, -0.22),
+        (0.60, -0.22),
+        (0.60, 0.47),
+        (0.36, 1.0),
+        (-0.32, 1.0),
+        (-0.57, 0.49),
+    ];
+    polygon(
+        painter,
+        &palm.map(|(x, y)| at(x, y)),
+        YELLOW_MARK,
+        Stroke::NONE,
+    );
+}
+
+pub(in crate::app) fn status_color(kind: Kind) -> Color32 {
+    match kind {
+        Kind::Running => Color32::from_rgb(128, 237, 161),
+        Kind::Waiting => Color32::from_rgb(255, 210, 92),
+        Kind::Blocked | Kind::Failed => Color32::from_rgb(255, 120, 129),
+        _ => Color32::from_gray(170),
+    }
+}
+
+fn polygon(painter: &Painter, points: &[Pos2], color: Color32, stroke: Stroke) {
+    painter.add(Shape::convex_polygon(points.to_vec(), color, stroke));
+}
+
+fn contains(points: &[Pos2; 6], pointer: Pos2) -> bool {
+    (0..6).all(|i| {
+        let edge = points[(i + 1) % 6] - points[i];
+        let delta = pointer - points[i];
+        edge.x * delta.y - edge.y * delta.x >= 0.0
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::map::scene::Tile;
+
+    #[test]
+    fn reserve_frontier_excludes_edges_against_claims_and_reserves() {
+        let anchor = (0, 0);
+        let mut world = World {
+            projects: Vec::new(),
+            tasks: Vec::new(),
+            tiles: [(
+                anchor,
+                Tile {
+                    project: 0,
+                    task: None,
+                },
+            )]
+            .into(),
+            reserves: neighbors(anchor).map(|cell| (cell, 0)).collect(),
+        };
+        assert_eq!(
+            reserve_frontier(&world, (0, 1)).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        world.reserves.insert((1, 1), 1);
+        assert_eq!(reserve_frontier(&world, (0, 1)).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn zoom_keeps_pointer_on_same_world_position() {
+        let mut camera = Camera {
+            center: vec2(-12.0, 20.0),
+            scale: 40.0,
+            fit_on_open: false,
+            grid_texture: None,
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));
+        let cell = (-7, 15);
+        let before = camera.center_of(rect, cell);
+        camera.zoom(rect, before, 1.3);
+        assert!(
+            before.distance(camera.center_of(rect, cell)) < 0.01,
+            "pointer must stay anchored"
+        );
+    }
+
+    #[test]
+    fn visible_range_and_hit_test_work_at_negative_coordinates() {
+        let camera = Camera {
+            center: basis((-100, -50)),
+            scale: 55.0,
+            fit_on_open: false,
+            grid_texture: None,
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));
+        let cell = (-100, -50);
+        let top = camera.top(rect, cell, LIFT);
+        assert!(
+            camera.visible(rect).contains(&cell),
+            "center hex must be drawn"
+        );
+        assert!(
+            contains(
+                &top,
+                camera.center_of(rect, cell) - vec2(0.0, LIFT * camera.scale)
+            ),
+            "raised top center is selectable"
+        );
+        assert!(
+            !contains(&top, rect.left_top()),
+            "outside does not select the hex"
+        );
+    }
+}
