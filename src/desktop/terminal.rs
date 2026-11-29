@@ -17,7 +17,7 @@ use eframe::egui::{self, Color32, FontId, Rect, Ui, vec2};
 use super::keys;
 
 const TEXT: Color32 = Color32::from_rgb(223, 227, 221);
-const BG: Color32 = Color32::from_rgb(16, 23, 25);
+const BG: Color32 = Color32::BLACK;
 const ANSI: [u32; 16] = [
     0x182121, 0xf27875, 0x95c58b, 0xeac784, 0x83a8df, 0xc19bd8, 0x8bc9c3, 0xdfe3dd, 0x617174,
     0xff9a96, 0xb9dea9, 0xffdda3, 0xa2c8fd, 0xe2b6f3, 0xaef1ec, 0xf7faf3,
