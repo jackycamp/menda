@@ -136,7 +136,7 @@ fn persist(
 ) -> Result<ResponseBody, Fault> {
     task.revision += 1;
     task.updated_at = timestamp()?;
-    transaction.execute("UPDATE todos SET status=?1,revision=?2,updated_at=?3,workflow=?4,production=?5 WHERE id=?6",params![serde_json::to_value(task.status)?.as_str(),task.revision,task.updated_at,serde_json::to_string(&task.workflow)?,serde_json::to_string(&task.exec)?,task.id])?;
+    transaction.execute("UPDATE tasks SET status=?1,revision=?2,updated_at=?3,workflow=?4,production=?5 WHERE id=?6",params![serde_json::to_value(task.status)?.as_str(),task.revision,task.updated_at,serde_json::to_string(&task.workflow)?,serde_json::to_string(&task.exec)?,task.id])?;
     let project = transaction.query_row(
         "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
         [&task.project_id],
@@ -203,7 +203,7 @@ impl Store {
         if busy {
             return Ok(crate::core::execution::Dispatch::Idle);
         }
-        let id:Option<String>=transaction.query_row("SELECT id FROM todos WHERE deleted_at IS NULL AND status='queued' AND json_type(production)='object' AND json_extract(workflow,'$.phase.state')='queued' ORDER BY created_at,rowid LIMIT 1",[],|r|r.get(0)).optional()?;
+        let id:Option<String>=transaction.query_row("SELECT id FROM tasks WHERE deleted_at IS NULL AND status='queued' AND json_type(production)='object' AND json_extract(workflow,'$.phase.state')='queued' ORDER BY created_at,rowid LIMIT 1",[],|r|r.get(0)).optional()?;
         let Some(id) = id else {
             return Ok(crate::core::execution::Dispatch::Idle);
         };
@@ -295,7 +295,7 @@ impl Store {
     }
     pub(super) fn interrupt_exec(&mut self) -> Result<(), Fault> {
         let ids = {
-            let mut statement=self.connection.prepare("SELECT id FROM todos WHERE deleted_at IS NULL AND json_type(production)='object' AND status NOT IN ('completed','cancelled')")?;
+            let mut statement=self.connection.prepare("SELECT id FROM tasks WHERE deleted_at IS NULL AND json_type(production)='object' AND status NOT IN ('completed','cancelled')")?;
             statement
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?

@@ -49,7 +49,7 @@ fn persist(
         .ok_or_else(|| Fault::new("workflow", "invalid status"))?
         .to_owned();
     transaction.execute(
-        "UPDATE todos SET status=?1,revision=?2,updated_at=?3,workflow=?4,planned=?5 WHERE id=?6",
+        "UPDATE tasks SET status=?1,revision=?2,updated_at=?3,workflow=?4,planned=?5 WHERE id=?6",
         params![
             status,
             todo.revision,
@@ -127,7 +127,7 @@ impl Store {
             return Ok(None);
         }
         let transaction = self.connection.transaction()?;
-        let id:Option<String>=transaction.query_row("SELECT id FROM todos WHERE deleted_at IS NULL AND status IN ('running','queued') ORDER BY (status='running') DESC,updated_at,rowid LIMIT 1",[],|row|row.get(0)).optional()?;
+        let id:Option<String>=transaction.query_row("SELECT id FROM tasks WHERE deleted_at IS NULL AND status IN ('running','queued') ORDER BY (status='running') DESC,updated_at,rowid LIMIT 1",[],|row|row.get(0)).optional()?;
         let Some(id) = id else {
             return Ok(None);
         };
@@ -214,7 +214,7 @@ impl Store {
     pub(crate) fn interrupt_simulations(&mut self) -> anyhow::Result<()> {
         let ids = {
             let mut statement = self.connection.prepare(
-                "SELECT id FROM todos WHERE status IN ('queued','running') AND deleted_at IS NULL",
+                "SELECT id FROM tasks WHERE status IN ('queued','running') AND deleted_at IS NULL",
             )?;
             statement
                 .query_map([], |row| row.get::<_, String>(0))?

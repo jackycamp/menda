@@ -464,7 +464,7 @@ fn interrupted_new_intent_is_never_adopted_or_retried_even_when_branch_was_creat
             store
                 .connection
                 .execute(
-                    "UPDATE todos SET status='blocked',checkout=?1,revision=2 WHERE id=?2",
+                    "UPDATE tasks SET status='blocked',checkout=?1,revision=2 WHERE id=?2",
                     params![serde_json::to_string(&checkout).expect("record"), task.id],
                 )
                 .expect("intent");

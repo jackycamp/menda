@@ -1,6 +1,10 @@
 use super::tests::{draft, request};
 use super::*;
-use crate::core::layout::Target;
+use crate::core::{
+    execution::{Execution, Phase, Spec},
+    layout::{Placement, Target},
+    workspace::Identity,
+};
 
 #[test]
 fn placements_persist_without_mutating_tasks_and_reject_stale_deleted_or_invalid_targets() {
@@ -184,7 +188,8 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
     store
         .connection
         .execute_batch(
-            "ALTER TABLE map_positions DROP COLUMN r;
+            "ALTER TABLE tasks RENAME TO todos;
+         ALTER TABLE map_positions DROP COLUMN r;
          ALTER TABLE map_positions DROP COLUMN q;
          PRAGMA user_version=11;",
         )
@@ -209,12 +214,9 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
     assert!(task.hex.is_some() && task.hex == project.hex);
 }
 
-#[test]
-fn schema_twelve_preserves_tasks_positions_and_main_session_links() {
-    let directory = tempfile::tempdir().expect("private app");
-    let path = directory.path().join("db");
-    drop(crate::paths::private_file(&path).expect("private fixture database"));
-    let connection = Connection::open(&path).expect("schema twelve fixture");
+fn populated_schema_twelve(path: &Path, repo_path: &str) -> (Connection, Identity) {
+    drop(crate::paths::private_file(path).expect("private fixture database"));
+    let connection = Connection::open(path).expect("schema twelve fixture");
     connection
         .pragma_update(None, "foreign_keys", "OFF")
         .expect("allow historical table replacements");
@@ -237,11 +239,10 @@ fn schema_twelve_preserves_tasks_positions_and_main_session_links() {
     connection
         .pragma_update(None, "foreign_keys", "ON")
         .expect("enforce fixture relationships");
-    let repo_path = draft(directory.path()).repo_path;
     connection
         .execute(
             "INSERT INTO projects (id,name,repo_path,created_at) VALUES('project','Repo',?1,1)",
-            [&repo_path],
+            [repo_path],
         )
         .expect("old project");
     connection
@@ -256,39 +257,123 @@ fn schema_twelve_preserves_tasks_positions_and_main_session_links() {
                     ('task','a-task',60,150,2,8,-4);",
         )
         .expect("old tasks and positions");
-    assert!(
-        connection
-            .execute("UPDATE todos SET objective='' WHERE id='z-task'", [])
-            .is_err(),
-        "the old schema requires an objective"
-    );
-    let workspace = crate::worktrees::identity(Path::new(&repo_path)).expect("fixture checkout");
-    let session = "01900000-0000-7000-8000-000000000001";
+    let workspace = crate::worktrees::identity(Path::new(repo_path)).expect("fixture checkout");
     connection
         .execute(
             "INSERT INTO main_sessions (task_id,session_id,workspace) VALUES('z-task',?1,?2)",
             params![
-                session,
+                LEGACY_SESSION,
                 serde_json::to_string(&workspace).expect("workspace")
             ],
         )
         .expect("link the main session");
-    let old_tasks = todos(&connection).expect("old tasks");
-    let old_placements = layout::list(&connection).expect("old placements");
-    drop(connection);
+    (connection, workspace)
+}
 
-    let mut store = Store::open(&path).expect("upgrade schema twelve");
+const LEGACY_SESSION: &str = "01900000-0000-7000-8000-000000000001";
+
+fn assert_schema_fourteen(connection: &Connection) {
     assert_eq!(
-        store
-            .connection
+        connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .expect("current schema version"),
-        13
+        14
     );
-    assert_eq!(todos(&store.connection).expect("saved tasks"), old_tasks);
+    let mut tables = connection
+        .prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('todos','tasks')")
+        .expect("inspect task table");
     assert_eq!(
-        layout::list(&store.connection).expect("saved positions"),
-        old_placements
+        tables
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("read table names")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("table names"),
+        ["tasks"]
+    );
+    assert!(
+        !connection
+            .prepare("PRAGMA foreign_key_check")
+            .expect("prepare foreign key check")
+            .exists([])
+            .expect("check foreign keys"),
+        "task data must not have dangling references"
+    );
+    for (table, column) in [
+        ("executions", "workstream_id"),
+        ("main_sessions", "task_id"),
+    ] {
+        assert!(
+            connection
+                .query_row(
+                    r#"SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_list(?1)
+                       WHERE "table"='tasks' AND "from"=?2 AND "to"='id')"#,
+                    [table, column],
+                    |row| row.get::<_, bool>(0)
+                )
+                .expect("inspect reference to task table"),
+            "{table}.{column} must reference tasks.id"
+        );
+    }
+}
+
+fn assert_legacy_snapshot(store: &mut Store, workspace: Identity, latest: Option<&Execution>) {
+    let ResponseBody::Snapshot {
+        todos, placements, ..
+    } = store
+        .handle(&request("snapshot", Operation::Snapshot))
+        .expect("read migrated snapshot")
+    else {
+        panic!("expected snapshot with migrated tasks and placements");
+    };
+    let mut first = serde_json::json!({
+        "id": "z-task", "project_id": "project", "title": "First task",
+        "objective": "First objective", "acceptance": "First proof", "status": "todo",
+        "revision": 2, "created_at": 1, "updated_at": 2
+    });
+    if let Some(execution) = latest {
+        first["execution"] = serde_json::to_value(execution).expect("saved execution");
+    }
+    assert_eq!(
+        serde_json::to_value(todos).expect("task records"),
+        serde_json::json!([first, {
+            "id": "a-task", "project_id": "project", "title": "Second task",
+            "objective": "Second objective", "acceptance": "Second proof", "status": "todo",
+            "revision": 4, "created_at": 1, "updated_at": 4
+        }]),
+        "task data and insertion order must survive migration"
+    );
+    assert_eq!(
+        placements,
+        [
+            Placement {
+                target: Target::Project {
+                    id: "project".into()
+                },
+                x: 120,
+                y: -200,
+                revision: 6,
+                hex: Some((7, -3)),
+            },
+            Placement {
+                target: Target::Task {
+                    id: "a-task".into()
+                },
+                x: 60,
+                y: 150,
+                revision: 2,
+                hex: Some((8, -4)),
+            },
+            Placement {
+                target: Target::Task {
+                    id: "z-task".into()
+                },
+                x: -40,
+                y: 30,
+                revision: 5,
+                hex: Some((7, -3)),
+            },
+        ],
+        "text positions, hex positions, and their revisions must survive migration"
     );
     let ResponseBody::MainSession {
         id,
@@ -310,7 +395,154 @@ fn schema_twelve_preserves_tasks_positions_and_main_session_links() {
     assert_eq!(id, "z-task");
     assert_eq!(revision, 2);
     assert_eq!(saved_workspace, workspace);
-    assert_eq!(session_id.as_deref(), Some(session));
+    assert_eq!(session_id.as_deref(), Some(LEGACY_SESSION));
+}
+
+#[test]
+fn schema_twelve_preserves_tasks_positions_and_main_session_links() {
+    let directory = tempfile::tempdir().expect("private app");
+    let path = directory.path().join("db");
+    let repo_path = draft(directory.path()).repo_path;
+    let (connection, workspace) = populated_schema_twelve(&path, &repo_path);
+    assert!(
+        connection
+            .execute("UPDATE todos SET objective='' WHERE id='z-task'", [])
+            .is_err(),
+        "schema twelve requires an objective"
+    );
+    drop(connection);
+
+    let mut store = Store::open(&path).expect("upgrade schema twelve");
+    assert_schema_fourteen(&store.connection);
+    assert_legacy_snapshot(&mut store, workspace, None);
+}
+
+#[test]
+fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session_links() {
+    let directory = tempfile::tempdir().expect("private app");
+    let path = directory.path().join("db");
+    let repo_path = draft(directory.path()).repo_path;
+    let (mut connection, workspace) = populated_schema_twelve(&path, &repo_path);
+    connection
+        .pragma_update(None, "foreign_keys", "OFF")
+        .expect("allow schema thirteen table replacement");
+    let migration = connection
+        .transaction()
+        .expect("schema thirteen transaction");
+    migration
+        .execute_batch(include_str!(
+            "migrations/013_allow_blank_task_objectives.sql"
+        ))
+        .expect("build populated schema thirteen");
+    migration.commit().expect("commit schema thirteen");
+    connection
+        .pragma_update(None, "foreign_keys", "ON")
+        .expect("enforce fixture relationships");
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .expect("fixture schema version"),
+        13
+    );
+
+    let history =
+        [("first-run", 1, false), ("second-run", 4, true)].map(|(id, started, success)| {
+            Execution {
+                id: id.into(),
+                workstream_id: "z-task".into(),
+                launch_token: format!("{id}-token"),
+                fixture: true,
+                scenario: None,
+                contract: Default::default(),
+                native_result: None,
+                spec: Spec {
+                    executable: "/unused/fixture".into(),
+                    arguments: Vec::new(),
+                    directory: workspace.path.clone(),
+                    prompt: "Saved execution prompt".into(),
+                    timeout_seconds: 20,
+                    output_limit: 4096,
+                    artifacts: directory.path().join(id),
+                    permission: "read-only".into(),
+                },
+                phase: Phase::Finished {
+                    success,
+                    stopped: true,
+                    reason: "Fixture finished".into(),
+                    exit_code: Some(i32::from(!success)),
+                },
+                process: None,
+                cancellation_requested: false,
+                intended_at: started,
+                finished_at: Some(started + 1),
+            }
+        });
+    for record in &history {
+        connection
+            .execute(
+                "INSERT INTO executions (id,workstream_id,record,active) VALUES (?1,?2,?3,0)",
+                params![
+                    record.id,
+                    record.workstream_id,
+                    serde_json::to_string(record).expect("historical execution")
+                ],
+            )
+            .expect("historical execution row");
+    }
+    drop(connection);
+
+    let mut store = Store::open(&path).expect("upgrade schema thirteen");
+    assert_schema_fourteen(&store.connection);
+    assert_legacy_snapshot(&mut store, workspace, history.last());
+    assert_eq!(
+        store
+            .handle(&request(
+                "executions",
+                Operation::GetExecutions {
+                    id: "z-task".into()
+                }
+            ))
+            .expect("read migrated execution history"),
+        ResponseBody::Executions {
+            id: "z-task".into(),
+            executions: history.into()
+        }
+    );
+}
+
+#[test]
+fn fresh_database_uses_tasks_and_reads_saved_task_after_reopen() {
+    let directory = tempfile::tempdir().expect("private app");
+    let path = directory.path().join("db");
+    let mut store = Store::open(&path).expect("create schema fourteen");
+    assert_schema_fourteen(&store.connection);
+    let ResponseBody::Mutation { change, .. } = store
+        .handle(&request(
+            "create",
+            Operation::CreateTodo {
+                draft: draft(directory.path()),
+            },
+        ))
+        .expect("write a task on a fresh database")
+    else {
+        panic!("expected the saved task");
+    };
+    drop(store);
+
+    let mut store = Store::open(&path).expect("reopen schema fourteen");
+    assert_eq!(
+        store
+            .handle(&request(
+                "read",
+                Operation::GetTodo {
+                    id: change.todo.id.clone()
+                }
+            ))
+            .expect("read the saved task"),
+        ResponseBody::Todo {
+            todo: Box::new(change.todo)
+        }
+    );
 }
 
 #[test]

@@ -56,8 +56,8 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 13 {
-            bail!("unsupported database schema {version}; this daemon supports schema 13");
+        if version > 14 {
+            bail!("unsupported database schema {version}; this daemon supports schema 14");
         }
         if version != 0 {
             let saved_mode: Option<String> = connection
@@ -162,7 +162,7 @@ impl Store {
         if version < 12 {
             let transaction = connection.transaction()?;
             transaction.execute_batch(include_str!("migrations/012_hex_coordinates.sql"))?;
-            hex_layout::backfill(&transaction)
+            hex_layout::backfill_v12(&transaction)
                 .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))?;
             transaction.commit()?;
         }
@@ -182,6 +182,11 @@ impl Store {
             }
             transaction.commit()?;
             connection.pragma_update(None, "foreign_keys", "ON")?;
+        }
+        if version < 14 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migrations/014_rename_todos_to_tasks.sql"))?;
+            transaction.commit()?;
         }
         let saved_mode: Option<String> = connection
             .query_row(
@@ -795,7 +800,7 @@ fn create(
         created_at: now,
         updated_at: now,
     };
-    transaction.execute("INSERT INTO todos(id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+    transaction.execute("INSERT INTO tasks(id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![todo.id, todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.created_at, todo.updated_at,serde_json::to_string(&todo.planned)?])?;
     layout::initialize_task(transaction, &todo.id, &todo.project_id)?;
     hex_layout::task(
@@ -858,7 +863,7 @@ fn update(
     todo.acceptance.clone_from(&draft.acceptance);
     todo.revision += 1;
     todo.updated_at = now;
-    transaction.execute("UPDATE todos SET project_id=?1,title=?2,objective=?3,acceptance=?4,revision=?5,updated_at=?6,planned=?8 WHERE id=?7 AND status='todo'",
+    transaction.execute("UPDATE tasks SET project_id=?1,title=?2,objective=?3,acceptance=?4,revision=?5,updated_at=?6,planned=?8 WHERE id=?7 AND status='todo'",
         params![todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.updated_at, todo.id,serde_json::to_string(&todo.planned)?])?;
     if project_changed {
         hex_layout::task(transaction, &todo.id, &todo.project_id, None)?;
@@ -908,7 +913,7 @@ fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
 }
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
-    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=todos.id ORDER BY rowid DESC LIMIT 1),checkout,production FROM todos WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
+    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),checkout,production FROM tasks WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
         .optional()?.ok_or_else(|| Fault::new("not_found", "Todo does not exist"))
 }
 
@@ -989,7 +994,7 @@ fn bounded_rows<T: Serialize>(
 }
 
 fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
-    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=todos.id ORDER BY rowid DESC LIMIT 1),checkout,production FROM todos WHERE deleted_at IS NULL ORDER BY rowid")?;
+    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),checkout,production FROM tasks WHERE deleted_at IS NULL ORDER BY rowid")?;
     bounded_rows(statement.query_map([], read_todo)?)
 }
 

@@ -81,7 +81,7 @@ fn schema_six_migration_backfills_retained_managed_native_proof() {
     drop(store);
     let database = root.path().join("menda.db");
     let connection = rusqlite::Connection::open(&database).expect("legacy DB");
-    connection.execute_batch("DROP TABLE main_sessions; DROP TABLE map_positions; ALTER TABLE todos DROP COLUMN production; DROP INDEX one_execution_slot; CREATE UNIQUE INDEX one_fixture_slot ON executions(active) WHERE active=1; DROP TABLE approval_decisions; DROP TABLE review_snapshots; DROP INDEX reserved_checkout_identity; DROP INDEX reserved_git_directory_identity; ALTER TABLE workspace_reservations DROP COLUMN workspace_identity; ALTER TABLE workspace_reservations DROP COLUMN git_directory_identity; ALTER TABLE todos DROP COLUMN checkout; PRAGMA user_version=6;").expect("schema six fixture");
+    connection.execute_batch("ALTER TABLE tasks RENAME TO todos; DROP TABLE main_sessions; DROP TABLE map_positions; ALTER TABLE todos DROP COLUMN production; DROP INDEX one_execution_slot; CREATE UNIQUE INDEX one_fixture_slot ON executions(active) WHERE active=1; DROP TABLE approval_decisions; DROP TABLE review_snapshots; DROP INDEX reserved_checkout_identity; DROP INDEX reserved_git_directory_identity; ALTER TABLE workspace_reservations DROP COLUMN workspace_identity; ALTER TABLE workspace_reservations DROP COLUMN git_directory_identity; ALTER TABLE todos DROP COLUMN checkout; PRAGMA user_version=6;").expect("schema six fixture");
     drop(connection);
     let store = Store::open(&database).expect("migrate and backfill");
     assert_keys(&store, &prepared);
@@ -124,7 +124,7 @@ fn interrupted_managed_without_committed_native_proof_retains_its_moved_lock_cla
     store
         .connection
         .execute(
-            "UPDATE todos SET managed=?1 WHERE id=?2",
+            "UPDATE tasks SET managed=?1 WHERE id=?2",
             params![serde_json::to_string(&pending).expect("pending"), task.id],
         )
         .expect("interrupted final ownership write");

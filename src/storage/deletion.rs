@@ -162,7 +162,7 @@ pub(super) fn delete(
     }
     let now = timestamp()?;
     transaction.execute(
-        "UPDATE todos SET deleted_at=?1 WHERE id=?2",
+        "UPDATE tasks SET deleted_at=?1 WHERE id=?2",
         params![now, id],
     )?;
     let payload = crate::ipc::protocol::EventPayload::Deleted {

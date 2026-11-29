@@ -110,13 +110,13 @@ fn main_session_binding_survives_restart_and_is_not_replaced() {
     );
     store
         .connection
-        .execute("UPDATE todos SET status='running' WHERE id=?1", [&id])
+        .execute("UPDATE tasks SET status='running' WHERE id=?1", [&id])
         .unwrap();
     assert_eq!(store.handle(&read).unwrap_err().code, "busy");
 }
 
 fn counts(store: &Store) -> (i64, i64, i64, i64) {
-    store.connection.query_row("SELECT (SELECT count(*) FROM projects), (SELECT count(*) FROM todos), (SELECT count(*) FROM events), (SELECT count(*) FROM requests)", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).expect("count fixture rows")
+    store.connection.query_row("SELECT (SELECT count(*) FROM projects), (SELECT count(*) FROM tasks), (SELECT count(*) FROM events), (SELECT count(*) FROM requests)", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).expect("count fixture rows")
 }
 
 #[test]
@@ -632,7 +632,7 @@ fn stale_or_unproven_tasks_cannot_be_deleted_and_write_failure_is_atomic() {
         .expect("future status fixture");
     store
         .connection
-        .execute("UPDATE todos SET status='running' WHERE id=?1", [&id])
+        .execute("UPDATE tasks SET status='running' WHERE id=?1", [&id])
         .expect("started fixture");
     assert_eq!(
         store
@@ -643,7 +643,7 @@ fn stale_or_unproven_tasks_cannot_be_deleted_and_write_failure_is_atomic() {
     );
     store
         .connection
-        .execute("UPDATE todos SET status='todo' WHERE id=?1", [&id])
+        .execute("UPDATE tasks SET status='todo' WHERE id=?1", [&id])
         .expect("historical fixture");
     store.connection.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES('started',?1,'StepStarted',1,'{}')",[&id]).expect("execution history fixture");
     assert_eq!(
@@ -656,7 +656,7 @@ fn stale_or_unproven_tasks_cannot_be_deleted_and_write_failure_is_atomic() {
     assert_eq!(
         store
             .connection
-            .query_row("SELECT deleted_at FROM todos WHERE id=?1", [&id], |row| row
+            .query_row("SELECT deleted_at FROM tasks WHERE id=?1", [&id], |row| row
                 .get::<_, Option<i64>>(0))
             .expect("retained task"),
         None

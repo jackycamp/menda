@@ -18,16 +18,17 @@ fn full() -> Fault {
     )
 }
 
-pub(super) fn backfill(tx: &Transaction<'_>) -> Result<(), Fault> {
+/// The hex backfill runs before migration 14 renames the task table.
+pub(super) fn backfill_v12(tx: &Transaction<'_>) -> Result<(), Fault> {
     let mut projects = tx.prepare("SELECT id FROM projects ORDER BY rowid")?;
     let mut tasks = tx.prepare(
         "SELECT id FROM todos WHERE project_id=?1 AND deleted_at IS NULL ORDER BY rowid",
     )?;
     for id in projects.query_map([], |r| r.get::<_, String>(0))? {
         let id = id?;
-        project(tx, &id, None)?;
+        place_project(tx, &id, None, TaskTable::SchemaTwelve)?;
         for task_id in tasks.query_map([&id], |r| r.get::<_, String>(0))? {
-            task(tx, &task_id?, &id, None)?;
+            place_task(tx, &task_id?, &id, None, TaskTable::SchemaTwelve)?;
         }
     }
     Ok(())
@@ -38,7 +39,16 @@ pub(super) fn project(
     id: &str,
     requested: Option<HexCell>,
 ) -> Result<(), Fault> {
-    let occupied = ownership(tx, None)?;
+    place_project(tx, id, requested, TaskTable::Current)
+}
+
+fn place_project(
+    tx: &Transaction<'_>,
+    id: &str,
+    requested: Option<HexCell>,
+    table: TaskTable,
+) -> Result<(), Fault> {
+    let occupied = ownership(tx, None, table)?;
     let target = Target::Project { id: id.into() };
     if let Some(cell) = requested {
         if !in_bounds(cell) {
@@ -85,12 +95,22 @@ pub(super) fn task(
     owner: &str,
     requested: Option<HexCell>,
 ) -> Result<(), Fault> {
+    place_task(tx, id, owner, requested, TaskTable::Current)
+}
+
+fn place_task(
+    tx: &Transaction<'_>,
+    id: &str,
+    owner: &str,
+    requested: Option<HexCell>,
+    table: TaskTable,
+) -> Result<(), Fault> {
     let anchor = tx.query_row(
         "SELECT q,r FROM map_positions WHERE kind='project' AND entity_id=?1",
         [owner],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let occupied = ownership(tx, Some(id))?;
+    let occupied = ownership(tx, Some(id), table)?;
     let target = Target::Task { id: id.into() };
     if let Some(cell) = requested {
         let anchor_is_free = cell == anchor
@@ -121,16 +141,26 @@ pub(super) fn task(
     set(tx, &target, next)
 }
 
+enum TaskTable {
+    SchemaTwelve,
+    Current,
+}
+
 fn ownership(
     tx: &Transaction<'_>,
     ignore_task: Option<&str>,
+    table: TaskTable,
 ) -> Result<HashMap<HexCell, (String, bool)>, Fault> {
-    let mut query = tx.prepare(
+    let table = match table {
+        TaskTable::SchemaTwelve => "todos",
+        TaskTable::Current => "tasks",
+    };
+    let mut query = tx.prepare(&format!(
         "SELECT p.q,p.r,CASE p.kind WHEN 'project' THEN p.entity_id ELSE t.project_id END,p.kind='task'
-         FROM map_positions p LEFT JOIN todos t ON p.kind='task' AND t.id=p.entity_id
+         FROM map_positions p LEFT JOIN {table} t ON p.kind='task' AND t.id=p.entity_id
          WHERE p.q IS NOT NULL AND (p.kind='project' OR (t.deleted_at IS NULL AND (?1 IS NULL OR t.id<>?1)))
-         ORDER BY p.kind='task'",
-    )?;
+         ORDER BY p.kind='task'"
+    ))?;
     let mut cells = HashMap::new();
     for row in query.query_map([ignore_task], |r| {
         Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?)))
