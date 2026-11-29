@@ -20,6 +20,7 @@ use rustix::process::{
 
 const CHILD_CHECK: Duration = Duration::from_millis(40);
 const HANGUP_GRACE: Duration = Duration::from_millis(100);
+const KILL_DRAIN_GRACE: Duration = Duration::from_millis(200);
 
 pub(super) enum Message {
     Input(Vec<u8>),
@@ -112,6 +113,24 @@ impl OwnedPty {
             }
         }
     }
+
+    fn drain_until_exit(&self, grace: Duration) {
+        let deadline = Instant::now() + grace;
+        let mut master = self.0.file();
+        let mut buffer = [0; 8 * 1024];
+        while matches!(self.status(), Ok(None)) && Instant::now() < deadline {
+            // On macOS, the last slave close can wait for queued output even after KILL.
+            // Read the master until the leader can exit and Alacritty can reap it.
+            for _ in 0..8 {
+                match master.read(&mut buffer) {
+                    Ok(count) if count > 0 => {}
+                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                    _ => break,
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 impl Drop for OwnedPty {
@@ -124,14 +143,12 @@ impl Drop for OwnedPty {
         };
         if let Ok(status) = self.status() {
             signal(Signal::HUP, status.is_none());
-            let deadline = Instant::now() + HANGUP_GRACE;
-            while matches!(self.status(), Ok(None)) && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(5));
-            }
+            self.drain_until_exit(HANGUP_GRACE);
             // The leader can exit on HUP while other members ignore it. Its
             // unreaped PID still anchors the group, so stop the remaining members.
             if let Ok(status) = self.status() {
                 signal(Signal::KILL, status.is_none());
+                self.drain_until_exit(KILL_DRAIN_GRACE);
             }
         }
     }
