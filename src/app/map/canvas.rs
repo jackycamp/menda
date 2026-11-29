@@ -6,8 +6,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
 };
 
-use super::scene::World;
-use crate::app::activity::Kind;
+use super::scene::{Status, World};
 use crate::core::layout::{HexCell, neighbors};
 
 const TILT: f32 = 0.64;
@@ -206,9 +205,9 @@ impl Camera {
                 continue;
             };
             let task = tile.task.map(|index| &world.tasks[index]);
-            let kind = task.map_or(Kind::Idle, |task| task.activity.kind);
+            let kind = task.map_or(Status::Idle, |task| task.activity.kind);
             let lift = if let Some(time) = animation_time
-                && kind == Kind::Running
+                && kind == Status::Running
                 && view
                     .rect
                     .expand(self.scale)
@@ -475,17 +474,17 @@ fn running_lift(scale: f32, time: f64, (q, r): HexCell) -> f32 {
     LIFT + height * (0.5 - 0.5 * angle.cos()) as f32
 }
 
-fn tile_color(kind: Kind, territory: Color32) -> Color32 {
+fn tile_color(kind: Status, territory: Color32) -> Color32 {
     match kind {
-        Kind::Running => GREEN_HEX,
-        Kind::Blocked | Kind::Failed => RED_HEX,
-        Kind::Waiting => YELLOW_HEX,
+        Status::Running => GREEN_HEX,
+        Status::Blocked | Status::Failed => RED_HEX,
+        Status::Waiting => YELLOW_HEX,
         _ => territory,
     }
 }
 
 /// Returns true when a symbol occupies the center behind the task title.
-fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Kind) -> bool {
+fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Status) -> bool {
     if scale < 7.0 {
         return false;
     }
@@ -494,19 +493,19 @@ fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Kind) ->
     let stroke = Stroke::new((radius * 0.31).max(1.0), RED_MARK);
     let extent = radius - stroke.width * 0.5;
     match kind {
-        Kind::Blocked => {
+        Status::Blocked => {
             let offset = extent * std::f32::consts::FRAC_1_SQRT_2;
             let slash = vec2(offset, -offset);
             painter.circle_stroke(center, extent, stroke);
             painter.line_segment([center - slash, center + slash], stroke);
         }
-        Kind::Failed => {
+        Status::Failed => {
             let rising = vec2(extent, -extent);
             let falling = vec2(extent, extent);
             painter.line_segment([center - rising, center + rising], stroke);
             painter.line_segment([center - falling, center + falling], stroke);
         }
-        Kind::Waiting => paint_waiting_hand(painter, center, radius),
+        Status::Waiting => paint_waiting_hand(painter, center, radius),
         _ => return false,
     }
     true
@@ -545,11 +544,11 @@ fn paint_waiting_hand(painter: &Painter, center: Pos2, radius: f32) {
     );
 }
 
-pub(in crate::app) fn status_color(kind: Kind) -> Color32 {
+pub(in crate::app) fn status_color(kind: Status) -> Color32 {
     match kind {
-        Kind::Running => Color32::from_rgb(128, 237, 161),
-        Kind::Waiting => Color32::from_rgb(255, 210, 92),
-        Kind::Blocked | Kind::Failed => Color32::from_rgb(255, 120, 129),
+        Status::Running => Color32::from_rgb(128, 237, 161),
+        Status::Waiting => Color32::from_rgb(255, 210, 92),
+        Status::Blocked | Status::Failed => Color32::from_rgb(255, 120, 129),
         _ => Color32::from_gray(170),
     }
 }

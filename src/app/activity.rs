@@ -12,56 +12,27 @@ use crate::ipc::protocol::EventPayload;
 use crate::ipc::{Cursor, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
-use super::map::World;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kind {
-    Idle,
-    Queued,
-    Running,
-    Waiting,
-    Blocked,
-    Failed,
-    Completed,
-    Cancelling,
-    Stopped,
-}
-
-impl Kind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Idle => "Idle",
-            Self::Queued => "Queued",
-            Self::Running => "Running",
-            Self::Waiting => "Waiting on you",
-            Self::Blocked => "Blocked",
-            Self::Failed => "Failed",
-            Self::Completed => "Completed",
-            Self::Cancelling => "Cancelling",
-            Self::Stopped => "Stopped",
-        }
-    }
-}
+use super::map::{Status, World};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Activity {
-    pub kind: Kind,
+    pub kind: Status,
     pub detail: Option<String>,
 }
 
 impl Activity {
     pub fn saved(task: &Todo) -> Self {
         match task.status {
-            TodoStatus::Todo => Self::new(Kind::Idle, None),
-            TodoStatus::Queued => Self::new(Kind::Queued, None),
-            TodoStatus::Running => Self::new(Kind::Running, None),
+            TodoStatus::Todo => Self::new(Status::Idle, None),
+            TodoStatus::Queued => Self::new(Status::Queued, None),
+            TodoStatus::Running => Self::new(Status::Running, None),
             TodoStatus::Blocked => Self::blocked(task),
             TodoStatus::NeedsReview => {
-                Self::new(Kind::Waiting, Some("Review and approve the result."))
+                Self::new(Status::Waiting, Some("Review and approve the result."))
             }
-            TodoStatus::Completed => Self::new(Kind::Completed, None),
-            TodoStatus::Cancelling => Self::new(Kind::Cancelling, None),
-            TodoStatus::Cancelled => Self::new(Kind::Stopped, None),
+            TodoStatus::Completed => Self::new(Status::Completed, None),
+            TodoStatus::Cancelling => Self::new(Status::Cancelling, None),
+            TodoStatus::Cancelled => Self::new(Status::Stopped, None),
         }
     }
 
@@ -75,7 +46,7 @@ impl Activity {
                 ..
             }) => {
                 return Self::new(
-                    Kind::Waiting,
+                    Status::Waiting,
                     Some(if response.is_some() {
                         "Answer saved. Resume the task to continue."
                     } else {
@@ -96,28 +67,18 @@ impl Activity {
             } = &run.phase
         {
             if !success {
-                return Self::new(Kind::Failed, Some(failure));
+                return Self::new(Status::Failed, Some(failure));
             }
             if let Some(Outcome::SafeProcessFailure { reason }) =
                 run.native_result.as_ref().map(|result| &result.outcome)
             {
-                return Self::new(Kind::Failed, Some(reason));
+                return Self::new(Status::Failed, Some(reason));
             }
         }
-        Self::new(Kind::Blocked, reason)
+        Self::new(Status::Blocked, reason)
     }
 
-    pub fn demo(kind: Kind) -> Self {
-        let detail = match kind {
-            Kind::Blocked => Some("A required dependency is unavailable."),
-            Kind::Failed => Some("The last verification command failed."),
-            Kind::Waiting => Some("Which approach should this task use?"),
-            _ => None,
-        };
-        Self::new(kind, detail)
-    }
-
-    fn new(kind: Kind, detail: Option<&str>) -> Self {
+    fn new(kind: Status, detail: Option<&str>) -> Self {
         Self {
             kind,
             detail: detail.map(str::to_owned),
@@ -136,6 +97,21 @@ pub(super) struct Feed {
 }
 
 impl Feed {
+    #[cfg(test)]
+    pub(super) fn confirmed_for_test() -> Self {
+        let (_, updates) = watch::channel(Some(Statuses {
+            by_task: HashMap::new(),
+            cursor: Cursor {
+                database_id: "fixture".into(),
+                sequence: 0,
+            },
+        }));
+        Self {
+            updates,
+            pending_creates: HashMap::new(),
+        }
+    }
+
     pub fn start(paths: AppPaths, ctx: egui::Context) -> Result<Self> {
         let (send, updates) = watch::channel(None);
         let runtime = super::runtime()?;
@@ -322,16 +298,16 @@ mod tests {
         .expect("fixture task with a stopped failed execution");
         assert_eq!(
             Activity::saved(&task),
-            Activity::new(Kind::Failed, Some("Verification failed"))
+            Activity::new(Status::Failed, Some("Verification failed"))
         );
 
         task.execution.as_mut().expect("fixture execution").phase = execution::Phase::Interrupted {
             reason: "Lost connection".into(),
         };
-        assert_eq!(Activity::saved(&task).kind, Kind::Blocked);
+        assert_eq!(Activity::saved(&task).kind, Status::Blocked);
         task.status = TodoStatus::Cancelled;
-        assert_eq!(Activity::saved(&task).kind, Kind::Stopped);
+        assert_eq!(Activity::saved(&task).kind, Status::Stopped);
         task.status = TodoStatus::NeedsReview;
-        assert_eq!(Activity::saved(&task).kind, Kind::Waiting);
+        assert_eq!(Activity::saved(&task).kind, Status::Waiting);
     }
 }

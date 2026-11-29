@@ -11,6 +11,16 @@ default-run = "menda"
 default = ["desktop"]
 desktop = ["dep:alacritty_terminal", "dep:eframe"]
 
+[[example]]
+name = "simple_map"
+required-features = ["desktop"]
+test = true
+
+[[example]]
+name = "large_map"
+required-features = ["desktop"]
+test = true
+
 [dependencies]
 alacritty_terminal = { version = "0.25", default-features = false, optional = true }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"], optional = true }

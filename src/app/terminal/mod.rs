@@ -6,7 +6,6 @@ mod launch;
 mod pty;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::mpsc;
 
 use anyhow::Result;
@@ -15,31 +14,9 @@ use eframe::egui::{self, Color32, Context, Key, Modifiers, RichText, Ui, Vec2, v
 use self::launch::{Launch, label};
 use self::pty::Terminal;
 use crate::config::Provider;
-use crate::core::layout::HexCell;
 use crate::paths::AppPaths;
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) enum TaskKey {
-    Saved(String),
-    Demo(HexCell),
-}
-
-impl TaskKey {
-    pub(super) fn new(id: Option<&str>, cell: HexCell) -> Self {
-        match id {
-            Some(id) => Self::Saved(id.to_owned()),
-            None => Self::Demo(cell),
-        }
-    }
-}
-
-pub(super) struct Target {
-    pub(super) key: TaskKey,
-    pub(super) title: String,
-    pub(super) workspace: PathBuf,
-}
 
 struct Pending {
     provider: Provider,
@@ -71,8 +48,8 @@ enum Slot {
 
 #[derive(Default)]
 pub(super) struct Sessions {
-    slots: HashMap<TaskKey, Slot>,
-    shown: Option<TaskKey>,
+    slots: HashMap<String, Slot>,
+    shown: Option<String>,
     focus: bool,
 }
 
@@ -80,17 +57,13 @@ impl Sessions {
     pub(super) fn sync(
         &mut self,
         ctx: &Context,
-        selected: Option<&TaskKey>,
+        selected: Option<&str>,
         keep_saved: impl Fn(&str) -> bool,
     ) {
-        if self
-            .shown
-            .as_ref()
-            .is_some_and(|key| !keep(key, &keep_saved))
-        {
+        if self.shown.as_ref().is_some_and(|key| !keep_saved(key)) {
             self.hide(ctx);
         }
-        self.slots.retain(|key, _| keep(key, &keep_saved));
+        self.slots.retain(|key, _| keep_saved(key));
 
         let mut show = None;
         for (key, slot) in &mut self.slots {
@@ -117,7 +90,7 @@ impl Sessions {
                         title: std::mem::take(&mut pending.title),
                         terminal,
                     });
-                    if self.shown.is_none() && selected == Some(key) {
+                    if self.shown.is_none() && selected == Some(key.as_str()) {
                         show = Some(key.clone());
                     }
                 }
@@ -154,9 +127,9 @@ impl Sessions {
     pub(super) fn task_buttons(
         &mut self,
         ui: &mut Ui,
-        target: impl FnOnce() -> Target,
-        key: &TaskKey,
-        paths: Option<&AppPaths>,
+        key: &str,
+        paths: &AppPaths,
+        title: impl FnOnce() -> String,
     ) {
         match self.slots.get(key) {
             Some(Slot::Opening(_)) => {
@@ -168,7 +141,7 @@ impl Sessions {
                 let ended = session.terminal.ended();
                 ui.label(RichText::new(session.status()).color(MUTED));
                 if ui.button("Show terminal").clicked() {
-                    self.show(ui.ctx(), key.clone());
+                    self.show(ui.ctx(), key.to_owned());
                     return;
                 }
                 if !ended {
@@ -189,7 +162,7 @@ impl Sessions {
             })
             .inner;
         if let Some(provider) = provider {
-            self.start(ui.ctx(), target(), paths.cloned(), provider);
+            self.start(ui.ctx(), key.to_owned(), title(), paths.clone(), provider);
         }
     }
 
@@ -250,7 +223,7 @@ impl Sessions {
         self.focus = false;
     }
 
-    fn show(&mut self, ctx: &Context, key: TaskKey) {
+    fn show(&mut self, ctx: &Context, key: String) {
         self.hide(ctx);
         self.shown = Some(key);
         self.focus = true;
@@ -260,22 +233,18 @@ impl Sessions {
     fn start(
         &mut self,
         ctx: &Context,
-        target: Target,
-        paths: Option<AppPaths>,
+        key: String,
+        title: String,
+        paths: AppPaths,
         provider: Provider,
     ) {
-        let Target {
-            key,
-            title,
-            workspace,
-        } = target;
         let lookup = key.clone();
         let (send, result) = mpsc::channel();
         let ctx = ctx.clone();
         let spawn = std::thread::Builder::new()
             .name("menda-terminal-lookup".into())
             .spawn(move || {
-                let _ = send.send(Launch::prepare(lookup, workspace, paths, provider));
+                let _ = send.send(Launch::prepare(lookup, paths, provider));
                 ctx.request_repaint();
             });
         let slot = match spawn {
@@ -289,17 +258,10 @@ impl Sessions {
         self.slots.insert(key, slot);
     }
     #[cfg(test)]
-    pub(super) fn test_text(&self, key: &TaskKey) -> Option<String> {
+    pub(super) fn test_text(&self, key: &str) -> Option<String> {
         match self.slots.get(key) {
             Some(Slot::Open(session)) => Some(session.terminal.test_text()),
             _ => None,
         }
-    }
-}
-
-fn keep(key: &TaskKey, keep_saved: &impl Fn(&str) -> bool) -> bool {
-    match key {
-        TaskKey::Saved(id) => keep_saved(id),
-        TaskKey::Demo(_) => true,
     }
 }

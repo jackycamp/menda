@@ -1,14 +1,40 @@
 //! Exercise map geometry and the egui input path.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2,
+    Color32, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2,
 };
 
 use super::*;
+
+fn map_fixture(directory: &tempfile::TempDir) -> App {
+    let tasks = [((0, 0), "First task"), ((1, -1), "Neighbor task")]
+        .into_iter()
+        .map(|(cell, title)| map::SceneTask {
+            cell,
+            title: title.into(),
+            objective: String::new(),
+            status: map::Status::Idle,
+            detail: None,
+        })
+        .collect();
+    let map = Map::new(vec![map::SceneTerritory {
+        name: "Fixture territory".into(),
+        anchor: (0, 0),
+        workspace: directory.path().to_owned(),
+        tasks,
+    }])
+    .expect("fixture scene");
+    let saved = SavedMap {
+        paths: AppPaths::prepare(&directory.path().join("data")).expect("fixture paths"),
+        feed: Feed::confirmed_for_test(),
+        form: None,
+    };
+    App::new(map, saved)
+}
 
 fn frame(ctx: &UiContext, app: &mut App, events: Vec<Event>) -> FullOutput {
     frame_at(ctx, app, events, None)
@@ -96,7 +122,8 @@ fn a_selected_reserve_stays_filled_after_the_pointer_leaves() {
         })
     }
 
-    let mut app = App::new(World::demo(PathBuf::from(".")), None);
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
     let ctx = UiContext::default();
     let reserve = Pos2::new(600.0, 472.0);
     let away = Pos2::new(240.0, 600.0);
@@ -113,7 +140,7 @@ fn a_selected_reserve_stays_filled_after_the_pointer_leaves() {
 
     click_at(&ctx, &mut app, reserve);
     let selected = frame(&ctx, &mut app, vec![Event::PointerMoved(away)]);
-    assert_eq!(app.selected, Some((0, 1)), "reserve remains selected");
+    assert_eq!(app.map.selected, Some((0, 1)), "reserve remains selected");
     assert!(
         filled_at(&selected, reserve),
         "selection retains its territory fill"
@@ -127,75 +154,15 @@ fn a_selected_reserve_stays_filled_after_the_pointer_leaves() {
 }
 
 #[test]
-fn large_demo_contains_twenty_connected_territories_and_both_count_limits() {
-    let world = World::demo_large(PathBuf::from("/fixture"), 42);
-    assert_eq!(world.projects.len(), 20);
-    for kind in [
-        activity::Kind::Idle,
-        activity::Kind::Running,
-        activity::Kind::Waiting,
-        activity::Kind::Blocked,
-        activity::Kind::Failed,
-        activity::Kind::Completed,
-        activity::Kind::Queued,
-        activity::Kind::Cancelling,
-        activity::Kind::Stopped,
-    ] {
-        assert!(
-            world.tasks.iter().any(|task| task.activity.kind == kind),
-            "large demo contains {kind:?}"
-        );
-    }
-    let counts: Vec<_> = (0..world.projects.len())
-        .map(|index| {
-            world
-                .tasks
-                .iter()
-                .filter(|task| task.project == index)
-                .count()
-        })
-        .collect();
-    assert!(counts.contains(&0) && counts.contains(&200));
-    assert!(counts.iter().all(|&count| count <= 200));
-    assert_eq!(
-        world.tiles.len(),
-        world.tasks.len() + counts.iter().filter(|&&count| count == 0).count()
-    );
-    let directions = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)];
-    for (index, project) in world.projects.iter().enumerate() {
-        let mut seen = std::collections::HashSet::from([project.anchor]);
-        let mut queue = vec![project.anchor];
-        while let Some((q, r)) = queue.pop() {
-            for (dq, dr) in directions {
-                let next = (q + dq, r + dr);
-                if world
-                    .tiles
-                    .get(&next)
-                    .is_some_and(|tile| tile.project == index)
-                    && seen.insert(next)
-                {
-                    queue.push(next);
-                }
-            }
-        }
-        assert_eq!(
-            seen.len(),
-            counts[index].max(1),
-            "{} must stay connected",
-            project.name
-        );
-    }
-}
-
-#[test]
 fn running_tile_rises_and_settles_without_moving_other_tasks() {
-    let mut app = App::new(World::demo(PathBuf::from(".")), None);
-    app.world.tasks[0].activity = activity::Activity::demo(activity::Kind::Running);
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    app.map.world.tasks[0].activity.kind = map::Status::Running;
     let ctx = UiContext::default();
     let low = frame_at(&ctx, &mut app, Vec::new(), Some(0.0));
     let high = frame_at(&ctx, &mut app, Vec::new(), Some(1.6));
     let low_again = frame_at(&ctx, &mut app, Vec::new(), Some(3.2));
-    let height = |frame| text_position(frame, "Plan route").y;
+    let height = |frame| text_position(frame, "First task").y;
     assert!(
         height(&low) - height(&high) >= 4.0,
         "the running face rises"
@@ -205,11 +172,11 @@ fn running_tile_rises_and_settles_without_moving_other_tasks() {
         "the running face settles again"
     );
     assert_eq!(
-        text_position(&low, "Build index"),
-        text_position(&high, "Build index")
+        text_position(&low, "Neighbor task"),
+        text_position(&high, "Neighbor task")
     );
-    click_at(&ctx, &mut app, text_position(&low, "Plan route"));
-    assert_eq!(app.selected, Some((0, 0)));
+    click_at(&ctx, &mut app, text_position(&low, "First task"));
+    assert_eq!(app.map.selected, Some((0, 0)));
 }
 fn fixture_repository(repo: &Path) {
     fs::create_dir(repo).expect("fixture repository");
@@ -263,10 +230,10 @@ fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> 
         }
         std::thread::sleep(Duration::from_millis(15));
     }
-    let form = app.saved.as_ref().and_then(|saved| saved.form.as_ref());
+    let form = app.saved.form.as_ref();
     panic!(
         "timed out waiting for {label}; selected {:?}, form {:?}",
-        app.selected,
+        app.map.selected,
         form.map(Form::test_save_state)
     );
 }
@@ -282,16 +249,20 @@ fn create_project_and_title_only_task_at_clicked_hexes() {
     let world = runtime.block_on(load(&paths)).expect("load empty map");
     let ctx = UiContext::default();
     let saved = SavedMap::new(paths.clone(), &ctx).expect("start the status feed");
-    let mut app = App::new(world, Some(saved));
+    let mut app = App::new(Map::from_world(world), saved);
 
     frame(&ctx, &mut app, Vec::new());
     let anchor = Pos2::new(600.0, 405.0);
     click_at(&ctx, &mut app, anchor);
-    assert_eq!(app.selected, Some((0, 0)), "empty ground can be selected");
+    assert_eq!(
+        app.map.selected,
+        Some((0, 0)),
+        "empty ground can be selected"
+    );
     click(&ctx, &mut app, "New project");
     escape(&ctx, &mut app, Modifiers::NONE);
-    assert!(app.saved.as_ref().expect("saved mode").form.is_none());
-    assert_eq!(app.selected, None, "Escape closes an unsaved form");
+    assert!(app.saved.form.is_none());
+    assert_eq!(app.map.selected, None, "Escape closes an unsaved form");
 
     click_at(&ctx, &mut app, anchor);
     click(&ctx, &mut app, "New project");
@@ -302,20 +273,20 @@ fn create_project_and_title_only_task_at_clicked_hexes() {
     );
     click(&ctx, &mut app, "Create project");
     wait_for(&ctx, &mut app, "saved project", |app| {
-        app.world.projects.len() == 1
+        app.map.world.projects.len() == 1
     });
-    assert_eq!(app.world.projects[0].anchor, (0, 0));
-    assert_eq!(app.world.reserves.get(&(0, 1)), Some(&0));
+    assert_eq!(app.map.world.projects[0].anchor, (0, 0));
+    assert_eq!(app.map.world.reserves.get(&(0, 1)), Some(&0));
 
     click_at(&ctx, &mut app, Pos2::new(600.0, 472.0));
-    assert_eq!(app.selected, Some((0, 1)), "selected the reserve");
+    assert_eq!(app.map.selected, Some((0, 1)), "selected the reserve");
     click(&ctx, &mut app, "Add task");
     frame(&ctx, &mut app, vec![Event::Text("Review the route".into())]);
     click(&ctx, &mut app, "Create task");
     wait_for(&ctx, &mut app, "saved task", |app| {
-        app.world.tasks.len() == 1
+        app.map.world.tasks.len() == 1
     });
-    assert_eq!(app.selected, Some((0, 1)));
+    assert_eq!(app.map.selected, Some((0, 1)));
 
     let occupied = frame(&ctx, &mut app, Vec::new());
     assert!(find_text(&occupied, "Review the route").is_some());
@@ -345,8 +316,9 @@ fn create_project_and_title_only_task_at_clicked_hexes() {
 fn dragging_the_canvas_moves_the_scene_without_selecting_a_hex() {
     for coalesced_release in [false, true] {
         let ctx = UiContext::default();
-        let mut app = App::new(World::demo(PathBuf::from(".")), None);
-        let initial = text_position(&frame(&ctx, &mut app, Vec::new()), "Plan route");
+        let directory = tempfile::tempdir().expect("private map data");
+        let mut app = map_fixture(&directory);
+        let initial = text_position(&frame(&ctx, &mut app, Vec::new()), "First task");
         let from = Pos2::new(580.0, 390.0);
         let middle = from + vec2(65.0, 25.0);
         let to = from + vec2(130.0, 50.0);
@@ -367,7 +339,7 @@ fn dragging_the_canvas_moves_the_scene_without_selecting_a_hex() {
         } else {
             let partway = frame(&ctx, &mut app, vec![Event::PointerMoved(middle)]);
             assert!(
-                text_position(&partway, "Plan route").distance(initial + (middle - from)) < 1.0,
+                text_position(&partway, "First task").distance(initial + (middle - from)) < 1.0,
                 "the scene follows an intermediate motion frame"
             );
             frame(&ctx, &mut app, vec![Event::PointerMoved(to)]);
@@ -379,14 +351,14 @@ fn dragging_the_canvas_moves_the_scene_without_selecting_a_hex() {
             modifiers: Modifiers::NONE,
         });
         let settled = frame(&ctx, &mut app, end);
-        let panned = text_position(&settled, "Plan route");
+        let panned = text_position(&settled, "First task");
         assert!(
             panned.distance(initial + (to - from)) < 1.0,
             "the task follows the whole drag, including a coalesced release ({coalesced_release})"
         );
-        assert_eq!(app.selected, None, "dragging does not select a hex");
+        assert_eq!(app.map.selected, None, "dragging does not select a hex");
         let hover = frame(&ctx, &mut app, vec![Event::PointerMoved(from)]);
-        assert_eq!(text_position(&hover, "Plan route"), panned);
+        assert_eq!(text_position(&hover, "First task"), panned);
     }
 }
 
@@ -431,8 +403,8 @@ fn live_map_follows_saved_running_and_clarification_states() {
         );
         std::thread::sleep(Duration::from_millis(15));
     }
-    let mut app = App::new(world, Some(saved));
-    assert_eq!(app.world.tasks[0].activity.kind, activity::Kind::Idle);
+    let mut app = App::new(Map::from_world(world), saved);
+    assert_eq!(app.map.world.tasks[0].activity.kind, map::Status::Idle);
     runtime
         .block_on(client::request(
             &paths,
@@ -446,13 +418,13 @@ fn live_map_follows_saved_running_and_clarification_states() {
         ))
         .expect("queue simulated task");
     wait_for(&ctx, &mut app, "live running status", |app| {
-        app.world.tasks[0].activity.kind == activity::Kind::Running
+        app.map.world.tasks[0].activity.kind == map::Status::Running
     });
     wait_for(&ctx, &mut app, "live request for clarification", |app| {
-        app.world.tasks[0].activity.kind == activity::Kind::Waiting
+        app.map.world.tasks[0].activity.kind == map::Status::Waiting
     });
     assert!(
-        !app.world.tasks[0]
+        !app.map.world.tasks[0]
             .activity
             .detail
             .as_deref()
@@ -507,11 +479,11 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     let ctx = UiContext::default();
     let saved = SavedMap::new(paths.clone(), &ctx).expect("start the status feed");
     let world = runtime.block_on(load(&paths)).expect("load saved map");
-    let mut app = App::new(world, Some(saved));
+    let mut app = App::new(Map::from_world(world), saved);
     let wait_for_link = |app: &mut App, connected| {
         let until = Instant::now() + Duration::from_secs(8);
-        let saved = app.saved.as_mut().expect("saved mode");
-        while saved.feed.sync(&mut app.world) != connected {
+        let saved = &mut app.saved;
+        while saved.feed.sync(&mut app.map.world) != connected {
             assert!(
                 Instant::now() < until,
                 "feed did not change connection state"
@@ -520,13 +492,16 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
         }
     };
     let task_at = |app: &App, cell| {
-        app.world.tiles[&cell]
-            .task
-            .map(|index| app.world.tasks[index].id.clone().expect("saved task ID"))
+        app.map.world.tiles[&cell].task.map(|index| {
+            app.map.world.tasks[index]
+                .id
+                .clone()
+                .expect("saved task ID")
+        })
     };
 
     wait_for_link(&mut app, true);
-    assert_eq!(app.world.reserves.get(&(0, 2)), Some(&0));
+    assert_eq!(app.map.world.reserves.get(&(0, 2)), Some(&0));
     assert_eq!(task_at(&app, (0, 1)).as_deref(), Some(live.id.as_str()));
     assert!(matches!(
         request(Operation::DeleteTodo {
@@ -536,11 +511,11 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
         ResponseBody::Deleted { .. }
     ));
     wait_for(&ctx, &mut app, "connected deletion", |app| {
-        !app.world.tiles.contains_key(&(0, 1))
+        !app.map.world.tiles.contains_key(&(0, 1))
     });
-    assert_eq!(app.world.tasks.len(), 2);
-    assert!(!app.world.reserves.contains_key(&(0, 2)));
-    assert_eq!(app.world.reserves.get(&(0, 1)), Some(&0));
+    assert_eq!(app.map.world.tasks.len(), 2);
+    assert!(!app.map.world.reserves.contains_key(&(0, 2)));
+    assert_eq!(app.map.world.reserves.get(&(0, 1)), Some(&0));
     assert_eq!(task_at(&app, (1, 0)).as_deref(), Some(survivor.id.as_str()));
 
     request(Operation::Shutdown);
@@ -550,7 +525,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
         .expect("fixture daemon result");
     wait_for_link(&mut app, false);
     assert_eq!(
-        app.world.tasks.len(),
+        app.map.world.tasks.len(),
         2,
         "disconnect keeps last known tasks"
     );
@@ -575,11 +550,11 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     });
     let daemon = fixture_daemon(paths.clone());
     wait_for(&ctx, &mut app, "deletion in reconnect snapshot", |app| {
-        app.world.tiles[&(0, 0)].task.is_none()
+        app.map.world.tiles[&(0, 0)].task.is_none()
     });
-    assert_eq!(app.world.tasks.len(), 1);
-    assert_eq!(app.world.projects[0].anchor, (0, 0));
-    assert_eq!(app.world.tiles[&(0, 0)].project, 0);
+    assert_eq!(app.map.world.tasks.len(), 1);
+    assert_eq!(app.map.world.projects[0].anchor, (0, 0));
+    assert_eq!(app.map.world.tiles[&(0, 0)].project, 0);
     assert_eq!(task_at(&app, (1, 0)).as_deref(), Some(survivor.id.as_str()));
 
     drop(app);

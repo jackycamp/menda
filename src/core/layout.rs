@@ -2,9 +2,10 @@
 use serde::{Deserialize, Serialize};
 
 /// Axial coordinates on the hex map.
-pub(crate) type HexCell = (i32, i32);
+pub type HexCell = (i32, i32);
 
-pub(crate) fn neighbors((q, r): HexCell) -> impl Iterator<Item = HexCell> {
+/// Return the six neighboring cells in axial coordinates.
+pub fn neighbors((q, r): HexCell) -> impl Iterator<Item = HexCell> {
     [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)]
         .into_iter()
         .map(move |(dq, dr)| (q.saturating_add(dq), r.saturating_add(dr)))

@@ -5,11 +5,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::config::{Config, Provider};
+use crate::config::Provider;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::paths::AppPaths;
-
-use super::TaskKey;
 
 const RESUME_OPTIONS: [&str; 5] = [
     "--no-daemon",
@@ -27,32 +25,23 @@ pub(super) struct Launch {
 }
 
 impl Launch {
-    pub(super) fn prepare(
-        key: TaskKey,
-        workspace: PathBuf,
-        paths: Option<AppPaths>,
-        provider: Provider,
-    ) -> Result<Self> {
-        let (config, cwd, linked) = match (key, paths) {
-            (TaskKey::Saved(id), Some(paths)) => crate::app::runtime()?.block_on(async {
-                let ResponseBody::Config { config, .. } =
-                    client::request(&paths, Operation::GetConfig).await?
-                else {
-                    bail!("expected the agent configuration");
-                };
-                let ResponseBody::MainSession {
-                    workspace,
-                    session_id,
-                    ..
-                } = client::request(&paths, Operation::GetMainSession { id }).await?
-                else {
-                    bail!("expected the task's workspace");
-                };
-                Ok((*config, workspace.path, session_id))
-            })?,
-            (TaskKey::Demo(_), _) => (Config::defaults(&workspace), workspace, None),
-            (TaskKey::Saved(_), None) => bail!("saved tasks require a daemon connection"),
-        };
+    pub(super) fn prepare(id: String, paths: AppPaths, provider: Provider) -> Result<Self> {
+        let (config, cwd, linked) = crate::app::runtime()?.block_on(async {
+            let ResponseBody::Config { config, .. } =
+                client::request(&paths, Operation::GetConfig).await?
+            else {
+                bail!("expected the agent configuration");
+            };
+            let ResponseBody::MainSession {
+                workspace,
+                session_id,
+                ..
+            } = client::request(&paths, Operation::GetMainSession { id }).await?
+            else {
+                bail!("expected the task's workspace");
+            };
+            Ok((*config, workspace.path, session_id))
+        })?;
         ensure!(cwd.is_dir(), "workspace does not exist: {}", cwd.display());
         let executable = match provider {
             Provider::Codex => &config.codex.command,
