@@ -83,7 +83,7 @@ fn fixture() -> (tempfile::TempDir, Store, PathBuf, Todo) {
     store
         .connection
         .execute(
-            "UPDATE todos SET planned=?1 WHERE id=?2",
+            "UPDATE tasks SET planned=?1 WHERE id=?2",
             params![
                 serde_json::to_string(&task.planned).expect("legacy settings"),
                 task.id
@@ -496,7 +496,7 @@ fn pending_intent(store: &mut Store, repo: &Path, task: &Todo) -> Managed {
     store
         .connection
         .execute(
-            "UPDATE todos SET managed=?1,status='blocked',revision=2 WHERE id=?2",
+            "UPDATE tasks SET managed=?1,status='blocked',revision=2 WHERE id=?2",
             params![serde_json::to_string(&managed).expect("intent"), task.id],
         )
         .expect("intent");

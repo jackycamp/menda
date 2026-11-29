@@ -166,7 +166,7 @@ fn prepared_blocked_deletion_is_one_action_and_keeps_dirty_files_branch_and_audi
         branch
     );
     assert!(checkout.baseline.directory.exists());
-    assert_eq!(count(&store, "todos"), 1);
+    assert_eq!(count(&store, "tasks"), 1);
     assert_eq!(count(&store, "projects"), 1);
     assert_eq!(store.handle(&command).expect("dedup"), deleted);
     drop(store);
@@ -226,7 +226,7 @@ fn stopped_terminal_tasks_keep_execution_artifacts_and_invalidate_pending_decisi
         store
             .connection
             .execute(
-                "UPDATE todos SET status=?1 WHERE id=?2",
+                "UPDATE tasks SET status=?1 WHERE id=?2",
                 params![status, task.id],
             )
             .expect("stopped state");
@@ -305,7 +305,7 @@ fn incomplete_preparation_and_mismatched_owner_are_never_released() {
         store
             .connection
             .execute(
-                "UPDATE todos SET checkout=?1 WHERE id=?2",
+                "UPDATE tasks SET checkout=?1 WHERE id=?2",
                 params![
                     serde_json::to_string(&task.checkout).expect("checkout"),
                     task.id

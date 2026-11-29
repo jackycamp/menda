@@ -98,7 +98,7 @@ fn persist(
         ],
     )?;
     transaction.execute(
-        "UPDATE todos SET status=?1,revision=?2,updated_at=?3 WHERE id=?4",
+        "UPDATE tasks SET status=?1,revision=?2,updated_at=?3 WHERE id=?4",
         params![
             serde_json::to_value(status)?.as_str(),
             task.revision,

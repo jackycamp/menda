@@ -39,7 +39,7 @@ pub(super) fn retain_managed(
 pub(super) fn backfill_managed(connection: &mut Connection) -> Result<(), Fault> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let records = {
-        let mut statement=transaction.prepare("SELECT todos.id,todos.managed FROM todos JOIN workspace_reservations ON workspace_reservations.workstream_id=todos.id WHERE todos.managed IS NOT NULL")?;
+        let mut statement=transaction.prepare("SELECT tasks.id,tasks.managed FROM tasks JOIN workspace_reservations ON workspace_reservations.workstream_id=tasks.id WHERE tasks.managed IS NOT NULL")?;
         statement
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))

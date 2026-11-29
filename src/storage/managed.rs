@@ -197,7 +197,7 @@ impl Store {
         let ids = {
             let mut statement = self
                 .connection
-                .prepare("SELECT id FROM todos WHERE managed IS NOT NULL AND deleted_at IS NULL")?;
+                .prepare("SELECT id FROM tasks WHERE managed IS NOT NULL AND deleted_at IS NULL")?;
             statement
                 .query_map([], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?
@@ -290,7 +290,7 @@ fn persist(
     task.revision += 1;
     task.updated_at = timestamp()?;
     transaction.execute(
-        "UPDATE todos SET status=?6,revision=?1,updated_at=?2,managed=?3,planned=?4 WHERE id=?5",
+        "UPDATE tasks SET status=?6,revision=?1,updated_at=?2,managed=?3,planned=?4 WHERE id=?5",
         params![
             task.revision,
             task.updated_at,
