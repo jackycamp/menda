@@ -169,6 +169,11 @@ impl App {
         let mut confirmed = true;
         if let Some(saved) = &mut self.saved {
             if let Some(created) = saved.form.as_mut().and_then(Form::poll) {
+                if let Some(task) = &created.task {
+                    saved
+                        .feed
+                        .note_task_creation(task.id.clone(), created.cursor);
+                }
                 self.world
                     .insert_saved(created.project, created.task, created.cell);
                 self.selected = Some(created.cell);

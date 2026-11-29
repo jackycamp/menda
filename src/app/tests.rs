@@ -453,3 +453,124 @@ fn live_map_follows_saved_running_and_clarification_states() {
         .expect("join simulation daemon")
         .expect("simulation daemon result");
 }
+
+#[test]
+fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
+    let dir = tempfile::tempdir().expect("private desktop deletion test directory");
+    let repo = dir.path().join("Observatory");
+    fixture_repository(&repo);
+    let paths = AppPaths::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_daemon(paths.clone());
+    let runtime = runtime().expect("client runtime");
+    let request = |operation| {
+        runtime
+            .block_on(client::request(&paths, operation))
+            .expect("fixture daemon response")
+    };
+    let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
+        repo_path: repo.to_string_lossy().into_owned(),
+        name: None,
+        hex: Some((0, 0)),
+    }) else {
+        panic!("expected a saved project");
+    };
+    let create = |title: &str, cell| {
+        let ResponseBody::Mutation { change, .. } = request(Operation::CreateTerritoryTask {
+            project_id: project.id.clone(),
+            title: title.into(),
+            objective: String::new(),
+            hex: Some(cell),
+        }) else {
+            panic!("expected a saved task");
+        };
+        change.todo
+    };
+    let anchor = create("Remove while offline", (0, 0));
+    let live = create("Remove while connected", (0, 1));
+    let survivor = create("Keep this task", (1, 0));
+
+    let ctx = UiContext::default();
+    let saved = SavedMap::new(paths.clone(), &ctx).expect("start the status feed");
+    let world = runtime.block_on(load(&paths)).expect("load saved map");
+    let mut app = App::new(world, Some(saved));
+    let wait_for_link = |app: &mut App, connected| {
+        let until = Instant::now() + Duration::from_secs(8);
+        let saved = app.saved.as_mut().expect("saved mode");
+        while saved.feed.sync(&mut app.world) != connected {
+            assert!(
+                Instant::now() < until,
+                "feed did not change connection state"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let task_at = |app: &App, cell| {
+        app.world.tiles[&cell]
+            .task
+            .map(|index| app.world.tasks[index].id.clone().expect("saved task ID"))
+    };
+
+    wait_for_link(&mut app, true);
+    assert_eq!(app.world.reserves.get(&(0, 2)), Some(&0));
+    assert_eq!(task_at(&app, (0, 1)).as_deref(), Some(live.id.as_str()));
+    assert!(matches!(
+        request(Operation::DeleteTodo {
+            id: live.id,
+            expected_revision: live.revision,
+        }),
+        ResponseBody::Deleted { .. }
+    ));
+    wait_for(&ctx, &mut app, "connected deletion", |app| {
+        !app.world.tiles.contains_key(&(0, 1))
+    });
+    assert_eq!(app.world.tasks.len(), 2);
+    assert!(!app.world.reserves.contains_key(&(0, 2)));
+    assert_eq!(app.world.reserves.get(&(0, 1)), Some(&0));
+    assert_eq!(task_at(&app, (1, 0)).as_deref(), Some(survivor.id.as_str()));
+
+    request(Operation::Shutdown);
+    daemon
+        .join()
+        .expect("join fixture daemon")
+        .expect("fixture daemon result");
+    wait_for_link(&mut app, false);
+    assert_eq!(
+        app.world.tasks.len(),
+        2,
+        "disconnect keeps last known tasks"
+    );
+
+    // Delete through the real store while the feed has no connection. The next
+    // snapshot, not a live deletion event, must remove this task from the map.
+    runtime.block_on(async {
+        let (database, worker) =
+            crate::storage::Database::start(paths.root.join("menda.db"), paths.mode)
+                .await
+                .expect("open the isolated store offline");
+        let reply = database
+            .request(client::new_request(Operation::DeleteTodo {
+                id: anchor.id,
+                expected_revision: anchor.revision,
+            }))
+            .await
+            .expect("offline store response");
+        assert!(matches!(reply.body, ResponseBody::Deleted { .. }));
+        drop(database);
+        worker.await.expect("close isolated store");
+    });
+    let daemon = fixture_daemon(paths.clone());
+    wait_for(&ctx, &mut app, "deletion in reconnect snapshot", |app| {
+        app.world.tiles[&(0, 0)].task.is_none()
+    });
+    assert_eq!(app.world.tasks.len(), 1);
+    assert_eq!(app.world.projects[0].anchor, (0, 0));
+    assert_eq!(app.world.tiles[&(0, 0)].project, 0);
+    assert_eq!(task_at(&app, (1, 0)).as_deref(), Some(survivor.id.as_str()));
+
+    drop(app);
+    request(Operation::Shutdown);
+    daemon
+        .join()
+        .expect("join fixture daemon")
+        .expect("fixture daemon result");
+}

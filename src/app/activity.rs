@@ -9,7 +9,7 @@ use tokio::sync::watch;
 
 use crate::core::{execution, outcomes::Outcome, status::TodoStatus, workflow};
 use crate::ipc::protocol::EventPayload;
-use crate::ipc::{ResponseBody, Todo, client};
+use crate::ipc::{Cursor, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
 use super::map::World;
@@ -125,11 +125,14 @@ impl Activity {
     }
 }
 
-type Statuses = HashMap<String, Activity>;
+struct Statuses {
+    by_task: HashMap<String, Activity>,
+    cursor: Cursor,
+}
 
 pub(super) struct Feed {
     updates: watch::Receiver<Option<Statuses>>,
-    task_count: usize,
+    pending_creates: HashMap<String, Cursor>,
 }
 
 impl Feed {
@@ -141,19 +144,31 @@ impl Feed {
             .spawn(move || runtime.block_on(watch_status(paths, send, ctx)))?;
         Ok(Self {
             updates,
-            task_count: 0,
+            pending_creates: HashMap::new(),
         })
     }
 
+    pub fn note_task_creation(&mut self, id: String, cursor: Cursor) {
+        self.pending_creates.insert(id, cursor);
+    }
+
     pub fn sync(&mut self, world: &mut World) -> bool {
-        if self.updates.has_changed().unwrap_or(false) || self.task_count != world.tasks.len() {
-            self.task_count = world.tasks.len();
-            if let Some(states) = self.updates.borrow_and_update().as_ref() {
-                for task in &mut world.tasks {
-                    if let Some(status) = task.id.as_ref().and_then(|id| states.get(id)) {
+        if self.updates.has_changed().unwrap_or(false) || !self.pending_creates.is_empty() {
+            if let Some(statuses) = self.updates.borrow_and_update().as_ref() {
+                // The form can receive its create acknowledgement before the feed sees it.
+                self.pending_creates.retain(|_, created| {
+                    created.database_id == statuses.cursor.database_id
+                        && created.sequence > statuses.cursor.sequence
+                });
+                world.sync_tasks(|task| {
+                    let Some(id) = &task.id else { return true };
+                    if let Some(status) = statuses.by_task.get(id) {
                         task.activity.clone_from(status);
+                        true
+                    } else {
+                        self.pending_creates.contains_key(id)
                     }
-                }
+                });
             }
         }
         self.updates.borrow().is_some()
@@ -184,26 +199,29 @@ async fn subscribe(
     let mut subscription = client::Subscription::open(paths).await?;
     loop {
         match subscription.next().await? {
-            ResponseBody::Snapshot { todos, .. } => {
-                let states = todos.into_iter().map(project_status).collect();
-                send.send_replace(Some(states));
+            ResponseBody::Snapshot { todos, cursor, .. } => {
+                send.send_replace(Some(Statuses {
+                    by_task: todos.into_iter().map(project_status).collect(),
+                    cursor,
+                }));
                 ctx.request_repaint();
             }
-            ResponseBody::Events { events, .. } => {
+            ResponseBody::Events { events, cursor, .. } => {
                 if send.send_if_modified(|states| {
                     let Some(states) = states else { return false };
-                    let mut changed = false;
+                    let mut changed = states.cursor != cursor;
+                    states.cursor = cursor;
                     for event in events {
                         match event.payload {
                             EventPayload::Todo(change) => {
                                 let (id, status) = project_status(change.todo);
-                                if states.get(&id) != Some(&status) {
-                                    states.insert(id, status);
+                                if states.by_task.get(&id) != Some(&status) {
+                                    states.by_task.insert(id, status);
                                     changed = true;
                                 }
                             }
                             EventPayload::Deleted { deleted_todo_id } => {
-                                changed |= states.remove(&deleted_todo_id).is_some();
+                                changed |= states.by_task.remove(&deleted_todo_id).is_some();
                             }
                             _ => {}
                         }
@@ -226,6 +244,64 @@ fn project_status(task: Todo) -> (String, Activity) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lagging_status_snapshot_keeps_an_acknowledged_new_task() {
+        use crate::core::layout::{Placement, Target};
+        use crate::ipc::Project;
+
+        let project = Project {
+            id: "test-project".into(),
+            name: "Test observatory".into(),
+            repo_path: "/fixture".into(),
+            created_at: 1,
+            registration: None,
+        };
+        let task: Todo = serde_json::from_value(serde_json::json!({
+            "id": "new-task", "project_id": project.id, "title": "Check status",
+            "objective": "", "acceptance": "", "status": "todo", "revision": 1,
+            "created_at": 1, "updated_at": 1,
+        }))
+        .expect("fixture task");
+        let placement = Placement {
+            target: Target::Project {
+                id: project.id.clone(),
+            },
+            x: 0,
+            y: 0,
+            revision: 1,
+            hex: Some((0, 0)),
+        };
+        let mut world = World::saved(vec![project.clone()], Vec::new(), &[placement]);
+        let cursor = |sequence| Cursor {
+            database_id: "test-database".into(),
+            sequence,
+        };
+        let statuses = |sequence| {
+            Some(Statuses {
+                by_task: HashMap::new(),
+                cursor: cursor(sequence),
+            })
+        };
+        let (send, updates) = watch::channel(statuses(1));
+        let mut feed = Feed {
+            updates,
+            pending_creates: HashMap::new(),
+        };
+        feed.note_task_creation(task.id.clone(), cursor(2));
+        world.insert_saved(project, Some(task), (0, 1));
+        assert!(feed.sync(&mut world));
+        assert_eq!(world.tasks[0].id.as_deref(), Some("new-task"));
+
+        send.send_replace(statuses(3));
+        assert!(feed.sync(&mut world));
+        assert!(
+            world.tasks.is_empty(),
+            "a newer snapshot can confirm the task is gone"
+        );
+        assert!(!world.tiles.contains_key(&(0, 1)));
+        assert_eq!(world.reserves.get(&(0, 1)), Some(&0));
+    }
 
     #[test]
     fn a_confirmed_failed_run_is_distinct_from_a_block_or_a_stop() {

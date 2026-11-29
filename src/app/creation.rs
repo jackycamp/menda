@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use eframe::egui::{self, Color32, Context as UiContext, Ui};
 
 use crate::core::layout::HexCell;
-use crate::ipc::{Operation, Project, Request, ResponseBody, Todo, client};
+use crate::ipc::{Cursor, Operation, Project, Request, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
 use super::runtime;
@@ -74,6 +74,7 @@ pub(super) struct Created {
     pub project: Project,
     pub task: Option<Todo>,
     pub cell: HexCell,
+    pub cursor: Cursor,
 }
 
 pub(super) struct Form {
@@ -244,12 +245,12 @@ pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Creat
     };
 
     let reply = client::exchange_body(paths, submission).await?;
-    let (project, task) = match (&submission.operation, reply) {
-        (Operation::RegisterProject { .. }, ResponseBody::Project { project, .. }) => {
-            (*project, None)
+    let (project, task, cursor) = match (&submission.operation, reply) {
+        (Operation::RegisterProject { .. }, ResponseBody::Project { project, cursor }) => {
+            (*project, None, cursor)
         }
-        (Operation::CreateTerritoryTask { .. }, ResponseBody::Mutation { change, .. }) => {
-            (change.project, Some(change.todo))
+        (Operation::CreateTerritoryTask { .. }, ResponseBody::Mutation { change, cursor }) => {
+            (change.project, Some(change.todo), cursor)
         }
         _ => bail!("unexpected reply when saving the map"),
     };
@@ -257,6 +258,7 @@ pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Creat
         project,
         task,
         cell,
+        cursor,
     })
 }
 
@@ -270,7 +272,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::ipc::protocol::MAX_REQUEST;
-    use crate::ipc::{Change, Cursor, Response, VERSION, read_frame, write_response};
+    use crate::ipc::{Change, Response, VERSION, read_frame, write_response};
 
     async fn receive_request(
         listener: &UnixListener,

@@ -254,6 +254,30 @@ impl World {
         self.refresh_reserves();
     }
 
+    /// Remove missing tasks, remap the remaining tile indices, and restore empty anchors.
+    pub fn sync_tasks(&mut self, mut keep: impl FnMut(&mut Task) -> bool) {
+        let mut indices = Vec::with_capacity(self.tasks.len());
+        let mut next = 0;
+        self.tasks.retain_mut(|task| {
+            let index = keep(task).then(|| {
+                let index = next;
+                next += 1;
+                index
+            });
+            indices.push(index);
+            index.is_some()
+        });
+        if indices.len() != self.tasks.len() {
+            self.tiles.retain(|&cell, tile| {
+                if let Some(index) = tile.task {
+                    tile.task = indices[index];
+                }
+                tile.task.is_some() || self.projects[tile.project].anchor == cell
+            });
+            self.refresh_reserves();
+        }
+    }
+
     fn refresh_reserves(&mut self) {
         self.reserves = self
             .tiles
