@@ -12,7 +12,12 @@ default = ["desktop"]
 desktop = ["dep:alacritty_terminal", "dep:eframe"]
 
 [[example]]
-name = "map_demo"
+name = "simple_map"
+required-features = ["desktop"]
+test = true
+
+[[example]]
+name = "large_map"
 required-features = ["desktop"]
 test = true
 
