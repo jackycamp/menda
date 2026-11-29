@@ -190,6 +190,7 @@ impl Input {
                 project_id: project_id.clone(),
                 title: first.into(),
                 objective: second.into(),
+                hex: None,
             },
         });
         form.pending = true;

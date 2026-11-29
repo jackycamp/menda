@@ -80,6 +80,8 @@ pub(super) fn start(
     if todo.status != crate::ipc::protocol::TodoStatus::Todo || todo.workflow.is_some() {
         return Err(Fault::new("invalid_state", "task has already started"));
     }
+    todo.validate_supervised_start()
+        .map_err(|message| Fault::new("validation", message))?;
     let project = change(transaction, todo.clone())?.project;
     let effective = config.planned(
         &project.repo_path,

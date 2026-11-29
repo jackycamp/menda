@@ -1,19 +1,14 @@
 //! Allocate durable Kitty map cells without relocating existing territories.
-use crate::core::layout::{HexCell, MAX_COORDINATE, Target};
+use crate::core::layout::{HexCell, Target, in_bounds, neighbors, reserve_owner};
 use crate::ipc::Fault;
 use rusqlite::{Transaction, params};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-const DIRECTIONS: [HexCell; 6] = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)];
 const PROJECT_SPACING: i32 = 8;
 
 fn distance((q, r): HexCell, (x, y): HexCell) -> i32 {
     let (dq, dr) = (q - x, r - y);
     dq.abs().max(dr.abs()).max((dq + dr).abs())
-}
-
-fn neighbors((q, r): HexCell) -> impl Iterator<Item = HexCell> {
-    DIRECTIONS.into_iter().map(move |(dq, dr)| (q + dq, r + dr))
 }
 
 fn full() -> Fault {
@@ -32,7 +27,7 @@ pub(super) fn backfill(tx: &Transaction<'_>) -> Result<(), Fault> {
         let id = id?;
         project(tx, &id, None)?;
         for task_id in tasks.query_map([&id], |r| r.get::<_, String>(0))? {
-            task(tx, &task_id?, &id)?;
+            task(tx, &task_id?, &id, None)?;
         }
     }
     Ok(())
@@ -43,30 +38,32 @@ pub(super) fn project(
     id: &str,
     requested: Option<HexCell>,
 ) -> Result<(), Fault> {
-    let mut query = tx.prepare(
-        "SELECT p.q,p.r FROM map_positions p LEFT JOIN todos t ON p.kind='task' AND t.id=p.entity_id
-         WHERE p.q IS NOT NULL AND (p.kind='project' OR t.deleted_at IS NULL)",
-    )?;
-    let occupied = query
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<Vec<HexCell>, _>>()?;
-
+    let occupied = ownership(tx, None)?;
     let target = Target::Project { id: id.into() };
-    if let Some((q, r)) = requested {
-        let bounds = -MAX_COORDINATE..=MAX_COORDINATE;
-        if !bounds.contains(&q) || !bounds.contains(&r) {
+    if let Some(cell) = requested {
+        if !in_bounds(cell) {
             return Err(Fault::new(
                 "validation",
                 "That hex is outside the map bounds.",
             ));
         }
-        if occupied.contains(&(q, r)) {
+        if occupied.contains_key(&cell) {
             return Err(Fault::new(
                 "hex_occupied",
                 "That hex is occupied. Choose an empty hex.",
             ));
         }
-        return set(tx, &target, (q, r));
+        if reserve_owner(cell, |neighbor| {
+            occupied.get(&neighbor).map(|(owner, _)| owner.as_str())
+        })
+        .is_some()
+        {
+            return Err(Fault::new(
+                "hex_reserved",
+                "That hex is reserved for an existing territory.",
+            ));
+        }
+        return set(tx, &target, cell);
     }
 
     // Rings of well-spaced sites let a second project appear near the first,
@@ -77,42 +74,71 @@ pub(super) fn project(
             .flat_map(|q| (-ring..=ring).map(move |r| (q, r)))
             .filter(|&site| distance((0, 0), site) == ring)
             .map(|(q, r)| (q * PROJECT_SPACING, r * PROJECT_SPACING))
-            .find(|&cell| occupied.iter().all(|&other| distance(cell, other) >= 5))
+            .find(|&cell| occupied.keys().all(|&other| distance(cell, other) >= 5))
     });
     set(tx, &target, candidate.ok_or_else(full)?)
 }
 
-pub(super) fn task(tx: &Transaction<'_>, id: &str, owner: &str) -> Result<(), Fault> {
+pub(super) fn task(
+    tx: &Transaction<'_>,
+    id: &str,
+    owner: &str,
+    requested: Option<HexCell>,
+) -> Result<(), Fault> {
     let anchor = tx.query_row(
         "SELECT q,r FROM map_positions WHERE kind='project' AND entity_id=?1",
         [owner],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let mut query = tx.prepare(
-        "SELECT p.q,p.r,CASE p.kind WHEN 'project' THEN p.entity_id ELSE t.project_id END,p.kind='task'
-         FROM map_positions p LEFT JOIN todos t ON p.kind='task' AND t.id=p.entity_id
-         WHERE p.q IS NOT NULL AND (p.kind='project' OR (t.deleted_at IS NULL AND t.id<>?1))",
-    )?;
+    let occupied = ownership(tx, Some(id))?;
+    let target = Target::Task { id: id.into() };
+    if let Some(cell) = requested {
+        let anchor_is_free = cell == anchor
+            && occupied
+                .get(&cell)
+                .is_some_and(|(project, task)| project == owner && !task);
+        let reserved = reserve_owner(cell, |at| {
+            occupied.get(&at).map(|(project, _)| project.as_str())
+        });
+        if !in_bounds(cell) || (!anchor_is_free && reserved != Some(owner)) {
+            return Err(Fault::new(
+                "hex_not_available",
+                "That hex is not available in this territory.",
+            ));
+        }
+        return set(tx, &target, cell);
+    }
     let mut own_tasks = HashSet::new();
     let mut foreign = HashSet::new();
-    for row in query.query_map([id], |r| {
-        Ok((
-            (r.get(0)?, r.get(1)?),
-            r.get::<_, String>(2)?,
-            r.get::<_, bool>(3)?,
-        ))
-    })? {
-        let (cell, project, is_task) = row?;
-        if project == owner {
-            if is_task {
-                own_tasks.insert(cell);
-            }
-        } else {
+    for (cell, (project, is_task)) in occupied {
+        if project != owner {
             foreign.insert(cell);
+        } else if is_task {
+            own_tasks.insert(cell);
         }
     }
     let next = next_task(anchor, &own_tasks, &foreign).ok_or_else(full)?;
-    set(tx, &Target::Task { id: id.into() }, next)
+    set(tx, &target, next)
+}
+
+fn ownership(
+    tx: &Transaction<'_>,
+    ignore_task: Option<&str>,
+) -> Result<HashMap<HexCell, (String, bool)>, Fault> {
+    let mut query = tx.prepare(
+        "SELECT p.q,p.r,CASE p.kind WHEN 'project' THEN p.entity_id ELSE t.project_id END,p.kind='task'
+         FROM map_positions p LEFT JOIN todos t ON p.kind='task' AND t.id=p.entity_id
+         WHERE p.q IS NOT NULL AND (p.kind='project' OR (t.deleted_at IS NULL AND (?1 IS NULL OR t.id<>?1)))
+         ORDER BY p.kind='task'",
+    )?;
+    let mut cells = HashMap::new();
+    for row in query.query_map([ignore_task], |r| {
+        Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?)))
+    })? {
+        let (cell, owner) = row?;
+        cells.insert(cell, owner);
+    }
+    Ok(cells)
 }
 
 fn next_task(
@@ -128,7 +154,8 @@ fn next_task(
         .copied()
         .flat_map(neighbors)
         .filter(|cell| {
-            !own_tasks.contains(cell)
+            in_bounds(*cell)
+                && !own_tasks.contains(cell)
                 && !foreign.contains(cell)
                 && neighbors(*cell).all(|n| !foreign.contains(&n))
         })

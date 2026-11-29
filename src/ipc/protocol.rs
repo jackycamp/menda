@@ -151,7 +151,10 @@ pub(crate) enum Operation {
     CreateTerritoryTask {
         project_id: String,
         title: String,
+        #[serde(default)]
         objective: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hex: Option<crate::core::layout::HexCell>,
     },
     DeleteTodo {
         id: String,
@@ -297,6 +300,8 @@ pub(crate) enum ResponseBody {
         kitty_hex_layout: bool,
         #[serde(default)]
         kitty_project_placement: bool,
+        #[serde(default)]
+        desktop_task_placement: bool,
     },
     Project {
         project: Box<Project>,

@@ -183,6 +183,8 @@ impl Store {
                 "task changed; inspect the latest revision before Start",
             ));
         }
+        task.validate_supervised_start()
+            .map_err(|message| Fault::new("validation", message))?;
         let project = transaction.query_row(
             "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
             [&task.project_id],

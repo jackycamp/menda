@@ -210,6 +210,110 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
 }
 
 #[test]
+fn schema_twelve_preserves_tasks_positions_and_main_session_links() {
+    let directory = tempfile::tempdir().expect("private app");
+    let path = directory.path().join("db");
+    drop(crate::paths::private_file(&path).expect("private fixture database"));
+    let connection = Connection::open(&path).expect("schema twelve fixture");
+    connection
+        .pragma_update(None, "foreign_keys", "OFF")
+        .expect("allow historical table replacements");
+    for sql in [
+        include_str!("migration.sql"),
+        include_str!("migration-2.sql"),
+        include_str!("migration-3.sql"),
+        include_str!("migration-4.sql"),
+        include_str!("migration-5.sql"),
+        include_str!("migration-6.sql"),
+        include_str!("migration-7.sql"),
+        include_str!("migration-8.sql"),
+        include_str!("migration-9.sql"),
+        include_str!("migration-10.sql"),
+        include_str!("migration-11.sql"),
+        include_str!("migration-12.sql"),
+    ] {
+        connection.execute_batch(sql).expect("historical schema");
+    }
+    connection
+        .pragma_update(None, "foreign_keys", "ON")
+        .expect("enforce fixture relationships");
+    let repo_path = draft(directory.path()).repo_path;
+    connection
+        .execute(
+            "INSERT INTO projects (id,name,repo_path,created_at) VALUES('project','Repo',?1,1)",
+            [&repo_path],
+        )
+        .expect("old project");
+    connection
+        .execute_batch(
+            "INSERT INTO metadata VALUES('database_id','existing-db');
+             INSERT INTO todos (rowid,id,project_id,title,objective,acceptance,revision,created_at,updated_at)
+             VALUES (7,'z-task','project','First task','First objective','First proof',2,1,2),
+                    (11,'a-task','project','Second task','Second objective','Second proof',4,1,4);
+             INSERT INTO map_positions (kind,entity_id,x,y,revision,q,r)
+             VALUES ('project','project',120,-200,6,7,-3),
+                    ('task','z-task',-40,30,5,7,-3),
+                    ('task','a-task',60,150,2,8,-4);",
+        )
+        .expect("old tasks and positions");
+    assert!(
+        connection
+            .execute("UPDATE todos SET objective='' WHERE id='z-task'", [])
+            .is_err(),
+        "the old schema requires an objective"
+    );
+    let workspace = crate::worktrees::identity(Path::new(&repo_path)).expect("fixture checkout");
+    let session = "01900000-0000-7000-8000-000000000001";
+    connection
+        .execute(
+            "INSERT INTO main_sessions (task_id,session_id,workspace) VALUES('z-task',?1,?2)",
+            params![
+                session,
+                serde_json::to_string(&workspace).expect("workspace")
+            ],
+        )
+        .expect("link the main session");
+    let old_tasks = todos(&connection).expect("old tasks");
+    let old_placements = layout::list(&connection).expect("old placements");
+    drop(connection);
+
+    let mut store = Store::open(&path).expect("upgrade schema twelve");
+    assert_eq!(
+        store
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .expect("current schema version"),
+        13
+    );
+    assert_eq!(todos(&store.connection).expect("saved tasks"), old_tasks);
+    assert_eq!(
+        layout::list(&store.connection).expect("saved positions"),
+        old_placements
+    );
+    let ResponseBody::MainSession {
+        id,
+        revision,
+        workspace: saved_workspace,
+        session_id,
+        ..
+    } = store
+        .handle(&request(
+            "session",
+            Operation::GetMainSession {
+                id: "z-task".into(),
+            },
+        ))
+        .expect("open the saved session")
+    else {
+        panic!("main session metadata");
+    };
+    assert_eq!(id, "z-task");
+    assert_eq!(revision, 2);
+    assert_eq!(saved_workspace, workspace);
+    assert_eq!(session_id.as_deref(), Some(session));
+}
+
+#[test]
 fn named_project_comes_before_its_tasks_and_creation_uses_the_project_id() {
     let temp = tempfile::tempdir().expect("private app");
     let path = temp.path().join("db");
@@ -249,6 +353,7 @@ fn named_project_comes_before_its_tasks_and_creation_uses_the_project_id() {
         project_id,
         title: "A defined task".into(),
         objective: "Read the file".into(),
+        hex: None,
     };
     assert_eq!(
         store
@@ -285,6 +390,7 @@ fn registration_uses_the_requested_hex_and_rejects_occupied_hexes_atomically() {
     else {
         panic!("project registration");
     };
+    let first_id = project.id.clone();
     let original = layout::list(&store.connection).expect("first placement");
     assert_eq!(original[0].hex, Some((2, -1)));
     assert_eq!(
@@ -302,12 +408,49 @@ fn registration_uses_the_requested_hex_and_rejects_occupied_hexes_atomically() {
         layout::list(&store.connection).expect("unchanged map"),
         original
     );
+    assert_eq!(
+        store
+            .handle(&request("reserved", place(second.clone(), (1, -1))))
+            .expect_err("neighbor is reserved")
+            .code,
+        "hex_reserved"
+    );
+    let ResponseBody::Project {
+        project: second_project,
+        ..
+    } = store
+        .handle(&request("free", place(second, (0, -1))))
+        .expect("unreserved hex")
+    else {
+        panic!("second territory registration");
+    };
+    let task = |project_id, cell| Operation::CreateTerritoryTask {
+        project_id,
+        title: "Title only".into(),
+        objective: String::new(),
+        hex: Some(cell),
+    };
+    for (id, operation) in [
+        ("foreign", task(second_project.id, (2, 0))),
+        ("shared", task(first_id.clone(), (1, -1))),
+    ] {
+        assert_eq!(
+            store.handle(&request(id, operation)).expect_err(id).code,
+            "hex_not_available"
+        );
+    }
+    assert!(
+        todos(&store.connection)
+            .expect("no partial writes")
+            .is_empty()
+    );
     store
-        .handle(&request("free", place(second, (1, -1))))
-        .expect("left neighbor");
+        .handle(&request("own", task(first_id, (2, 0))))
+        .expect("add title-only task on an owned reserve");
     drop(store);
     let store = Store::open(&path).expect("reopened map");
     let saved = layout::list(&store.connection).expect("saved hexes");
     assert!(saved.contains(&original[0]));
-    assert!(saved.iter().any(|placement| placement.hex == Some((1, -1))));
+    assert!(saved.iter().any(|placement| placement.hex == Some((0, -1))));
+    assert!(saved.iter().any(|placement| placement.hex == Some((2, 0))));
 }
