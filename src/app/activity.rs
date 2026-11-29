@@ -153,23 +153,23 @@ impl Feed {
     }
 
     pub fn sync(&mut self, world: &mut World) -> bool {
-        if self.updates.has_changed().unwrap_or(false) || !self.pending_creates.is_empty() {
-            if let Some(statuses) = self.updates.borrow_and_update().as_ref() {
-                // The form can receive its create acknowledgement before the feed sees it.
-                self.pending_creates.retain(|_, created| {
-                    created.database_id == statuses.cursor.database_id
-                        && created.sequence > statuses.cursor.sequence
-                });
-                world.sync_tasks(|task| {
-                    let Some(id) = &task.id else { return true };
-                    if let Some(status) = statuses.by_task.get(id) {
-                        task.activity.clone_from(status);
-                        true
-                    } else {
-                        self.pending_creates.contains_key(id)
-                    }
-                });
-            }
+        let refresh =
+            self.updates.has_changed().unwrap_or(false) || !self.pending_creates.is_empty();
+        if refresh && let Some(statuses) = self.updates.borrow_and_update().as_ref() {
+            // The form can receive its create acknowledgement before the feed sees it.
+            self.pending_creates.retain(|_, created| {
+                created.database_id == statuses.cursor.database_id
+                    && created.sequence > statuses.cursor.sequence
+            });
+            world.sync_tasks(|task| {
+                let Some(id) = &task.id else { return true };
+                if let Some(status) = statuses.by_task.get(id) {
+                    task.activity.clone_from(status);
+                    true
+                } else {
+                    self.pending_creates.contains_key(id)
+                }
+            });
         }
         self.updates.borrow().is_some()
     }
