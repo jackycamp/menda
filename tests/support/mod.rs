@@ -101,6 +101,7 @@ impl Daemon {
         }
         self.children.push(
             command
+                .env("CODEX_HOME", self.directory.path().join("codex-home"))
                 .arg("--data-dir")
                 .arg(self.directory.path())
                 .stdin(Stdio::null())

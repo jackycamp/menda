@@ -108,6 +108,8 @@ pub(crate) struct Lead {
     pub(crate) provider: super::settings::Provider,
     pub(crate) workspace: super::workspace::Identity,
     pub(crate) session_id: Option<String>,
+    #[serde(default)]
+    pub(crate) activity_revision: u32,
 }
 
 /// The bounded run fields needed by a task card and its status subscription.
@@ -119,6 +121,8 @@ pub(crate) struct Summary {
     pub(crate) provider: super::settings::Provider,
     pub(crate) directory: PathBuf,
     pub(crate) session_id: Option<String>,
+    #[serde(default)]
+    pub(crate) activity_revision: u32,
 }
 
 impl Summary {
@@ -131,6 +135,7 @@ impl Summary {
             provider: lead.provider,
             directory: lead.workspace.path.clone(),
             session_id: lead.session_id.clone(),
+            activity_revision: lead.activity_revision,
         })
     }
 }
@@ -184,6 +189,7 @@ pub(crate) enum Update {
     Started(ProcessIdentity),
     SessionStarted(String),
     TaskReport(super::task_report::Report),
+    ChildActivity(Vec<super::run_activity::Observation>),
     Interrupted {
         stopped: bool,
         reason: String,

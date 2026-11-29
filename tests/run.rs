@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+#[path = "run/graph.rs"]
+mod graph;
 mod support;
 
 use std::fs;

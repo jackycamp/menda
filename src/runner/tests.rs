@@ -130,6 +130,7 @@ while True: time.sleep(.1)
         provider: crate::core::settings::Provider::Codex,
         workspace,
         session_id: None,
+        activity_revision: 0,
     });
     execution.fixture = false;
     execution.scenario = None;
@@ -182,6 +183,7 @@ fn native_exit_with_helper(
         provider: crate::core::settings::Provider::Codex,
         workspace: crate::worktrees::identity(&execution.spec.directory).expect("fixture identity"),
         session_id: None,
+        activity_revision: 0,
     });
     execution.fixture = false;
     execution.scenario = None;

@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::{Store, persist, read_project, record_change, timestamp, todo};
 use crate::core::execution::{Execution, Lead, Phase, Spec, Update};
+use crate::core::run_activity::Observation;
 use crate::core::settings::Provider;
 use crate::core::task_report::{Report, SavedStatus, WorkflowReport};
 use crate::core::workspace::Identity;
@@ -75,6 +76,7 @@ pub(in crate::storage::store) fn run(
             provider: Provider::Codex,
             workspace,
             session_id: None,
+            activity_revision: 0,
         }),
         phase: Phase::LaunchIntended,
         process: None,
@@ -230,6 +232,10 @@ impl Store {
                 self.record_task_report(&run, report)?;
                 return Ok(Some(run));
             }
+            Update::ChildActivity(observations) => {
+                self.record_child_activity(&mut run, &observations)?;
+                return Ok(Some(run));
+            }
             Update::Finished {
                 success,
                 stopped,
@@ -261,6 +267,38 @@ impl Store {
         persist(&transaction, &self.database_id, &run, status, kind)?;
         transaction.commit()?;
         Ok(Some(run))
+    }
+
+    fn record_child_activity(
+        &mut self,
+        run: &mut Execution,
+        observations: &[Observation],
+    ) -> Result<(), Fault> {
+        if !matches!(run.phase, Phase::Running | Phase::Cancelling)
+            || !run
+                .lead
+                .as_ref()
+                .is_some_and(|lead| lead.provider == Provider::Codex && lead.session_id.is_some())
+        {
+            return Ok(());
+        }
+        let transaction = self.connection.transaction()?;
+        let added = super::super::run_graph::append(&transaction, run, observations)?;
+        if added != 0
+            && let Some(lead) = run.lead.as_mut()
+        {
+            lead.activity_revision += added;
+            let status = todo(&transaction, &run.workstream_id)?.status;
+            persist(
+                &transaction,
+                &self.database_id,
+                run,
+                status,
+                "RunChildActivity",
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     fn record_task_report(&mut self, run: &Execution, report: Report) -> Result<(), Fault> {

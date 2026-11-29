@@ -1,6 +1,8 @@
 //! Open-ended Codex runs and exact interactive resume.
 
+mod activity;
 mod events;
+pub(crate) use activity::Activity;
 pub(crate) use events::{Event, Events};
 
 use std::path::{Path, PathBuf};

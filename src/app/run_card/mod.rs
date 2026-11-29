@@ -1,5 +1,6 @@
 //! Prompt, run controls, and live output for the selected task.
 
+mod graph;
 mod output;
 mod reported;
 
@@ -20,6 +21,7 @@ pub(super) struct State {
     pub revision: i64,
     pub latest: Option<Summary>,
     pub latest_output_id: Option<i64>,
+    pub latest_workflow_id: Option<i64>,
 }
 
 impl State {
@@ -27,6 +29,7 @@ impl State {
         Self {
             revision: task.revision,
             latest_output_id: task.latest_output_id,
+            latest_workflow_id: task.latest_workflow_id,
             latest: task
                 .latest_run
                 .clone()
@@ -74,6 +77,7 @@ pub(super) struct Card {
     command: Option<Command>,
     output: Option<output::Output>,
     reported: Option<reported::Results>,
+    graph: Option<graph::Graph>,
 }
 
 impl Card {
@@ -107,6 +111,7 @@ impl Card {
     pub fn deselect(&mut self) {
         self.output = None;
         self.reported = None;
+        self.graph = None;
     }
 
     pub fn show(
@@ -198,6 +203,21 @@ impl Card {
                 ui.label(detail);
             }
             if self
+                .graph
+                .as_ref()
+                .is_some_and(|graph| !graph.matches(id, &run.id))
+            {
+                self.graph = None;
+            }
+            self.graph
+                .get_or_insert_with(|| graph::Graph::new(id, &run.id))
+                .show(
+                    ui,
+                    run,
+                    state.and_then(|state| state.latest_workflow_id),
+                    paths,
+                );
+            if self
                 .output
                 .as_ref()
                 .is_none_or(|output| output.run_id != run.id)
@@ -216,6 +236,7 @@ impl Card {
             }
         } else {
             self.output = None;
+            self.graph = None;
         }
         terminals.earlier_buttons(ui, id, latest.map(|run| run.id.as_str()));
         terminals.editor_buttons(ui, id);

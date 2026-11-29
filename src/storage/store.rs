@@ -16,6 +16,8 @@ mod main_session;
 mod managed;
 #[path = "reservations.rs"]
 mod reservations;
+#[path = "run_graph.rs"]
+mod run_graph;
 #[path = "snapshots.rs"]
 mod snapshots;
 #[path = "task_outputs.rs"]
@@ -36,7 +38,7 @@ use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
 };
 
-const SCHEMA_VERSION: u32 = 17;
+const SCHEMA_VERSION: u32 = 18;
 
 pub(super) struct Store {
     config: crate::config::Config,
@@ -212,6 +214,11 @@ impl Store {
             transaction.execute_batch(include_str!("migrations/017_task_workflows.sql"))?;
             transaction.commit()?;
         }
+        if version < 18 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migrations/018_run_child_activity.sql"))?;
+            transaction.commit()?;
+        }
         connection.execute(
             "INSERT INTO metadata(key,value) VALUES('execution_mode',?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
@@ -379,6 +386,9 @@ impl Store {
             }
             Operation::GetTaskWorkflows { id, before } => {
                 task_workflows::page(&transaction, id, *before)?
+            }
+            Operation::GetRunGraph { id, execution_id } => {
+                run_graph::read(&transaction, id, execution_id)?
             }
             Operation::GetRunSession { id, execution_id } => {
                 execution::session(&transaction, id, execution_id)?

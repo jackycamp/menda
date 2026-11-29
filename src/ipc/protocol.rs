@@ -121,6 +121,10 @@ pub(crate) enum Operation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<i64>,
     },
+    GetRunGraph {
+        id: String,
+        execution_id: String,
+    },
     GetRunSession {
         id: String,
         execution_id: String,
@@ -279,6 +283,10 @@ pub(crate) enum ResponseBody {
     TaskWorkflows {
         workflows: Vec<crate::core::task_plan::SavedPlan>,
         next: Option<i64>,
+    },
+    RunGraph {
+        workflow: Option<crate::core::task_plan::SavedPlan>,
+        observations: Vec<crate::core::run_activity::Observation>,
     },
     RunSession {
         provider: crate::core::settings::Provider,

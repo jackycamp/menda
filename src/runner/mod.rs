@@ -4,7 +4,7 @@ pub(crate) mod preview;
 mod process;
 pub(crate) use artifacts::log;
 
-use crate::adapters::codex::{Event, Events};
+use crate::adapters::codex::{Activity, Event, Events};
 use crate::core::execution::{Execution, ProcessIdentity, Update};
 use crate::core::task_report::EXECUTION_ID_ENV;
 use rustix::process::Signal;
@@ -127,6 +127,7 @@ fn execute(
     }
     let native = execution.lead.is_some();
     let mut events = Events::default();
+    let mut activity = None;
     let first_signal = if native { Signal::INT } else { Signal::TERM };
     let grace = if native {
         Duration::from_secs(2)
@@ -189,17 +190,30 @@ fn execute(
             |bytes| {
                 if native {
                     events.push(bytes, &execution.id, |event| {
-                        update(match event {
-                            Event::SessionStarted(id) => Update::SessionStarted(id),
-                            Event::TaskReport(report) => Update::TaskReport(report),
-                        })
-                        .map(|_| ())
+                        match event {
+                            Event::SessionStarted(id) => {
+                                let saved = update(Update::SessionStarted(id))?;
+                                if let Some(lead) = saved.lead
+                                    && lead.provider == crate::core::settings::Provider::Codex
+                                    && let Some(id) = lead.session_id
+                                {
+                                    activity = Activity::for_lead(&id, &lead.workspace.path);
+                                }
+                            }
+                            Event::TaskReport(report) => {
+                                update(Update::TaskReport(report))?;
+                            }
+                        }
+                        Ok(())
                     })?;
                 }
                 Ok(())
             },
         ) {
             reason.get_or_insert(error);
+        }
+        if let Some(activity) = &mut activity {
+            observe_child_activity(activity.poll(), update);
         }
         if let Err(error) = drain(
             &mut stderr,
@@ -313,6 +327,9 @@ fn execute(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    if let Some(activity) = &mut activity {
+        observe_child_activity(activity.finish(), update);
+    }
     if stdout_log
         .sync_all()
         .and_then(|()| stderr_log.sync_all())
@@ -363,6 +380,17 @@ fn execute(
         interrupted,
     })
 }
+
+fn observe_child_activity(
+    observations: Vec<crate::core::run_activity::Observation>,
+    update: &mut impl FnMut(Update) -> Result<Execution, String>,
+) {
+    if !observations.is_empty() {
+        // Optional graph evidence must not change the outcome of the provider run.
+        let _ = update(Update::ChildActivity(observations));
+    }
+}
+
 fn drain<T: Read>(
     pipe: &mut Option<T>,
     log: &mut File,

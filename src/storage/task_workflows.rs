@@ -1,6 +1,6 @@
 //! Append-only plan revisions. The task feed carries only the latest revision ID.
 
-use rusqlite::{Connection, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::core::execution::Execution;
 use crate::core::task_plan::{Plan, SavedPlan};
@@ -9,6 +9,17 @@ use crate::ipc::{Fault, ResponseBody};
 use super::todo;
 
 const PAGE_SIZE: u16 = 8;
+
+pub(super) fn latest(connection: &Connection, task_id: &str) -> Result<Option<SavedPlan>, Fault> {
+    Ok(connection
+        .query_row(
+            "SELECT id,run_id,reported_at,plan FROM task_workflows
+             WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
+            [task_id],
+            read,
+        )
+        .optional()?)
+}
 
 pub(super) fn append(
     transaction: &Transaction<'_>,
