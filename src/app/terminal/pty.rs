@@ -3,11 +3,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
 
+use super::io::{Io, Message};
+use super::keys;
 use alacritty_terminal::event::{self, EventListener, WindowSize};
-use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, State};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{self, Term, TermMode, cell::Flags};
@@ -15,13 +14,7 @@ use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use anyhow::{Context, Result};
 use eframe::egui::{self, Color32, FontId, Rect, Ui, vec2};
-use rustix::process::{
-    Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid,
-};
 
-use super::keys;
-
-const HANGUP_GRACE: Duration = Duration::from_millis(100);
 const TEXT: Color32 = Color32::from_rgb(223, 227, 221);
 const BG: Color32 = Color32::BLACK;
 const ANSI: [u32; 16] = [
@@ -75,13 +68,9 @@ impl From<Size> for WindowSize {
     }
 }
 
-type IoThread = JoinHandle<(EventLoop<tty::Pty, Listener>, State)>;
-
 pub(super) struct Terminal {
     grid: Arc<FairMutex<Term<Listener>>>,
-    messages: EventLoopSender,
-    io_thread: Option<IoThread>,
-    child: Pid,
+    io: Option<Io>,
     events: mpsc::Receiver<event::Event>,
     size: Size,
     exit_code: Option<i32>,
@@ -102,22 +91,16 @@ impl Terminal {
             width: 8,
             height: 16,
         };
-        let pty = tty::new(
-            &tty::Options {
-                shell: Some(tty::Shell::new(program, args)),
-                working_directory: Some(cwd.to_owned()),
-                env: HashMap::from([
-                    ("TERM".into(), "xterm-256color".into()),
-                    ("COLORTERM".into(), "truecolor".into()),
-                    ("TERM_PROGRAM".into(), "Menda".into()),
-                ]),
-                ..Default::default()
-            },
-            size.into(),
-            0,
-        )
-        .context("opening the agent terminal")?;
-        let child = Pid::from_raw(pty.child().id() as i32).context("missing PTY child PID")?;
+        let options = tty::Options {
+            shell: Some(tty::Shell::new(program, args)),
+            working_directory: Some(cwd.to_owned()),
+            env: HashMap::from([
+                ("TERM".into(), "xterm-256color".into()),
+                ("COLORTERM".into(), "truecolor".into()),
+                ("TERM_PROGRAM".into(), "Menda".into()),
+            ]),
+            ..Default::default()
+        };
         let (send, events) = mpsc::channel();
         let listener = Listener {
             ctx: ctx.clone(),
@@ -131,15 +114,11 @@ impl Terminal {
             &size,
             listener.clone(),
         )));
-        let event_loop = EventLoop::new(Arc::clone(&grid), listener, pty, true, false)
-            .context("starting the agent terminal")?;
-        let messages = event_loop.channel();
-        let io_thread = Some(event_loop.spawn());
+        let io = Io::start(&options, size.into(), Arc::clone(&grid), listener)
+            .context("opening the agent terminal")?;
         Ok(Self {
             grid,
-            messages,
-            io_thread,
-            child,
+            io: Some(io),
             events,
             size,
             exit_code: None,
@@ -176,12 +155,8 @@ impl Terminal {
                 _ => {}
             }
         }
-        if self
-            .io_thread
-            .as_ref()
-            .is_some_and(|thread| thread.is_finished())
-        {
-            self.stop();
+        if self.io.as_ref().is_some_and(Io::finished) {
+            self.io.take();
             self.ended = true;
         }
     }
@@ -231,7 +206,9 @@ impl Terminal {
         if size != self.size && !self.ended {
             self.size = size;
             self.grid.lock().resize(size);
-            let _ = self.messages.send(Msg::Resize(size.into()));
+            if let Some(io) = &self.io {
+                io.send(Message::Resize(size.into()));
+            }
         }
         if take_focus || area.clicked() {
             area.request_focus();
@@ -357,45 +334,10 @@ impl Terminal {
     }
 
     fn write(&self, bytes: Vec<u8>) {
-        if !bytes.is_empty() {
-            let _ = self.messages.send(Msg::Input(bytes.into()));
-        }
-    }
-
-    fn stop(&mut self) {
-        if let Some(thread) = self.io_thread.take() {
-            let _ = self.messages.send(Msg::Shutdown);
-            if let Ok(event_loop) = thread.join() {
-                stop_child(self.child);
-                drop(event_loop);
-            }
-        }
-    }
-}
-
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-fn stop_child(child: Pid) {
-    // The worker has stopped reaping the child. Only signal an owned, live child.
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    let child_is_live = || matches!(waitid(WaitId::Pid(child), options), Ok(None));
-    let signal = |signal| {
-        if kill_process_group(child, signal).is_err() {
-            let _ = kill_process(child, signal);
-        }
-    };
-    if child_is_live() {
-        signal(Signal::HUP);
-        let deadline = Instant::now() + HANGUP_GRACE;
-        while child_is_live() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        if child_is_live() {
-            signal(Signal::KILL);
+        if !bytes.is_empty()
+            && let Some(io) = &self.io
+        {
+            io.send(Message::Input(bytes));
         }
     }
 }
@@ -445,34 +387,166 @@ fn indexed(index: usize) -> Color32 {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use rustix::process::{Pid, getpgid, test_kill_process};
+
     use super::*;
+
+    fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Terminal {
+        Terminal::start(
+            ctx,
+            "/bin/sh".into(),
+            vec!["-c".into(), script.into()],
+            workspace,
+        )
+        .expect("start local PTY fixture")
+    }
+
+    fn wait_for(terminal: &mut Terminal, description: &str, done: impl Fn(&Terminal) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            terminal.update();
+            if done(terminal) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn pid(terminal: &Terminal) -> Pid {
+        terminal.io.as_ref().expect("PTY worker").child
+    }
 
     #[test]
     fn dropping_the_terminal_reaps_a_child_that_ignores_hangup() {
         let directory = tempfile::tempdir().expect("private fixture workspace");
         let ctx = egui::Context::default();
-        let mut terminal = Terminal::start(
+        let mut terminal = shell(
             &ctx,
-            "/bin/sh".into(),
-            vec![
-                "-c".into(),
-                "trap '' HUP; printf 'LOCAL FIXTURE READY\n'; while IFS= read -r line; do :; done"
-                    .into(),
-            ],
             directory.path(),
-        )
-        .expect("start local PTY fixture");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !terminal.test_text().contains("LOCAL FIXTURE READY") {
-            assert!(Instant::now() < deadline, "local fixture did not start");
-            terminal.update();
-            thread::sleep(Duration::from_millis(5));
-        }
-        let child = terminal.child;
-        drop(terminal);
-        assert_eq!(
-            rustix::process::test_kill_process(child),
-            Err(rustix::io::Errno::SRCH)
+            "trap '' HUP; printf 'LOCAL FIXTURE READY\n'; while IFS= read -r line; do :; done",
         );
+        wait_for(&mut terminal, "local fixture startup", |terminal| {
+            terminal.test_text().contains("LOCAL FIXTURE READY")
+        });
+        let child = pid(&terminal);
+        drop(terminal);
+        assert_eq!(test_kill_process(child), Err(rustix::io::Errno::SRCH));
+    }
+
+    fn helper_is_alive(pid: Pid) -> bool {
+        let output = Command::new("/bin/ps")
+            .args(["-o", "stat=", "-p", &pid.as_raw_nonzero().get().to_string()])
+            .output()
+            .expect("inspect the fixture helper state");
+        let status = String::from_utf8_lossy(&output.stdout);
+        let status = status.trim();
+        !status.is_empty() && !status.starts_with('Z')
+    }
+
+    #[test]
+    fn the_pty_stops_its_group_when_the_leader_exits_first() {
+        for natural_exit in [false, true] {
+            let directory = tempfile::tempdir().expect("private fixture workspace");
+            let ctx = egui::Context::default();
+            let mut terminal = shell(
+                &ctx,
+                directory.path(),
+                r#"trap 'exit 0' HUP
+(
+    trap '' HUP
+    : > helper-ready
+    exec /bin/sleep 15
+) &
+helper=$!
+while [ ! -f helper-ready ]; do /bin/sleep 0.01; done
+printf '%s\n' "$helper" > helper-pid
+printf 'HELPER READY\n'
+while IFS= read -r line; do
+    if [ "$line" = exit ]; then
+        printf 'FINAL OUTPUT\n'
+        exit 23
+    fi
+done"#,
+            );
+            wait_for(&mut terminal, "same-group helper startup", |terminal| {
+                terminal.test_text().contains("HELPER READY")
+            });
+            let child = pid(&terminal);
+            let helper = std::fs::read_to_string(directory.path().join("helper-pid"))
+                .expect("helper PID file");
+            let helper = Pid::from_raw(helper.trim().parse().expect("helper PID integer"))
+                .expect("positive helper PID");
+            assert_eq!(getpgid(Some(helper)).expect("helper group"), child);
+            assert!(helper_is_alive(helper), "test helper must still be alive");
+            if natural_exit {
+                terminal.write(b"exit\r".to_vec());
+                wait_for(&mut terminal, "natural exit and final output", |terminal| {
+                    terminal.ended()
+                        && terminal.exit_code == Some(23)
+                        && terminal.test_text().contains("FINAL OUTPUT")
+                });
+                assert_eq!(test_kill_process(child), Err(rustix::io::Errno::SRCH));
+            }
+            drop(terminal);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while helper_is_alive(helper) {
+                assert!(
+                    Instant::now() < deadline,
+                    "unreaped group member survived close"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(test_kill_process(child), Err(rustix::io::Errno::SRCH));
+        }
+    }
+
+    #[test]
+    fn synchronized_output_becomes_visible_without_more_pty_bytes() {
+        let directory = tempfile::tempdir().expect("private fixture workspace");
+        let ctx = egui::Context::default();
+        let mut terminal = shell(
+            &ctx,
+            directory.path(),
+            r"printf '\033[?2026hSYNC TIMEOUT TEXT\n'; while IFS= read -r line; do :; done",
+        );
+        wait_for(
+            &mut terminal,
+            "the synchronized output timeout",
+            |terminal| terminal.test_text().contains("SYNC TIMEOUT TEXT"),
+        );
+        assert!(!terminal.ended(), "the process is still waiting for input");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn translated_linux_copy_event_interrupts_a_real_pty_child() {
+        let directory = tempfile::tempdir().expect("private fixture workspace");
+        let ctx = egui::Context::default();
+        let mut terminal = shell(
+            &ctx,
+            directory.path(),
+            r#"trap 'printf "LOCAL INTERRUPT\n"; exit 42' INT
+printf 'LOCAL FIXTURE READY\n'
+while IFS= read -r line; do :; done"#,
+        );
+        wait_for(&mut terminal, "local fixture startup", |terminal| {
+            terminal.test_text().contains("LOCAL FIXTURE READY")
+        });
+        terminal.write(
+            keys::encode(&egui::Event::Copy, TermMode::empty()).expect("Linux interrupt bytes"),
+        );
+        wait_for(&mut terminal, "the PTY interrupt", |terminal| {
+            terminal.ended()
+                && terminal.exit_code == Some(42)
+                && terminal.test_text().contains("LOCAL INTERRUPT")
+        });
     }
 }

@@ -1,5 +1,6 @@
 //! The desktop owns each interactive session, even when its pane is hidden.
 
+mod io;
 mod keys;
 mod launch;
 mod pty;
