@@ -219,18 +219,18 @@ fn schema_twelve_preserves_tasks_positions_and_main_session_links() {
         .pragma_update(None, "foreign_keys", "OFF")
         .expect("allow historical table replacements");
     for sql in [
-        include_str!("migration.sql"),
-        include_str!("migration-2.sql"),
-        include_str!("migration-3.sql"),
-        include_str!("migration-4.sql"),
-        include_str!("migration-5.sql"),
-        include_str!("migration-6.sql"),
-        include_str!("migration-7.sql"),
-        include_str!("migration-8.sql"),
-        include_str!("migration-9.sql"),
-        include_str!("migration-10.sql"),
-        include_str!("migration-11.sql"),
-        include_str!("migration-12.sql"),
+        include_str!("migrations/001_initial_schema.sql"),
+        include_str!("migrations/002_registration_planning_and_events.sql"),
+        include_str!("migrations/003_task_soft_deletion.sql"),
+        include_str!("migrations/004_workflow_and_attempts.sql"),
+        include_str!("migrations/005_managed_workspaces.sql"),
+        include_str!("migrations/006_executions_and_cancellation.sql"),
+        include_str!("migrations/007_checkout_identity.sql"),
+        include_str!("migrations/008_review_snapshots.sql"),
+        include_str!("migrations/009_execution_history.sql"),
+        include_str!("migrations/010_map_positions.sql"),
+        include_str!("migrations/011_main_sessions.sql"),
+        include_str!("migrations/012_hex_coordinates.sql"),
     ] {
         connection.execute_batch(sql).expect("historical schema");
     }

@@ -50,7 +50,7 @@ mod tests {
         let mut connection = Connection::open_in_memory().expect("isolated database");
         connection.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE todos(id TEXT PRIMARY KEY); INSERT INTO todos VALUES('task');").expect("owner");
         connection
-            .execute_batch(include_str!("migration-8.sql"))
+            .execute_batch(include_str!("migrations/008_review_snapshots.sql"))
             .expect("snapshot schema");
         let source = crate::core::snapshot::Source {
             starting_commit: "base".into(),
