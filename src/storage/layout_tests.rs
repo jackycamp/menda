@@ -171,6 +171,13 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
         id: change.todo.id.clone(),
     };
     store
+        .connection
+        .execute(
+            "INSERT INTO main_sessions (task_id,session_id,workspace) VALUES(?1,'saved-session','{}')",
+            [&change.todo.id],
+        )
+        .expect("saved session linked to the old task");
+    store
         .handle(&request(
             "move",
             Operation::MoveLayout {
@@ -196,6 +203,15 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
         todo(&store.connection, &change.todo.id).expect("preserved task"),
         change.todo
     );
+    let session_id = store
+        .connection
+        .query_row(
+            "SELECT session_id FROM main_sessions WHERE task_id=?1",
+            [&change.todo.id],
+            |row| row.get::<_, String>(0),
+        )
+        .expect("preserved task session");
+    assert_eq!(session_id, "saved-session");
     let fresh = layout::list(&store.connection).expect("preserved layout");
     let task = fresh
         .iter()
@@ -249,6 +265,7 @@ fn named_project_comes_before_its_tasks_and_creation_uses_the_project_id() {
         project_id,
         title: "A defined task".into(),
         objective: "Read the file".into(),
+        hex: None,
     };
     assert_eq!(
         store
@@ -285,6 +302,7 @@ fn registration_uses_the_requested_hex_and_rejects_occupied_hexes_atomically() {
     else {
         panic!("project registration");
     };
+    let first_id = project.id.clone();
     let original = layout::list(&store.connection).expect("first placement");
     assert_eq!(original[0].hex, Some((2, -1)));
     assert_eq!(
@@ -302,12 +320,49 @@ fn registration_uses_the_requested_hex_and_rejects_occupied_hexes_atomically() {
         layout::list(&store.connection).expect("unchanged map"),
         original
     );
+    assert_eq!(
+        store
+            .handle(&request("reserved", place(second.clone(), (1, -1))))
+            .expect_err("neighbor is reserved")
+            .code,
+        "hex_reserved"
+    );
+    let ResponseBody::Project {
+        project: second_project,
+        ..
+    } = store
+        .handle(&request("free", place(second, (0, -1))))
+        .expect("unreserved hex")
+    else {
+        panic!("second territory registration");
+    };
+    let task = |project_id, cell| Operation::CreateTerritoryTask {
+        project_id,
+        title: "Title only".into(),
+        objective: String::new(),
+        hex: Some(cell),
+    };
+    for (id, operation) in [
+        ("foreign", task(second_project.id, (2, 0))),
+        ("shared", task(first_id.clone(), (1, -1))),
+    ] {
+        assert_eq!(
+            store.handle(&request(id, operation)).expect_err(id).code,
+            "hex_not_available"
+        );
+    }
+    assert!(
+        todos(&store.connection)
+            .expect("no partial writes")
+            .is_empty()
+    );
     store
-        .handle(&request("free", place(second, (1, -1))))
-        .expect("left neighbor");
+        .handle(&request("own", task(first_id, (2, 0))))
+        .expect("add title-only task on an owned reserve");
     drop(store);
     let store = Store::open(&path).expect("reopened map");
     let saved = layout::list(&store.connection).expect("saved hexes");
     assert!(saved.contains(&original[0]));
-    assert!(saved.iter().any(|placement| placement.hex == Some((1, -1))));
+    assert!(saved.iter().any(|placement| placement.hex == Some((0, -1))));
+    assert!(saved.iter().any(|placement| placement.hex == Some((2, 0))));
 }

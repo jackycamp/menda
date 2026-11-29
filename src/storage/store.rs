@@ -56,8 +56,8 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 12 {
-            bail!("unsupported database schema {version}; this daemon supports schema 12");
+        if version > 13 {
+            bail!("unsupported database schema {version}; this daemon supports schema 13");
         }
         if version != 0 {
             let saved_mode: Option<String> = connection
@@ -161,6 +161,21 @@ impl Store {
             hex_layout::backfill(&transaction)
                 .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))?;
             transaction.commit()?;
+        }
+        if version < 13 {
+            connection.pragma_update(None, "foreign_keys", "OFF")?;
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migration-13.sql"))?;
+            let valid: bool = transaction.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !valid {
+                bail!("database foreign key validation failed after migration");
+            }
+            transaction.commit()?;
+            connection.pragma_update(None, "foreign_keys", "ON")?;
         }
         let saved_mode: Option<String> = connection
             .query_row(
@@ -495,6 +510,7 @@ impl Store {
                 config: Box::new(self.config.clone()),
                 kitty_hex_layout: true,
                 kitty_project_placement: true,
+                desktop_task_placement: true,
             },
             Operation::RegisterProject {
                 repo_path,
@@ -532,6 +548,7 @@ impl Store {
                 project_id,
                 title,
                 objective,
+                hex,
             } => {
                 let repo_path = transaction
                     .query_row(
@@ -554,7 +571,7 @@ impl Store {
                     &transaction,
                     &self.database_id,
                     &draft,
-                    Some(project_id),
+                    Some((project_id, *hex)),
                     &self.config,
                     self.mode,
                 )?
@@ -729,16 +746,22 @@ fn create(
     transaction: &Transaction<'_>,
     database_id: &str,
     draft: &TodoDraft,
-    expected_project: Option<&str>,
+    territory: Option<(&str, Option<crate::core::layout::HexCell>)>,
     config: &crate::config::Config,
     mode: crate::core::models::ExecutionMode,
 ) -> Result<ResponseBody, Fault> {
-    draft
-        .validate()
-        .map_err(|message| Fault::new("validation", message))?;
+    if territory.is_some() {
+        if draft.title.trim().is_empty() {
+            return Err(Fault::new("validation", "A task title is required."));
+        }
+    } else {
+        draft
+            .validate()
+            .map_err(|message| Fault::new("validation", message))?;
+    }
     let now = timestamp()?;
     let project = project(transaction, &draft.repo_path, None, None, now, config)?;
-    if expected_project.is_some_and(|id| id != project.id) {
+    if territory.is_some_and(|(id, _)| id != project.id) {
         return Err(Fault::new(
             "repository",
             "The selected project's repository now resolves to a different project.",
@@ -769,7 +792,12 @@ fn create(
     transaction.execute("INSERT INTO todos(id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![todo.id, todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.created_at, todo.updated_at,serde_json::to_string(&todo.planned)?])?;
     layout::initialize_task(transaction, &todo.id, &todo.project_id)?;
-    hex_layout::task(transaction, &todo.id, &todo.project_id)?;
+    hex_layout::task(
+        transaction,
+        &todo.id,
+        &todo.project_id,
+        territory.and_then(|(_, hex)| hex),
+    )?;
     record_change(
         transaction,
         database_id,
@@ -827,7 +855,7 @@ fn update(
     transaction.execute("UPDATE todos SET project_id=?1,title=?2,objective=?3,acceptance=?4,revision=?5,updated_at=?6,planned=?8 WHERE id=?7 AND status='todo'",
         params![todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.updated_at, todo.id,serde_json::to_string(&todo.planned)?])?;
     if project_changed {
-        hex_layout::task(transaction, &todo.id, &todo.project_id)?;
+        hex_layout::task(transaction, &todo.id, &todo.project_id, None)?;
         layout::record_hex_change(transaction, &todo.id, now)?;
     }
     record_change(

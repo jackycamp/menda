@@ -1,8 +1,32 @@
 //! Saved presentation positions, independent of task execution and approval revisions.
 use serde::{Deserialize, Serialize};
 
-/// Restricts map positions to a practical, overflow-safe world extent.
+/// Axial coordinates on the hex map.
 pub(crate) type HexCell = (i32, i32);
+
+pub(crate) fn neighbors((q, r): HexCell) -> impl Iterator<Item = HexCell> {
+    [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)]
+        .into_iter()
+        .map(move |(dq, dr)| (q.saturating_add(dq), r.saturating_add(dr)))
+}
+
+pub(crate) fn in_bounds((q, r): HexCell) -> bool {
+    let bound = -MAX_COORDINATE..=MAX_COORDINATE;
+    bound.contains(&q) && bound.contains(&r)
+}
+
+/// An empty hex is reserved only when it touches exactly one territory.
+pub(crate) fn reserve_owner<T: Copy + Eq>(
+    cell: HexCell,
+    owner_at: impl Fn(HexCell) -> Option<T>,
+) -> Option<T> {
+    if !in_bounds(cell) || owner_at(cell).is_some() {
+        return None;
+    }
+    let mut adjacent = neighbors(cell).filter_map(owner_at);
+    let first = adjacent.next()?;
+    adjacent.all(|owner| owner == first).then_some(first)
+}
 
 pub(crate) const MAX_COORDINATE: i32 = 1_000_000;
 
