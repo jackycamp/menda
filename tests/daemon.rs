@@ -46,6 +46,79 @@ fn todo_survives_disconnect_restart_and_duplicate_retry_without_execution() {
 }
 
 #[test]
+fn territory_task_title_and_exact_hex_are_validated_by_the_daemon() {
+    let mut daemon = Daemon::new();
+    daemon.start();
+    let mut client = daemon.client();
+    assert_eq!(
+        client.call(&request("get_config", "capabilities"))["desktop_task_placement"],
+        true,
+        "an older daemon does not advertise title-only exact placement"
+    );
+    let mut project = request("register_project", "project");
+    project["repo_path"] = json!(daemon.repo_path());
+    project["name"] = json!("Example territory");
+    project["hex"] = json!([8, -3]);
+    let registered = client.call(&project);
+    assert_eq!(registered["kind"], "project");
+    let project_id = &registered["project"]["id"];
+
+    let task = |id, title, hex| {
+        let mut task = request("create_territory_task", id);
+        task["project_id"] = project_id.clone();
+        task["title"] = json!(title);
+        task["hex"] = json!(hex);
+        task
+    };
+    for (id, title, cell, code) in [
+        ("blank", " \t ", [8, -2], "validation"),
+        ("unreserved", "Too far", [8, 0], "hex_not_available"),
+        (
+            "out-of-bounds",
+            "Outside the map",
+            [i32::MAX, 0],
+            "hex_not_available",
+        ),
+    ] {
+        assert_eq!(client.call(&task(id, title, cell))["code"], code);
+    }
+    let create = task("title-only", "Inspect the build", [8, -2]);
+    let created = client.call(&create);
+    assert_eq!(created["kind"], "mutation");
+    assert_eq!(created["change"]["todo"]["title"], "Inspect the build");
+    assert_eq!(created["change"]["todo"]["objective"], "");
+    assert_eq!(created["change"]["todo"]["status"], "todo");
+    let task_id = &created["change"]["todo"]["id"];
+    assert_eq!(
+        client.call(&create),
+        created,
+        "a retry keeps the same task ID"
+    );
+    assert_eq!(
+        client.call(&task("occupied", "Cannot replace", [8, -2]))["code"],
+        "hex_not_available"
+    );
+
+    daemon.stop();
+    daemon.start();
+    let snapshot = daemon.client().call(&request("snapshot", "after-restart"));
+    assert_eq!(snapshot["todos"], json!([created["change"]["todo"]]));
+    assert_eq!(
+        snapshot["cursor"], created["cursor"],
+        "failed requests did not create events"
+    );
+    let placement = snapshot["placements"]
+        .as_array()
+        .expect("placements")
+        .iter()
+        .find(|placement| placement["target"]["id"] == *task_id)
+        .expect("saved task placement");
+    assert_eq!(placement["target"]["kind"], "task");
+    assert_eq!(placement["hex"], json!([8, -2]));
+    daemon.stop();
+}
+
+#[test]
 fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
     let mut daemon = Daemon::new();
     daemon.start();
