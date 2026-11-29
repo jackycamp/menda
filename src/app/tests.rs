@@ -341,38 +341,51 @@ fn create_project_and_title_only_task_at_clicked_hexes() {
 
 #[test]
 fn dragging_the_canvas_moves_the_scene_without_selecting_a_hex() {
-    let ctx = UiContext::default();
-    let mut app = App::new(World::demo(PathBuf::from(".")), None);
-    let initial = text_position(&frame(&ctx, &mut app, Vec::new()), "Plan route");
-    let from = Pos2::new(580.0, 390.0);
-    let to = from + vec2(130.0, 50.0);
-    frame(&ctx, &mut app, vec![Event::PointerMoved(from)]);
-    frame(
-        &ctx,
-        &mut app,
-        vec![Event::PointerButton {
-            pos: from,
-            button: PointerButton::Primary,
-            pressed: true,
-            modifiers: Modifiers::NONE,
-        }],
-    );
-    frame(&ctx, &mut app, vec![Event::PointerMoved(to)]);
-    let settled = frame(
-        &ctx,
-        &mut app,
-        vec![Event::PointerButton {
+    for coalesced_release in [false, true] {
+        let ctx = UiContext::default();
+        let mut app = App::new(World::demo(PathBuf::from(".")), None);
+        let initial = text_position(&frame(&ctx, &mut app, Vec::new()), "Plan route");
+        let from = Pos2::new(580.0, 390.0);
+        let middle = from + vec2(65.0, 25.0);
+        let to = from + vec2(130.0, 50.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(from)]);
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerButton {
+                pos: from,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let mut end = Vec::new();
+        if coalesced_release {
+            end.push(Event::PointerMoved(to));
+        } else {
+            let partway = frame(&ctx, &mut app, vec![Event::PointerMoved(middle)]);
+            assert!(
+                text_position(&partway, "Plan route").distance(initial + (middle - from)) < 1.0,
+                "the scene follows an intermediate motion frame"
+            );
+            frame(&ctx, &mut app, vec![Event::PointerMoved(to)]);
+        }
+        end.push(Event::PointerButton {
             pos: to,
             button: PointerButton::Primary,
             pressed: false,
             modifiers: Modifiers::NONE,
-        }],
-    );
-    assert!(
-        text_position(&settled, "Plan route").distance(initial + (to - from)) < 1.0,
-        "the task follows the drag"
-    );
-    assert_eq!(app.selected, None, "dragging does not select a hex");
+        });
+        let settled = frame(&ctx, &mut app, end);
+        let panned = text_position(&settled, "Plan route");
+        assert!(
+            panned.distance(initial + (to - from)) < 1.0,
+            "the task follows the whole drag, including a coalesced release ({coalesced_release})"
+        );
+        assert_eq!(app.selected, None, "dragging does not select a hex");
+        let hover = frame(&ctx, &mut app, vec![Event::PointerMoved(from)]);
+        assert_eq!(text_position(&hover, "Plan route"), panned);
+    }
 }
 
 #[test]

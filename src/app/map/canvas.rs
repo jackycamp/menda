@@ -44,6 +44,7 @@ pub(in crate::app) struct Camera {
     center: Vec2,
     scale: f32,
     fit_on_open: bool,
+    pan_from: Option<Pos2>,
     grid_texture: Option<egui::TextureHandle>,
 }
 
@@ -57,6 +58,7 @@ impl Camera {
             center,
             scale: DEFAULT_SCALE,
             fit_on_open: world.projects.len() >= 10,
+            pan_from: None,
             grid_texture: None,
         }
     }
@@ -92,6 +94,27 @@ impl Camera {
         out
     }
 
+    fn pan(&mut self, view: &egui::Response) {
+        let clicked = view.clicked();
+        view.ctx.input(|input| {
+            let pointer = &input.pointer;
+            if view.is_pointer_button_down_on() && pointer.primary_pressed() {
+                self.pan_from = pointer.press_origin();
+            }
+            // A release can arrive in the same frame as the last motion. Egui
+            // clears its drag flag before the canvas sees that frame.
+            if let (Some(from), Some(to)) = (self.pan_from, pointer.interact_pos())
+                && (view.dragged() || (pointer.primary_released() && !clicked))
+            {
+                self.center -= (to - from) / self.scale;
+                self.pan_from = Some(to);
+            }
+            if !pointer.primary_down() {
+                self.pan_from = None;
+            }
+        });
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -105,9 +128,7 @@ impl Camera {
             self.fit_on_open = false;
             self.fit(view.rect, world);
         }
-        if view.dragged() {
-            self.center -= view.drag_delta() / self.scale;
-        }
+        self.pan(&view);
         if view.hovered()
             && let Some(pointer) = view.hover_pos()
         {
@@ -580,6 +601,7 @@ mod tests {
             center: vec2(-12.0, 20.0),
             scale: 40.0,
             fit_on_open: false,
+            pan_from: None,
             grid_texture: None,
         };
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));
@@ -598,6 +620,7 @@ mod tests {
             center: basis((-100, -50)),
             scale: 55.0,
             fit_on_open: false,
+            pan_from: None,
             grid_texture: None,
         };
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));
