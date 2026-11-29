@@ -18,6 +18,7 @@ const RESUME_OPTIONS: [&str; 5] = [
     "--ask-for-approval",
     "never",
 ];
+const DISABLED_RESUME_FEATURES: [&str; 4] = ["hooks", "apps", "plugins", "multi_agent"];
 
 pub(super) struct Launch {
     pub(super) program: String,
@@ -78,7 +79,7 @@ fn arguments(provider: Provider, linked: Option<String>) -> Vec<String> {
     };
     let mut args = vec!["resume".into(), id];
     args.extend(RESUME_OPTIONS.map(str::to_owned));
-    for feature in crate::adapters::codex::interactive::DISABLED_FEATURES {
+    for feature in DISABLED_RESUME_FEATURES {
         args.extend(["--disable".into(), feature.into()]);
     }
     args

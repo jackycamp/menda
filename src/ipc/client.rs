@@ -180,7 +180,8 @@ pub(crate) fn data_directory(args: &[String]) -> Result<(PathBuf, &[String])> {
     Ok((PathBuf::from(home).join(".menda"), args))
 }
 
-pub(crate) async fn exchange(paths: &AppPaths, request: &Request) -> Result<Response> {
+#[cfg(feature = "desktop")]
+async fn exchange(paths: &AppPaths, request: &Request) -> Result<Response> {
     let mut stream = connect_or_start(paths).await?;
     send(&mut stream, request).await?;
     let frame = timeout(
@@ -256,7 +257,8 @@ impl Subscription {
     }
 }
 
-pub(crate) async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
+#[cfg(feature = "desktop")]
+async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
     let mut bytes = serde_json::to_vec(request)?;
     bytes.push(b'\n');
     anyhow::ensure!(bytes.len() <= MAX_REQUEST, "request exceeds 64 KiB");

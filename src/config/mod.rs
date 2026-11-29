@@ -43,6 +43,7 @@ pub(crate) struct Config {
     pub(crate) step_timeout_seconds: u32,
     pub(crate) unattended_execution: bool,
     pub(crate) resume_sessions: bool,
+    // Keep reading and reporting these fields for existing configuration files and IPC clients.
     pub(crate) mouse_enabled: bool,
     pub(crate) show_activity: bool,
     pub(crate) refresh_interval: u32,

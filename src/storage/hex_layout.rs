@@ -1,4 +1,4 @@
-//! Allocate durable Kitty map cells without relocating existing territories.
+//! Allocate durable map cells without moving existing territories.
 use crate::core::layout::{HexCell, Target, in_bounds, neighbors, reserve_owner};
 use crate::ipc::Fault;
 use rusqlite::{Transaction, params};

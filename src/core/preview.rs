@@ -10,15 +10,6 @@ pub(crate) enum Source {
     LastResult,
     Unavailable,
 }
-impl Source {
-    pub(crate) fn label(&self) -> &'static str {
-        match self {
-            Self::AssistantMessage => "Latest message",
-            Self::LastResult => "Last result",
-            Self::Unavailable => "Output unavailable",
-        }
-    }
-}
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Preview {
     pub(crate) task_id: String,
