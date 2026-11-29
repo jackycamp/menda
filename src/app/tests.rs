@@ -24,7 +24,7 @@ fn frame_at(ctx: &UiContext, app: &mut App, events: Vec<Event>, time: Option<f64
     )
 }
 
-fn text_position(output: &FullOutput, label: &str) -> Pos2 {
+fn find_text(output: &FullOutput, label: &str) -> Option<Pos2> {
     fn find(shape: &Shape, label: &str) -> Option<Pos2> {
         match shape {
             Shape::Text(text) if text.galley.text() == label => {
@@ -39,6 +39,10 @@ fn text_position(output: &FullOutput, label: &str) -> Pos2 {
         .shapes
         .iter()
         .find_map(|value| find(&value.shape, label))
+}
+
+fn text_position(output: &FullOutput, label: &str) -> Pos2 {
+    find_text(output, label)
         .unwrap_or_else(|| panic!("could not find {label:?} in the displayed frame"))
 }
 
@@ -310,6 +314,13 @@ fn create_project_and_title_only_task_at_clicked_hexes() {
         app.world.tasks.len() == 1
     });
     assert_eq!(app.selected, Some((0, 1)));
+
+    let occupied = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text(&occupied, "Review the route").is_some());
+    assert!(
+        find_text(&occupied, "Add task").is_none(),
+        "the occupied hex must not offer automatic placement"
+    );
 
     let persisted = runtime.block_on(load(&paths)).expect("reload saved map");
     assert_eq!(persisted.projects[0].name, "Observatory");

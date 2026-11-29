@@ -134,7 +134,7 @@ impl App {
             return project.id.as_ref().and_then(|id| {
                 ui.button("Add task")
                     .clicked()
-                    .then(|| Draft::task(id.clone(), project.name.clone(), Some(cell)))
+                    .then(|| Draft::task(id.clone(), project.name.clone(), cell))
             });
         };
         let task = &self.world.tasks[index];
@@ -162,11 +162,7 @@ impl App {
             )
             .on_hover_text(task.workspace.display().to_string());
         }
-        project.id.as_ref().and_then(|id| {
-            ui.button("Add task")
-                .clicked()
-                .then(|| Draft::task(id.clone(), project.name.clone(), None))
-        })
+        None
     }
 
     fn draw(&mut self, ctx: &UiContext) {

@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::mpsc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use eframe::egui::{self, Color32, Context as UiContext, Ui};
 
 use crate::core::layout::HexCell;
@@ -22,7 +22,7 @@ pub(super) enum Draft {
         project_id: String,
         project_name: String,
         title: String,
-        cell: Option<HexCell>,
+        cell: HexCell,
     },
 }
 
@@ -35,7 +35,7 @@ impl Draft {
         }
     }
 
-    pub fn task(project_id: String, project_name: String, cell: Option<HexCell>) -> Self {
+    pub fn task(project_id: String, project_name: String, cell: HexCell) -> Self {
         Self::Task {
             project_id,
             project_name,
@@ -63,7 +63,7 @@ impl Draft {
                 project_id: project_id.clone(),
                 title: title.trim().into(),
                 objective: String::new(),
-                hex: *cell,
+                hex: Some(*cell),
             }),
             _ => None,
         }
@@ -140,9 +140,7 @@ impl Form {
             } => {
                 ui.heading("New task");
                 ui.label(format!("Territory: {project_name}"));
-                if let Some((q, r)) = cell {
-                    ui.label(format!("Place at hex {q}, {r}"));
-                }
+                ui.label(format!("Place at hex {}, {}", cell.0, cell.1));
                 ui.label("Title");
                 let response = ui.add(
                     egui::TextEdit::singleline(title)
@@ -182,7 +180,7 @@ impl Form {
     }
 
     fn submit(&mut self, paths: &AppPaths, operation: Operation, ctx: &UiContext) {
-        // Retry the same durable request if the write succeeded but the reply or layout read failed.
+        // Retry the same durable request if the write succeeded but the reply failed.
         if self
             .submission
             .as_ref()
@@ -228,6 +226,15 @@ impl Form {
 }
 
 pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Created> {
+    let cell = match &submission.operation {
+        Operation::RegisterProject {
+            hex: Some(cell), ..
+        }
+        | Operation::CreateTerritoryTask {
+            hex: Some(cell), ..
+        } => *cell,
+        _ => bail!("Select an exact map hex before saving."),
+    };
     let ResponseBody::Config {
         desktop_task_placement: true,
         ..
@@ -236,31 +243,16 @@ pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Creat
         bail!("Restart mendad with the new build before creating projects or tasks.");
     };
 
-    let (project, task) = match client::exchange_body(paths, submission).await? {
-        ResponseBody::Project { project, .. } => (*project, None),
-        ResponseBody::Mutation { change, .. } => (change.project, Some(change.todo)),
+    let reply = client::exchange_body(paths, submission).await?;
+    let (project, task) = match (&submission.operation, reply) {
+        (Operation::RegisterProject { .. }, ResponseBody::Project { project, .. }) => {
+            (*project, None)
+        }
+        (Operation::CreateTerritoryTask { .. }, ResponseBody::Mutation { change, .. }) => {
+            (change.project, Some(change.todo))
+        }
         _ => bail!("unexpected reply when saving the map"),
     };
-    let ResponseBody::Placements { placements } =
-        client::request(paths, Operation::GetLayout).await?
-    else {
-        bail!("saved the record but could not load its map position");
-    };
-    let (kind, id) = task
-        .as_ref()
-        .map_or(("project", project.id.as_str()), |task| {
-            ("task", task.id.as_str())
-        });
-    let cell = placements
-        .iter()
-        .find_map(|entry| {
-            if entry.target.kind() == kind && entry.target.id() == id {
-                entry.hex
-            } else {
-                None
-            }
-        })
-        .context("saved the record but its hex was not found")?;
     Ok(Created {
         project,
         task,
@@ -272,13 +264,44 @@ pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Creat
 mod tests {
     use serde_json::json;
     use tokio::io::{AsyncWriteExt, BufReader};
-    use tokio::net::UnixListener;
+    use tokio::net::{UnixListener, unix::OwnedWriteHalf};
     use tokio::time::{Duration, timeout};
 
     use super::*;
     use crate::config::Config;
     use crate::ipc::protocol::MAX_REQUEST;
-    use crate::ipc::{Response, VERSION, read_frame, write_response};
+    use crate::ipc::{Change, Cursor, Response, VERSION, read_frame, write_response};
+
+    async fn receive_request(
+        listener: &UnixListener,
+        paths: &AppPaths,
+    ) -> (Request, OwnedWriteHalf) {
+        let (socket, _) = listener.accept().await.expect("client connection");
+        let (reader, mut writer) = socket.into_split();
+        let mut reader = BufReader::new(reader);
+        let ping = read_frame(&mut reader, MAX_REQUEST)
+            .await
+            .expect("read ping");
+        let ping: Request =
+            serde_json::from_slice(&ping.expect("ping frame")).expect("decode ping");
+        assert!(matches!(ping.operation, Operation::Ping));
+        let pong = Response::new(
+            ping.request_id,
+            ResponseBody::Pong {
+                pid: std::process::id(),
+                mode: paths.mode,
+            },
+        );
+        write_response(&mut writer, &pong)
+            .await
+            .expect("reply to ping");
+        let request = read_frame(&mut reader, MAX_REQUEST)
+            .await
+            .expect("read request");
+        let request =
+            serde_json::from_slice(&request.expect("request frame")).expect("decode request");
+        (request, writer)
+    }
 
     #[test]
     fn an_old_daemon_cannot_receive_exact_task_or_project_requests() {
@@ -303,31 +326,7 @@ mod tests {
         runtime().expect("fixture runtime").block_on(async {
             let listener = UnixListener::bind(paths.socket()).expect("fixture listener");
             let server = async {
-                let (socket, _) = listener.accept().await.expect("client connection");
-                let (reader, mut writer) = socket.into_split();
-                let mut reader = BufReader::new(reader);
-                let ping = read_frame(&mut reader, MAX_REQUEST)
-                    .await
-                    .expect("read ping");
-                let ping: Request =
-                    serde_json::from_slice(&ping.expect("ping frame")).expect("decode ping");
-                assert!(matches!(ping.operation, Operation::Ping));
-                let pong = Response::new(
-                    ping.request_id,
-                    ResponseBody::Pong {
-                        pid: std::process::id(),
-                        mode: paths.mode,
-                    },
-                );
-                write_response(&mut writer, &pong)
-                    .await
-                    .expect("reply to ping");
-
-                let request = read_frame(&mut reader, MAX_REQUEST)
-                    .await
-                    .expect("read capability request");
-                let request: Request = serde_json::from_slice(&request.expect("capability frame"))
-                    .expect("decode capability request");
+                let (request, mut writer) = receive_request(&listener, &paths).await;
                 assert!(matches!(request.operation, Operation::GetConfig));
                 // Version 8 before the desktop capability did not include its field.
                 let mut reply = serde_json::to_vec(&json!({
@@ -355,5 +354,106 @@ mod tests {
                 "unexpected form error: {error:#}"
             );
         });
+    }
+
+    #[test]
+    fn exact_acknowledgements_complete_without_a_layout_request() {
+        let cell = (3, 5);
+        let project = Project {
+            id: "fixture-project".into(),
+            name: "Test observatory".into(),
+            repo_path: "/fixture".into(),
+            created_at: 1,
+            registration: None,
+        };
+        let task: Todo = serde_json::from_value(json!({
+            "id": "test-task", "project_id": project.id, "title": "Read the map",
+            "objective": "", "acceptance": "", "status": "todo", "revision": 1,
+            "created_at": 1, "updated_at": 1,
+        }))
+        .expect("fixture task");
+        let cursor = Cursor {
+            database_id: "fixture-db".into(),
+            sequence: 1,
+        };
+        for (operation, reply, expected_task) in [
+            (
+                Operation::RegisterProject {
+                    repo_path: project.repo_path.clone(),
+                    name: None,
+                    hex: Some(cell),
+                },
+                ResponseBody::Project {
+                    project: Box::new(project.clone()),
+                    cursor: cursor.clone(),
+                },
+                None,
+            ),
+            (
+                Operation::CreateTerritoryTask {
+                    project_id: project.id.clone(),
+                    title: task.title.clone(),
+                    objective: String::new(),
+                    hex: Some(cell),
+                },
+                ResponseBody::Mutation {
+                    change: Box::new(Change {
+                        project: project.clone(),
+                        todo: task.clone(),
+                    }),
+                    cursor,
+                },
+                Some(task.id.as_str()),
+            ),
+        ] {
+            let temp = tempfile::tempdir().expect("private data directory");
+            let paths = AppPaths::prepare(&temp.path().join("data")).expect("prepare data");
+            let submission = client::new_request(operation);
+            let created = runtime().expect("fixture runtime").block_on(async {
+                let listener = UnixListener::bind(paths.socket()).expect("fixture listener");
+                let server = async {
+                    let (config, mut writer) = receive_request(&listener, &paths).await;
+                    assert!(matches!(config.operation, Operation::GetConfig));
+                    write_response(
+                        &mut writer,
+                        &Response::new(
+                            config.request_id,
+                            ResponseBody::Config {
+                                config: Box::new(Config::defaults(&paths.root)),
+                                kitty_hex_layout: true,
+                                kitty_project_placement: true,
+                                desktop_task_placement: true,
+                            },
+                        ),
+                    )
+                    .await
+                    .expect("reply to capability request");
+                    let (request, mut writer) = receive_request(&listener, &paths).await;
+                    assert_eq!(
+                        request.request_id, submission.request_id,
+                        "keep the durable request ID"
+                    );
+                    assert_eq!(
+                        request.operation, submission.operation,
+                        "send the exact operation"
+                    );
+                    write_response(&mut writer, &Response::new(request.request_id, reply))
+                        .await
+                        .expect("acknowledge the exact placement");
+                };
+                let (created, ()) = timeout(Duration::from_secs(5), async {
+                    tokio::join!(save(&paths, &submission), server)
+                })
+                .await
+                .expect("a map write must finish at its acknowledgement");
+                created.expect("save an exact map record")
+            });
+            assert_eq!(created.cell, cell);
+            assert_eq!(created.project.id, project.id);
+            assert_eq!(
+                created.task.as_ref().map(|task| task.id.as_str()),
+                expected_task
+            );
+        }
     }
 }
