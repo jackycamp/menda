@@ -119,6 +119,80 @@ fn territory_task_title_and_exact_hex_are_validated_by_the_daemon() {
 }
 
 #[test]
+fn supervised_start_requires_an_objective_but_manual_sessions_do_not() {
+    for (operation, simulation, fixture_execution) in [
+        ("start", false, false),
+        ("start", true, false),
+        ("start_fixture", false, true),
+    ] {
+        let mut daemon = Daemon::new();
+        daemon.simulation = simulation;
+        daemon.fixture_execution = fixture_execution;
+        fs::write(
+            daemon.directory.path().join("menda.conf"),
+            "agent codex command /missing/codex\nworktree_directory worktrees\n",
+        )
+        .expect("provider-free test configuration");
+        daemon.start();
+        let mut client = daemon.client();
+        let mut project = request("register_project", "project");
+        project["repo_path"] = json!(daemon.repo_path());
+        let registered = client.call(&project);
+        assert_eq!(registered["kind"], "project");
+
+        let mut create = request("create_territory_task", "title-only");
+        create["project_id"] = registered["project"]["id"].clone();
+        create["title"] = json!("Inspect the build");
+        let created = client.call(&create);
+        assert_eq!(created["kind"], "mutation");
+        let task = &created["change"]["todo"];
+        let snapshot = client.call(&request("snapshot", "before-start"));
+
+        let mut start = request(operation, "stale-start");
+        start["id"] = task["id"].clone();
+        start["expected_revision"] = json!(0);
+        assert_eq!(client.call(&start)["code"], "stale_revision");
+        start["request_id"] = json!("start");
+        start["expected_revision"] = task["revision"].clone();
+        let rejected = client.call(&start);
+        assert_eq!(
+            rejected["code"], "validation",
+            "wrong result for {operation} in simulation={simulation}: {rejected}"
+        );
+        assert_eq!(
+            rejected["message"],
+            "Add an objective before starting a supervised run."
+        );
+        let after = client.call(&request("snapshot", "after-start"));
+        assert_eq!(after["todos"], snapshot["todos"]);
+        assert_eq!(after["cursor"], snapshot["cursor"]);
+
+        if !simulation && !fixture_execution {
+            let mut session = request("get_main_session", "manual-session");
+            session["id"] = task["id"].clone();
+            let session = client.call(&session);
+            assert_eq!(session["kind"], "main_session");
+            assert_eq!(session["id"], task["id"]);
+            assert_eq!(session["workspace"]["path"], daemon.repo_path());
+            assert!(session["session_id"].is_null());
+        }
+
+        daemon.stop();
+        let connection = rusqlite::Connection::open_with_flags(
+            daemon.directory.path().join("menda.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("fixture database");
+        let reservations: u32 = connection
+            .query_row("SELECT count(*) FROM workspace_reservations", [], |row| {
+                row.get(0)
+            })
+            .expect("workspace reservations");
+        assert_eq!(reservations, 0);
+    }
+}
+
+#[test]
 fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
     let mut daemon = Daemon::new();
     daemon.start();

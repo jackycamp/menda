@@ -72,6 +72,16 @@ pub(crate) struct Todo {
     pub(crate) updated_at: i64,
 }
 
+impl Todo {
+    /// A supervised run needs an objective. A manual session can use a title-only task.
+    pub(crate) fn validate_supervised_start(&self) -> Result<(), &'static str> {
+        if self.objective.trim().is_empty() {
+            return Err("Add an objective before starting a supervised run.");
+        }
+        Ok(())
+    }
+}
+
 pub(crate) use super::status::TodoStatus;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
