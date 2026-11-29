@@ -8,12 +8,8 @@ license = "MIT"
 default-run = "menda"
 
 [features]
+default = ["desktop"]
 desktop = ["dep:alacritty_terminal", "dep:eframe"]
-
-[[bin]]
-name = "menda-desktop"
-path = "src/bin/menda-desktop.rs"
-required-features = ["desktop"]
 
 [dependencies]
 alacritty_terminal = { version = "0.25", default-features = false, optional = true }

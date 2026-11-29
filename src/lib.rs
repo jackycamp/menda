@@ -1,4 +1,4 @@
-//! Shared entrypoints for the demo frontend and durable Todo daemon.
+//! Entry points for the desktop app, headless commands, and local daemon.
 
 mod adapters;
 #[cfg(feature = "desktop")]
@@ -25,32 +25,34 @@ mod worktrees;
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 
-/// Launch the persistent frontend, explicit demo, or supported CLI commands.
+use core::models::ExecutionMode;
+
+const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [--text | ipc | config validate] | menda --demo | menda --demo-large | menda --simulate --data-dir ABSOLUTE_PATH ipc | menda --fixture-execution --data-dir ABSOLUTE_PATH ipc";
+
+/// Open the desktop app, run a demo, or handle a headless command.
 pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
     match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: menda --demo | menda --demo-large | menda [--data-dir PATH] [--text | ipc | config validate] | menda --simulate --data-dir PATH [ipc] | menda --fixture-execution --data-dir PATH [ipc]\n\nIPC reads one versioned JSON request from stdin; the daemon starts automatically.\nOpen the in-memory Demo TUI. --demo-large opens a zoomable hex grid in direct Kitty windows. Other terminals show 24 projects and 480 tasks with fictional graphs. Changes are lost on exit.\nRun without --demo for persistent tasks and explicit Codex workflows.\nDemo uses no database, daemon, or Git commands. Start offers Current/New branch and requires agent authorization. Worktree is Coming soon."
+                "{USAGE}\n\nRun menda without a command to open the saved desktop map.\nUse --demo or --demo-large to open a map with fictional tasks.\nIPC reads a versioned JSON request from stdin and starts the daemon if needed."
+            );
+            #[cfg(not(feature = "desktop"))]
+            println!(
+                "This build does not include the desktop app. Headless commands remain available."
             );
             ExitCode::SUCCESS
         }
         [flag] if flag == "--demo" || flag == "--demo-large" => {
-            if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-                eprintln!("menda: {flag} requires an interactive terminal");
-                return ExitCode::FAILURE;
-            }
-            match if flag == "--demo-large" {
-                tui::run_demo_large()
+            #[cfg(feature = "desktop")]
+            let result = app::run(if flag == "--demo-large" {
+                app::Source::LargeDemo
             } else {
-                tui::run_demo()
-            } {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("menda: demo terminal error: {error}");
-                    ExitCode::FAILURE
-                }
-            }
+                app::Source::Demo
+            });
+            #[cfg(not(feature = "desktop"))]
+            let result = desktop_unavailable();
+            report("menda", result)
         }
         _ => report(
             "menda",
@@ -74,27 +76,35 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
                         );
                         Ok(())
                     }
-                    args if args.is_empty() || args == ["--text"] => {
+                    [] if mode == ExecutionMode::Preparation => {
+                        #[cfg(feature = "desktop")]
+                        {
+                            app::run(app::Source::Saved(root))
+                        }
+                        #[cfg(not(feature = "desktop"))]
+                        {
+                            desktop_unavailable()
+                        }
+                    }
+                    [] => anyhow::bail!("fixture and simulation modes require the ipc command"),
+                    [flag] if flag == "--text" => {
                         anyhow::ensure!(
                             io::stdin().is_terminal() && io::stdout().is_terminal(),
                             "menda requires an interactive terminal; use --demo, config validate, or ipc"
                         );
-                        tui::run_live(paths::AppPaths::with_mode(&root, mode)?, args.is_empty())?;
+                        tui::run_live(paths::AppPaths::with_mode(&root, mode)?, false)?;
                         Ok(())
                     }
-                    _ => anyhow::bail!(
-                        "usage: menda [--data-dir ABSOLUTE_PATH] [--text | ipc | config validate] | --demo | --demo-large"
-                    ),
+                    _ => anyhow::bail!("{USAGE}"),
                 }
             })(),
         ),
     }
 }
 
-/// Open the optional native Menda map.
-#[cfg(feature = "desktop")]
-pub fn desktop(args: impl IntoIterator<Item = String>) -> ExitCode {
-    report("menda-desktop", app::run(args))
+#[cfg(not(feature = "desktop"))]
+fn desktop_unavailable() -> anyhow::Result<()> {
+    anyhow::bail!("this build does not include the desktop app; use ipc or config validate")
 }
 
 /// Run the local Todo daemon using the default or explicitly selected data directory.

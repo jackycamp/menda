@@ -5,7 +5,9 @@ mod creation;
 mod map;
 mod terminal;
 
-use anyhow::{Result, bail, ensure};
+use std::path::PathBuf;
+
+use anyhow::{Result, bail};
 use eframe::egui::{self, Align2, Color32, Context as UiContext, Frame, RichText, Ui};
 
 use self::activity::Feed;
@@ -19,22 +21,20 @@ use crate::paths::AppPaths;
 const TITLE: &str = "Menda • Surveyor";
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
-pub(super) fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
-    const USAGE: &str = "Usage: menda-desktop [--data-dir PATH] | --demo | --demo-large";
-    let args: Vec<_> = args.into_iter().collect();
-    let (world, paths) = match args.as_slice() {
-        [arg] if arg == "-h" || arg == "--help" => {
-            println!("{USAGE}");
-            return Ok(());
-        }
-        [arg] if arg == "--demo-large" => {
+pub(super) enum Source {
+    Saved(PathBuf),
+    Demo,
+    LargeDemo,
+}
+
+pub(super) fn run(source: Source) -> Result<()> {
+    let (world, paths) = match source {
+        Source::LargeDemo => {
             let seed = u128::from_be_bytes(*uuid::Uuid::new_v4().as_bytes()) as u64;
             (World::demo_large(std::env::current_dir()?, seed), None)
         }
-        [arg] if arg == "--demo" => (World::demo(std::env::current_dir()?), None),
-        _ => {
-            let (root, rest) = client::data_directory(&args)?;
-            ensure!(rest.is_empty(), "{USAGE}");
+        Source::Demo => (World::demo(std::env::current_dir()?), None),
+        Source::Saved(root) => {
             let paths = AppPaths::prepare(&root)?;
             let world = runtime()?.block_on(load(&paths))?;
             (world, Some(paths))
