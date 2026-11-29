@@ -1,9 +1,10 @@
-//! Tiles and reserves for the desktop map.
+//! Desktop scene data from either a daemon snapshot or the in-memory demo.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use crate::core::layout::{HexCell, neighbors, reserve_owner};
+use crate::core::layout::{HexCell, Placement, neighbors, reserve_owner};
+use crate::ipc::{Project, Todo};
 
 use crate::app::activity::{Activity, Kind};
 
@@ -15,17 +16,33 @@ pub(in crate::app) struct World {
 }
 
 pub(in crate::app) struct Territory {
+    pub id: Option<String>,
     pub name: String,
     pub anchor: HexCell,
     pub color: usize,
 }
 
 pub(in crate::app) struct Task {
+    pub id: Option<String>,
     pub project: usize,
     pub title: String,
     pub objective: String,
     pub workspace: PathBuf,
     pub activity: Activity,
+}
+
+impl Task {
+    fn saved(task: Todo, project: usize, workspace: PathBuf) -> Self {
+        let activity = Activity::saved(&task);
+        Self {
+            id: Some(task.id),
+            project,
+            title: task.title,
+            objective: task.objective,
+            workspace,
+            activity,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -35,11 +52,36 @@ pub(in crate::app) struct Tile {
 }
 
 impl World {
+    pub fn saved(projects: Vec<Project>, todos: Vec<Todo>, placements: &[Placement]) -> Self {
+        let positions: HashMap<_, _> = placements
+            .iter()
+            .filter_map(|p| Some(((p.target.kind(), p.target.id()), p.hex?)))
+            .collect();
+        let mut world = Self::empty();
+        let mut ids = HashMap::new();
+        for project in projects {
+            if let Some(&anchor) = positions.get(&("project", project.id.as_str())) {
+                let index = world.add_project(Some(project.id.clone()), project.name, anchor);
+                ids.insert(project.id, (index, PathBuf::from(project.repo_path)));
+            }
+        }
+        for task in todos {
+            if let (Some((project, workspace)), Some(&cell)) = (
+                ids.get(&task.project_id),
+                positions.get(&("task", task.id.as_str())),
+            ) {
+                world.add_task(cell, Task::saved(task, *project, workspace.clone()));
+            }
+        }
+        world.refresh_reserves();
+        world
+    }
+
     pub fn demo(workspace: PathBuf) -> Self {
         let mut world = Self::empty();
-        let atlas = world.add_project("Atlas".into(), (0, 0));
-        let delta = world.add_project("Delta".into(), (3, -1));
-        let orchard = world.add_project("Orchard".into(), (-3, 1));
+        let atlas = world.add_project(None, "Atlas".into(), (0, 0));
+        let delta = world.add_project(None, "Delta".into(), (3, -1));
+        let orchard = world.add_project(None, "Orchard".into(), (-3, 1));
         for (project, cells) in [
             (
                 atlas,
@@ -86,6 +128,7 @@ impl World {
                 world.add_task(
                     cell,
                     Task {
+                        id: None,
                         project,
                         title: title.into(),
                         objective: objective.into(),
@@ -149,7 +192,7 @@ impl World {
                 col * 24 + random.below(5) as i32,
                 row * 24 - col * 12 + random.below(5) as i32,
             );
-            let project = world.add_project(name.into(), anchor);
+            let project = world.add_project(None, name.into(), anchor);
             let mut frontier = vec![anchor];
             let mut seen = HashSet::from([anchor]);
             for number in 1..=counts[i] {
@@ -171,6 +214,7 @@ impl World {
                 world.add_task(
                     cell,
                     Task {
+                        id: None,
                         project,
                         title: format!("{name} task {number}"),
                         objective: "Fictional task in the large map demo.".into(),
@@ -189,6 +233,25 @@ impl World {
         }
         world.refresh_reserves();
         world
+    }
+
+    pub fn insert_saved(&mut self, project: Project, task: Option<Todo>, cell: HexCell) {
+        if let Some(task) = task {
+            let Some(index) = self
+                .projects
+                .iter()
+                .position(|entry| entry.id.as_deref() == Some(&project.id))
+            else {
+                return;
+            };
+            self.add_task(
+                cell,
+                Task::saved(task, index, PathBuf::from(project.repo_path)),
+            );
+        } else {
+            self.add_project(Some(project.id), project.name, cell);
+        }
+        self.refresh_reserves();
     }
 
     fn refresh_reserves(&mut self) {
@@ -213,9 +276,10 @@ impl World {
         }
     }
 
-    fn add_project(&mut self, name: String, anchor: HexCell) -> usize {
+    fn add_project(&mut self, id: Option<String>, name: String, anchor: HexCell) -> usize {
         let project = self.projects.len();
         self.projects.push(Territory {
+            id,
             name,
             anchor,
             color: project % 4,

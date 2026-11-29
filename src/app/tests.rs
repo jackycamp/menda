@@ -1,6 +1,8 @@
 //! Exercise map geometry and the egui input path.
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{Event, FullOutput, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
 
@@ -38,6 +40,11 @@ fn text_position(output: &FullOutput, label: &str) -> Pos2 {
         .iter()
         .find_map(|value| find(&value.shape, label))
         .unwrap_or_else(|| panic!("could not find {label:?} in the displayed frame"))
+}
+
+fn click(ctx: &UiContext, app: &mut App, label: &str) {
+    let out = frame(ctx, app, Vec::new());
+    click_at(ctx, app, text_position(&out, label));
 }
 
 fn click_at(ctx: &UiContext, app: &mut App, pos: Pos2) {
@@ -83,7 +90,7 @@ fn a_selected_reserve_stays_filled_after_the_pointer_leaves() {
         })
     }
 
-    let mut app = App::new(World::demo(PathBuf::from(".")));
+    let mut app = App::new(World::demo(PathBuf::from(".")), None);
     let ctx = UiContext::default();
     let reserve = Pos2::new(600.0, 472.0);
     let away = Pos2::new(240.0, 600.0);
@@ -176,7 +183,7 @@ fn large_demo_contains_twenty_connected_territories_and_both_count_limits() {
 
 #[test]
 fn running_tile_rises_and_settles_without_moving_other_tasks() {
-    let mut app = App::new(World::demo(PathBuf::from(".")));
+    let mut app = App::new(World::demo(PathBuf::from(".")), None);
     app.world.tasks[0].activity = activity::Activity::demo(activity::Kind::Running);
     let ctx = UiContext::default();
     let low = frame_at(&ctx, &mut app, Vec::new(), Some(0.0));
@@ -197,4 +204,241 @@ fn running_tile_rises_and_settles_without_moving_other_tasks() {
     );
     click_at(&ctx, &mut app, text_position(&low, "Plan route"));
     assert_eq!(app.selected, Some((0, 0)));
+}
+fn fixture_repository(repo: &Path) {
+    fs::create_dir(repo).expect("fixture repository");
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .status()
+            .expect("run fixture Git");
+        assert!(status.success(), "fixture Git failed: {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "Initial",
+    ]);
+}
+
+fn fixture_daemon(paths: AppPaths) -> std::thread::JoinHandle<Result<()>> {
+    let socket = paths.socket();
+    let daemon = std::thread::spawn(move || {
+        runtime()
+            .expect("daemon runtime")
+            .block_on(crate::daemon::run(paths))
+    });
+    let until = Instant::now() + Duration::from_secs(5);
+    while !socket.exists() {
+        assert!(Instant::now() < until, "isolated daemon did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    daemon
+}
+
+fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> bool) {
+    let until = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < until {
+        frame(ctx, app, Vec::new());
+        if done(app) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let form = app.saved.as_ref().and_then(|saved| saved.form.as_ref());
+    panic!(
+        "timed out waiting for {label}; selected {:?}, form {:?}",
+        app.selected,
+        form.map(Form::test_save_state)
+    );
+}
+
+#[test]
+fn create_project_and_title_only_task_at_clicked_hexes() {
+    let dir = tempfile::tempdir().expect("private desktop creation test directory");
+    let repo = dir.path().join("Observatory");
+    fixture_repository(&repo);
+    let paths = AppPaths::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_daemon(paths.clone());
+    let runtime = runtime().expect("client runtime");
+    let world = runtime.block_on(load(&paths)).expect("load empty map");
+    let ctx = UiContext::default();
+    let saved = SavedMap::new(paths.clone(), &ctx).expect("start the status feed");
+    let mut app = App::new(world, Some(saved));
+
+    frame(&ctx, &mut app, Vec::new());
+    let anchor = Pos2::new(600.0, 405.0);
+    click_at(&ctx, &mut app, anchor);
+    assert_eq!(app.selected, Some((0, 0)), "empty ground can be selected");
+    click(&ctx, &mut app, "New project");
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert!(app.saved.as_ref().expect("saved mode").form.is_none());
+    assert_eq!(app.selected, None, "Escape closes an unsaved form");
+
+    click_at(&ctx, &mut app, anchor);
+    click(&ctx, &mut app, "New project");
+    frame(
+        &ctx,
+        &mut app,
+        vec![Event::Text(repo.to_string_lossy().into_owned())],
+    );
+    click(&ctx, &mut app, "Create project");
+    wait_for(&ctx, &mut app, "saved project", |app| {
+        app.world.projects.len() == 1
+    });
+    assert_eq!(app.world.projects[0].anchor, (0, 0));
+    assert_eq!(app.world.reserves.get(&(0, 1)), Some(&0));
+
+    click_at(&ctx, &mut app, Pos2::new(600.0, 472.0));
+    assert_eq!(app.selected, Some((0, 1)), "selected the reserve");
+    click(&ctx, &mut app, "Add task");
+    frame(&ctx, &mut app, vec![Event::Text("Review the route".into())]);
+    click(&ctx, &mut app, "Create task");
+    wait_for(&ctx, &mut app, "saved task", |app| {
+        app.world.tasks.len() == 1
+    });
+    assert_eq!(app.selected, Some((0, 1)));
+
+    let persisted = runtime.block_on(load(&paths)).expect("reload saved map");
+    assert_eq!(persisted.projects[0].name, "Observatory");
+    assert_eq!(persisted.tiles[&(0, 0)].task, None, "anchor is still empty");
+    let task = &persisted.tasks[persisted.tiles[&(0, 1)].task.expect("task on reserve")];
+    assert_eq!(task.title, "Review the route");
+    assert!(task.objective.is_empty(), "title alone is sufficient");
+
+    drop(app);
+    runtime
+        .block_on(client::request(&paths, Operation::Shutdown))
+        .expect("stop only the fixture daemon");
+    daemon
+        .join()
+        .expect("join fixture daemon")
+        .expect("fixture daemon result");
+}
+
+#[test]
+fn dragging_the_canvas_moves_the_scene_without_selecting_a_hex() {
+    let ctx = UiContext::default();
+    let mut app = App::new(World::demo(PathBuf::from(".")), None);
+    let initial = text_position(&frame(&ctx, &mut app, Vec::new()), "Plan route");
+    let from = Pos2::new(580.0, 390.0);
+    let to = from + vec2(130.0, 50.0);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(from)]);
+    frame(
+        &ctx,
+        &mut app,
+        vec![Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    frame(&ctx, &mut app, vec![Event::PointerMoved(to)]);
+    let settled = frame(
+        &ctx,
+        &mut app,
+        vec![Event::PointerButton {
+            pos: to,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    assert!(
+        text_position(&settled, "Plan route").distance(initial + (to - from)) < 1.0,
+        "the task follows the drag"
+    );
+    assert_eq!(app.selected, None, "dragging does not select a hex");
+}
+
+#[test]
+fn live_map_follows_saved_running_and_clarification_states() {
+    let dir = tempfile::tempdir().expect("private desktop activity test directory");
+    let repo = dir.path().join("repo");
+    fixture_repository(&repo);
+    let paths = AppPaths::with_mode(
+        &dir.path().join("data"),
+        crate::core::models::ExecutionMode::Simulation,
+    )
+    .expect("prepare simulation data");
+    let daemon = fixture_daemon(paths.clone());
+    let runtime = runtime().expect("client runtime");
+    let ResponseBody::Mutation { change, .. } = runtime
+        .block_on(client::request(
+            &paths,
+            Operation::CreateTodo {
+                draft: crate::ipc::TodoDraft {
+                    title: "Fixture task".into(),
+                    objective: "Verify status transitions".into(),
+                    repo_path: repo.to_string_lossy().into_owned(),
+                    base_branch: None,
+                    acceptance: String::new(),
+                },
+            },
+        ))
+        .expect("save fixture task")
+    else {
+        panic!("expected created fixture")
+    };
+    let world = runtime.block_on(load(&paths)).expect("load saved desktop");
+    let ctx = UiContext::default();
+    let mut saved = SavedMap::new(paths.clone(), &ctx).expect("start status feed");
+    let mut world = world;
+    let until = Instant::now() + Duration::from_secs(8);
+    while !saved.feed.sync(&mut world) {
+        assert!(
+            Instant::now() < until,
+            "status feed did not receive its snapshot"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let mut app = App::new(world, Some(saved));
+    assert_eq!(app.world.tasks[0].activity.kind, activity::Kind::Idle);
+    runtime
+        .block_on(client::request(
+            &paths,
+            Operation::Start {
+                id: change.todo.id,
+                expected_revision: change.todo.revision,
+                consent: false,
+                scenario: crate::core::workflow::Scenario::Clarification,
+                choice: Default::default(),
+            },
+        ))
+        .expect("queue simulated task");
+    wait_for(&ctx, &mut app, "live running status", |app| {
+        app.world.tasks[0].activity.kind == activity::Kind::Running
+    });
+    wait_for(&ctx, &mut app, "live request for clarification", |app| {
+        app.world.tasks[0].activity.kind == activity::Kind::Waiting
+    });
+    assert!(
+        !app.world.tasks[0]
+            .activity
+            .detail
+            .as_deref()
+            .expect("clarification question")
+            .is_empty()
+    );
+    drop(app);
+    runtime
+        .block_on(client::request(&paths, Operation::Shutdown))
+        .expect("stop only the simulated daemon");
+    daemon
+        .join()
+        .expect("join simulation daemon")
+        .expect("simulation daemon result");
 }

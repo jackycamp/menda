@@ -1,33 +1,44 @@
 //! The native Surveyor window and its map panels.
 
 mod activity;
+mod creation;
 mod map;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use eframe::egui::{
     self, Align2, Color32, Context as UiContext, Frame, Key, Modifiers, RichText, Ui,
 };
 
+use self::activity::Feed;
+use self::creation::{Draft, Form};
 use self::map::{Camera, World};
-use crate::core::layout::HexCell;
+use crate::core::layout::{HexCell, in_bounds};
+use crate::ipc::{Operation, ResponseBody, client};
+use crate::paths::AppPaths;
 
 const TITLE: &str = "Menda • Surveyor";
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
 pub(super) fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
-    const USAGE: &str = "Usage: menda-desktop --demo | --demo-large";
+    const USAGE: &str = "Usage: menda-desktop [--data-dir PATH] | --demo | --demo-large";
     let args: Vec<_> = args.into_iter().collect();
-    let world = match args.as_slice() {
+    let (world, paths) = match args.as_slice() {
         [arg] if arg == "-h" || arg == "--help" => {
             println!("{USAGE}");
             return Ok(());
         }
         [arg] if arg == "--demo-large" => {
             let seed = u128::from_be_bytes(*uuid::Uuid::new_v4().as_bytes()) as u64;
-            World::demo_large(std::env::current_dir()?, seed)
+            (World::demo_large(std::env::current_dir()?, seed), None)
         }
-        [arg] if arg == "--demo" => World::demo(std::env::current_dir()?),
-        _ => bail!("{USAGE}"),
+        [arg] if arg == "--demo" => (World::demo(std::env::current_dir()?), None),
+        _ => {
+            let (root, rest) = client::data_directory(&args)?;
+            ensure!(rest.is_empty(), "{USAGE}");
+            let paths = AppPaths::prepare(&root)?;
+            let world = runtime()?.block_on(load(&paths))?;
+            (world, Some(paths))
+        }
     };
     eframe::run_native(
         TITLE,
@@ -40,28 +51,68 @@ pub(super) fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
         },
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(App::new(world)))
+            let saved = paths
+                .map(|paths| SavedMap::new(paths, &cc.egui_ctx))
+                .transpose()?;
+            Ok(Box::new(App::new(world, saved)))
         }),
     )
     .map_err(|error| anyhow::anyhow!("opening the native map: {error}"))
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?)
+}
+
+async fn load(paths: &AppPaths) -> Result<World> {
+    let ResponseBody::Snapshot {
+        projects,
+        todos,
+        placements,
+        ..
+    } = client::request(paths, Operation::Snapshot).await?
+    else {
+        bail!("expected the saved map");
+    };
+    Ok(World::saved(projects, todos, &placements))
+}
+
+struct SavedMap {
+    paths: AppPaths,
+    feed: Feed,
+    form: Option<Form>,
+}
+
+impl SavedMap {
+    fn new(paths: AppPaths, ctx: &UiContext) -> Result<Self> {
+        Ok(Self {
+            feed: Feed::start(paths.clone(), ctx.clone())?,
+            paths,
+            form: None,
+        })
+    }
 }
 
 struct App {
     world: World,
     camera: Camera,
     selected: Option<HexCell>,
+    saved: Option<SavedMap>,
 }
 
 impl App {
-    fn new(world: World) -> Self {
+    fn new(world: World, saved: Option<SavedMap>) -> Self {
         Self {
             camera: Camera::new(&world),
             world,
             selected: None,
+            saved,
         }
     }
 
-    fn selection_card(&self, ui: &mut Ui, cell: HexCell) {
+    fn selection_card(&self, ui: &mut Ui, cell: HexCell) -> Option<Draft> {
         let tile = self.world.tiles.get(&cell);
         let owner = tile
             .map(|tile| tile.project)
@@ -69,7 +120,8 @@ impl App {
         let Some(owner) = owner else {
             ui.heading("Empty hex");
             ui.label(format!("{}, {}", cell.0, cell.1));
-            return;
+            return (self.saved.is_some() && in_bounds(cell) && ui.button("New project").clicked())
+                .then(|| Draft::project(cell));
         };
         let project = &self.world.projects[owner];
         let Some(index) = tile.and_then(|tile| tile.task) else {
@@ -79,7 +131,11 @@ impl App {
             } else {
                 "Reserved hex"
             });
-            return;
+            return project.id.as_ref().and_then(|id| {
+                ui.button("Add task")
+                    .clicked()
+                    .then(|| Draft::task(id.clone(), project.name.clone(), Some(cell)))
+            });
         };
         let task = &self.world.tasks[index];
         ui.label(
@@ -106,13 +162,41 @@ impl App {
             )
             .on_hover_text(task.workspace.display().to_string());
         }
+        project.id.as_ref().and_then(|id| {
+            ui.button("Add task")
+                .clicked()
+                .then(|| Draft::task(id.clone(), project.name.clone(), None))
+        })
     }
 
     fn draw(&mut self, ctx: &UiContext) {
-        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.selected = None;
+        let mut confirmed = true;
+        if let Some(saved) = &mut self.saved {
+            if let Some(created) = saved.form.as_mut().and_then(Form::poll) {
+                self.world
+                    .insert_saved(created.project, created.task, created.cell);
+                self.selected = Some(created.cell);
+                saved.form = None;
+            }
+            confirmed = saved.feed.sync(&mut self.world);
         }
-        let animation_time = Some(ctx.input(|input| input.time));
+        let form_open = self
+            .saved
+            .as_ref()
+            .is_some_and(|saved| saved.form.is_some());
+        let saving = self
+            .saved
+            .as_ref()
+            .and_then(|saved| saved.form.as_ref())
+            .is_some_and(Form::is_saving);
+        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) && !saving {
+            self.selected = None;
+            if let Some(saved) = &mut self.saved {
+                saved.form = None;
+            }
+        }
+
+        let animation_time = confirmed.then(|| ctx.input(|input| input.time));
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show(ctx, |ui| {
@@ -120,6 +204,7 @@ impl App {
                     .camera
                     .show(ui, &self.world, self.selected, animation_time);
                 if let Some(cell) = clicked
+                    && !form_open
                     && self.selected != Some(cell)
                 {
                     self.selected = Some(cell);
@@ -145,7 +230,17 @@ impl App {
                     })
                     .show(ui, |ui| {
                         ui.set_width(322.0);
-                        self.selection_card(ui, cell);
+                        if let Some(saved) = &mut self.saved
+                            && let Some(form) = &mut saved.form
+                        {
+                            if form.show(ui, &saved.paths) {
+                                saved.form = None;
+                            }
+                        } else if let Some(draft) = self.selection_card(ui, cell)
+                            && let Some(saved) = &mut self.saved
+                        {
+                            saved.form = Some(Form::new(draft));
+                        }
                     });
             });
     }
