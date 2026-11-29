@@ -13,24 +13,6 @@ pub(crate) enum Step {
     Review,
     Assess,
 }
-impl Step {
-    pub(crate) fn index(self) -> usize {
-        match self {
-            Self::Plan => 0,
-            Self::Implement => 1,
-            Self::Review => 2,
-            Self::Assess => 3,
-        }
-    }
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Plan => "Plan",
-            Self::Implement => "Implement",
-            Self::Review => "Review",
-            Self::Assess => "Assess findings",
-        }
-    }
-}
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Scenario {
@@ -41,26 +23,6 @@ pub(crate) enum Scenario {
     MissingVerification,
     ExhaustRevisions,
     SafeRetry,
-}
-impl Scenario {
-    pub(crate) const ALL: [Self; 6] = [
-        Self::Happy,
-        Self::Clarification,
-        Self::ReviewChanges,
-        Self::MissingVerification,
-        Self::ExhaustRevisions,
-        Self::SafeRetry,
-    ];
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Happy => "Happy path",
-            Self::Clarification => "Needs clarification",
-            Self::ReviewChanges => "Reviewer requests revision",
-            Self::MissingVerification => "Missing verification (blocks)",
-            Self::ExhaustRevisions => "Revision budget exhausted",
-            Self::SafeRetry => "Safe process retry",
-        }
-    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case")]

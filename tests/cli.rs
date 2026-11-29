@@ -1,11 +1,12 @@
 use std::process::Command;
 
 #[test]
-fn production_and_unknown_arguments_never_open_fixtures() {
+fn unknown_arguments_do_not_open_the_desktop() {
     for args in [
         vec!["--unknown"],
         vec!["--demo", "--unknown"],
         vec!["--demo-large", "--unknown"],
+        vec!["--text"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_menda"))
             .args(args)
@@ -14,10 +15,7 @@ fn production_and_unknown_arguments_never_open_fixtures() {
         assert!(!output.status.success());
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains("usage: menda"));
-        assert!(
-            !output.stdout.contains(&0x1b),
-            "must not enter alternate screen"
-        );
+        assert!(output.stdout.is_empty());
     }
 }
 

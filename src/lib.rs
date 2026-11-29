@@ -7,39 +7,40 @@ mod checkout;
 mod config;
 mod core;
 mod daemon;
-mod demo;
 mod fixture;
 mod git;
 mod git_command;
 mod ipc;
-mod model;
 mod paths;
 mod runner;
 mod simulation;
 mod snapshots;
 mod storage;
 mod supervision;
-mod tui;
 mod worktrees;
 
-use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 
 use core::models::ExecutionMode;
 
-const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [--text | ipc | config validate] | menda --demo | menda --demo-large | menda --simulate --data-dir ABSOLUTE_PATH ipc | menda --fixture-execution --data-dir ABSOLUTE_PATH ipc";
+const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate]\n       menda --demo | --demo-large\n       menda --simulate --data-dir ABSOLUTE_PATH ipc\n       menda --fixture-execution --data-dir ABSOLUTE_PATH ipc";
 
 /// Open the desktop app, run a demo, or handle a headless command.
 pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
     match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
+            println!("{USAGE}\n");
+            #[cfg(feature = "desktop")]
             println!(
-                "{USAGE}\n\nRun menda without a command to open the saved desktop map.\nUse --demo or --demo-large to open a map with fictional tasks.\nIPC reads a versioned JSON request from stdin and starts the daemon if needed."
+                "Run menda without a command to open the saved desktop map.\nUse --demo or --demo-large to open a map with fictional tasks."
             );
             #[cfg(not(feature = "desktop"))]
             println!(
                 "This build does not include the desktop app. Headless commands remain available."
+            );
+            println!(
+                "IPC reads a versioned JSON request from stdin and starts the daemon if needed."
             );
             ExitCode::SUCCESS
         }
@@ -87,14 +88,6 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
                         }
                     }
                     [] => anyhow::bail!("fixture and simulation modes require the ipc command"),
-                    [flag] if flag == "--text" => {
-                        anyhow::ensure!(
-                            io::stdin().is_terminal() && io::stdout().is_terminal(),
-                            "menda requires an interactive terminal; use --demo, config validate, or ipc"
-                        );
-                        tui::run_live(paths::AppPaths::with_mode(&root, mode)?, false)?;
-                        Ok(())
-                    }
                     _ => anyhow::bail!("{USAGE}"),
                 }
             })(),

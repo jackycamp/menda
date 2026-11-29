@@ -63,12 +63,3 @@ pub(crate) struct Checkout {
     pub(crate) state: State,
     pub(crate) preparation_completed_at: Option<i64>,
 }
-impl Checkout {
-    pub(crate) fn reason(&self) -> &str {
-        match &self.state {
-            State::Intent => "Checkout preparation intent recorded",
-            State::Ready => "Checkout ready; real execution is not implemented",
-            State::Blocked { reason } => reason,
-        }
-    }
-}

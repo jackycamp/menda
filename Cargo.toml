@@ -3,7 +3,7 @@ name = "menda"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Local terminal supervision of coding workstreams"
+description = "Desktop map and local supervision for coding workstreams"
 license = "MIT"
 default-run = "menda"
 
@@ -14,22 +14,15 @@ desktop = ["dep:alacritty_terminal", "dep:eframe"]
 [dependencies]
 alacritty_terminal = { version = "0.25", default-features = false, optional = true }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"], optional = true }
-ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
-crossterm = "0.29"
 anyhow = "1"
-base64 = "0.22"
-png = "0.18"
-# Alacritty enables std in vte 0.15. Keep a separate bounded parser for Kitty.
-vte = { version = "0.14.1", default-features = false, features = ["no_std"] }
 fs2 = "0.4"
 rusqlite = { version = "0.41", features = ["bundled"] }
-rustix = { version = "1", features = ["process", "fs", "event", "termios"] }
+rustix = { version = "1", features = ["process", "fs", "event"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "net", "io-util", "signal", "sync", "time", "macros", "process"] }
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
-unicode-width = "0.2"
 unicode-segmentation = "1"
 
 [dev-dependencies]

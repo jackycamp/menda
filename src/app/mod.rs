@@ -21,6 +21,8 @@ use crate::paths::AppPaths;
 const TITLE: &str = "Menda • Surveyor";
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
+/// Select the data for the native map before opening its window.
+#[derive(Debug)]
 pub(super) enum Source {
     Saved(PathBuf),
     Demo,
