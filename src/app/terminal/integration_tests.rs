@@ -83,7 +83,7 @@ impl Fixture {
             .block_on(load(&self.paths))
             .expect("load fixture map");
         let saved = SavedMap::new(self.paths.clone(), ctx).expect("start fixture feed");
-        App::new(world, Some(saved))
+        App::new(Map::from_world(world), saved)
     }
 
     fn argument_log(&self, agent: &str) -> Vec<String> {
@@ -172,7 +172,7 @@ fn input(ctx: &UiContext, app: &mut App, message: &str) {
     );
 }
 
-fn contains(app: &App, key: &TaskKey, text: &str) -> bool {
+fn contains(app: &App, key: &str, text: &str) -> bool {
     app.terminals
         .test_text(key)
         .is_some_and(|contents| contents.contains(text))
@@ -191,15 +191,18 @@ fn a_new_task_keeps_its_terminal_and_scrollback_when_hidden_and_reindexed() {
     frame(&ctx, &mut app, vec![Event::Text("Survey route".into())]);
     click(&ctx, &mut app, "Create task");
     wait_for(&ctx, &mut app, "saved task on the chosen reserve", |app| {
-        app.world
+        app.map
+            .world
             .tiles
             .get(&(0, 1))
             .is_some_and(|tile| tile.task == Some(1))
     });
-    let key = app.selected_task().expect("the new task is selected");
-    let TaskKey::Saved(id) = &key else {
-        panic!("expected a saved task")
-    };
+    let key = app
+        .map
+        .selected_task_id()
+        .expect("the new task is selected")
+        .to_owned();
+    let id = &key;
 
     click(&ctx, &mut app, "Open Codex");
     wait_for(&ctx, &mut app, "terminal launch", |app| {
@@ -235,7 +238,8 @@ fn a_new_task_keeps_its_terminal_and_scrollback_when_hidden_and_reindexed() {
         ResponseBody::Deleted { .. }
     ));
     wait_for(&ctx, &mut app, "task indices compacted", |app| {
-        app.world
+        app.map
+            .world
             .tiles
             .get(&(0, 1))
             .is_some_and(|tile| tile.task == Some(0))
@@ -330,11 +334,11 @@ fn linked_codex_uses_resume_but_claude_starts_without_resume_and_quit_reaps_it()
 
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
-    let key = TaskKey::Saved(task.id.clone());
+    let key = &task.id;
     click(&ctx, &mut app, "Saved session");
     click(&ctx, &mut app, "Open Codex");
     wait_for(&ctx, &mut app, "linked Codex fixture", |app| {
-        contains(app, &key, "codex READY")
+        contains(app, key, "codex READY")
     });
     assert_eq!(
         fixture.argument_log("codex"),
@@ -362,7 +366,7 @@ fn linked_codex_uses_resume_but_claude_starts_without_resume_and_quit_reaps_it()
 
     click(&ctx, &mut app, "Open Claude Code");
     wait_for(&ctx, &mut app, "Claude Code fixture", |app| {
-        contains(app, &key, "claude READY")
+        contains(app, key, "claude READY")
     });
     assert!(
         fixture.argument_log("claude").is_empty(),
@@ -370,7 +374,7 @@ fn linked_codex_uses_resume_but_claude_starts_without_resume_and_quit_reaps_it()
     );
     input(&ctx, &mut app, "test Claude");
     wait_for(&ctx, &mut app, "Claude input", |app| {
-        contains(app, &key, "claude REPLY=test Claude")
+        contains(app, key, "claude REPLY=test Claude")
     });
     let claude = fixture.pid("claude");
     click(&ctx, &mut app, "Hide");

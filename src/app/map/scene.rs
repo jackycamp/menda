@@ -1,12 +1,82 @@
-//! Desktop scene data from either a daemon snapshot or the in-memory demo.
+//! Desktop scene data from a daemon snapshot or caller-supplied territories.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::core::layout::{HexCell, Placement, neighbors, reserve_owner};
+use anyhow::{Result, ensure};
+
+use crate::core::layout::{HexCell, Placement, in_bounds, neighbors, reserve_owner};
 use crate::ipc::{Project, Todo};
 
-use crate::app::activity::{Activity, Kind};
+use crate::app::activity::Activity;
+
+/// The status shown on a map task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Status {
+    /// Ready to start.
+    Idle,
+    /// Waiting to start.
+    Queued,
+    /// Work is in progress.
+    Running,
+    /// Needs user input.
+    Waiting,
+    /// Cannot proceed.
+    Blocked,
+    /// The last run failed.
+    Failed,
+    /// Work is complete.
+    Completed,
+    /// Work is stopping.
+    Cancelling,
+    /// Work stopped before completion.
+    Stopped,
+}
+
+impl Status {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "Idle",
+            Self::Queued => "Queued",
+            Self::Running => "Running",
+            Self::Waiting => "Waiting on you",
+            Self::Blocked => "Blocked",
+            Self::Failed => "Failed",
+            Self::Completed => "Completed",
+            Self::Cancelling => "Cancelling",
+            Self::Stopped => "Stopped",
+        }
+    }
+}
+
+/// A territory and its tasks on a caller-supplied map.
+#[derive(Debug)]
+pub struct SceneTerritory {
+    /// The label shown on the map.
+    pub name: String,
+    /// The project hex in axial coordinates.
+    pub anchor: HexCell,
+    /// The workspace shown in task details.
+    pub workspace: PathBuf,
+    /// The tasks to place in this territory.
+    pub tasks: Vec<SceneTask>,
+}
+
+/// A task to place in a caller-supplied territory.
+#[derive(Debug)]
+pub struct SceneTask {
+    /// The task hex in axial coordinates.
+    pub cell: HexCell,
+    /// The task label.
+    pub title: String,
+    /// The task objective shown in the details.
+    pub objective: String,
+    /// The current visual status.
+    pub status: Status,
+    /// An optional explanation of the status.
+    pub detail: Option<String>,
+}
 
 pub(in crate::app) struct World {
     pub projects: Vec<Territory>,
@@ -52,6 +122,54 @@ pub(in crate::app) struct Tile {
 }
 
 impl World {
+    pub(super) fn from_territories(territories: Vec<SceneTerritory>) -> Result<Self> {
+        let mut world = Self::empty();
+        for territory in territories {
+            ensure!(
+                in_bounds(territory.anchor),
+                "map anchor is out of bounds: {:?}",
+                territory.anchor
+            );
+            ensure!(
+                !world.tiles.contains_key(&territory.anchor),
+                "duplicate map hex: {:?}",
+                territory.anchor
+            );
+            let project = world.add_project(None, territory.name, territory.anchor);
+            for task in territory.tasks {
+                ensure!(
+                    in_bounds(task.cell),
+                    "map task is out of bounds: {:?}",
+                    task.cell
+                );
+                ensure!(
+                    world
+                        .tiles
+                        .get(&task.cell)
+                        .is_none_or(|tile| tile.project == project && tile.task.is_none()),
+                    "duplicate map hex: {:?}",
+                    task.cell
+                );
+                world.add_task(
+                    task.cell,
+                    Task {
+                        id: None,
+                        project,
+                        title: task.title,
+                        objective: task.objective,
+                        workspace: territory.workspace.clone(),
+                        activity: Activity {
+                            kind: task.status,
+                            detail: task.detail,
+                        },
+                    },
+                );
+            }
+        }
+        world.refresh_reserves();
+        Ok(world)
+    }
+
     pub fn saved(projects: Vec<Project>, todos: Vec<Todo>, placements: &[Placement]) -> Self {
         let positions: HashMap<_, _> = placements
             .iter()
@@ -71,164 +189,6 @@ impl World {
                 positions.get(&("task", task.id.as_str())),
             ) {
                 world.add_task(cell, Task::saved(task, *project, workspace.clone()));
-            }
-        }
-        world.refresh_reserves();
-        world
-    }
-
-    pub fn demo(workspace: PathBuf) -> Self {
-        let mut world = Self::empty();
-        let atlas = world.add_project(None, "Atlas".into(), (0, 0));
-        let delta = world.add_project(None, "Delta".into(), (3, -1));
-        let orchard = world.add_project(None, "Orchard".into(), (-3, 1));
-        for (project, cells) in [
-            (
-                atlas,
-                [
-                    (
-                        (0, 0),
-                        "Plan route",
-                        "Read the repository and suggest a plan.",
-                    ),
-                    ((1, -1), "Build index", "Inspect how the index is built."),
-                    ((1, 0), "Check map", "Review navigation and task selection."),
-                ],
-            ),
-            (
-                delta,
-                [
-                    ((3, -1), "Trace flow", "Follow data from input to output."),
-                    ((4, -2), "Check gauge", "Find a useful progress signal."),
-                    ((4, -1), "Map bank", "Identify the boundary of the system."),
-                ],
-            ),
-            (
-                orchard,
-                [
-                    (
-                        (-3, 1),
-                        "Survey orchard",
-                        "List the important entry points.",
-                    ),
-                    (
-                        (-2, 0),
-                        "Review tests",
-                        "Find the tests for the main behavior.",
-                    ),
-                    (
-                        (-2, 1),
-                        "Document setup",
-                        "Describe how to run the project.",
-                    ),
-                ],
-            ),
-        ] {
-            for (cell, title, objective) in cells {
-                world.add_task(
-                    cell,
-                    Task {
-                        id: None,
-                        project,
-                        title: title.into(),
-                        objective: objective.into(),
-                        workspace: workspace.clone(),
-                        activity: Activity::demo(Kind::Idle),
-                    },
-                );
-            }
-        }
-        world.refresh_reserves();
-        world
-    }
-
-    pub fn demo_large(workspace: PathBuf, seed: u64) -> Self {
-        const NAMES: [&str; 20] = [
-            "Atlas",
-            "Birch",
-            "Cairn",
-            "Delta",
-            "Ember",
-            "Fjord",
-            "Grove",
-            "Harbor",
-            "Isle",
-            "Juniper",
-            "Kestrel",
-            "Lagoon",
-            "Mesa",
-            "Northwind",
-            "Orchard",
-            "Pine",
-            "Quarry",
-            "Ridge",
-            "Summit",
-            "Tern",
-        ];
-        const EXAMPLES: [Kind; 9] = [
-            Kind::Idle,
-            Kind::Completed,
-            Kind::Running,
-            Kind::Waiting,
-            Kind::Blocked,
-            Kind::Failed,
-            Kind::Queued,
-            Kind::Cancelling,
-            Kind::Stopped,
-        ];
-        let mut world = Self::empty();
-        let mut random = DemoRandom(seed);
-        let mut counts: [usize; NAMES.len()] = std::array::from_fn(|_| random.below(201));
-        counts[0] = 0;
-        counts[1] = 200;
-        for i in (1..counts.len()).rev() {
-            let j = random.below(i + 1);
-            counts.swap(i, j);
-        }
-        for (i, name) in NAMES.into_iter().enumerate() {
-            let col = (i % 5) as i32;
-            let row = (i / 5) as i32;
-            let anchor = (
-                col * 24 + random.below(5) as i32,
-                row * 24 - col * 12 + random.below(5) as i32,
-            );
-            let project = world.add_project(None, name.into(), anchor);
-            let mut frontier = vec![anchor];
-            let mut seen = HashSet::from([anchor]);
-            for number in 1..=counts[i] {
-                let cell = frontier.swap_remove(random.below(frontier.len()));
-                let kind = if counts[i] == 200 && number <= EXAMPLES.len() {
-                    EXAMPLES[number - 1]
-                } else {
-                    match random.below(30) {
-                        0..=2 => Kind::Running,
-                        3..=4 => Kind::Waiting,
-                        5 => Kind::Blocked,
-                        6 => Kind::Failed,
-                        7 => Kind::Queued,
-                        8 => Kind::Stopped,
-                        9..=15 => Kind::Completed,
-                        _ => Kind::Idle,
-                    }
-                };
-                world.add_task(
-                    cell,
-                    Task {
-                        id: None,
-                        project,
-                        title: format!("{name} task {number}"),
-                        objective: "Fictional task in the large map demo.".into(),
-                        workspace: workspace.clone(),
-                        activity: Activity::demo(kind),
-                    },
-                );
-                for next in neighbors(cell) {
-                    // A radius of 8 contains 217 cells, enough for 200 tasks.
-                    let (q, r) = (next.0 - anchor.0, next.1 - anchor.1);
-                    if q.abs().max(r.abs()).max((q + r).abs()) <= 8 && seen.insert(next) {
-                        frontier.push(next);
-                    }
-                }
             }
         }
         world.refresh_reserves();
@@ -327,18 +287,5 @@ impl World {
             },
         );
         self.tasks.push(task);
-    }
-}
-
-// A reproducible, dependency-free generator for fictional layout data.
-struct DemoRandom(u64);
-
-impl DemoRandom {
-    fn below(&mut self, limit: usize) -> usize {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((value ^ (value >> 31)) % limit as u64) as usize
     }
 }

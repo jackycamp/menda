@@ -3,6 +3,8 @@
 mod adapters;
 #[cfg(feature = "desktop")]
 mod app;
+#[cfg(feature = "desktop")]
+pub use app::map;
 mod checkout;
 mod config;
 mod core;
@@ -23,18 +25,16 @@ use std::process::ExitCode;
 
 use core::models::ExecutionMode;
 
-const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate]\n       menda --demo | --demo-large\n       menda --simulate --data-dir ABSOLUTE_PATH ipc\n       menda --fixture-execution --data-dir ABSOLUTE_PATH ipc";
+const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate]\n       menda --simulate --data-dir ABSOLUTE_PATH ipc\n       menda --fixture-execution --data-dir ABSOLUTE_PATH ipc";
 
-/// Open the desktop app, run a demo, or handle a headless command.
+/// Open the saved desktop map or handle a headless command.
 pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
     match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{USAGE}\n");
             #[cfg(feature = "desktop")]
-            println!(
-                "Run menda without a command to open the saved desktop map.\nUse --demo or --demo-large to open a map with fictional tasks."
-            );
+            println!("Run menda without a command to open the saved desktop map.");
             #[cfg(not(feature = "desktop"))]
             println!(
                 "This build does not include the desktop app. Headless commands remain available."
@@ -43,17 +43,6 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
                 "IPC reads a versioned JSON request from stdin and starts the daemon if needed."
             );
             ExitCode::SUCCESS
-        }
-        [flag] if flag == "--demo" || flag == "--demo-large" => {
-            #[cfg(feature = "desktop")]
-            let result = app::run(if flag == "--demo-large" {
-                app::Source::LargeDemo
-            } else {
-                app::Source::Demo
-            });
-            #[cfg(not(feature = "desktop"))]
-            let result = desktop_unavailable();
-            report("menda", result)
         }
         _ => report(
             "menda",
@@ -80,7 +69,7 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
                     [] if mode == ExecutionMode::Preparation => {
                         #[cfg(feature = "desktop")]
                         {
-                            app::run(app::Source::Saved(root))
+                            app::run(root)
                         }
                         #[cfg(not(feature = "desktop"))]
                         {
