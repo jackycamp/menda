@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{Store, persist, read_project, record_change, timestamp, todo};
 use crate::core::execution::{Execution, Lead, Phase, Spec, Update};
 use crate::core::settings::Provider;
-use crate::core::task_report::{SavedStatus, Status};
+use crate::core::task_report::{Report, SavedStatus};
 use crate::core::workspace::Identity;
 use crate::ipc::{Change, Fault, ResponseBody, Todo};
 
@@ -227,7 +227,7 @@ impl Store {
                 "RunSessionStarted"
             }
             Update::TaskReport(report) => {
-                self.record_task_status(&run, report)?;
+                self.record_task_report(&run, report)?;
                 return Ok(Some(run));
             }
             Update::Finished {
@@ -263,7 +263,7 @@ impl Store {
         Ok(Some(run))
     }
 
-    fn record_task_status(&mut self, run: &Execution, status: Status) -> Result<(), Fault> {
+    fn record_task_report(&mut self, run: &Execution, report: Report) -> Result<(), Fault> {
         if !matches!(run.phase, Phase::Running | Phase::Cancelling)
             || run
                 .lead
@@ -273,24 +273,42 @@ impl Store {
         {
             return Err(Fault::new(
                 "invalid_state",
-                "Only an active lead can report task status.",
+                "Only an active lead can report task status or outputs.",
             ));
         }
         let transaction = self.connection.transaction()?;
         let mut task = todo(&transaction, &run.workstream_id)?;
         let now = timestamp()?;
-        let report = SavedStatus {
-            run_id: run.id.clone(),
-            reported_at: now,
-            status,
+        let kind = match report {
+            Report::Status(status) => {
+                let report = SavedStatus {
+                    run_id: run.id.clone(),
+                    reported_at: now,
+                    status,
+                };
+                transaction.execute(
+                    "UPDATE tasks SET task_report=?1 WHERE id=?2",
+                    params![serde_json::to_string(&report)?, task.id],
+                )?;
+                task.task_report = Some(report);
+                "TaskStatusReported"
+            }
+            Report::Output(output) => {
+                task.latest_output_id = Some(super::super::task_outputs::append(
+                    &transaction,
+                    run,
+                    &output,
+                    now,
+                )?);
+                "TaskOutputReported"
+            }
         };
         task.revision += 1;
         task.updated_at = now;
         transaction.execute(
-            "UPDATE tasks SET task_report=?1,revision=?2,updated_at=?3 WHERE id=?4",
-            params![serde_json::to_string(&report)?, task.revision, now, task.id],
+            "UPDATE tasks SET revision=?1,updated_at=?2 WHERE id=?3",
+            params![task.revision, now, task.id],
         )?;
-        task.task_report = Some(report);
         let project = transaction.query_row(
             "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
             [&task.project_id],
@@ -299,7 +317,7 @@ impl Store {
         record_change(
             &transaction,
             &self.database_id,
-            "TaskStatusReported",
+            kind,
             Change {
                 project,
                 todo: task,

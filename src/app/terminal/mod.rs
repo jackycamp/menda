@@ -17,6 +17,35 @@ use crate::paths::AppPaths;
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Target {
+    Agent(String),
+    File(i64),
+}
+
+impl Target {
+    fn open_label(&self) -> &'static str {
+        match self {
+            Self::Agent(_) => "Codex · session open",
+            Self::File(_) => "Neovim · editor open",
+        }
+    }
+
+    fn preparing_label(&self) -> &'static str {
+        match self {
+            Self::Agent(_) => "Opening agent session…",
+            Self::File(_) => "Opening Neovim…",
+        }
+    }
+
+    fn prepare(self, task: String, paths: AppPaths) -> Result<Launch> {
+        match self {
+            Self::Agent(run) => Launch::prepare(task, run, paths),
+            Self::File(output) => Launch::file(task, output, paths),
+        }
+    }
+}
+
 struct Pending {
     title: String,
     result: mpsc::Receiver<Result<Launch>>,
@@ -28,11 +57,11 @@ struct Session {
 }
 
 impl Session {
-    fn status(&self) -> String {
+    fn status(&self, target: &Target) -> String {
         if self.terminal.ended() {
             self.terminal.exit_message()
         } else {
-            "Codex · session open".into()
+            target.open_label().into()
         }
     }
 }
@@ -40,19 +69,19 @@ impl Session {
 enum Slot {
     Opening(Pending),
     Open(Session),
-    Failed(String),
+    Failed { title: String, message: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct KeyByRun {
+struct SlotKey {
     task: String,
-    run: String,
+    target: Target,
 }
 
 #[derive(Default)]
 pub(super) struct Sessions {
-    slots: HashMap<KeyByRun, Slot>,
-    shown: Option<KeyByRun>,
+    slots: HashMap<SlotKey, Slot>,
+    shown: Option<SlotKey>,
     focus: bool,
 }
 
@@ -86,7 +115,7 @@ impl Sessions {
                         (pending, Err(anyhow::anyhow!("agent launch worker exited")))
                     }
                 },
-                Slot::Failed(_) => continue,
+                Slot::Failed { .. } => continue,
             };
             match result
                 .and_then(|launch| Terminal::start(ctx, launch.program, launch.args, &launch.cwd))
@@ -100,7 +129,12 @@ impl Sessions {
                         show = Some(key.clone());
                     }
                 }
-                Err(error) => *slot = Slot::Failed(format!("{error:#}")),
+                Err(error) => {
+                    *slot = Slot::Failed {
+                        title: std::mem::take(&mut pending.title),
+                        message: format!("{error:#}"),
+                    }
+                }
             }
         }
         if let Some(key) = show {
@@ -138,19 +172,19 @@ impl Sessions {
         paths: &AppPaths,
         title: &str,
     ) {
-        let key = KeyByRun {
+        let key = SlotKey {
             task: task.to_owned(),
-            run: run.to_owned(),
+            target: Target::Agent(run.to_owned()),
         };
         match self.slots.get(&key) {
             Some(Slot::Opening(_)) => {
                 ui.spinner();
-                ui.label("Opening agent session…");
+                ui.label(key.target.preparing_label());
                 return;
             }
             Some(Slot::Open(session)) => {
                 let ended = session.terminal.ended();
-                ui.label(RichText::new(session.status()).color(MUTED));
+                ui.label(RichText::new(session.status(&key.target)).color(MUTED));
                 if ui.button("Show terminal").clicked() {
                     self.show(ui.ctx(), key);
                     return;
@@ -159,7 +193,7 @@ impl Sessions {
                     return;
                 }
             }
-            Some(Slot::Failed(message)) => {
+            Some(Slot::Failed { message, .. }) => {
                 ui.colored_label(Color32::LIGHT_RED, message);
             }
             None => {}
@@ -174,37 +208,40 @@ impl Sessions {
             .slots
             .iter()
             .filter_map(|(key, slot)| {
+                let Target::Agent(run) = &key.target else {
+                    return None;
+                };
                 (key.task == task
-                    && Some(key.run.as_str()) != latest
+                    && Some(run.as_str()) != latest
                     && matches!(slot, Slot::Open(session) if !session.terminal.ended()))
-                .then_some(key)
+                .then_some((run, key))
             })
             .collect();
         if live.is_empty() {
             return;
         }
-        live.sort_unstable_by(|left, right| left.run.cmp(&right.run));
+        live.sort_unstable_by_key(|(run, _)| *run);
         let mut show = None;
         let mut close = None;
         egui::CollapsingHeader::new("Earlier terminals")
             .id_salt(task)
             .default_open(true)
             .show(ui, |ui| {
-                for key in live {
-                    ui.push_id(&key.run, |ui| {
-                        let short_id: String = key.run.chars().take(8).collect();
+                for (run, key) in live {
+                    ui.push_id(run, |ui| {
+                        let short_id: String = run.chars().take(8).collect();
                         ui.label(format!("Run {short_id}"));
                         ui.horizontal(|ui| {
                             if ui
                                 .button("Show earlier terminal")
-                                .on_hover_text(&key.run)
+                                .on_hover_text(run)
                                 .clicked()
                             {
                                 show = Some(key.clone());
                             }
                             if ui
                                 .button("Close earlier terminal")
-                                .on_hover_text(&key.run)
+                                .on_hover_text(run)
                                 .clicked()
                             {
                                 close = Some(key.clone());
@@ -217,6 +254,78 @@ impl Sessions {
             self.show(ui.ctx(), key);
         } else if let Some(key) = close {
             self.slots.remove(&key);
+        }
+    }
+
+    pub(super) fn open_file(
+        &mut self,
+        ctx: &Context,
+        task: &str,
+        output: i64,
+        paths: &AppPaths,
+        title: String,
+    ) {
+        let key = SlotKey {
+            task: task.to_owned(),
+            target: Target::File(output),
+        };
+        match self.slots.get(&key) {
+            Some(Slot::Open(session)) if !session.terminal.ended() => self.show(ctx, key),
+            Some(Slot::Opening(_)) => {}
+            _ => self.start(ctx, key, title, paths.clone()),
+        }
+    }
+
+    pub(super) fn editor_buttons(&mut self, ui: &mut Ui, task: &str) {
+        let mut editors: Vec<_> = self
+            .slots
+            .iter()
+            .filter_map(|(key, slot)| {
+                let Target::File(id) = key.target else {
+                    return None;
+                };
+                (key.task == task).then_some((id, key, slot))
+            })
+            .collect();
+        if editors.is_empty() {
+            return;
+        }
+        editors.sort_unstable_by_key(|(id, _, _)| *id);
+        let mut show = None;
+        let mut close = None;
+        egui::CollapsingHeader::new("Neovim editors")
+            .id_salt(task)
+            .default_open(true)
+            .show(ui, |ui| {
+                for (id, key, slot) in editors {
+                    ui.push_id(id, |ui| {
+                        match slot {
+                            Slot::Opening(pending) => {
+                                ui.label(&pending.title);
+                                ui.label(key.target.preparing_label());
+                            }
+                            Slot::Open(session) => {
+                                ui.label(&session.title);
+                                if ui.button("Show Neovim").clicked() {
+                                    show = Some(key.clone());
+                                }
+                            }
+                            Slot::Failed { title, message } => {
+                                ui.label(title);
+                                ui.colored_label(Color32::LIGHT_RED, message);
+                            }
+                        }
+                        if ui.small_button("Close Neovim").clicked() {
+                            close = Some(key.clone());
+                        }
+                    });
+                }
+            });
+        if let Some(key) = close {
+            self.slots.remove(&key);
+        }
+        if let Some(key) = show {
+            self.show(ui.ctx(), key);
         }
     }
 
@@ -245,7 +354,7 @@ impl Sessions {
             .inner;
         let close = ui
             .horizontal(|ui| {
-                ui.label(RichText::new(session.status()).color(MUTED));
+                ui.label(RichText::new(session.status(&key.target)).color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.small_button("Close terminal").clicked()
                 })
@@ -277,35 +386,38 @@ impl Sessions {
         self.focus = false;
     }
 
-    fn show(&mut self, ctx: &Context, key: KeyByRun) {
+    fn show(&mut self, ctx: &Context, key: SlotKey) {
         self.hide(ctx);
         self.shown = Some(key);
         self.focus = true;
         ctx.request_repaint();
     }
 
-    fn start(&mut self, ctx: &Context, key: KeyByRun, title: String, paths: AppPaths) {
+    fn start(&mut self, ctx: &Context, key: SlotKey, title: String, paths: AppPaths) {
         let lookup = key.clone();
         let (send, result) = mpsc::channel();
         let ctx = ctx.clone();
         let spawn = std::thread::Builder::new()
             .name("menda-terminal-lookup".into())
             .spawn(move || {
-                let _ = send.send(Launch::prepare(lookup.task, lookup.run, paths));
+                let _ = send.send(lookup.target.prepare(lookup.task, paths));
                 ctx.request_repaint();
             });
         let slot = match spawn {
             Ok(_) => Slot::Opening(Pending { title, result }),
-            Err(error) => Slot::Failed(error.to_string()),
+            Err(error) => Slot::Failed {
+                title,
+                message: error.to_string(),
+            },
         };
         self.slots.insert(key, slot);
     }
 
     #[cfg(test)]
     pub(super) fn test_text(&self, task: &str, run: &str) -> Option<String> {
-        let key = KeyByRun {
+        let key = SlotKey {
             task: task.to_owned(),
-            run: run.to_owned(),
+            target: Target::Agent(run.to_owned()),
         };
         match self.slots.get(&key) {
             Some(Slot::Open(session)) => Some(session.terminal.test_text()),

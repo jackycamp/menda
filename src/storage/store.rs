@@ -18,6 +18,8 @@ mod managed;
 mod reservations;
 #[path = "snapshots.rs"]
 mod snapshots;
+#[path = "task_outputs.rs"]
+mod task_outputs;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -32,7 +34,7 @@ use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
 };
 
-const SCHEMA_VERSION: u32 = 15;
+const SCHEMA_VERSION: u32 = 16;
 
 pub(super) struct Store {
     config: crate::config::Config,
@@ -198,6 +200,11 @@ impl Store {
             transaction.execute_batch(include_str!("migrations/015_task_status_report.sql"))?;
             transaction.commit()?;
         }
+        if version < 16 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migrations/016_task_outputs.sql"))?;
+            transaction.commit()?;
+        }
         connection.execute(
             "INSERT INTO metadata(key,value) VALUES('execution_mode',?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
@@ -356,6 +363,12 @@ impl Store {
             }
             Operation::Stop { id, execution_id } => {
                 execution::stop(&transaction, &self.database_id, id, execution_id)?
+            }
+            Operation::GetTaskOutputs { id, before } => {
+                task_outputs::page(&transaction, id, *before)?
+            }
+            Operation::GetTaskOutput { id, output_id } => {
+                task_outputs::get(&transaction, id, *output_id)?
             }
             Operation::GetRunSession { id, execution_id } => {
                 execution::session(&transaction, id, execution_id)?
@@ -678,6 +691,7 @@ fn create(
         execution: None,
         latest_run: None,
         task_report: None,
+        latest_output_id: None,
         managed: None,
         workflow: None,
         planned: Some(prepare_planned(
@@ -809,9 +823,21 @@ fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
     })
 }
 
+const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,created_at,updated_at,
+    planned,workflow,status,managed,
+    (SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),
+    checkout,production,task_report,
+    (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id)";
+
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
-    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),checkout,production,task_report FROM tasks WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
-        .optional()?.ok_or_else(|| Fault::new("not_found", "Todo does not exist"))
+    connection
+        .query_row(
+            &format!("SELECT {TASK_FIELDS} FROM tasks WHERE id=?1 AND deleted_at IS NULL"),
+            [id],
+            read_todo,
+        )
+        .optional()?
+        .ok_or_else(|| Fault::new("not_found", "Todo does not exist"))
 }
 
 fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
@@ -821,6 +847,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
         execution: read_json(row, 12)?,
         latest_run: None,
         task_report: read_json(row, 15)?,
+        latest_output_id: row.get(16)?,
         checkout: read_json(row, 13)?,
         workflow: read_json(row, 9)?,
         planned: read_json(row, 8)?,
@@ -893,7 +920,9 @@ fn bounded_rows<T: Serialize>(
 }
 
 fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
-    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),checkout,production,task_report FROM tasks WHERE deleted_at IS NULL ORDER BY rowid")?;
+    let mut statement = connection.prepare(&format!(
+        "SELECT {TASK_FIELDS} FROM tasks WHERE deleted_at IS NULL ORDER BY rowid"
+    ))?;
     bounded_rows(statement.query_map([], |row| {
         let mut task = read_todo(row)?;
         task.project_run();

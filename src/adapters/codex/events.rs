@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::core::task_report::{self, Status};
+use crate::core::task_report::{self, Report};
 
 const MAX_EVENT: usize = 256 * 1024;
 
@@ -10,7 +10,7 @@ const MAX_EVENT: usize = 256 * 1024;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     SessionStarted(String),
-    TaskReport(Status),
+    TaskReport(Report),
 }
 
 #[derive(Debug, Default)]

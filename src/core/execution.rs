@@ -183,7 +183,7 @@ pub(crate) enum Update {
     Inspect,
     Started(ProcessIdentity),
     SessionStarted(String),
-    TaskReport(super::task_report::Status),
+    TaskReport(super::task_report::Report),
     Interrupted {
         stopped: bool,
         reason: String,

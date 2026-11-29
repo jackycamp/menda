@@ -10,6 +10,7 @@ pub(crate) mod provider;
 pub(crate) mod settings;
 pub(crate) mod snapshot;
 pub(crate) mod status;
+pub(crate) mod task_output;
 pub(crate) mod task_report;
 pub(crate) mod workflow;
 pub(crate) mod workspace;

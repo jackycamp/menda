@@ -188,7 +188,8 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
     store
         .connection
         .execute_batch(
-            "ALTER TABLE tasks RENAME TO todos;
+            "DROP TABLE task_outputs;
+         ALTER TABLE tasks RENAME TO todos;
          ALTER TABLE todos DROP COLUMN task_report;
          ALTER TABLE map_positions DROP COLUMN r;
          ALTER TABLE map_positions DROP COLUMN q;
@@ -278,7 +279,7 @@ fn assert_current_task_schema(connection: &Connection) {
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .expect("current schema version"),
-        15
+        super::SCHEMA_VERSION
     );
     let mut tables = connection
         .prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('todos','tasks')")
@@ -302,6 +303,7 @@ fn assert_current_task_schema(connection: &Connection) {
     for (table, column) in [
         ("executions", "workstream_id"),
         ("main_sessions", "task_id"),
+        ("task_outputs", "task_id"),
     ] {
         assert!(
             connection

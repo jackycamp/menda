@@ -262,3 +262,32 @@ fn headless_build_rejects_desktop_sources_without_creating_state() {
         0
     );
 }
+
+#[test]
+fn task_output_rejects_invalid_references_without_creating_app_data() {
+    let directory = tempfile::tempdir().expect("isolated HOME");
+    std::fs::write(directory.path().join("notes.txt"), "outside a worktree").expect("fixture file");
+    for args in [
+        vec!["pr", "file:///tmp/unsafe"],
+        vec!["pr", "https://user:secret@example.test/repo/pull/1"],
+        vec!["pr", "https:example.test/repo/pull/1"],
+        vec!["file", "notes.txt", "0"],
+        vec!["file", "notes.txt", "+2"],
+        vec!["file", "notes.txt", "4294967296"],
+        vec!["file", "notes.txt"],
+        vec!["file", "missing.txt", "2"],
+        vec!["branch", " \n "],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_menda"))
+            .current_dir(directory.path())
+            .env("HOME", directory.path())
+            .env("MENDA_EXECUTION_ID", "01900000-0000-7000-8000-000000000002")
+            .args(["task", "output"])
+            .args(&args)
+            .output()
+            .expect("run output report command");
+        assert!(!result.status.success(), "{args:?}");
+        assert!(result.stdout.is_empty(), "{args:?}");
+    }
+    assert!(!directory.path().join(".menda").exists());
+}

@@ -107,6 +107,15 @@ pub(crate) enum Operation {
         id: String,
         execution_id: String,
     },
+    GetTaskOutputs {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+    },
+    GetTaskOutput {
+        id: String,
+        output_id: i64,
+    },
     GetRunSession {
         id: String,
         execution_id: String,
@@ -254,6 +263,13 @@ pub(crate) enum ResponseBody {
     ReviewPage {
         id: String,
         page: crate::core::snapshot::Page,
+    },
+    TaskOutputs {
+        outputs: Vec<crate::core::task_output::SavedOutput>,
+        next: Option<i64>,
+    },
+    TaskOutput {
+        output: crate::core::task_output::SavedOutput,
     },
     RunSession {
         provider: crate::core::settings::Provider,
