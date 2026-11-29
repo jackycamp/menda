@@ -296,6 +296,7 @@ pub(crate) enum ResponseBody {
     },
     Config {
         config: Box<crate::config::Config>,
+        // Keep the layout capability names for IPC version 8 clients.
         #[serde(default)]
         kitty_hex_layout: bool,
         #[serde(default)]

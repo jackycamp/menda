@@ -1,40 +1,52 @@
 use std::process::Command;
 
 #[test]
-fn production_and_unknown_arguments_never_open_fixtures() {
-    for args in [
-        vec!["--unknown"],
-        vec!["--demo", "--unknown"],
-        vec!["--demo-large", "--unknown"],
+fn unknown_arguments_do_not_open_the_desktop() {
+    let directory = tempfile::tempdir().expect("isolated data directory");
+    let data = directory.path().join("data");
+    let path = data.to_str().expect("UTF-8 temp path");
+    for (args, expected_error) in [
+        (vec!["--data-dir", path, "--unknown"], "usage: menda"),
+        (vec!["--demo", "--unknown"], "HOME is not set"),
+        (vec!["--demo-large", "--unknown"], "HOME is not set"),
+        (vec!["--data-dir", path, "--text"], "usage: menda"),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_menda"))
-            .args(args)
+            .args(&args)
+            .current_dir(directory.path())
+            .env_remove("HOME")
             .output()
             .expect("run frontend");
-        assert!(!output.status.success());
+        assert!(!output.status.success(), "{args:?}");
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains("usage: menda"));
-        assert!(
-            !output.stdout.contains(&0x1b),
-            "must not enter alternate screen"
-        );
+        assert!(error.contains(expected_error), "{args:?}: {error}");
+        assert!(output.stdout.is_empty());
     }
+    assert_eq!(
+        directory
+            .path()
+            .read_dir()
+            .expect("inspect fixture")
+            .count(),
+        0
+    );
 }
 
 #[test]
-fn demo_requires_a_terminal_and_invalid_daemon_args_do_not_start() {
-    let output = Command::new(env!("CARGO_BIN_EXE_menda"))
-        .arg("--demo")
-        .output()
-        .expect("run demo without TTY");
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("interactive terminal"));
+fn invalid_daemon_args_do_not_start_it() {
+    let directory = tempfile::tempdir().expect("isolated data directory");
+    let data = directory.path().join("data");
     let output = Command::new(env!("CARGO_BIN_EXE_mendad"))
+        .arg("--data-dir")
+        .arg(&data)
         .arg("--unknown")
+        .current_dir(directory.path())
+        .env_remove("HOME")
         .output()
-        .expect("run daemon placeholder");
+        .expect("run daemon with invalid arguments");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("usage: mendad"));
+    assert!(!data.exists(), "no application state should be created");
 }
 
 #[test]
@@ -46,6 +58,9 @@ fn config_validate_reports_path_and_line_without_starting_a_daemon() {
         .arg("--data-dir")
         .arg(directory.path())
         .args(["config", "validate"])
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
         .output()
         .expect("validate");
     assert!(!output.status.success());
@@ -60,6 +75,9 @@ fn config_validate_reports_path_and_line_without_starting_a_daemon() {
         .arg("--data-dir")
         .arg(directory.path())
         .args(["config", "validate"])
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
         .output()
         .expect("validate without credentials");
     assert!(
@@ -130,22 +148,51 @@ fn fixture_execution_requires_an_explicit_isolated_directory() {
 }
 
 #[test]
-fn large_demo_requires_a_terminal_without_creating_application_state() {
-    let directory = tempfile::tempdir().expect("isolated demo root");
-    let output = Command::new(env!("CARGO_BIN_EXE_menda"))
-        .arg("--demo-large")
-        .current_dir(directory.path())
-        .env("HOME", directory.path())
-        .output()
-        .expect("large demo without TTY");
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("--demo-large requires an interactive terminal")
-    );
-    assert!(!output.stdout.contains(&0x1b));
+fn fixture_and_simulation_do_not_open_the_desktop() {
+    let directory = tempfile::tempdir().expect("isolated data directory");
+    let data = directory.path().join("no-command");
+    for flag in ["--simulate", "--fixture-execution"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_menda"))
+            .args([flag, "--data-dir"])
+            .arg(&data)
+            .current_dir(directory.path())
+            .env_remove("HOME")
+            .output()
+            .expect("run isolated mode without a command");
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("require the ipc command"));
+        assert!(!data.exists(), "no application state should be created");
+    }
+}
+
+#[cfg(not(feature = "desktop"))]
+#[test]
+fn headless_build_rejects_desktop_sources_without_creating_state() {
+    let directory = tempfile::tempdir().expect("isolated data directory");
+    let data = directory.path().join("no-desktop");
+    let path = data.to_str().expect("UTF-8 temp path");
+    for args in [
+        vec!["--data-dir", path],
+        vec!["--demo"],
+        vec!["--demo-large"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_menda"))
+            .args(args)
+            .current_dir(directory.path())
+            .env_remove("HOME")
+            .output()
+            .expect("run headless build");
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("does not include the desktop app")
+        );
+    }
     assert_eq!(
-        std::fs::read_dir(directory.path()).expect("root").count(),
+        directory
+            .path()
+            .read_dir()
+            .expect("inspect fixture")
+            .count(),
         0
     );
 }

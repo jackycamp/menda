@@ -231,6 +231,32 @@ fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
 }
 
 #[test]
+fn ipc_works_without_a_display_in_each_execution_mode() {
+    for (simulation, fixture_execution, mode) in [
+        (false, false, "preparation"),
+        (true, false, "simulation"),
+        (false, true, "fixture_execution"),
+    ] {
+        let mut daemon = Daemon::new();
+        daemon.simulation = simulation;
+        daemon.fixture_execution = fixture_execution;
+        let output = daemon
+            .cli(&request("ping", "without-display"))
+            .wait_with_output()
+            .expect("IPC client completed");
+        assert!(
+            output.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let value: Value = serde_json::from_slice(&output.stdout).expect("JSON reply");
+        assert_eq!(value["kind"], "pong");
+        assert_eq!(value["mode"], mode);
+        daemon.stop();
+    }
+}
+
+#[test]
 fn concurrent_automatic_startup_has_one_authoritative_daemon() {
     let mut daemon = Daemon::new();
     let clients: Vec<_> = (0..8)

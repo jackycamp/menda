@@ -1,6 +1,5 @@
 //! Codex CLI 0.166.0 commands with explicit policy, exact sessions, and strict results.
 mod events;
-pub(crate) mod interactive;
 mod schema;
 use crate::core::execution::Execution;
 use crate::core::provider::{Contract, NativeResult, Policy, ResultContract, Session};
