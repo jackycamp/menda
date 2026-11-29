@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use eframe::egui;
 use tokio::sync::watch;
 
+use crate::core::task_report::Status as ReportStatus;
 use crate::core::{execution, outcomes::Outcome, status::TodoStatus, workflow};
 use crate::ipc::protocol::EventPayload;
 use crate::ipc::{Cursor, ResponseBody, Todo, client};
@@ -23,6 +24,12 @@ pub(super) struct Activity {
 
 impl Activity {
     pub fn saved(task: &Todo) -> Self {
+        if let Some(report) = &task.task_report {
+            return match &report.status {
+                ReportStatus::Update(message) => Self::new(Status::Updated, Some(message)),
+                ReportStatus::Blocked(message) => Self::new(Status::Blocked, Some(message)),
+            };
+        }
         match task.status {
             TodoStatus::Todo => Self::new(Status::Idle, None),
             TodoStatus::Queued => Self::new(Status::Queued, None),

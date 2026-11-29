@@ -1,0 +1,87 @@
+//! Provider-neutral task status reports and their tool-output encoding.
+
+use serde::{Deserialize, Serialize};
+
+/// Each report stays small enough to include in task snapshots and status events.
+const MAX_MESSAGE_BYTES: usize = 512;
+const MAX_RECORD_BYTES: usize = 4096;
+const PREFIX: &str = "MENDA_TASK_REPORT ";
+const VERSION: u32 = 1;
+
+/// Supplied by the daemon to the provider and its commands.
+pub(crate) const EXECUTION_ID_ENV: &str = "MENDA_EXECUTION_ID";
+
+/// An outcome or a blocker. Neither variant changes the provider run phase.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    content = "message",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub(crate) enum Status {
+    Update(String),
+    Blocked(String),
+}
+
+impl Status {
+    fn validate(&self) -> anyhow::Result<()> {
+        let (Self::Update(message) | Self::Blocked(message)) = self;
+        anyhow::ensure!(!message.trim().is_empty(), "a report message is required");
+        anyhow::ensure!(
+            message.len() <= MAX_MESSAGE_BYTES,
+            "a report message must be at most {MAX_MESSAGE_BYTES} bytes"
+        );
+        anyhow::ensure!(
+            !message.chars().any(char::is_control),
+            "a report message must be a single line without control characters"
+        );
+        Ok(())
+    }
+}
+
+/// The status last reported for a task and the run that supplied it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct SavedStatus {
+    pub(crate) run_id: String,
+    pub(crate) reported_at: i64,
+    pub(crate) status: Status,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    version: u32,
+    execution_id: String,
+    report: Status,
+}
+
+/// Write a single record for capture by the provider, without opening application data.
+pub(crate) fn write_record(
+    mut output: impl std::io::Write,
+    execution_id: uuid::Uuid,
+    report: Status,
+) -> anyhow::Result<()> {
+    report.validate()?;
+    let record = serde_json::to_string(&Envelope {
+        version: VERSION,
+        execution_id: execution_id.to_string(),
+        report,
+    })?;
+    writeln!(output, "{PREFIX}{record}")?;
+    Ok(())
+}
+
+/// Accept only a complete marked line associated with the run whose output is being read.
+pub(crate) fn read_record(line: &str, execution_id: &str) -> Option<Status> {
+    let record = line.strip_prefix(PREFIX)?;
+    if record.len() > MAX_RECORD_BYTES {
+        return None;
+    }
+    let envelope: Envelope = serde_json::from_str(record).ok()?;
+    if envelope.version != VERSION || envelope.execution_id != execution_id {
+        return None;
+    }
+    envelope.report.validate().ok()?;
+    Some(envelope.report)
+}

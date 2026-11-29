@@ -19,7 +19,7 @@ fn harness() -> Daemon {
     fs::write(
         &provider,
         r#"#!/usr/bin/env python3
-import json, os, pathlib, sys, time, uuid
+import json, os, pathlib, subprocess, sys, time, uuid
 
 folder = pathlib.Path(__file__).parent
 run = os.environ["MENDA_EXECUTION_ID"]
@@ -31,19 +31,48 @@ root.mkdir()
 ident = str(uuid.uuid5(uuid.NAMESPACE_OID, run))
 def emit(**event):
     print(json.dumps(event), flush=True)
+def report(command, message, run_id=run):
+    frontend = (folder / "frontend-path").read_text()
+    return subprocess.check_output(
+        [frontend, "task", command, message],
+        env=dict(os.environ, MENDA_EXECUTION_ID=run_id), text=True,
+    )
+def command_result(output, **fields):
+    return dict(type="command_execution", exit_code=0, status="completed", aggregated_output=output) | fields
 emit(type="thread.started", thread_id=ident)
 emit(type="turn.started")
 emit(type="item.started", item={"type":"command_execution","command":"fixture work"})
 print("fixture stderr", file=sys.stderr, flush=True)
+reporting = False
 while not (root / "release").exists():
+    if not reporting and (root / "report").exists():
+        reporting = True
+        update = report("update", "The existing checks pass.")
+        blocked = report("blocked", "Which output format do you want?")
+        fake = report("update", "Do not save this report.")
+        emit(type="item.completed", item=command_result(update))
+        emit(type="item.completed", item=command_result(blocked))
+        emit(type="item.completed", item=command_result(fake, type="agent_message"))
+        emit(type="item.started", item=command_result(fake))
+        emit(type="item.completed", item=command_result(fake, exit_code=1, status="failed"))
+        emit(type="item.completed", item=command_result(report("update", "Wrong run.", str(uuid.UUID(int=0)))))
+        emit(type="item.completed", item=command_result("MENDA_TASK_REPORT not-json\n"))
+        print(json.dumps(dict(type="item.completed", item=command_result(fake))), file=sys.stderr, flush=True)
     time.sleep(0.02)
 emit(type="item.completed", item={"type":"agent_message","text":"Fixture reply."})
 emit(type="turn.completed")
+if reporting:
+    emit(type="item.completed", item=command_result(fake))
 "#,
     )
     .expect("isolated provider script");
     fs::set_permissions(&provider, fs::Permissions::from_mode(0o700))
         .expect("provider permissions");
+    fs::write(
+        daemon.directory.path().join("frontend-path"),
+        env!("CARGO_BIN_EXE_menda"),
+    )
+    .expect("report CLI path");
     fs::write(
         daemon.directory.path().join("menda.conf"),
         format!("agent codex command \"{}\"\n", provider.display()),
@@ -165,7 +194,7 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
         serde_json::from_slice(&fs::read(observed.join("arguments")).expect("provider argv"))
             .expect("decoded argv");
     assert_eq!(
-        args,
+        &args[..9],
         [
             "--no-daemon",
             "exec",
@@ -175,10 +204,18 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
             "approval_policy=\"never\"",
             "--json",
             "--color",
-            "never",
-            "-"
+            "never"
         ]
     );
+    assert_eq!(args[9], "-c");
+    let instructions = args[10]
+        .strip_prefix("developer_instructions=")
+        .expect("separate developer instruction");
+    let instructions: String = serde_json::from_str(instructions).expect("quoted instruction");
+    assert!(instructions.contains("task update MESSAGE"));
+    assert!(instructions.contains("task blocked MESSAGE"));
+    assert!(instructions.contains("Do not report routine progress."));
+    assert_eq!(&args[11..], ["-"]);
 
     assert_eq!(session(&daemon, &task, &execution)["code"], "busy");
     let pid = daemon.client().call(&request("ping", "before-close"))["pid"].clone();
@@ -225,6 +262,91 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
         0
     );
     assert!(status(&daemon, &task)["workflow"].is_null());
+    daemon.stop();
+}
+
+#[test]
+fn command_reports_arrive_live_and_a_blocker_outlasts_a_successful_run() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Report an outcome", [0, 0]);
+    let other = create(&daemon, "Do not update this task", [0, 1]);
+    let mut subscriber = daemon.client();
+    let initial = subscriber
+        .call(&json!({"version":9,"request_id":"reports","kind":"subscribe","after":null}));
+    assert_eq!(initial["kind"], "snapshot", "{initial}");
+    run(&daemon, &task, "report-run");
+    let execution = running(&daemon, &task);
+    let path = daemon
+        .directory
+        .path()
+        .join(execution["id"].as_str().expect("run id"));
+    fs::write(path.join("report"), "").expect("ask fixture to report through CLI");
+
+    let mut observed = Vec::new();
+    while observed.len() < 2 {
+        let frame = subscriber.receive();
+        for event in frame["events"].as_array().expect("live status events") {
+            if event["event_type"] == "TaskStatusReported" {
+                let saved = &event["payload"]["todo"];
+                assert_eq!(saved["id"], task["id"]);
+                assert_eq!(saved["latest_run"]["phase"]["phase"], "running");
+                assert!(
+                    saved["execution"].is_null(),
+                    "report event contains the full run"
+                );
+                assert_eq!(saved["task_report"]["run_id"], execution["id"]);
+                assert!(
+                    saved["task_report"]["reported_at"]
+                        .as_i64()
+                        .is_some_and(|time| time > 0)
+                );
+                observed.push((
+                    saved["revision"].as_i64().expect("revision"),
+                    saved["task_report"]["status"].clone(),
+                ));
+            }
+        }
+    }
+    assert_eq!(observed.len(), 2);
+    assert!(observed[0].0 < observed[1].0);
+    assert_eq!(
+        observed[0].1,
+        json!({"kind":"update","message":"The existing checks pass."})
+    );
+    assert_eq!(
+        observed[1].1,
+        json!({"kind":"blocked","message":"Which output format do you want?"})
+    );
+    let active = status(&daemon, &task);
+    assert_eq!(active["execution"]["phase"]["phase"], "running");
+    assert_eq!(active["task_report"]["status"], observed[1].1);
+    assert!(status(&daemon, &other)["task_report"].is_null());
+
+    release(&daemon, &execution);
+    let finished = wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
+    assert_eq!(finished["phase"]["success"], true, "{finished}");
+    drop(subscriber);
+    daemon.stop();
+    daemon.start();
+    let saved = status(&daemon, &task);
+    assert_eq!(
+        saved["task_report"], active["task_report"],
+        "invalid reports or restart changed the blocker"
+    );
+    assert_eq!(saved["execution"]["id"], execution["id"]);
+    assert_eq!(saved["execution"]["phase"]["success"], true);
+    let mut replay = daemon.client();
+    let history = replay.call(
+        &json!({"version":9,"request_id":"replay","kind":"subscribe","after":initial["cursor"]}),
+    );
+    let reports: Vec<_> = history["events"]
+        .as_array()
+        .expect("retained events")
+        .iter()
+        .filter(|event| event["event_type"] == "TaskStatusReported")
+        .map(|event| &event["payload"]["todo"]["task_report"]["status"])
+        .collect();
+    assert_eq!(reports, [&observed[0].1, &observed[1].1]);
     daemon.stop();
 }
 

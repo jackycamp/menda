@@ -131,8 +131,15 @@ if [ "$2" = exec ]; then
     cat > "exchange.$id"
     printf '\nPrior fixture reply.\n' >> "exchange.$id"
     printf '{"type":"thread.started","thread_id":"%s"}\n' "$id"
+    printf '{"type":"turn.started"}\n'
     printf '{"type":"item.started","item":{"type":"command_execution","command":"fixture waiting"}}\n'
-    while [ -f .hold-run ]; do /bin/sleep 0.02; done
+    while [ -f .hold-run ]; do
+        if [ -f .fixture-report ]; then
+            cat .fixture-report
+            rm .fixture-report
+        fi
+        /bin/sleep 0.02
+    done
     printf '{"type":"item.completed","item":{"type":"agent_message","text":"Prior fixture reply."}}\n'
     printf '{"type":"turn.completed"}\n'
     exit
@@ -195,8 +202,12 @@ fn card_text(ctx: &UiContext, app: &mut App, label: &str) -> bool {
 }
 
 fn wait_card(ctx: &UiContext, app: &mut App, label: &str) {
+    wait_card_matching(ctx, app, label, |text| text == label);
+}
+
+fn wait_card_matching(ctx: &UiContext, app: &mut App, label: &str, matches: impl Fn(&str) -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    while !card_text(ctx, app, label) {
+    while find_text_matching(&frame(ctx, app, Vec::new()), &matches).is_none() {
         assert!(
             std::time::Instant::now() < deadline,
             "missing card label {label}"
@@ -227,6 +238,25 @@ fn task_card_reconnects_to_live_output_then_resumes_the_exact_exchange() {
     assert!(!card_text(&ctx, &mut app, "Open agent session"));
 
     let run = fixture.execution(&task.id);
+    let mut report = Vec::new();
+    crate::core::task_report::write_record(
+        &mut report,
+        uuid::Uuid::parse_str(&run.id).expect("run UUID"),
+        crate::core::task_report::Status::Blocked("Which output format do you want?".into()),
+    )
+    .expect("encode fixture report");
+    let report_event = serde_json::json!({
+        "type":"item.completed",
+        "item":{"type":"command_execution","exit_code":0,"status":"completed",
+                "aggregated_output":String::from_utf8(report).expect("encoded report output")},
+    });
+    let pending_report = fixture.repo.join(".pending-report");
+    fs::write(&pending_report, format!("{report_event}\n")).expect("write fixture tool output");
+    fs::rename(pending_report, fixture.repo.join(".fixture-report"))
+        .expect("publish fixture tool output");
+    wait_card(&ctx, &mut app, "Task status · Blocked");
+    wait_card(&ctx, &mut app, "Which output format do you want?");
+    assert!(card_text(&ctx, &mut app, "Codex · Running"));
     let process = run.process.as_ref().expect("running provider PID");
     let pid = Pid::from_raw(process.pid as i32).expect("test process ID");
     drop(app);
@@ -239,12 +269,23 @@ fn task_card_reconnects_to_live_output_then_resumes_the_exact_exchange() {
     let mut reopened = fixture.app(&ctx);
     click(&ctx, &mut reopened, "Check a patch");
     wait_card(&ctx, &mut reopened, "Codex · Running");
-    wait_card(&ctx, &mut reopened, "$ fixture waiting\n");
+    wait_card_matching(
+        &ctx,
+        &mut reopened,
+        "fixture command in live output",
+        |text| text.starts_with("$ fixture waiting\n"),
+    );
     assert!(!card_text(&ctx, &mut reopened, "Open agent session"));
     assert_eq!(fixture.execution(&task.id).process.as_ref(), Some(process));
 
     fs::remove_file(fixture.repo.join(".hold-run")).expect("finish the provider");
     wait_card(&ctx, &mut reopened, "Codex · Finished");
+    assert!(card_text(&ctx, &mut reopened, "Task status · Blocked"));
+    assert!(card_text(
+        &ctx,
+        &mut reopened,
+        "Which output format do you want?"
+    ));
     wait_card(&ctx, &mut reopened, "Open agent session");
     click(&ctx, &mut reopened, "Open agent session");
     wait_for(&ctx, &mut reopened, "resumed exchange", |app| {

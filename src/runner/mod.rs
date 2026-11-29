@@ -4,7 +4,9 @@ pub(crate) mod preview;
 mod process;
 pub(crate) use artifacts::log;
 
+use crate::adapters::codex::{Event, Events};
 use crate::core::execution::{Execution, ProcessIdentity, Update};
+use crate::core::task_report::EXECUTION_ID_ENV;
 use rustix::process::Signal;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -76,7 +78,7 @@ fn execute(
     let mut child = Command::new(&execution.spec.executable)
         .args(&execution.spec.arguments)
         .current_dir(&execution.spec.directory)
-        .env("MENDA_EXECUTION_ID", &execution.id)
+        .env(EXECUTION_ID_ENV, &execution.id)
         .env("MENDA_LAUNCH_TOKEN", &execution.launch_token)
         .process_group(0)
         .stdin(Stdio::piped())
@@ -123,7 +125,7 @@ fn execute(
         stderr = None;
     }
     let native = execution.lead.is_some();
-    let mut events = crate::adapters::codex::Events::default();
+    let mut events = Events::default();
     let first_signal = if native { Signal::INT } else { Signal::TERM };
     let grace = if native {
         Duration::from_secs(2)
@@ -184,7 +186,13 @@ fn execute(
             execution.spec.output_limit,
             |bytes| {
                 if native {
-                    events.push(bytes, |id| update(Update::SessionStarted(id)).map(|_| ()))?;
+                    events.push(bytes, &execution.id, |event| {
+                        update(match event {
+                            Event::SessionStarted(id) => Update::SessionStarted(id),
+                            Event::TaskReport(report) => Update::TaskReport(report),
+                        })
+                        .map(|_| ())
+                    })?;
                 }
                 Ok(())
             },

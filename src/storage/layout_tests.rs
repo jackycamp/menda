@@ -189,6 +189,7 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
         .connection
         .execute_batch(
             "ALTER TABLE tasks RENAME TO todos;
+         ALTER TABLE todos DROP COLUMN task_report;
          ALTER TABLE map_positions DROP COLUMN r;
          ALTER TABLE map_positions DROP COLUMN q;
          PRAGMA user_version=11;",
@@ -272,12 +273,12 @@ fn populated_schema_twelve(path: &Path, repo_path: &str) -> (Connection, Identit
 
 const LEGACY_SESSION: &str = "01900000-0000-7000-8000-000000000001";
 
-fn assert_schema_fourteen(connection: &Connection) {
+fn assert_current_task_schema(connection: &Connection) {
     assert_eq!(
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .expect("current schema version"),
-        14
+        15
     );
     let mut tables = connection
         .prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('todos','tasks')")
@@ -413,7 +414,7 @@ fn schema_twelve_preserves_tasks_positions_and_main_session_links() {
     drop(connection);
 
     let mut store = Store::open(&path).expect("upgrade schema twelve");
-    assert_schema_fourteen(&store.connection);
+    assert_current_task_schema(&store.connection);
     assert_legacy_snapshot(&mut store, workspace, None);
 }
 
@@ -493,7 +494,7 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
     drop(connection);
 
     let mut store = Store::open(&path).expect("upgrade schema thirteen");
-    assert_schema_fourteen(&store.connection);
+    assert_current_task_schema(&store.connection);
     assert_legacy_snapshot(&mut store, workspace, history.last());
     assert_eq!(
         store
@@ -517,8 +518,8 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
 fn fresh_database_uses_tasks_and_reads_saved_task_after_reopen() {
     let directory = tempfile::tempdir().expect("private app");
     let path = directory.path().join("db");
-    let mut store = Store::open(&path).expect("create schema fourteen");
-    assert_schema_fourteen(&store.connection);
+    let mut store = Store::open(&path).expect("create current schema");
+    assert_current_task_schema(&store.connection);
     let ResponseBody::Mutation { change, .. } = store
         .handle(&request(
             "create",
@@ -532,7 +533,7 @@ fn fresh_database_uses_tasks_and_reads_saved_task_after_reopen() {
     };
     drop(store);
 
-    let mut store = Store::open(&path).expect("reopen schema fourteen");
+    let mut store = Store::open(&path).expect("reopen current schema");
     assert_eq!(
         store
             .handle(&request(
