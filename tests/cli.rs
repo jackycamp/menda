@@ -1,4 +1,5 @@
-use std::process::{Command, Stdio};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -290,4 +291,79 @@ fn task_output_rejects_invalid_references_without_creating_app_data() {
         assert!(result.stdout.is_empty(), "{args:?}");
     }
     assert!(!directory.path().join(".menda").exists());
+}
+
+#[test]
+fn task_set_workflow_reads_one_bounded_strict_document() {
+    let directory = tempfile::tempdir().expect("isolated HOME");
+    let run = "01900000-0000-7000-8000-000000000002";
+    let command = |document: &str| -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_menda"))
+            .current_dir(directory.path())
+            .env("HOME", directory.path())
+            .env("MENDA_EXECUTION_ID", run)
+            .args(["task", "set-workflow"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the plan command");
+        child
+            .stdin
+            .take()
+            .expect("plan stdin")
+            .write_all(document.as_bytes())
+            .expect("send the plan document");
+        child.wait_with_output().expect("read the plan result")
+    };
+    let planned = command(
+        r#"{"steps":[{"id":"check","name":"Ω Review","depends_on":["run"]},{"id":"run","name":"Run checks"}]}"#,
+    );
+    assert!(planned.status.success(), "{:?}", planned.stderr);
+    let stdout = std::str::from_utf8(&planned.stdout).expect("report is UTF-8");
+    assert_eq!(stdout.lines().count(), 1);
+    let record: serde_json::Value = serde_json::from_str(
+        stdout
+            .strip_prefix("MENDA_TASK_REPORT ")
+            .expect("marked report"),
+    )
+    .expect("structured report record");
+    assert_eq!(
+        record,
+        serde_json::json!({
+            "version":1,"execution_id":run,
+            "report":{"kind":"set_workflow","steps":[
+                {"id":"check","name":"Ω Review","depends_on":["run"]},
+                {"id":"run","name":"Run checks","depends_on":[]},
+            ]}
+        })
+    );
+    assert!(command(r#"{"steps":[]}"#).status.success());
+
+    let oversized = " ".repeat(4097);
+    for invalid in [
+        "",
+        r#"{"steps":[],"unrecognized":true}"#,
+        r#"{"steps":[{"id":"one","name":"First","started":true}]}"#,
+        r#"{"steps":[{"id":"one","name":"First"},{"id":"one","name":"Second"}]}"#,
+        r#"{"steps":[{"id":"one","name":"First","depends_on":["unknown"]}]}"#,
+        r#"{"steps":[{"id":"one","name":"First","depends_on":["two","two"]},{"id":"two","name":"Second"}]}"#,
+        r#"{"steps":[{"id":"one","name":"First","depends_on":["one"]}]}"#,
+        r#"{"steps":[{"id":"one","name":"First","depends_on":["two"]},{"id":"two","name":"Second","depends_on":["one"]}]}"#,
+        r#"{"steps":[{"id":"one","name":" "}]}"#,
+        r#"{"steps":[]} {"steps":[]}"#,
+        &oversized,
+    ] {
+        let result = command(invalid);
+        assert!(!result.status.success(), "{invalid:?}");
+        assert!(result.stdout.is_empty(), "{invalid:?}");
+    }
+    assert_eq!(
+        directory
+            .path()
+            .read_dir()
+            .expect("inspect test directory")
+            .count(),
+        0
+    );
 }

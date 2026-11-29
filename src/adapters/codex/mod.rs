@@ -66,7 +66,17 @@ fn report_instructions() -> String {
             |path| format!("'{}'", path.replace('\'', "'\\''")),
         );
     format!(
-        "Report meaningful task outcomes with `{menda} task update MESSAGE`. If you cannot proceed, use `{menda} task blocked MESSAGE` with the reason or question. Quote the message as one argument. Do not report routine progress. Report outputs with `{menda} task output branch NAME`, `{menda} task output pr URL`, or `{menda} task output file PATH [LINE]`. Report only known PR links. Quote a path as one argument."
+        "Report meaningful task outcomes with `{menda} task update MESSAGE`. \
+         If you cannot proceed, use `{menda} task blocked MESSAGE` with the reason or question. \
+         Quote the message as one argument. Do not report routine progress. \
+         Report outputs with `{menda} task output branch NAME`, \
+         `{menda} task output pr URL`, or `{menda} task output file PATH [LINE]`. \
+         Report only known PR links. Quote a path as one argument. \
+         If you make or revise a plan, send the full JSON plan on stdin to `{menda} task set-workflow`. \
+         Example: {{\"steps\":[{{\"id\":\"inspect\",\"name\":\"Inspect the patch\"}},\
+         {{\"id\":\"verify\",\"name\":\"Verify the fix\",\"depends_on\":[\"inspect\"]}}]}}. \
+         Keep the same ID for a step when its name or dependencies change. \
+         Plans are optional. Menda records them and does not schedule steps."
     )
 }
 

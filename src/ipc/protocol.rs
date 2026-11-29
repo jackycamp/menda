@@ -116,6 +116,11 @@ pub(crate) enum Operation {
         id: String,
         output_id: i64,
     },
+    GetTaskWorkflows {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+    },
     GetRunSession {
         id: String,
         execution_id: String,
@@ -270,6 +275,10 @@ pub(crate) enum ResponseBody {
     },
     TaskOutput {
         output: crate::core::task_output::SavedOutput,
+    },
+    TaskWorkflows {
+        workflows: Vec<crate::core::task_plan::SavedPlan>,
+        next: Option<i64>,
     },
     RunSession {
         provider: crate::core::settings::Provider,

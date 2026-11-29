@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{Store, persist, read_project, record_change, timestamp, todo};
 use crate::core::execution::{Execution, Lead, Phase, Spec, Update};
 use crate::core::settings::Provider;
-use crate::core::task_report::{Report, SavedStatus};
+use crate::core::task_report::{Report, SavedStatus, WorkflowReport};
 use crate::core::workspace::Identity;
 use crate::ipc::{Change, Fault, ResponseBody, Todo};
 
@@ -273,7 +273,7 @@ impl Store {
         {
             return Err(Fault::new(
                 "invalid_state",
-                "Only an active lead can report task status or outputs.",
+                "Only an active lead can submit task reports.",
             ));
         }
         let transaction = self.connection.transaction()?;
@@ -301,6 +301,15 @@ impl Store {
                     now,
                 )?);
                 "TaskOutputReported"
+            }
+            Report::Workflow(WorkflowReport::SetWorkflow(plan)) => {
+                task.latest_workflow_id = Some(super::super::task_workflows::append(
+                    &transaction,
+                    run,
+                    &plan,
+                    now,
+                )?);
+                "TaskWorkflowReported"
             }
         };
         task.revision += 1;

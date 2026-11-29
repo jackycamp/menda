@@ -20,6 +20,8 @@ mod reservations;
 mod snapshots;
 #[path = "task_outputs.rs"]
 mod task_outputs;
+#[path = "task_workflows.rs"]
+mod task_workflows;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -34,7 +36,7 @@ use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
 };
 
-const SCHEMA_VERSION: u32 = 16;
+const SCHEMA_VERSION: u32 = 17;
 
 pub(super) struct Store {
     config: crate::config::Config,
@@ -205,6 +207,11 @@ impl Store {
             transaction.execute_batch(include_str!("migrations/016_task_outputs.sql"))?;
             transaction.commit()?;
         }
+        if version < 17 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migrations/017_task_workflows.sql"))?;
+            transaction.commit()?;
+        }
         connection.execute(
             "INSERT INTO metadata(key,value) VALUES('execution_mode',?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
@@ -369,6 +376,9 @@ impl Store {
             }
             Operation::GetTaskOutput { id, output_id } => {
                 task_outputs::get(&transaction, id, *output_id)?
+            }
+            Operation::GetTaskWorkflows { id, before } => {
+                task_workflows::page(&transaction, id, *before)?
             }
             Operation::GetRunSession { id, execution_id } => {
                 execution::session(&transaction, id, execution_id)?
@@ -692,6 +702,7 @@ fn create(
         latest_run: None,
         task_report: None,
         latest_output_id: None,
+        latest_workflow_id: None,
         managed: None,
         workflow: None,
         planned: Some(prepare_planned(
@@ -827,7 +838,8 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     planned,workflow,status,managed,
     (SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),
     checkout,production,task_report,
-    (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id)";
+    (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id),
+    (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id)";
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
     connection
@@ -848,6 +860,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
         latest_run: None,
         task_report: read_json(row, 15)?,
         latest_output_id: row.get(16)?,
+        latest_workflow_id: row.get(17)?,
         checkout: read_json(row, 13)?,
         workflow: read_json(row, 9)?,
         planned: read_json(row, 8)?,
