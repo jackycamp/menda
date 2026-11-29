@@ -228,27 +228,13 @@ impl Form {
 }
 
 pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Created> {
-    let capability = client::request(paths, Operation::GetConfig).await?;
-    let compatible = match (&submission.operation, capability) {
-        (
-            Operation::RegisterProject { .. },
-            ResponseBody::Config {
-                kitty_project_placement,
-                ..
-            },
-        ) => kitty_project_placement,
-        (
-            Operation::CreateTerritoryTask { .. },
-            ResponseBody::Config {
-                desktop_task_placement,
-                ..
-            },
-        ) => desktop_task_placement,
-        _ => false,
-    };
-    if !compatible {
+    let ResponseBody::Config {
+        desktop_task_placement: true,
+        ..
+    } = client::request(paths, Operation::GetConfig).await?
+    else {
         bail!("Restart mendad with the new build before creating projects or tasks.");
-    }
+    };
 
     let (project, task) = match client::exchange_body(paths, submission).await? {
         ResponseBody::Project { project, .. } => (*project, None),
@@ -295,15 +281,25 @@ mod tests {
     use crate::ipc::{Response, VERSION, read_frame, write_response};
 
     #[test]
-    fn an_old_daemon_cannot_receive_an_exact_task_request() {
-        let temp = tempfile::tempdir().expect("private data directory");
-        let paths = AppPaths::prepare(&temp.path().join("data")).expect("prepare data");
-        let submission = client::new_request(Operation::CreateTerritoryTask {
+    fn an_old_daemon_cannot_receive_exact_task_or_project_requests() {
+        let cell = Some((3, 5));
+        verify_old_daemon_rejects(Operation::RegisterProject {
+            repo_path: "/fixture".into(),
+            name: None,
+            hex: cell,
+        });
+        verify_old_daemon_rejects(Operation::CreateTerritoryTask {
             project_id: "fixture-project".into(),
             title: "Read the map".into(),
             objective: String::new(),
-            hex: Some((3, 5)),
+            hex: cell,
         });
+    }
+
+    fn verify_old_daemon_rejects(operation: Operation) {
+        let temp = tempfile::tempdir().expect("private data directory");
+        let paths = AppPaths::prepare(&temp.path().join("data")).expect("prepare data");
+        let submission = client::new_request(operation);
         runtime().expect("fixture runtime").block_on(async {
             let listener = UnixListener::bind(paths.socket()).expect("fixture listener");
             let server = async {
