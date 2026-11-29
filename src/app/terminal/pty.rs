@@ -91,9 +91,21 @@ impl Terminal {
             width: 8,
             height: 16,
         };
+        let cwd = cwd
+            .to_str()
+            .context("terminal workspace path is not UTF-8")?;
+        // Alacritty's own chdir ignores errors. Require chdir to succeed before
+        // replacing this shell with the agent. All paths and arguments stay literal.
+        let mut shell_args = vec![
+            "-c".into(),
+            "cd \"$1\" || exit 125; shift; exec \"$@\"".into(),
+            "menda-terminal".into(),
+            cwd.into(),
+            program,
+        ];
+        shell_args.extend(args);
         let options = tty::Options {
-            shell: Some(tty::Shell::new(program, args)),
-            working_directory: Some(cwd.to_owned()),
+            shell: Some(tty::Shell::new("/bin/sh".into(), shell_args)),
             env: HashMap::from([
                 ("TERM".into(), "xterm-256color".into()),
                 ("COLORTERM".into(), "truecolor".into()),
@@ -128,6 +140,10 @@ impl Terminal {
     }
 
     pub fn update(&mut self) {
+        let finished = self.io.as_ref().is_some_and(Io::finished);
+        if finished {
+            self.io.take();
+        }
         while let Ok(event) = self.events.try_recv() {
             match event {
                 event::Event::PtyWrite(text) => self.write(text.into_bytes()),
@@ -155,8 +171,7 @@ impl Terminal {
                 _ => {}
             }
         }
-        if self.io.as_ref().is_some_and(Io::finished) {
-            self.io.take();
+        if finished {
             self.ended = true;
         }
     }
@@ -422,6 +437,29 @@ mod tests {
 
     fn pid(terminal: &Terminal) -> Pid {
         terminal.io.as_ref().expect("PTY worker").child
+    }
+
+    #[test]
+    fn a_missing_workspace_never_runs_the_agent_in_the_inherited_directory() {
+        let directory = tempfile::tempdir().expect("private fixture workspace");
+        let marker = directory.path().join("agent-ran");
+        let cwd = directory.path().join("removed-workspace");
+        std::fs::create_dir(&cwd).expect("make a workspace");
+        std::fs::remove_dir(&cwd).expect("remove the workspace before PTY launch");
+        let ctx = egui::Context::default();
+        let mut terminal = Terminal::start(
+            &ctx,
+            "/usr/bin/touch".into(),
+            vec![marker.to_str().expect("fixture path").into()],
+            &cwd,
+        )
+        .expect("start the checked launcher");
+        wait_for(&mut terminal, "the checked launcher exit", Terminal::ended);
+        assert_eq!(terminal.exit_code, Some(125));
+        assert!(
+            !marker.exists(),
+            "the agent must not run after a failed chdir"
+        );
     }
 
     #[test]
