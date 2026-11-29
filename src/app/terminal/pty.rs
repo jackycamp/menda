@@ -241,9 +241,9 @@ impl Terminal {
                 )
             });
             let mode = *self.grid.lock().mode();
-            let events = ui.input(|input| input.events.clone());
+            let (events, modifiers) = ui.input(|input| (input.events.clone(), input.modifiers));
             for event in &events {
-                if let Some(bytes) = keys::encode(event, mode) {
+                if let Some(bytes) = keys::encode(event, mode, modifiers) {
                     self.grid.lock().scroll_display(Scroll::Bottom);
                     self.write(bytes);
                 }
@@ -565,22 +565,76 @@ done"#,
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn translated_linux_copy_event_interrupts_a_real_pty_child() {
+    fn only_plain_linux_ctrl_copy_interrupts_the_focused_pty() {
         let directory = tempfile::tempdir().expect("private fixture workspace");
         let ctx = egui::Context::default();
         let mut terminal = shell(
             &ctx,
             directory.path(),
             r#"trap 'printf "LOCAL INTERRUPT\n"; exit 42' INT
+stty -echo
 printf 'LOCAL FIXTURE READY\n'
-while IFS= read -r line; do :; done"#,
+while IFS= read -r line; do printf 'REPLY:%s\n' "$line"; done"#,
         );
         wait_for(&mut terminal, "local fixture startup", |terminal| {
             terminal.test_text().contains("LOCAL FIXTURE READY")
         });
-        terminal.write(
-            keys::encode(&egui::Event::Copy, TermMode::empty()).expect("Linux interrupt bytes"),
+        let frame = |terminal: &mut Terminal, modifiers, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(680.0, 400.0))),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| terminal.show(ui, true));
+                },
+            );
+        };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        for modifiers in [
+            egui::Modifiers::NONE,
+            egui::Modifiers {
+                shift: true,
+                ..ctrl
+            },
+        ] {
+            frame(
+                &mut terminal,
+                modifiers,
+                vec![egui::Event::Copy, egui::Event::Cut],
+            );
+        }
+        frame(
+            &mut terminal,
+            egui::Modifiers::NONE,
+            vec![
+                egui::Event::Text("still running".into()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
         );
+        wait_for(
+            &mut terminal,
+            "input after clipboard commands",
+            |terminal| terminal.test_text().contains("REPLY:still running"),
+        );
+        assert!(
+            !terminal.ended(),
+            "copy commands must not interrupt the child"
+        );
+
+        frame(&mut terminal, ctrl, vec![egui::Event::Copy]);
         wait_for(&mut terminal, "the PTY interrupt", |terminal| {
             terminal.ended()
                 && terminal.exit_code == Some(42)

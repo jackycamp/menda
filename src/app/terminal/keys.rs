@@ -3,13 +3,17 @@
 use alacritty_terminal::term::TermMode;
 use eframe::egui::{Event, Key, Modifiers};
 
-pub(super) fn encode(event: &Event, mode: TermMode) -> Option<Vec<u8>> {
+pub(super) fn encode(event: &Event, mode: TermMode, modifiers: Modifiers) -> Option<Vec<u8>> {
+    // egui-winit translates Linux Ctrl+C and Ctrl+X into clipboard events
+    // without their own modifiers. Do not interrupt for an ordinary copy key.
+    let terminal_control = cfg!(target_os = "linux")
+        && modifiers.ctrl
+        && !modifiers.shift
+        && !modifiers.alt
+        && !modifiers.mac_cmd;
     match event {
-        // egui-winit consumes the original Linux Ctrl+C and Ctrl+X key events.
-        #[cfg(target_os = "linux")]
-        Event::Copy => Some(vec![0x03]),
-        #[cfg(target_os = "linux")]
-        Event::Cut => Some(vec![0x18]),
+        Event::Copy if terminal_control => Some(vec![0x03]),
+        Event::Cut if terminal_control => Some(vec![0x18]),
         Event::Text(text) | Event::Ime(eframe::egui::ImeEvent::Commit(text)) => {
             Some(text.as_bytes().to_vec())
         }
@@ -95,14 +99,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clipboard_shortcuts_keep_linux_control_bytes_but_not_macos_command_keys() {
-        let (copy, cut) = if cfg!(target_os = "linux") {
-            (Some(vec![0x03]), Some(vec![0x18]))
-        } else {
-            (None, None)
+    fn only_unmodified_linux_ctrl_clipboard_events_send_control_bytes() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
         };
-        assert_eq!(encode(&Event::Copy, TermMode::empty()), copy);
-        assert_eq!(encode(&Event::Cut, TermMode::empty()), cut);
+        for (event, byte) in [(Event::Copy, 0x03), (Event::Cut, 0x18)] {
+            let expected = cfg!(target_os = "linux").then_some(vec![byte]);
+            assert_eq!(encode(&event, TermMode::empty(), ctrl), expected);
+            for modifiers in [
+                Modifiers::NONE,
+                Modifiers {
+                    shift: true,
+                    ..ctrl
+                },
+                Modifiers { alt: true, ..ctrl },
+                Modifiers {
+                    mac_cmd: true,
+                    ..ctrl
+                },
+                Modifiers {
+                    mac_cmd: true,
+                    command: true,
+                    ..Modifiers::NONE
+                },
+            ] {
+                assert!(encode(&event, TermMode::empty(), modifiers).is_none());
+            }
+        }
     }
 
     #[test]
