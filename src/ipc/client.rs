@@ -197,6 +197,65 @@ pub(crate) async fn exchange(paths: &AppPaths, request: &Request) -> Result<Resp
     Ok(response)
 }
 
+/// Make a request with a unique ID. Keep that ID when a mutation is retried.
+#[cfg(feature = "desktop")]
+pub(crate) fn new_request(operation: Operation) -> Request {
+    Request {
+        version: VERSION,
+        request_id: uuid::Uuid::new_v4().to_string(),
+        operation,
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) async fn request(paths: &AppPaths, operation: Operation) -> Result<ResponseBody> {
+    exchange_body(paths, &new_request(operation)).await
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) async fn exchange_body(paths: &AppPaths, request: &Request) -> Result<ResponseBody> {
+    match exchange(paths, request).await?.body {
+        ResponseBody::Error { message, .. } => bail!("{message}"),
+        body => Ok(body),
+    }
+}
+
+/// Read a daemon snapshot followed by its ordered event stream.
+#[cfg(feature = "desktop")]
+pub(crate) struct Subscription {
+    reader: BufReader<UnixStream>,
+    request_id: String,
+}
+
+#[cfg(feature = "desktop")]
+impl Subscription {
+    /// Connect without starting a new daemon when an idle feed loses its connection.
+    pub(crate) async fn open(paths: &AppPaths) -> Result<Self> {
+        let mut stream = handshake(UnixStream::connect(paths.socket()).await?, paths.mode).await?;
+        let request = new_request(Operation::Subscribe { after: None });
+        send(&mut stream, &request).await?;
+        Ok(Self {
+            reader: BufReader::new(stream),
+            request_id: request.request_id,
+        })
+    }
+
+    pub(crate) async fn next(&mut self) -> Result<ResponseBody> {
+        let frame = read_frame(&mut self.reader, MAX_RESPONSE)
+            .await?
+            .context("daemon closed the subscription")?;
+        let reply: Response = serde_json::from_slice(&frame)?;
+        anyhow::ensure!(
+            reply.version == VERSION && reply.request_id == self.request_id,
+            "daemon response version or request ID mismatch"
+        );
+        match reply.body {
+            ResponseBody::Error { message, .. } => bail!("{message}"),
+            body => Ok(body),
+        }
+    }
+}
+
 pub(crate) async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
     let mut bytes = serde_json::to_vec(request)?;
     bytes.push(b'\n');

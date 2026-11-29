@@ -1,6 +1,8 @@
 //! Shared entrypoints for the demo frontend and durable Todo daemon.
 
 mod adapters;
+#[cfg(feature = "desktop")]
+mod app;
 mod checkout;
 mod config;
 mod core;
@@ -87,6 +89,12 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
             })(),
         ),
     }
+}
+
+/// Open the optional native Menda map.
+#[cfg(feature = "desktop")]
+pub fn desktop(args: impl IntoIterator<Item = String>) -> ExitCode {
+    report("menda-desktop", app::run(args))
 }
 
 /// Run the local Todo daemon using the default or explicitly selected data directory.
