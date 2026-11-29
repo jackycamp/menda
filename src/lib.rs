@@ -126,3 +126,12 @@ fn report(command: &str, result: anyhow::Result<()>) -> ExitCode {
         }
     }
 }
+
+#[cfg(feature = "desktop")]
+mod desktop;
+
+/// Open the native map with a saved Menda workspace or a demonstration map.
+#[cfg(feature = "desktop")]
+pub fn desktop(args: impl IntoIterator<Item = String>) -> ExitCode {
+    report("menda-desktop", desktop::run(args))
+}
