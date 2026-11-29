@@ -589,3 +589,6 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
         .expect("join fixture daemon")
         .expect("fixture daemon result");
 }
+
+#[path = "terminal/integration_tests.rs"]
+mod terminal_tests;

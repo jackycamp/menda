@@ -286,6 +286,13 @@ impl Sessions {
         };
         self.slots.insert(key, slot);
     }
+    #[cfg(test)]
+    pub(super) fn test_text(&self, key: &TaskKey) -> Option<String> {
+        match self.slots.get(key) {
+            Some(Slot::Open(session)) => Some(session.terminal.test_text()),
+            _ => None,
+        }
+    }
 }
 
 fn keep(key: &TaskKey, keep_saved: &impl Fn(&str) -> bool) -> bool {
