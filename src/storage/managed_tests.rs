@@ -677,3 +677,39 @@ fn deleting_incomplete_managed_intent_never_releases_ownership() {
     );
     assert_eq!(reservations(&store), 1);
 }
+
+#[test]
+fn clean_shutdown_interrupts_a_queued_run_without_fencing_its_workspace() {
+    let (_directory, mut store, _repo, task) = fixture();
+    store.config.codex.command = "/bin/sh".into();
+    store
+        .handle(&request(
+            "queued",
+            Operation::Run {
+                id: task.id.clone(),
+                expected_revision: task.revision,
+                prompt: "Queued while the daemon stops".into(),
+            },
+        ))
+        .expect("accepted lead intent");
+    store
+        .interrupt_queued_run()
+        .expect("final shutdown job after the supervisor exits");
+    let saved = todo(&store.connection, &task.id).expect("interrupted task");
+    let run = saved.execution.expect("retained intent");
+    assert!(matches!(
+        run.phase,
+        crate::core::execution::Phase::Interrupted { stopped: true, .. }
+    ));
+    assert!(run.process.is_none());
+    store
+        .handle(&request(
+            "replacement",
+            Operation::Run {
+                id: task.id,
+                expected_revision: saved.revision,
+                prompt: "Run again in the same workspace".into(),
+            },
+        ))
+        .expect("clean interruption leaves no workspace fence");
+}

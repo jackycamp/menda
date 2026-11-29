@@ -3,13 +3,12 @@
 mod output;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::mpsc;
 
 use anyhow::{Result, bail};
 use eframe::egui::{self, Ui};
 
-use crate::core::execution::{Execution, Phase};
+use crate::core::execution::{Phase, Summary};
 use crate::ipc::{Operation, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
@@ -18,57 +17,38 @@ use super::terminal::Sessions;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct State {
     pub revision: i64,
-    pub latest: Option<Run>,
+    pub latest: Option<Summary>,
 }
 
 impl State {
     pub fn saved(task: &Todo) -> Self {
         Self {
             revision: task.revision,
-            latest: task.execution.as_ref().and_then(Run::from_execution),
+            latest: task
+                .latest_run
+                .clone()
+                .or_else(|| task.execution.as_ref().and_then(Summary::from_run)),
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Run {
-    id: String,
-    phase: Phase,
-    has_session: bool,
-    stop_requested: bool,
-    directory: PathBuf,
+fn run_label(run: &Summary) -> &'static str {
+    match run.phase {
+        Phase::LaunchIntended => "Starting",
+        Phase::Running => "Running",
+        Phase::Cancelling => "Stopping",
+        Phase::Finished { stopped: false, .. } => "Termination unconfirmed",
+        Phase::Finished { success: true, .. } => "Finished",
+        Phase::Finished { .. } if run.cancellation_requested => "Stopped",
+        Phase::Finished { .. } => "Failed",
+        Phase::Interrupted { .. } => "Interrupted",
+    }
 }
 
-impl Run {
-    fn from_execution(execution: &Execution) -> Option<Self> {
-        let lead = execution.lead.as_ref()?;
-        Some(Self {
-            id: execution.id.clone(),
-            phase: execution.phase.clone(),
-            has_session: lead.session_id.is_some(),
-            stop_requested: execution.cancellation_requested,
-            directory: lead.workspace.path.clone(),
-        })
-    }
-
-    fn label(&self) -> &'static str {
-        match self.phase {
-            Phase::LaunchIntended => "Starting",
-            Phase::Running => "Running",
-            Phase::Cancelling => "Stopping",
-            Phase::Finished { stopped: false, .. } => "Termination unconfirmed",
-            Phase::Finished { success: true, .. } => "Finished",
-            Phase::Finished { .. } if self.stop_requested => "Stopped",
-            Phase::Finished { .. } => "Failed",
-            Phase::Interrupted { .. } => "Interrupted",
-        }
-    }
-
-    fn detail(&self) -> Option<&str> {
-        match &self.phase {
-            Phase::Finished { reason, .. } | Phase::Interrupted { reason, .. } => Some(reason),
-            _ => None,
-        }
+fn run_detail(run: &Summary) -> Option<&str> {
+    match &run.phase {
+        Phase::Finished { reason, .. } | Phase::Interrupted { reason, .. } => Some(reason),
+        _ => None,
     }
 }
 
@@ -179,7 +159,7 @@ impl Card {
             if let Some(run) = latest.filter(|run| run.phase.active())
                 && ui
                     .add_enabled(
-                        connected && !pending && !run.stop_requested,
+                        connected && !pending && !run.cancellation_requested,
                         egui::Button::new("Stop"),
                     )
                     .clicked()
@@ -207,9 +187,9 @@ impl Card {
         }
 
         if let Some(run) = latest {
-            ui.label(egui::RichText::new(format!("Codex · {}", run.label())).strong())
+            ui.label(egui::RichText::new(format!("Codex · {}", run_label(run))).strong())
                 .on_hover_text(format!("Run workspace: {}", run.directory.display()));
-            if let Some(detail) = run.detail() {
+            if let Some(detail) = run_detail(run) {
                 ui.label(detail);
             }
             if self
@@ -226,12 +206,13 @@ impl Card {
             if let Some(output) = &mut self.output {
                 output.show(ui, run.phase.active(), connected);
             }
-            if connected && run.phase.stopped() && run.has_session {
+            if connected && run.phase.stopped() && run.session_id.is_some() {
                 terminals.task_button(ui, id, &run.id, paths, title);
             }
         } else {
             self.output = None;
         }
+        terminals.earlier_buttons(ui, id, latest.map(|run| run.id.as_str()));
         if let Some(operation) = operation {
             draft.error = None;
             match start_command(ui.ctx().clone(), id.to_owned(), paths.clone(), operation) {

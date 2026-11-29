@@ -169,6 +169,57 @@ impl Sessions {
         }
     }
 
+    pub(super) fn earlier_buttons(&mut self, ui: &mut Ui, task: &str, latest: Option<&str>) {
+        let mut live: Vec<_> = self
+            .slots
+            .iter()
+            .filter_map(|(key, slot)| {
+                (key.task == task
+                    && Some(key.run.as_str()) != latest
+                    && matches!(slot, Slot::Open(session) if !session.terminal.ended()))
+                .then_some(key)
+            })
+            .collect();
+        if live.is_empty() {
+            return;
+        }
+        live.sort_unstable_by(|left, right| left.run.cmp(&right.run));
+        let mut show = None;
+        let mut close = None;
+        egui::CollapsingHeader::new("Earlier terminals")
+            .id_salt(task)
+            .default_open(true)
+            .show(ui, |ui| {
+                for key in live {
+                    ui.push_id(&key.run, |ui| {
+                        let short_id: String = key.run.chars().take(8).collect();
+                        ui.label(format!("Run {short_id}"));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button("Show earlier terminal")
+                                .on_hover_text(&key.run)
+                                .clicked()
+                            {
+                                show = Some(key.clone());
+                            }
+                            if ui
+                                .button("Close earlier terminal")
+                                .on_hover_text(&key.run)
+                                .clicked()
+                            {
+                                close = Some(key.clone());
+                            }
+                        });
+                    });
+                }
+            });
+        if let Some(key) = show {
+            self.show(ui.ctx(), key);
+        } else if let Some(key) = close {
+            self.slots.remove(&key);
+        }
+    }
+
     pub(super) fn panel_size(&self, ctx: &Context) -> Vec2 {
         let screen = ctx.screen_rect();
         vec2(

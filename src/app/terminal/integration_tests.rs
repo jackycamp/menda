@@ -313,4 +313,23 @@ fn a_new_run_on_the_same_task_opens_its_own_terminal() {
         contains(app, &task.id, &second.id, "Second exchange")
     });
     assert!(!contains(&app, &task.id, &second.id, "First exchange"));
+    click(&ctx, &mut app, "Hide");
+    let old_session = first
+        .lead
+        .expect("lead provider")
+        .session_id
+        .expect("old session");
+    let old_pid = fixture.pid(&old_session);
+    assert!(
+        test_kill_process(old_pid).is_ok(),
+        "hiding keeps the earlier terminal alive"
+    );
+    click(&ctx, &mut app, "Show earlier terminal");
+    assert!(app.terminals.shown());
+    assert!(contains(&app, &task.id, &first.id, "First exchange"));
+    assert_eq!(fixture.pid(&old_session), old_pid);
+    click(&ctx, &mut app, "Hide");
+    click(&ctx, &mut app, "Close earlier terminal");
+    assert_eq!(test_kill_process(old_pid), Err(rustix::io::Errno::SRCH));
+    assert!(!card_text(&ctx, &mut app, "Show earlier terminal"));
 }

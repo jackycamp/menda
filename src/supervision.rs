@@ -5,20 +5,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use tokio::sync::{Notify, broadcast, watch};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Exit {
+    Drained,
+    FinalizationFailed,
+}
+
 pub(crate) async fn run(
     database: Database,
     wake: Arc<Notify>,
     changes: broadcast::Sender<()>,
     mut shutdown: watch::Receiver<bool>,
-) {
+) -> Exit {
     loop {
         tokio::select! {
             _ = wake.notified() => {}
             _ = shutdown.changed() => {}
         }
         if *shutdown.borrow() {
-            interrupt_queued(&database, &changes).await;
-            return;
+            return Exit::Drained;
         }
         let execution = match database.dispatch().await {
             Ok(Dispatch::Launch(execution)) => {
@@ -31,6 +36,9 @@ pub(crate) async fn run(
                 continue;
             }
         };
+        if *shutdown.borrow() {
+            return Exit::Drained;
+        }
         let id = execution.id.clone();
         let lead = execution.lead.is_some();
         let stop = Arc::new(AtomicU8::new(0));
@@ -109,34 +117,12 @@ pub(crate) async fn run(
             // capacity and startup reconciliation fences the unfinished execution.
             eprintln!("mendad: execution finalization failed; dispatch stopped: {error}");
             let _ = changes.send(());
-            return;
+            return Exit::FinalizationFailed;
         }
         let _ = changes.send(());
         wake.notify_one();
         if *shutdown.borrow() {
-            interrupt_queued(&database, &changes).await;
-            return;
+            return Exit::Drained;
         }
-    }
-}
-
-async fn interrupt_queued(database: &Database, changes: &broadcast::Sender<()>) {
-    // The supervisor has not spawned a process for a queued run at this point.
-    // Restart recovery still fences intents left behind by a crash.
-    match database
-        .execution(
-            None,
-            Update::Interrupted {
-                stopped: true,
-                reason: "Daemon shutdown interrupted the run before launch.".into(),
-            },
-        )
-        .await
-    {
-        Ok(Some(_)) => {
-            let _ = changes.send(());
-        }
-        Ok(None) => {}
-        Err(error) => eprintln!("mendad: could not record interruption of queued run: {error}"),
     }
 }

@@ -5,7 +5,7 @@ use std::path::Path;
 use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
-use super::{Store, load, persist, timestamp, todo};
+use super::{Store, persist, timestamp, todo};
 use crate::core::execution::{Execution, Lead, Phase, Spec, Update};
 use crate::core::settings::Provider;
 use crate::core::workspace::Identity;
@@ -46,6 +46,7 @@ pub(in crate::storage::store) fn run(
         ));
     }
     let workspace = workspace(transaction, &task)?;
+    ensure_workspace_not_fenced(transaction, &workspace)?;
     let agent = config.agent(Provider::Codex);
     let run_id = Uuid::new_v4().to_string();
     let execution = Execution {
@@ -113,6 +114,28 @@ fn workspace(connection: &Connection, task: &Todo) -> Result<Identity, Fault> {
     Ok(identity)
 }
 
+fn ensure_workspace_not_fenced(connection: &Connection, workspace: &Identity) -> Result<(), Fault> {
+    let mut statement = connection.prepare(
+        "SELECT json_extract(record,'$.lead.workspace') FROM executions
+         WHERE json_type(record,'$.lead')='object'
+           AND json_extract(record,'$.phase.phase') IN ('interrupted','finished')
+           AND coalesce(json_extract(record,'$.phase.stopped'),0)=0",
+    )?;
+    for row in statement.query_map([], |row| row.get::<_, String>(0))? {
+        let prior: Identity = serde_json::from_str(&row?)?;
+        let same_directory = prior.device == workspace.device && prior.inode == workspace.inode;
+        let overlapping_path =
+            prior.path.starts_with(&workspace.path) || workspace.path.starts_with(&prior.path);
+        if same_directory || overlapping_path {
+            return Err(Fault::new(
+                "workspace_fenced",
+                "Menda cannot confirm that an earlier run in this workspace stopped.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn verify_workspace(workspace: &Identity) -> Result<(), Fault> {
     if !workspace.path.is_dir() || crate::worktrees::identity(&workspace.path)? != *workspace {
         return Err(Fault::new(
@@ -124,9 +147,8 @@ pub(super) fn verify_workspace(workspace: &Identity) -> Result<(), Fault> {
 }
 
 fn owned(connection: &Connection, id: &str, run_id: &str) -> Result<Execution, Fault> {
-    let _ = todo(connection, id)?;
-    let run = load(connection, run_id)?;
-    if run.workstream_id != id || run.lead.is_none() {
+    let run = super::owned(connection, id, run_id)?;
+    if run.lead.is_none() {
         return Err(Fault::new(
             "not_found",
             "Agent run does not belong to this task.",

@@ -85,6 +85,12 @@ pub(crate) enum Operation {
     },
     GetExecutions {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    GetExecution {
+        id: String,
+        execution_id: String,
     },
     ReadLog {
         execution_id: String,
@@ -258,6 +264,11 @@ pub(crate) enum ResponseBody {
     Executions {
         id: String,
         executions: Vec<crate::core::execution::Execution>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+    },
+    Execution {
+        execution: Box<crate::core::execution::Execution>,
     },
     Log {
         execution_id: String,

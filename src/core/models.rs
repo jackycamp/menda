@@ -56,6 +56,8 @@ pub(crate) struct Todo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution: Option<super::execution::Execution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) latest_run: Option<super::execution::Summary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) managed: Option<super::workspace::Managed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) planned: Option<super::settings::Planned>,
@@ -73,6 +75,18 @@ pub(crate) struct Todo {
 }
 
 impl Todo {
+    /// Keep invocation details on explicit reads, not map snapshots and live events.
+    pub(crate) fn project_run(&mut self) {
+        if let Some(summary) = self
+            .execution
+            .as_ref()
+            .and_then(super::execution::Summary::from_run)
+        {
+            self.latest_run = Some(summary);
+            self.execution = None;
+        }
+    }
+
     /// A supervised run needs an objective. A manual session can use a title-only task.
     pub(crate) fn validate_supervised_start(&self) -> Result<(), &'static str> {
         if self.objective.trim().is_empty() {

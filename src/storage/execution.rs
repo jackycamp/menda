@@ -60,26 +60,74 @@ pub(super) fn load(connection: &Connection, id: &str) -> Result<Execution, Fault
         .ok_or_else(|| Fault::new("not_found", "execution does not exist"))?;
     Ok(serde_json::from_str(&json)?)
 }
-pub(super) fn history(connection: &Connection, id: &str) -> Result<Vec<Execution>, Fault> {
-    let mut query = connection
-        .prepare("SELECT record FROM executions WHERE workstream_id=?1 ORDER BY rowid")?;
-    let mut records = Vec::new();
-    let mut size = 0;
-    for row in query.query_map([id], |r| r.get::<_, String>(0))? {
-        let json = row?;
-        size += json.len();
-        if size > crate::ipc::protocol::MAX_RESPONSE / 2 {
-            return Err(Fault::new(
-                "history_limit",
-                "Execution history exceeds the bounded response limit; retained artifacts remain available",
-            ));
-        }
-        records.push(json);
+pub(super) fn owned(
+    connection: &Connection,
+    id: &str,
+    execution_id: &str,
+) -> Result<Execution, Fault> {
+    let record: Option<String> = connection
+        .query_row(
+            "SELECT e.record FROM executions e JOIN tasks t ON t.id=e.workstream_id
+             WHERE e.id=?1 AND t.id=?2 AND t.deleted_at IS NULL",
+            params![execution_id, id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let execution: Execution = serde_json::from_str(
+        &record
+            .ok_or_else(|| Fault::new("not_found", "Execution does not belong to this task."))?,
+    )?;
+    if execution.workstream_id != id || execution.id != execution_id {
+        return Err(Fault::new(
+            "execution",
+            "Saved execution identity does not match its owner.",
+        ));
     }
-    records
-        .into_iter()
-        .map(|s| serde_json::from_str(&s).map_err(Into::into))
-        .collect()
+
+    Ok(execution)
+}
+
+pub(super) fn history(
+    connection: &Connection,
+    id: &str,
+    after: Option<&str>,
+) -> Result<(Vec<Execution>, Option<String>), Fault> {
+    let start = if let Some(after) = after {
+        connection
+            .query_row(
+                "SELECT rowid FROM executions WHERE id=?1 AND workstream_id=?2",
+                params![after, id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .ok_or_else(|| {
+                Fault::new("not_found", "History cursor does not belong to this task.")
+            })?
+    } else {
+        0
+    };
+    let mut query = connection.prepare(
+        "SELECT record FROM executions WHERE workstream_id=?1 AND rowid>?2 ORDER BY rowid",
+    )?;
+    let mut records: Vec<Execution> = Vec::new();
+    let mut size = 0;
+    for row in query.query_map(params![id, start], |r| r.get::<_, String>(0))? {
+        let record: Execution = serde_json::from_str(&row?)?;
+        let bytes = serde_json::to_vec(&record)?.len() + 1;
+        if size + bytes > crate::ipc::protocol::MAX_RESPONSE / 2 {
+            let previous = records.last().ok_or_else(|| {
+                Fault::new(
+                    "history_limit",
+                    "A saved execution exceeds the history page size.",
+                )
+            })?;
+            let next = previous.id.clone();
+            return Ok((records, Some(next)));
+        }
+        records.push(record);
+        size += bytes;
+    }
+    Ok((records, None))
 }
 fn persist(
     transaction: &Transaction<'_>,
@@ -97,7 +145,11 @@ fn persist(
         "UPDATE executions SET record=?1,active=?2 WHERE id=?3",
         params![
             serde_json::to_string(execution)?,
-            !execution.phase.stopped(),
+            if execution.lead.is_some() {
+                execution.phase.active()
+            } else {
+                !execution.phase.stopped()
+            },
             execution.id
         ],
     )?;
@@ -201,10 +253,6 @@ impl Store {
                 Dispatch::Idle => return Ok(None),
             }
         };
-        if id.is_none() && matches!(update, Update::Interrupted { .. }) && execution.lead.is_none()
-        {
-            return Ok(None);
-        }
         if matches!(update, Update::Inspect)
             && id.is_some()
             && matches!(execution.phase, Phase::LaunchIntended)
@@ -297,6 +345,22 @@ impl Store {
         transaction.commit()?;
         Ok(Some(execution))
     }
+    /// After a clean supervisor exit, complete any lead intent that never spawned.
+    pub(crate) fn interrupt_queued_run(&mut self) -> Result<(), Fault> {
+        if let Dispatch::Launch(run) = self.dispatch()?
+            && run.lead.is_some()
+        {
+            self.lead_update(
+                *run,
+                Update::Interrupted {
+                    stopped: true,
+                    reason: "Daemon shutdown interrupted the run before launch.".into(),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn interrupt_executions(&mut self) -> Result<(), Fault> {
         let records = {
             let mut stmt = self
@@ -308,6 +372,13 @@ impl Store {
         for record in records {
             let mut execution: Execution = serde_json::from_str(&record)?;
             if matches!(execution.phase, Phase::Interrupted { .. }) {
+                // Earlier versions kept interrupted lead runs in the runtime slot.
+                if execution.lead.is_some() {
+                    self.connection.execute(
+                        "UPDATE executions SET active=0 WHERE id=?1",
+                        [&execution.id],
+                    )?;
+                }
                 continue;
             }
             let observation = execution

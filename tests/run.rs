@@ -73,7 +73,7 @@ fn run(daemon: &Daemon, task: &Value, key: &str) -> Value {
     let response = daemon.client().call(&run_request(task, key, PROMPT));
     assert_eq!(response["kind"], "mutation", "{response}");
     assert_eq!(response["change"]["todo"]["status"], "todo");
-    response["change"]["todo"]["execution"].clone()
+    response["change"]["todo"]["latest_run"].clone()
 }
 
 fn status(daemon: &Daemon, task: &Value) -> Value {
@@ -138,7 +138,10 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
             .iter()
             .find(|event| event["event_type"] == "RunQueued")
         {
-            assert_eq!(queued["payload"]["todo"]["execution"]["id"], reserved["id"]);
+            assert_eq!(
+                queued["payload"]["todo"]["latest_run"]["id"],
+                reserved["id"]
+            );
             break;
         }
     }
@@ -195,7 +198,10 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
         std::thread::sleep(Duration::from_millis(20));
     }
     let replay = new_client.call(&run_request(&task, "literal", PROMPT));
-    assert_eq!(replay["change"]["todo"]["execution"]["id"], execution["id"]);
+    assert_eq!(
+        replay["change"]["todo"]["latest_run"]["id"],
+        execution["id"]
+    );
 
     release(&daemon, &execution);
     let finished = wait(&daemon, &task, |value| {
@@ -264,6 +270,14 @@ fn stop_targets_the_saved_run_and_old_controls_cannot_stop_a_new_run() {
     daemon.stop();
 }
 
+struct OwnedFixtureGroup(rustix::process::Pid);
+
+impl Drop for OwnedFixtureGroup {
+    fn drop(&mut self) {
+        let _ = rustix::process::kill_process_group(self.0, rustix::process::Signal::KILL);
+    }
+}
+
 #[test]
 fn shutdown_marks_interruption_and_crash_fences_an_unconfirmed_writer() {
     for crash in [false, true] {
@@ -286,7 +300,8 @@ fn shutdown_marks_interruption_and_crash_fences_an_unconfirmed_writer() {
                 .as_i64()
                 .expect("test provider group") as i32;
             let group = rustix::process::Pid::from_raw(group).expect("positive fixture group");
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            let _reap = OwnedFixtureGroup(group);
+            assert!(rustix::process::test_kill_process(group).is_ok());
             assert_eq!(interrupted["phase"]["stopped"], false);
             assert_eq!(reply["code"], "busy");
             let current = status(&daemon, &task);
@@ -294,7 +309,42 @@ fn shutdown_marks_interruption_and_crash_fences_an_unconfirmed_writer() {
                 daemon
                     .client()
                     .call(&run_request(&current, "fenced", PROMPT))["code"],
-                "capacity"
+                "workspace_fenced"
+            );
+            let sibling = create(&daemon, "Same unsafe workspace", [0, 1]);
+            assert_eq!(
+                daemon
+                    .client()
+                    .call(&run_request(&sibling, "fenced-sibling", PROMPT))["code"],
+                "workspace_fenced"
+            );
+
+            let path = daemon.directory.path().join("unrelated");
+            let cloned = std::process::Command::new("git")
+                .args(["clone", "--quiet", "--"])
+                .arg(daemon.repo_path())
+                .arg(&path)
+                .status()
+                .expect("clone isolated workspace");
+            assert!(cloned.success());
+            let mut client = daemon.client();
+            let saved = client.call(&json!({
+                "version":9,"request_id":"unrelated","kind":"create_todo",
+                "draft":{"repo_path":path,"title":"Unrelated","objective":"Verify separate workspace"}
+            }));
+            assert_eq!(saved["kind"], "mutation", "{saved}");
+            let unrelated = &saved["change"]["todo"];
+            run(&daemon, unrelated, "unrelated-run");
+            let independent = running(&daemon, unrelated);
+            release(&daemon, &independent);
+            let finished = wait(&daemon, unrelated, |value| {
+                value["phase"]["phase"] == "finished"
+            });
+            assert_eq!(finished["phase"]["success"], true);
+            assert_eq!(session(&daemon, &task, &interrupted)["code"], "busy");
+            assert!(
+                rustix::process::test_kill_process(group).is_ok(),
+                "Menda did not signal the unknown writer."
             );
         } else {
             assert_eq!(interrupted["phase"]["stopped"], true);
@@ -303,4 +353,107 @@ fn shutdown_marks_interruption_and_crash_fences_an_unconfirmed_writer() {
         assert_eq!(interrupted["id"], execution["id"]);
         daemon.stop();
     }
+}
+
+#[test]
+fn large_prompts_keep_the_feed_compact_and_full_history_paged() {
+    let mut daemon = harness();
+    let root_task = create(&daemon, "Repeated run", [0, 0]);
+    let mut client = daemon.client();
+    let initial = client.call(&request("snapshot", "before"));
+    assert_eq!(initial["kind"], "snapshot");
+    let prompt = format!("  $asd-ste {} Ω\n", "p".repeat(60 * 1024));
+    let mut history = Vec::new();
+    for index in 0..9 {
+        let created = client.call(&json!({
+            "version":9,"request_id":format!("task-{index}"),"kind":"create_territory_task",
+            "project_id":root_task["project_id"],"title":format!("Prompt {index}"),
+        }));
+        assert_eq!(created["kind"], "mutation", "{created}");
+        for (tag, task) in [
+            ("shared", status(&daemon, &root_task)),
+            ("separate", created["change"]["todo"].clone()),
+        ] {
+            let accepted = client.call(&run_request(&task, &format!("{tag}-{index}"), &prompt));
+            assert_eq!(accepted["kind"], "mutation", "{accepted}");
+            assert!(
+                accepted["change"]["todo"]["execution"].is_null(),
+                "receipts do not carry the full run"
+            );
+            let current = running(&daemon, &task);
+            release(&daemon, &current);
+            let finished = wait(&daemon, &task, |value| {
+                value["phase"]["phase"] == "finished"
+            });
+            assert_eq!(finished["phase"]["success"], true);
+            if tag == "shared" {
+                history.push(finished["id"].clone());
+            }
+        }
+    }
+
+    let snapshot = client.call(&request("snapshot", "after"));
+    assert_eq!(snapshot["kind"], "snapshot", "{snapshot}");
+    let tasks = snapshot["todos"].as_array().expect("saved tasks");
+    assert_eq!(tasks.len(), 10);
+    assert!(
+        tasks
+            .iter()
+            .all(|task| task["latest_run"]["id"].is_string() && task["execution"].is_null())
+    );
+    let mut subscriber = daemon.client();
+    let mut segment = subscriber.call(
+        &json!({"version":9,"request_id":"replay","kind":"subscribe","after":initial["cursor"]}),
+    );
+    let mut published = 0;
+    loop {
+        assert_eq!(segment["kind"], "events", "{segment}");
+        for event in segment["events"].as_array().expect("ordered replay") {
+            if event["event_type"] == "RunFinished" {
+                assert!(event["payload"]["todo"]["execution"].is_null());
+                assert_eq!(
+                    event["payload"]["todo"]["latest_run"]["phase"]["success"],
+                    true
+                );
+                published += 1;
+            }
+        }
+        if segment["cursor"] == snapshot["cursor"] {
+            break;
+        }
+        segment = subscriber.receive();
+    }
+    assert_eq!(published, 18);
+
+    let mut after = Value::Null;
+    let mut saved = Vec::new();
+    let mut pages = 0;
+    loop {
+        let page = client.call(&json!({"version":9,"request_id":"history","kind":"get_executions","id":root_task["id"],"after":after}));
+        assert_eq!(page["kind"], "executions");
+        for entry in page["executions"].as_array().expect("history page") {
+            assert_eq!(entry["spec"]["prompt"], prompt);
+            saved.push(entry["id"].clone());
+        }
+        pages += 1;
+        after = page["next"].clone();
+        if after.is_null() {
+            break;
+        }
+        assert!(pages < 10);
+    }
+    assert!(pages > 1);
+    assert_eq!(saved, history);
+    let exact = client.call(&json!({"version":9,"request_id":"exact","kind":"get_execution","id":root_task["id"],"execution_id":history[0]}));
+    assert_eq!(exact["execution"]["spec"]["prompt"], prompt);
+    let preview = client.call(&json!({"version":9,"request_id":"preview","kind":"read_preview","id":root_task["id"],"execution_id":history[0]}));
+    assert_eq!(preview["kind"], "preview", "{preview}");
+    assert_eq!(preview["preview"]["text"], "Fixture reply.");
+    let other = tasks
+        .iter()
+        .find(|task| task["id"] != root_task["id"])
+        .expect("other task");
+    let wrong_owner = client.call(&json!({"version":9,"request_id":"invalid-preview","kind":"read_preview","id":other["id"],"execution_id":history[0]}));
+    assert_eq!(wrong_owner["code"], "not_found");
+    daemon.stop();
 }

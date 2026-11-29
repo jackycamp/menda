@@ -500,13 +500,15 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
             .handle(&request(
                 "executions",
                 Operation::GetExecutions {
-                    id: "z-task".into()
+                    id: "z-task".into(),
+                    after: None,
                 }
             ))
             .expect("read migrated execution history"),
         ResponseBody::Executions {
             id: "z-task".into(),
-            executions: history.into()
+            executions: history.into(),
+            next: None,
         }
     );
 }

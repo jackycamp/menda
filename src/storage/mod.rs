@@ -17,6 +17,7 @@ const DATABASE_QUEUE: usize = 32;
 enum Job {
     Dispatch(oneshot::Sender<Result<crate::core::execution::Dispatch, crate::ipc::Fault>>),
     Request(Request, oneshot::Sender<Response>),
+    InterruptQueuedRun(oneshot::Sender<Result<(), crate::ipc::Fault>>),
     Execution {
         id: Option<String>,
         update: crate::core::execution::Update,
@@ -56,6 +57,9 @@ impl Database {
                     Job::Request(request, response) => {
                         let body = store.handle(&request).unwrap_or_else(Into::into);
                         let _ = response.send(Response::new(request.request_id, body));
+                    }
+                    Job::InterruptQueuedRun(response) => {
+                        let _ = response.send(store.interrupt_queued_run());
                     }
                     Job::Execution {
                         id,
@@ -101,6 +105,17 @@ impl Database {
             .await?
             .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))
     }
+    pub(crate) async fn interrupt_queued_run(&self) -> Result<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.sender
+            .send(Job::InterruptQueuedRun(sender))
+            .await
+            .context("database worker unavailable")?;
+        receiver
+            .await?
+            .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))
+    }
+
     pub(crate) async fn request(&self, request: Request) -> Result<Response> {
         let (sender, receiver) = oneshot::channel();
         self.sender

@@ -72,12 +72,18 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
     // releasing ownership. No work is dispatched on shutdown or subsequent start.
     drop(listener);
     let _ = stop_sender.send(true);
-    let _ = supervisor.await;
     clients.abort_all();
     while clients.join_next().await.is_some() {}
+    // A connection can already have sent a database job when shutdown begins.
+    // Enqueue this final job after both producers stop so it observes their writes.
+    let queued = match supervisor.await {
+        Ok(crate::supervision::Exit::Drained) => database.interrupt_queued_run().await,
+        Ok(crate::supervision::Exit::FinalizationFailed) => Ok(()),
+        Err(error) => Err(error.into()),
+    };
     drop(database);
     worker.await?;
-    result
+    result.and(queued)
 }
 
 async fn connection(
@@ -164,25 +170,21 @@ async fn connection(
                 let read = crate::ipc::Request {
                     version: crate::ipc::VERSION,
                     request_id: uuid::Uuid::new_v4().to_string(),
-                    operation: Operation::GetExecutions { id: id.clone() },
+                    operation: Operation::GetExecution {
+                        id: id.clone(),
+                        execution_id: execution_id.clone(),
+                    },
                 };
-                let records = database.request(read).await?;
-                let body = match records.body {
-                    ResponseBody::Executions { executions, .. } => {
-                        if let Some(execution) = executions
-                            .into_iter()
-                            .find(|value| value.id == *execution_id)
+                let record = database.request(read).await?;
+                let body = match record.body {
+                    ResponseBody::Execution { execution } => {
+                        match tokio::task::spawn_blocking(move || {
+                            crate::runner::preview::read(&execution)
+                        })
+                        .await
                         {
-                            match tokio::task::spawn_blocking(move || {
-                                crate::runner::preview::read(&execution)
-                            })
-                            .await
-                            {
-                                Ok(preview) => ResponseBody::Preview { preview },
-                                Err(error) => Fault::new("preview", error.to_string()).into(),
-                            }
-                        } else {
-                            Fault::new("not_found", "execution does not belong to this task").into()
+                            Ok(preview) => ResponseBody::Preview { preview },
+                            Err(error) => Fault::new("preview", error.to_string()).into(),
                         }
                     }
                     other => other,

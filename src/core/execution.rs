@@ -110,6 +110,31 @@ pub(crate) struct Lead {
     pub(crate) session_id: Option<String>,
 }
 
+/// The bounded run fields needed by a task card and its status subscription.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct Summary {
+    pub(crate) id: String,
+    pub(crate) phase: Phase,
+    pub(crate) cancellation_requested: bool,
+    pub(crate) provider: super::settings::Provider,
+    pub(crate) directory: PathBuf,
+    pub(crate) session_id: Option<String>,
+}
+
+impl Summary {
+    pub(crate) fn from_run(execution: &Execution) -> Option<Self> {
+        let lead = execution.lead.as_ref()?;
+        Some(Self {
+            id: execution.id.clone(),
+            phase: execution.phase.clone(),
+            cancellation_requested: execution.cancellation_requested,
+            provider: lead.provider,
+            directory: lead.workspace.path.clone(),
+            session_id: lead.session_id.clone(),
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Execution {
     pub(crate) id: String,

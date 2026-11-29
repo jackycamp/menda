@@ -377,13 +377,18 @@ impl Store {
                     )?
                 }
             }
-            Operation::GetExecutions { id } => {
+            Operation::GetExecutions { id, after } => {
                 let _ = todo(&transaction, id)?;
+                let (executions, next) = execution::history(&transaction, id, after.as_deref())?;
                 ResponseBody::Executions {
                     id: id.clone(),
-                    executions: execution::history(&transaction, id)?,
+                    executions,
+                    next,
                 }
             }
+            Operation::GetExecution { id, execution_id } => ResponseBody::Execution {
+                execution: Box::new(execution::owned(&transaction, id, execution_id)?),
+            },
             Operation::ReadLog { .. } => {
                 return Err(Fault::new(
                     "internal_error",
@@ -662,6 +667,7 @@ fn create(
         exec: None,
         checkout: None,
         execution: None,
+        latest_run: None,
         managed: None,
         workflow: None,
         planned: Some(prepare_planned(
@@ -762,9 +768,10 @@ fn record_change(
     transaction: &Transaction<'_>,
     database_id: &str,
     kind: &str,
-    change: Change,
+    mut change: Change,
     now: i64,
 ) -> Result<ResponseBody, Fault> {
+    change.todo.project_run();
     transaction.execute(
         "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,?3,?4,?5)",
         params![
@@ -802,6 +809,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
         exec: read_json(row, 14)?,
         managed: read_json(row, 11)?,
         execution: read_json(row, 12)?,
+        latest_run: None,
         checkout: read_json(row, 13)?,
         workflow: read_json(row, 9)?,
         planned: read_json(row, 8)?,
@@ -875,7 +883,11 @@ fn bounded_rows<T: Serialize>(
 
 fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
     let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,workflow,status,managed,(SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),checkout,production FROM tasks WHERE deleted_at IS NULL ORDER BY rowid")?;
-    bounded_rows(statement.query_map([], read_todo)?)
+    bounded_rows(statement.query_map([], |row| {
+        let mut task = read_todo(row)?;
+        task.project_run();
+        Ok(task)
+    })?)
 }
 
 fn projects(connection: &Connection) -> Result<Vec<Project>, Fault> {
@@ -901,7 +913,7 @@ fn events(connection: &Connection, after: &Cursor, high: i64) -> Result<Response
     let mut next = after.clone();
     while let Some(row) = rows.next()? {
         let payload: String = row.get(5)?;
-        let event = Event {
+        let mut event = Event {
             sequence: row.get(0)?,
             id: row.get(1)?,
             workstream_id: row.get(2)?,
@@ -909,6 +921,9 @@ fn events(connection: &Connection, after: &Cursor, high: i64) -> Result<Response
             timestamp: row.get(4)?,
             payload: serde_json::from_str(&payload)?,
         };
+        if let crate::ipc::protocol::EventPayload::Todo(change) = &mut event.payload {
+            change.todo.project_run();
+        }
         bytes += serde_json::to_vec(&event)?.len() + 1;
         if bytes > MAX_RESPONSE / 2 {
             break;
