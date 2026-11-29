@@ -3,15 +3,15 @@
 mod activity;
 mod creation;
 mod map;
+mod terminal;
 
 use anyhow::{Result, bail, ensure};
-use eframe::egui::{
-    self, Align2, Color32, Context as UiContext, Frame, Key, Modifiers, RichText, Ui,
-};
+use eframe::egui::{self, Align2, Color32, Context as UiContext, Frame, RichText, Ui};
 
 use self::activity::Feed;
 use self::creation::{Draft, Form};
 use self::map::{Camera, World};
+use self::terminal::{Sessions, Target as TerminalTarget, TaskKey};
 use crate::core::layout::{HexCell, in_bounds};
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::paths::AppPaths;
@@ -100,6 +100,7 @@ struct App {
     camera: Camera,
     selected: Option<HexCell>,
     saved: Option<SavedMap>,
+    terminals: Sessions,
 }
 
 impl App {
@@ -109,10 +110,11 @@ impl App {
             world,
             selected: None,
             saved,
+            terminals: Sessions::default(),
         }
     }
 
-    fn selection_card(&self, ui: &mut Ui, cell: HexCell) -> Option<Draft> {
+    fn selection_card(&mut self, ui: &mut Ui, cell: HexCell) -> Option<Draft> {
         let tile = self.world.tiles.get(&cell);
         let owner = tile
             .map(|tile| tile.project)
@@ -162,7 +164,24 @@ impl App {
             )
             .on_hover_text(task.workspace.display().to_string());
         }
+        let key = TaskKey::new(task.id.as_deref(), cell);
+        self.terminals.task_buttons(
+            ui,
+            || TerminalTarget {
+                key: key.clone(),
+                title: format!("{} / {}", project.name, task.title),
+                workspace: task.workspace.clone(),
+            },
+            &key,
+            self.saved.as_ref().map(|saved| &saved.paths),
+        );
         None
+    }
+
+    fn selected_task(&self) -> Option<TaskKey> {
+        let cell = self.selected?;
+        let task = &self.world.tasks[self.world.tiles.get(&cell)?.task?];
+        Some(TaskKey::new(task.id.as_deref(), cell))
     }
 
     fn draw(&mut self, ctx: &UiContext) {
@@ -190,12 +209,20 @@ impl App {
             .as_ref()
             .and_then(|saved| saved.form.as_ref())
             .is_some_and(Form::is_saving);
-        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) && !saving {
+        if self.terminals.escape(ctx) && !saving {
             self.selected = None;
             if let Some(saved) = &mut self.saved {
                 saved.form = None;
             }
         }
+
+        let selected_task = (!form_open).then(|| self.selected_task()).flatten();
+        self.terminals.sync(ctx, selected_task.as_ref(), |id| {
+            self.world
+                .tasks
+                .iter()
+                .any(|task| task.id.as_deref() == Some(id))
+        });
 
         let animation_time = confirmed.then(|| ctx.input(|input| input.time));
         egui::CentralPanel::default()
@@ -212,7 +239,9 @@ impl App {
                     ui.ctx().request_repaint();
                 }
             });
-        let Some(cell) = self.selected else { return };
+        if self.selected.is_none() && !self.terminals.shown() {
+            return;
+        }
         egui::Area::new(egui::Id::new("task-command"))
             .anchor(Align2::RIGHT_BOTTOM, [-18.0, -18.0])
             .order(egui::Order::Foreground)
@@ -230,6 +259,11 @@ impl App {
                         color: Color32::from_black_alpha(130),
                     })
                     .show(ui, |ui| {
+                        if self.terminals.shown() {
+                            self.terminals.pane(ui, self.terminals.panel_size(ctx));
+                            return;
+                        }
+                        let Some(cell) = self.selected else { return };
                         ui.set_width(322.0);
                         if let Some(saved) = &mut self.saved
                             && let Some(form) = &mut saved.form

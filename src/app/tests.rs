@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, FullOutput, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
+use eframe::egui::{
+    Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2,
+};
 
 use super::*;
 

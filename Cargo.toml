@@ -8,7 +8,7 @@ license = "MIT"
 default-run = "menda"
 
 [features]
-desktop = ["dep:eframe"]
+desktop = ["dep:alacritty_terminal", "dep:eframe"]
 
 [[bin]]
 name = "menda-desktop"
@@ -16,13 +16,15 @@ path = "src/bin/menda-desktop.rs"
 required-features = ["desktop"]
 
 [dependencies]
+alacritty_terminal = { version = "0.25", default-features = false, optional = true }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"], optional = true }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
 crossterm = "0.29"
 anyhow = "1"
 base64 = "0.22"
 png = "0.18"
-vte = { version = "0.15", default-features = false }
+# Alacritty enables std in vte 0.15. Keep a separate bounded parser for Kitty.
+vte = { version = "0.14.1", default-features = false, features = ["no_std"] }
 fs2 = "0.4"
 rusqlite = { version = "0.41", features = ["bundled"] }
 rustix = { version = "1", features = ["process", "fs", "event", "termios"] }
