@@ -8,6 +8,7 @@ use rustix::process::{Pid, test_kill_process};
 
 use super::*;
 use crate::core::models::TodoStatus;
+use crate::core::settings::Provider;
 
 const MARKER: &str = "Keep this $asd-ste marker.";
 
@@ -27,10 +28,15 @@ impl Fixture {
         let repo = repo.canonicalize().expect("canonical fixture checkout");
         let paths =
             AppPaths::prepare(&directory.path().join("data")).expect("prepare fixture data");
-        let codex = program(directory.path());
+        let codex = program(directory.path(), "codex");
+        let claude = program(directory.path(), "claude");
         fs::write(
             paths.root.join("menda.conf"),
-            format!("agent codex command \"{}\"\n", codex.display()),
+            format!(
+                "agent codex command \"{}\"\nagent claude command \"{}\"\n",
+                codex.display(),
+                claude.display(),
+            ),
         )
         .expect("fixture agent commands");
         let daemon = fixture_daemon(paths.clone());
@@ -120,11 +126,20 @@ impl Drop for Fixture {
     }
 }
 
-fn program(directory: &Path) -> PathBuf {
-    let file = directory.join("codex");
+fn program(directory: &Path, name: &str) -> PathBuf {
+    let file = directory.join(name);
     fs::write(
         &file,
         r#"#!/bin/sh
+if [ "$#" -eq 0 ]; then
+    agent="${0##*/}"
+    stty -echo
+    printf '%s\n' "$$" >> "$agent-manual.pid"
+    printf '%s\n' "$PWD" > "$agent-manual.cwd"
+    printf 'manual %s READY\n' "$agent"
+    while IFS= read -r line; do printf 'manual %s REPLY=%s\n' "$agent" "$line"; done
+    exit
+fi
 if [ "$2" = exec ]; then
     id="${MENDA_EXECUTION_ID%?}a"
     [ "$id" != "$MENDA_EXECUTION_ID" ] || id="${MENDA_EXECUTION_ID%?}b"
@@ -197,6 +212,12 @@ fn contains(app: &App, task: &str, run: &str, text: &str) -> bool {
         .is_some_and(|contents| contents.contains(text))
 }
 
+fn manual_contains(app: &App, task: &str, provider: Provider, text: &str) -> bool {
+    app.terminals
+        .manual_text(task, provider)
+        .is_some_and(|output| output.contains(text))
+}
+
 fn card_text(ctx: &UiContext, app: &mut App, label: &str) -> bool {
     find_text(&frame(ctx, app, Vec::new()), label).is_some()
 }
@@ -220,6 +241,132 @@ fn submit(ctx: &UiContext, app: &mut App, prompt: &str) {
     click(ctx, app, "Enter a prompt for Codex");
     frame(ctx, app, vec![Event::Text(prompt.into())]);
     click(ctx, app, "Run");
+}
+
+#[test]
+fn title_only_task_opens_and_reuses_each_manual_provider() {
+    let fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Manual check");
+    assert!(task.objective.is_empty());
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Manual check");
+    assert!(!card_text(&ctx, &mut app, "Open agent session"));
+
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(&ctx, &mut app, "standalone Codex terminal", |app| {
+        app.terminals.shown()
+            && manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
+    });
+    let codex = fixture.pid("codex-manual");
+    input(&ctx, &mut app, "codex note");
+    wait_for(&ctx, &mut app, "Codex terminal keeps local output", |app| {
+        manual_contains(
+            app,
+            &task.id,
+            Provider::Codex,
+            "manual codex REPLY=codex note",
+        )
+    });
+    click(&ctx, &mut app, "Hide");
+
+    click(&ctx, &mut app, "Open Claude Code");
+    wait_for(&ctx, &mut app, "standalone Claude terminal", |app| {
+        app.terminals.shown()
+            && manual_contains(app, &task.id, Provider::Claude, "manual claude READY")
+    });
+    let claude = fixture.pid("claude-manual");
+    assert_ne!(codex, claude);
+    let workspace = fixture.repo.to_str().expect("fixture workspace");
+    for provider in ["codex", "claude"] {
+        let observed = fs::read_to_string(fixture.repo.join(format!("{provider}-manual.cwd")))
+            .expect("manual agent cwd");
+        assert_eq!(observed.trim_end(), workspace);
+    }
+    click(&ctx, &mut app, "Hide");
+
+    click(&ctx, &mut app, "Open Codex");
+    assert!(app.terminals.shown());
+    assert_eq!(fixture.pid("codex-manual"), codex);
+    assert!(manual_contains(
+        &app,
+        &task.id,
+        Provider::Codex,
+        "manual codex REPLY=codex note"
+    ));
+    click(&ctx, &mut app, "Close terminal");
+    assert_eq!(test_kill_process(codex), Err(rustix::io::Errno::SRCH));
+
+    click(&ctx, &mut app, "Open Claude Code");
+    assert!(app.terminals.shown());
+    assert_eq!(fixture.pid("claude-manual"), claude);
+    click(&ctx, &mut app, "Close terminal");
+    assert_eq!(test_kill_process(claude), Err(rustix::io::Errno::SRCH));
+    assert_eq!(
+        fixture.saved(&task.id),
+        task,
+        "manual launches do not change task data"
+    );
+}
+
+#[test]
+fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
+    let fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Run check");
+    fs::write(fixture.repo.join(".hold-run"), "").expect("hold the fixture provider");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Run check");
+    submit(&ctx, &mut app, "Background exchange only");
+    wait_card(&ctx, &mut app, "$ fixture waiting\n");
+    let run = fixture.execution(&task.id);
+    assert!(!card_text(&ctx, &mut app, "Open agent session"));
+
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(
+        &ctx,
+        &mut app,
+        "manual terminal during a background run",
+        |app| {
+            app.terminals.shown()
+                && manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
+        },
+    );
+    let manual = fixture.pid("codex-manual");
+    assert!(!manual_contains(
+        &app,
+        &task.id,
+        Provider::Codex,
+        "Background exchange only"
+    ));
+    assert_eq!(fixture.execution(&task.id), run);
+    click(&ctx, &mut app, "Hide");
+
+    fs::remove_file(fixture.repo.join(".hold-run")).expect("finish the provider");
+    wait_card(&ctx, &mut app, "Open agent session");
+    click(&ctx, &mut app, "Open agent session");
+    wait_for(&ctx, &mut app, "exact background exchange", |app| {
+        contains(app, &task.id, &run.id, "Background exchange only")
+            && contains(app, &task.id, &run.id, "Prior fixture reply.")
+    });
+    let session = fixture
+        .execution(&task.id)
+        .lead
+        .expect("lead")
+        .session_id
+        .expect("session ID");
+    let resumed = fixture.pid(&session);
+    assert_ne!(manual, resumed);
+    assert!(
+        test_kill_process(manual).is_ok(),
+        "exact resume leaves the manual terminal open"
+    );
+    click(&ctx, &mut app, "Close terminal");
+    assert_eq!(test_kill_process(resumed), Err(rustix::io::Errno::SRCH));
+    click(&ctx, &mut app, "Open Codex");
+    assert_eq!(fixture.pid("codex-manual"), manual);
+    click(&ctx, &mut app, "Close terminal");
+    assert_eq!(test_kill_process(manual), Err(rustix::io::Errno::SRCH));
 }
 
 #[test]

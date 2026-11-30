@@ -5,12 +5,13 @@ use std::path::Path;
 use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
+use super::super::task_workspace;
 use super::{Store, persist, read_project, record_change, timestamp, todo};
 use crate::core::execution::{Execution, Lead, Phase, Spec, Update};
 use crate::core::settings::Provider;
 use crate::core::task_report::{Report, SavedStatus, WorkflowReport};
 use crate::core::workspace::Identity;
-use crate::ipc::{Change, Fault, ResponseBody, Todo};
+use crate::ipc::{Change, Fault, ResponseBody};
 
 /// Record a user-authorized run before the supervisor launches the provider.
 pub(in crate::storage::store) fn run(
@@ -46,7 +47,7 @@ pub(in crate::storage::store) fn run(
             "Another run is still active or its termination is unproven.",
         ));
     }
-    let workspace = workspace(transaction, &task)?;
+    let workspace = task_workspace::resolve(transaction, &task)?;
     ensure_workspace_not_fenced(transaction, &workspace)?;
     let agent = config.agent(Provider::Codex);
     let run_id = Uuid::new_v4().to_string();
@@ -88,31 +89,6 @@ pub(in crate::storage::store) fn run(
     persist(transaction, database, &execution, task.status, "RunQueued")
 }
 
-fn workspace(connection: &Connection, task: &Todo) -> Result<Identity, Fault> {
-    let selected = if let Some(managed) = &task.managed
-        && let Some(owned) = &managed.owned
-    {
-        Some(&owned.workspace)
-    } else {
-        task.checkout
-            .as_ref()
-            .filter(|checkout| checkout.preparation_completed_at.is_some())
-            .map(|checkout| &checkout.workspace)
-    };
-    if let Some(selected) = selected {
-        verify_workspace(selected)?;
-        return Ok(selected.clone());
-    }
-    let path: String = connection.query_row(
-        "SELECT repo_path FROM projects WHERE id=?1",
-        [&task.project_id],
-        |row| row.get(0),
-    )?;
-    let identity = crate::worktrees::identity(Path::new(&path))?;
-    verify_workspace(&identity)?;
-    Ok(identity)
-}
-
 fn ensure_workspace_not_fenced(connection: &Connection, workspace: &Identity) -> Result<(), Fault> {
     let mut statement = connection.prepare(
         "SELECT json_extract(record,'$.lead.workspace') FROM executions
@@ -131,16 +107,6 @@ fn ensure_workspace_not_fenced(connection: &Connection, workspace: &Identity) ->
                 "Menda cannot confirm that an earlier run in this workspace stopped.",
             ));
         }
-    }
-    Ok(())
-}
-
-pub(super) fn verify_workspace(workspace: &Identity) -> Result<(), Fault> {
-    if !workspace.path.is_dir() || crate::worktrees::identity(&workspace.path)? != *workspace {
-        return Err(Fault::new(
-            "workspace",
-            "The original workspace no longer matches the saved directory.",
-        ));
     }
     Ok(())
 }
@@ -193,7 +159,7 @@ pub(in crate::storage::store) fn session(
     let session_id = lead
         .session_id
         .ok_or_else(|| Fault::new("session", "The provider did not report a session ID."))?;
-    verify_workspace(&lead.workspace)?;
+    task_workspace::verify(&lead.workspace)?;
     Ok(ResponseBody::RunSession {
         provider: lead.provider,
         session_id,

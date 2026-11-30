@@ -16,6 +16,8 @@ mod reservations;
 mod task_outputs;
 #[path = "task_workflows.rs"]
 mod task_workflows;
+#[path = "task_workspace.rs"]
+mod task_workspace;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -289,6 +291,20 @@ impl Store {
             ));
         }
         let body = match &request.operation {
+            Operation::GetManualLaunch { id, provider } => {
+                if self.mode != ExecutionMode::Preparation {
+                    return Err(Fault::new(
+                        "execution_disabled",
+                        "Manual sessions require normal mode.",
+                    ));
+                }
+                let task = todo(&transaction, id)?;
+                let workspace = task_workspace::resolve(&transaction, &task)?;
+                ResponseBody::ManualLaunch {
+                    directory: workspace.path,
+                    command: self.config.agent(*provider).command,
+                }
+            }
             Operation::GetLayout => ResponseBody::Placements {
                 placements: layout::list(&transaction)?,
             },

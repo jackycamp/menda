@@ -712,3 +712,41 @@ fn clean_shutdown_interrupts_a_queued_run_without_fencing_its_workspace() {
         ))
         .expect("clean interruption leaves no workspace fence");
 }
+
+#[test]
+fn manual_launch_uses_the_saved_workspace_without_binding_a_session() {
+    use crate::core::settings::Provider;
+
+    let (_directory, mut store, repo, task) = fixture();
+    let saved = started(start(&mut store, &task).expect("saved managed workspace"));
+    let workspace = &saved.managed.as_ref().expect("managed workspace").path;
+    assert_ne!(&repo, workspace);
+
+    for (provider, command) in [(Provider::Codex, "codex"), (Provider::Claude, "claude")] {
+        let response = store
+            .handle(&request(
+                command,
+                Operation::GetManualLaunch {
+                    id: saved.id.clone(),
+                    provider,
+                },
+            ))
+            .expect("manual launch context");
+        assert_eq!(
+            response,
+            ResponseBody::ManualLaunch {
+                directory: workspace.clone(),
+                command: command.into(),
+            }
+        );
+    }
+    assert_eq!(
+        todo(&store.connection, &saved.id).expect("saved task"),
+        saved
+    );
+    let bindings: u32 = store
+        .connection
+        .query_row("SELECT count(*) FROM main_sessions", [], |row| row.get(0))
+        .expect("saved bindings");
+    assert_eq!(bindings, 0);
+}

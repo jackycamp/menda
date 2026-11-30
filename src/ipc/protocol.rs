@@ -48,6 +48,10 @@ pub(crate) enum EventPayload {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
+    GetManualLaunch {
+        id: String,
+        provider: crate::core::settings::Provider,
+    },
     GetLayout,
     MoveLayout {
         target: crate::core::layout::Target,
@@ -228,6 +232,10 @@ impl Response {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
+    ManualLaunch {
+        directory: std::path::PathBuf,
+        command: std::path::PathBuf,
+    },
     Placements {
         placements: Vec<crate::core::layout::Placement>,
     },

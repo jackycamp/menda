@@ -93,6 +93,8 @@ impl App {
             }),
             Selection::Task(_, task) => {
                 if let Some(id) = &task.id {
+                    self.terminals
+                        .manual_buttons(ui, id, &self.saved.paths, &task.title);
                     self.runs.show(
                         ui,
                         (id, &task.title),
