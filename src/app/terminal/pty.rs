@@ -22,6 +22,10 @@ const ANSI: [u32; 16] = [
     0xff9a96, 0xb9dea9, 0xffdda3, 0xa2c8fd, 0xe2b6f3, 0xaef1ec, 0xf7faf3,
 ];
 
+#[cfg(test)]
+#[path = "interaction_tests.rs"]
+mod interaction_tests;
+
 #[derive(Clone)]
 struct Listener {
     ctx: egui::Context,
