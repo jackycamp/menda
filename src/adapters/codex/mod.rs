@@ -3,28 +3,13 @@
 mod events;
 pub(crate) use events::{Event, Events};
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::core::settings::{Agent, Effort};
 use crate::ipc::Fault;
 
 pub(crate) fn executable(path: &Path) -> Result<PathBuf, Fault> {
-    let is_executable = |path: &Path| {
-        path.metadata()
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-    };
-    let found = if path.is_absolute() {
-        is_executable(path).then(|| path.to_owned())
-    } else {
-        std::env::var_os("PATH").and_then(|dirs| {
-            std::env::split_paths(&dirs)
-                .filter(|directory| directory.is_absolute())
-                .map(|directory| directory.join(path))
-                .find(|candidate| is_executable(candidate))
-        })
-    };
-    found.ok_or_else(|| {
+    crate::paths::find_executable(path).ok_or_else(|| {
         Fault::new(
             "provider",
             format!(
@@ -81,7 +66,7 @@ fn report_instructions() -> String {
             |path| format!("'{}'", path.replace('\'', "'\\''")),
         );
     format!(
-        "Report meaningful task outcomes with `{menda} task update MESSAGE`. If you cannot proceed, use `{menda} task blocked MESSAGE` with the reason or question. Quote the message as one argument. Do not report routine progress."
+        "Report meaningful task outcomes with `{menda} task update MESSAGE`. If you cannot proceed, use `{menda} task blocked MESSAGE` with the reason or question. Quote the message as one argument. Do not report routine progress. Report outputs with `{menda} task output branch NAME`, `{menda} task output pr URL`, or `{menda} task output file PATH [LINE]`. Report only known PR links. Quote a path as one argument."
     )
 }
 

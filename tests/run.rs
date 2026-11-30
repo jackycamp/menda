@@ -31,10 +31,10 @@ root.mkdir()
 ident = str(uuid.uuid5(uuid.NAMESPACE_OID, run))
 def emit(**event):
     print(json.dumps(event), flush=True)
-def report(command, message, run_id=run):
+def report(*arguments, run_id=run, cwd=None):
     frontend = (folder / "frontend-path").read_text()
     return subprocess.check_output(
-        [frontend, "task", command, message],
+        [frontend, "task", *arguments], cwd=cwd,
         env=dict(os.environ, MENDA_EXECUTION_ID=run_id), text=True,
     )
 def command_result(output, **fields):
@@ -44,6 +44,7 @@ emit(type="turn.started")
 emit(type="item.started", item={"type":"command_execution","command":"fixture work"})
 print("fixture stderr", file=sys.stderr, flush=True)
 reporting = False
+outputs_reported = False
 while not (root / "release").exists():
     if not reporting and (root / "report").exists():
         reporting = True
@@ -55,9 +56,21 @@ while not (root / "release").exists():
         emit(type="item.completed", item=command_result(fake, type="agent_message"))
         emit(type="item.started", item=command_result(fake))
         emit(type="item.completed", item=command_result(fake, exit_code=1, status="failed"))
-        emit(type="item.completed", item=command_result(report("update", "Wrong run.", str(uuid.UUID(int=0)))))
+        emit(type="item.completed", item=command_result(report("update", "Wrong run.", run_id=str(uuid.UUID(int=0)))))
         emit(type="item.completed", item=command_result("MENDA_TASK_REPORT not-json\n"))
         print(json.dumps(dict(type="item.completed", item=command_result(fake))), file=sys.stderr, flush=True)
+    if not outputs_reported and (root / "outputs").exists():
+        outputs_reported = True
+        notes = folder / "output worktree" / "notes"
+        emit(type="item.completed", item=command_result(report("output", "branch", "topic/main")))
+        emit(type="item.completed", item=command_result(report("output", "pr", "https://example.test/repo/pull/42")))
+        emit(type="item.completed", item=command_result(report("output", "file", "Example report.txt", "7", cwd=notes)))
+        for index in range(7):
+            emit(type="item.completed", item=command_result(report("output", "branch", f"report/{index}")))
+        false_output = report("output", "branch", "fake")
+        emit(type="item.completed", item=command_result(false_output, type="agent_message"))
+        emit(type="item.completed", item=command_result(false_output, exit_code=1))
+        emit(type="item.completed", item=command_result(report("output", "branch", "foreign", run_id=str(uuid.UUID(int=0)))))
     time.sleep(0.02)
 emit(type="item.completed", item={"type":"agent_message","text":"Fixture reply."})
 emit(type="turn.completed")
@@ -215,6 +228,7 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
     assert!(instructions.contains("task update MESSAGE"));
     assert!(instructions.contains("task blocked MESSAGE"));
     assert!(instructions.contains("Do not report routine progress."));
+    assert!(instructions.contains("task output file PATH [LINE]"));
     assert_eq!(&args[11..], ["-"]);
 
     assert_eq!(session(&daemon, &task, &execution)["code"], "busy");
@@ -577,5 +591,116 @@ fn large_prompts_keep_the_feed_compact_and_full_history_paged() {
         .expect("other task");
     let wrong_owner = client.call(&json!({"version":9,"request_id":"invalid-preview","kind":"read_preview","id":other["id"],"execution_id":history[0]}));
     assert_eq!(wrong_owner["code"], "not_found");
+    daemon.stop();
+}
+
+#[test]
+fn output_reports_save_paged_task_results_from_the_actual_worktree() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Reported outputs", [0, 0]);
+    let other = create(&daemon, "Other task", [1, 0]);
+    let worktree = daemon.directory.path().join("output worktree");
+    let result = std::process::Command::new("git")
+        .current_dir(daemon.repo_path())
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "worktree",
+            "add",
+            "--detach",
+        ])
+        .arg(&worktree)
+        .output()
+        .expect("create linked fixture worktree");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    fs::create_dir(worktree.join("notes")).expect("fixture subdirectory");
+    fs::write(worktree.join("notes/Example report.txt"), "fixture").expect("fixture output");
+    let worktree = worktree.canonicalize().expect("canonical linked worktree");
+
+    let mut subscriber = daemon.client();
+    let initial =
+        subscriber.call(&json!({"version":9,"request_id":"outputs-feed","kind":"subscribe"}));
+    assert_eq!(initial["kind"], "snapshot");
+    run(&daemon, &task, "report-outputs");
+    let execution = running(&daemon, &task);
+    let run_id = execution["id"].as_str().expect("fixture run ID");
+    fs::write(daemon.directory.path().join(run_id).join("outputs"), "")
+        .expect("start output reporting");
+
+    let mut markers = Vec::new();
+    while markers.len() < 10 {
+        let response = subscriber.receive();
+        assert_eq!(response["kind"], "events", "{response}");
+        for event in response["events"].as_array().expect("task events") {
+            if event["event_type"] == "TaskOutputReported" {
+                let todo = &event["payload"]["todo"];
+                assert_eq!(todo["id"], task["id"]);
+                assert!(
+                    todo.get("outputs").is_none(),
+                    "feed contains records: {todo}"
+                );
+                assert_eq!(todo["latest_run"]["phase"]["phase"], "running");
+                markers.push(
+                    todo["latest_output_id"]
+                        .as_i64()
+                        .expect("latest output marker"),
+                );
+            }
+        }
+    }
+    assert!(markers.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(
+        status(&daemon, &task)["execution"]["phase"]["phase"],
+        "running"
+    );
+    let mut client = daemon.client();
+    let first = client.call(&json!({"version":9,"request_id":"outputs-newest","kind":"get_task_outputs","id":task["id"]}));
+    assert_eq!(first["kind"], "task_outputs");
+    let entries = first["outputs"]
+        .as_array()
+        .expect("one bounded output page");
+    assert_eq!(entries.len(), 8);
+    assert_eq!(entries[0]["id"], markers[9]);
+    let file = entries.last().expect("reported file");
+    assert_eq!(file["output"]["kind"], "file");
+    assert_eq!(file["output"]["path"], "notes/Example report.txt");
+    assert_eq!(file["output"]["line"], 7);
+    assert_eq!(
+        file["output"]["worktree"]["path"],
+        worktree.to_str().expect("UTF-8 worktree")
+    );
+    assert_eq!(file["run_id"], run_id);
+    let before = first["next"].clone();
+    let last = client.call(&json!({"version":9,"request_id":"outputs-older","kind":"get_task_outputs","id":task["id"],"before":before}));
+    assert_eq!(
+        last["outputs"][0]["output"],
+        json!({"kind":"pr","url":"https://example.test/repo/pull/42"})
+    );
+    assert_eq!(
+        last["outputs"][1]["output"],
+        json!({"kind":"branch","name":"topic/main"})
+    );
+    assert_eq!(last["outputs"].as_array().expect("older outputs").len(), 2);
+    assert!(last["next"].is_null());
+
+    let foreign = client.call(&json!({"version":9,"request_id":"other-file","kind":"get_task_output","id":other["id"],"output_id":file["id"]}));
+    assert_eq!(foreign["code"], "not_found");
+    let empty = client.call(&json!({"version":9,"request_id":"other-outputs","kind":"get_task_outputs","id":other["id"]}));
+    assert_eq!(empty["outputs"], json!([]));
+    release(&daemon, &execution);
+    let finished = wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
+    assert_eq!(finished["phase"]["success"], true);
+    daemon.stop();
+    daemon.start();
+    let persisted = daemon.client().call(&json!({"version":9,"request_id":"outputs-restarted","kind":"get_task_outputs","id":task["id"]}));
+    assert_eq!(persisted["outputs"], first["outputs"]);
+    assert_eq!(persisted["next"], first["next"]);
+    let saved_file = daemon.client().call(&json!({"version":9,"request_id":"saved-file","kind":"get_task_output","id":task["id"],"output_id":file["id"]}));
+    assert_eq!(&saved_file["output"], file);
+    assert_eq!(status(&daemon, &task)["latest_output_id"], markers[9]);
     daemon.stop();
 }

@@ -1,6 +1,7 @@
 //! Prompt, run controls, and live output for the selected task.
 
 mod output;
+mod reported;
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -18,12 +19,14 @@ use super::terminal::Sessions;
 pub(super) struct State {
     pub revision: i64,
     pub latest: Option<Summary>,
+    pub latest_output_id: Option<i64>,
 }
 
 impl State {
     pub fn saved(task: &Todo) -> Self {
         Self {
             revision: task.revision,
+            latest_output_id: task.latest_output_id,
             latest: task
                 .latest_run
                 .clone()
@@ -70,6 +73,7 @@ pub(super) struct Card {
     state: Option<(String, State)>,
     command: Option<Command>,
     output: Option<output::Output>,
+    reported: Option<reported::Results>,
 }
 
 impl Card {
@@ -102,6 +106,7 @@ impl Card {
 
     pub fn deselect(&mut self) {
         self.output = None;
+        self.reported = None;
     }
 
     pub fn show(
@@ -213,6 +218,21 @@ impl Card {
             self.output = None;
         }
         terminals.earlier_buttons(ui, id, latest.map(|run| run.id.as_str()));
+        terminals.editor_buttons(ui, id);
+        if let Some(latest_output) = state.and_then(|state| state.latest_output_id) {
+            if self
+                .reported
+                .as_ref()
+                .is_some_and(|results| results.task_id != id)
+            {
+                self.reported = None;
+            }
+            self.reported
+                .get_or_insert_with(|| reported::Results::new(id.to_owned()))
+                .show(ui, latest_output, paths, terminals);
+        } else {
+            self.reported = None;
+        }
         if let Some(operation) = operation {
             draft.error = None;
             match start_command(ui.ctx().clone(), id.to_owned(), paths.clone(), operation) {

@@ -479,6 +479,62 @@ mod tests {
         assert_eq!(test_kill_process(child), Err(rustix::io::Errno::SRCH));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn closing_a_pty_drains_output_written_during_hangup() {
+        const PROBE: &str = "MENDA_TEST_CLOSE_PTY_DRAIN";
+        if std::env::var_os(PROBE).is_none() {
+            let mut probe = Command::new(std::env::current_exe().expect("test executable"))
+                .args([
+                    "--exact",
+                    "app::terminal::pty::tests::closing_a_pty_drains_output_written_during_hangup",
+                ])
+                .env(PROBE, "1")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("start independent close probe");
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while probe.try_wait().expect("close probe status").is_none() {
+                if Instant::now() >= deadline {
+                    probe.kill().expect("stop the test-owned close probe");
+                    probe.wait().expect("reap close probe after deadline");
+                    panic!("closing the full PTY did not reap its leader");
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let result = probe.wait_with_output().expect("read close probe");
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+
+        let directory = tempfile::tempdir().expect("private fixture workspace");
+        let ctx = egui::Context::default();
+        // A foreground program can write a final screen during HUP handling.
+        // On macOS, even KILL cannot finish until the master drains the full tty queue.
+        let mut terminal = Terminal::start(
+            &ctx,
+            "python3".into(),
+            vec![
+                "-c".into(),
+                "import os,signal; signal.signal(signal.SIGHUP, lambda *_: os.write(1,b'x'*1048576)); print('HANGUP FIXTURE READY',flush=True); signal.pause()".into(),
+            ],
+            directory.path(),
+        )
+        .expect("start the full PTY fixture");
+        wait_for(&mut terminal, "full PTY fixture startup", |terminal| {
+            terminal.test_text().contains("HANGUP FIXTURE READY")
+        });
+        let child = pid(&terminal);
+        drop(terminal);
+        assert_eq!(test_kill_process(child), Err(rustix::io::Errno::SRCH));
+    }
+
     fn helper_is_alive(pid: Pid) -> bool {
         let output = Command::new("/bin/ps")
             .args(["-o", "stat=", "-p", &pid.as_raw_nonzero().get().to_string()])

@@ -1,6 +1,8 @@
-//! Provider-neutral task status reports and their tool-output encoding.
+//! Provider-neutral task reports and their tool-output encoding.
 
 use serde::{Deserialize, Serialize};
+
+use super::task_output::Output;
 
 /// Each report stays small enough to include in task snapshots and status events.
 const MAX_MESSAGE_BYTES: usize = 512;
@@ -48,32 +50,60 @@ pub(crate) struct SavedStatus {
     pub(crate) status: Status,
 }
 
+/// A task status or output carried by the same command-result protocol.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub(crate) enum Report {
+    Status(Status),
+    Output(Output),
+}
+
+impl Report {
+    fn validate(&self) -> anyhow::Result<()> {
+        match self {
+            Self::Status(status) => status.validate(),
+            Self::Output(output) => output.validate(),
+        }
+    }
+}
+
+impl From<Status> for Report {
+    fn from(status: Status) -> Self {
+        Self::Status(status)
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
     version: u32,
     execution_id: String,
-    report: Status,
+    report: Report,
 }
 
 /// Write a single record for capture by the provider, without opening application data.
 pub(crate) fn write_record(
     mut output: impl std::io::Write,
     execution_id: uuid::Uuid,
-    report: Status,
+    report: impl Into<Report>,
 ) -> anyhow::Result<()> {
+    let report = report.into();
     report.validate()?;
     let record = serde_json::to_string(&Envelope {
         version: VERSION,
         execution_id: execution_id.to_string(),
         report,
     })?;
+    anyhow::ensure!(
+        record.len() <= MAX_RECORD_BYTES,
+        "the encoded report is too large"
+    );
     writeln!(output, "{PREFIX}{record}")?;
     Ok(())
 }
 
 /// Accept only a complete marked line associated with the run whose output is being read.
-pub(crate) fn read_record(line: &str, execution_id: &str) -> Option<Status> {
+pub(crate) fn read_record(line: &str, execution_id: &str) -> Option<Report> {
     let record = line.strip_prefix(PREFIX)?;
     if record.len() > MAX_RECORD_BYTES {
         return None;

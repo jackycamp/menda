@@ -1,11 +1,12 @@
-//! Resolve an exact, stopped Codex run for interactive resume.
+//! Resolve saved desktop terminal targets.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::adapters::codex;
 use crate::core::settings::Provider;
+use crate::core::task_output::Output;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::paths::AppPaths;
 
@@ -43,6 +44,42 @@ impl Launch {
                 .context("Codex executable path is not UTF-8.")?,
             args: codex::resume_arguments(session_id),
             cwd: directory,
+        })
+    }
+
+    pub(super) fn file(id: String, output_id: i64, paths: AppPaths) -> Result<Self> {
+        let ResponseBody::TaskOutput { output } = crate::app::runtime()?.block_on(
+            client::request_existing(&paths, Operation::GetTaskOutput { id, output_id }),
+        )?
+        else {
+            bail!("Expected the saved task output.");
+        };
+        let Output::File(file) = output.output else {
+            bail!("This task output is not a file.");
+        };
+        file.verify().context("Cannot open the reported file.")?;
+        let program = crate::paths::find_executable(Path::new("nvim"))
+            .context("Could not find nvim on PATH.")?;
+        let mut args = Vec::new();
+        if let Some(line) = file.line {
+            args.push(format!("+{line}"));
+        }
+        args.push("--".into());
+        args.push(
+            file.path
+                .into_os_string()
+                .into_string()
+                .ok()
+                .context("Reported file path is not UTF-8.")?,
+        );
+        Ok(Self {
+            program: program
+                .into_os_string()
+                .into_string()
+                .ok()
+                .context("Neovim executable path is not UTF-8.")?,
+            args,
+            cwd: file.worktree.path,
         })
     }
 }

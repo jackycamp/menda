@@ -1382,6 +1382,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-segmentation",
+ "url",
  "uuid",
 ]
 
