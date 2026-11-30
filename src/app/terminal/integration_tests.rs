@@ -317,9 +317,17 @@ fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Run check");
+    let idle = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
+    assert!(idle.r() >= 180 && idle.r() == idle.g() && idle.r() == idle.b());
     submit(&ctx, &mut app, "Background exchange only");
     wait_card(&ctx, &mut app, "$ fixture waiting\n");
     let run = fixture.execution(&task.id);
+    let running = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
+    assert!(
+        running.g() > running.r() && running.g() > running.b(),
+        "a live lead run uses the green face"
+    );
+    assert_ne!(running, idle);
     assert!(!card_text(&ctx, &mut app, "Open agent session"));
 
     click(&ctx, &mut app, "Open Codex");
@@ -344,6 +352,10 @@ fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
 
     fs::remove_file(fixture.repo.join(".hold-run")).expect("finish the provider");
     wait_card(&ctx, &mut app, "Open agent session");
+    let finished = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
+    assert_ne!(finished, idle, "a finished run is not an unstarted task");
+    assert_ne!(finished, running, "a finished run is no longer running");
+    assert_eq!(fixture.saved(&task.id).status, TodoStatus::Todo);
     click(&ctx, &mut app, "Open agent session");
     wait_for(&ctx, &mut app, "exact background exchange", |app| {
         contains(app, &task.id, &run.id, "Background exchange only")

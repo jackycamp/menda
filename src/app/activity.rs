@@ -20,14 +20,40 @@ use super::run_card;
 pub(super) struct Activity {
     pub kind: Status,
     pub detail: Option<String>,
+    pub run: RunAppearance,
+}
+
+/// The execution state that drives the map, separate from the reported task status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RunAppearance {
+    Unstarted,
+    Running,
+    Started,
 }
 
 impl Activity {
     pub fn saved(task: &Todo) -> Self {
+        let mut activity = Self::saved_status(task);
+        let phase = task
+            .latest_run
+            .as_ref()
+            .map(|run| &run.phase)
+            .or_else(|| task.execution.as_ref().map(|run| &run.phase));
+        if let Some(phase) = phase {
+            activity.run = match phase {
+                execution::Phase::LaunchIntended => RunAppearance::Unstarted,
+                execution::Phase::Running => RunAppearance::Running,
+                _ => RunAppearance::Started,
+            };
+        }
+        activity
+    }
+
+    fn saved_status(task: &Todo) -> Self {
         if let Some(report) = &task.task_report {
             return match &report.status {
-                ReportStatus::Update(message) => Self::new(Status::Updated, Some(message)),
-                ReportStatus::Blocked(message) => Self::new(Status::Blocked, Some(message)),
+                ReportStatus::Update(message) => Self::new(Status::Updated, Some(message.clone())),
+                ReportStatus::Blocked(message) => Self::new(Status::Blocked, Some(message.clone())),
             };
         }
         if matches!(
@@ -63,15 +89,20 @@ impl Activity {
                 ..
             } = &run.phase
         {
-            return Self::new(Status::Failed, Some(reason));
+            return Self::new(Status::Failed, Some(reason.clone()));
         }
         Self::new(Status::Blocked, None)
     }
 
-    fn new(kind: Status, detail: Option<&str>) -> Self {
+    pub fn new(kind: Status, detail: Option<String>) -> Self {
         Self {
             kind,
-            detail: detail.map(str::to_owned),
+            detail,
+            run: match kind {
+                Status::Idle | Status::Queued => RunAppearance::Unstarted,
+                Status::Running => RunAppearance::Running,
+                _ => RunAppearance::Started,
+            },
         }
     }
 }
@@ -332,7 +363,7 @@ mod tests {
         .expect("fixture task with a stopped failed execution");
         assert_eq!(
             Activity::saved(&task),
-            Activity::new(Status::Failed, Some("Verification failed"))
+            Activity::new(Status::Failed, Some("Verification failed".into()))
         );
 
         task.execution.as_mut().expect("fixture execution").phase = execution::Phase::Interrupted {

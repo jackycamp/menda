@@ -8,6 +8,7 @@ use eframe::egui::{
     Color32, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2,
 };
 
+use super::activity::Activity;
 use super::*;
 
 fn map_fixture(directory: &tempfile::TempDir) -> App {
@@ -76,6 +77,27 @@ fn find_text_matching(output: &FullOutput, matches: impl Fn(&str) -> bool) -> Op
 fn text_position(output: &FullOutput, label: &str) -> Pos2 {
     find_text(output, label)
         .unwrap_or_else(|| panic!("could not find {label:?} in the displayed frame"))
+}
+
+fn task_face<'output>(
+    output: &'output FullOutput,
+    title: &str,
+) -> &'output eframe::egui::epaint::PathShape {
+    let center = text_position(output, title);
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            Shape::Path(path)
+                if path.points.len() == 6
+                    && path.fill != Color32::TRANSPARENT
+                    && Rect::from_points(&path.points).center().distance(center) < 2.0 =>
+            {
+                Some(path)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("could not find the task face for {title:?}"))
 }
 
 fn click(ctx: &UiContext, app: &mut App, label: &str) {
@@ -158,28 +180,68 @@ fn a_selected_reserve_stays_filled_after_the_pointer_leaves() {
 }
 
 #[test]
-fn running_tile_rises_and_settles_without_moving_other_tasks() {
+fn running_task_pulses_faster_than_a_selected_task() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = map_fixture(&directory);
-    app.map.world.tasks[0].activity.kind = map::Status::Running;
     let ctx = UiContext::default();
-    let low = frame_at(&ctx, &mut app, Vec::new(), Some(0.0));
-    let high = frame_at(&ctx, &mut app, Vec::new(), Some(1.6));
-    let low_again = frame_at(&ctx, &mut app, Vec::new(), Some(3.2));
+    app.map.select(&ctx, Some((0, 0)));
     let height = |frame| text_position(frame, "First task").y;
+    let selected_low = frame_at(&ctx, &mut app, Vec::new(), Some(0.0));
+    let selected_high = frame_at(&ctx, &mut app, Vec::new(), Some(1.6));
+    let selected_low_again = frame_at(&ctx, &mut app, Vec::new(), Some(3.2));
     assert!(
-        height(&low) - height(&high) >= 4.0,
-        "the running face rises"
+        height(&selected_low) - height(&selected_high) >= 4.0,
+        "the selected face rises"
     );
     assert!(
-        (height(&low) - height(&low_again)).abs() < 1.0,
-        "the running face settles again"
+        (height(&selected_low) - height(&selected_low_again)).abs() < 1.0,
+        "the selected face settles after 3.2 seconds"
     );
     assert_eq!(
-        text_position(&low, "Neighbor task"),
-        text_position(&high, "Neighbor task")
+        text_position(&selected_low, "Neighbor task"),
+        text_position(&selected_high, "Neighbor task")
     );
-    click_at(&ctx, &mut app, text_position(&low, "First task"));
+
+    let ctx = UiContext::default();
+    app.map.world.tasks[0].activity = Activity::new(map::Status::Running, None);
+    let running_low = frame_at(&ctx, &mut app, Vec::new(), Some(0.0));
+    let running_high = frame_at(&ctx, &mut app, Vec::new(), Some(1.3));
+    let running_low_again = frame_at(&ctx, &mut app, Vec::new(), Some(2.6));
+    assert!(
+        height(&running_low) - height(&running_high) >= 4.0,
+        "the selected running task rises at the running rate"
+    );
+    assert!(
+        (height(&running_low) - height(&running_low_again)).abs() < 1.0,
+        "the selected running task settles after 2.6 seconds"
+    );
+}
+
+#[test]
+fn pointer_can_select_the_lifted_edge_of_a_running_task() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    app.map.world.tasks[0].activity = Activity::new(map::Status::Running, None);
+    let output = frame_at(&ctx, &mut app, Vec::new(), Some(1.3));
+    let face = Rect::from_points(&task_face(&output, "First task").points);
+    let pos = Pos2::new(face.center().x, face.top() + 1.0);
+    for pressed in [true, false] {
+        frame_at(
+            &ctx,
+            &mut app,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            Some(1.3),
+        );
+    }
     assert_eq!(app.map.selected, Some((0, 0)));
 }
 fn fixture_repository(repo: &Path) {

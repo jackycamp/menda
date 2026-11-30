@@ -72,7 +72,7 @@ impl Map {
 
     /// Draw the canvas and return the clicked hex, without changing the selection.
     ///
-    /// Pass the elapsed time in seconds to animate running tasks.
+    /// Pass the elapsed time in seconds to animate selected and running tasks.
     pub fn draw(&mut self, ctx: &Context, animation_time: Option<f64>) -> Option<HexCell> {
         egui::CentralPanel::default()
             .frame(Frame::NONE)
