@@ -5,8 +5,8 @@ use std::path::Path;
 use std::sync::{Arc, mpsc};
 
 use super::io::{Io, Message};
-use super::keys;
 use super::scroll::{self, ScrollAccumulator};
+use super::{files, keys};
 use alacritty_terminal::event::{self, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::sync::FairMutex;
@@ -234,6 +234,19 @@ impl Terminal {
         }
         if take_focus || area.clicked() {
             area.request_focus();
+        }
+        // Native file drops can arrive without a pointer position. In that case,
+        // deliver the paths to the terminal that already has keyboard focus.
+        let drop_target = area.contains_pointer()
+            || (area.has_focus() && ui.input(|input| input.pointer.hover_pos().is_none()));
+        if drop_target && !self.ended {
+            let dropped = ui.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
+            if let Some(text) = files::paths(&dropped) {
+                area.request_focus();
+                let mode = *self.grid.lock().mode();
+                self.grid.lock().scroll_display(Scroll::Bottom);
+                self.write(keys::paste(&text, mode));
+            }
         }
         if area.has_focus() && !self.ended {
             ui.memory_mut(|memory| {

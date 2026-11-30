@@ -4,7 +4,7 @@ use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, Key, Modifiers, MouseWheelUnit, Pos2, RawInput};
+use eframe::egui::{DroppedFile, Event, Key, Modifiers, MouseWheelUnit, Pos2, RawInput};
 
 use super::*;
 
@@ -21,7 +21,8 @@ fn start(ctx: &egui::Context, directory: &Path, script: &str) -> Terminal {
 fn frame(ctx: &egui::Context, terminal: &mut Terminal, mut input: RawInput) {
     input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(680.0, 400.0)));
     let _ = ctx.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| terminal.show(ui, true));
+        let first_frame = terminal.input_id.is_none();
+        egui::CentralPanel::default().show(ctx, |ui| terminal.show(ui, first_frame));
     });
 }
 
@@ -202,4 +203,121 @@ fn alternate_screen_scroll_uses_the_childs_cursor_key_mode() {
         let bytes = fs::read(input).expect("alternate scroll keys");
         assert!(bytes.chunks_exact(3).all(|bytes| bytes == arrow));
     }
+}
+
+#[test]
+fn file_drops_paste_literal_paths_without_submitting_or_repeating() {
+    for bracketed in [false, true] {
+        let directory = tempfile::tempdir().expect("private terminal workspace");
+        let ctx = egui::Context::default();
+        let enable = if bracketed { r"\033[?2004h" } else { "" };
+        let mut terminal = start(
+            &ctx,
+            directory.path(),
+            &format!("stty raw -echo; printf '{enable}READY'; dd bs=1 of=input.bin 2>/dev/null"),
+        );
+        wait_for(&mut terminal, |terminal| {
+            terminal.test_text().contains("READY")
+        });
+        frame(&ctx, &mut terminal, RawInput::default());
+        let image = directory.path().join("test image.png");
+        let file = directory.path().join("Jack's café.txt");
+        fs::write(&image, []).expect("fixture image");
+        fs::write(&file, []).expect("fixture file");
+        let dropped_files = [image.clone(), file.clone()]
+            .into_iter()
+            .map(|path| DroppedFile {
+                path: Some(path),
+                ..Default::default()
+            })
+            .collect();
+        frame(
+            &ctx,
+            &mut terminal,
+            RawInput {
+                // macOS can deliver a native drop without a pointer position.
+                events: vec![Event::PointerGone],
+                dropped_files,
+                ..Default::default()
+            },
+        );
+        let text = format!(
+            "'{}' '{}' ",
+            image.display(),
+            file.display().to_string().replace('\'', "'\\''")
+        );
+        let mut expected = if bracketed {
+            format!("\x1b[200~{text}\x1b[201~").into_bytes()
+        } else {
+            text.into_bytes()
+        };
+        let input = directory.path().join("input.bin");
+        wait_for(&mut terminal, |_| {
+            fs::read(&input).is_ok_and(|bytes| bytes.len() == expected.len())
+        });
+        assert_eq!(fs::read(&input).expect("dropped path bytes"), expected);
+        assert!(!expected.contains(&b'\r'));
+        assert!(!expected.contains(&b'\n'));
+        // A later frame must not paste the same files a second time.
+        frame(&ctx, &mut terminal, RawInput::default());
+        frame(
+            &ctx,
+            &mut terminal,
+            RawInput {
+                events: vec![enter(Modifiers::NONE)],
+                ..Default::default()
+            },
+        );
+        expected.push(b'\r');
+        wait_for(&mut terminal, |_| {
+            fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"\r"))
+        });
+        assert_eq!(
+            fs::read(input).expect("single paste and explicit submit"),
+            expected
+        );
+    }
+}
+
+#[test]
+fn drops_outside_the_terminal_do_not_enter_the_pty() {
+    let directory = tempfile::tempdir().expect("private terminal workspace");
+    let ctx = egui::Context::default();
+    let mut terminal = start(
+        &ctx,
+        directory.path(),
+        "stty raw -echo; printf READY; dd bs=1 of=input.bin 2>/dev/null",
+    );
+    wait_for(&mut terminal, |terminal| {
+        terminal.test_text().contains("READY")
+    });
+    frame(&ctx, &mut terminal, RawInput::default());
+    frame(
+        &ctx,
+        &mut terminal,
+        RawInput {
+            events: vec![Event::PointerMoved(Pos2::new(1.0, 1.0))],
+            dropped_files: vec![DroppedFile {
+                path: Some("/tmp/outside.txt".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    );
+    frame(
+        &ctx,
+        &mut terminal,
+        RawInput {
+            events: vec![Event::Text("MARKER".into())],
+            ..Default::default()
+        },
+    );
+    let input = directory.path().join("input.bin");
+    wait_for(&mut terminal, |_| {
+        fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"MARKER"))
+    });
+    assert_eq!(
+        fs::read(input).expect("input after outside drop"),
+        b"MARKER"
+    );
 }

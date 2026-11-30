@@ -28,7 +28,7 @@ pub(super) fn encode(event: &Event, mode: TermMode, modifiers: Modifiers) -> Opt
     }
 }
 
-fn paste(text: &str, mode: TermMode) -> Vec<u8> {
+pub(super) fn paste(text: &str, mode: TermMode) -> Vec<u8> {
     if mode.contains(TermMode::BRACKETED_PASTE) {
         // Embedded ESC could terminate the paste or turn clipboard text into a command.
         let safe = text.replace(['\x1b', '\0'], "");
