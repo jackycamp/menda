@@ -1,4 +1,4 @@
-//! Contextual forms for placing a project or adding a task to a territory.
+//! Contextual forms for placing projects and managing task titles.
 
 use std::path::Path;
 use std::sync::mpsc;
@@ -24,6 +24,11 @@ pub(super) enum Draft {
         title: String,
         cell: HexCell,
     },
+    RenameTask {
+        id: String,
+        expected_revision: i64,
+        title: String,
+    },
 }
 
 impl Draft {
@@ -41,6 +46,14 @@ impl Draft {
             project_name,
             title: String::new(),
             cell,
+        }
+    }
+
+    pub fn rename_task(id: String, expected_revision: i64, title: String) -> Self {
+        Self::RenameTask {
+            id,
+            expected_revision,
+            title,
         }
     }
 
@@ -65,6 +78,15 @@ impl Draft {
                 objective: String::new(),
                 hex: Some(*cell),
             }),
+            Self::RenameTask {
+                id,
+                expected_revision,
+                title,
+            } if !title.trim().is_empty() => Some(Operation::RenameTodo {
+                id: id.clone(),
+                expected_revision: *expected_revision,
+                title: title.trim().into(),
+            }),
             _ => None,
         }
     }
@@ -77,10 +99,15 @@ pub(super) struct Created {
     pub cursor: Cursor,
 }
 
+pub(super) enum Saved {
+    Placed(Box<Created>),
+    Renamed,
+}
+
 pub(super) struct Form {
     pub draft: Draft,
     submission: Option<Request>,
-    waiting: Option<mpsc::Receiver<Result<Created>>>,
+    waiting: Option<mpsc::Receiver<Result<Saved>>>,
     error: Option<String>,
     focus: bool,
 }
@@ -152,6 +179,15 @@ impl Form {
                     response.request_focus();
                 }
             }
+            Draft::RenameTask { title, .. } => {
+                ui.heading("Rename task");
+                ui.label("Title");
+                let response =
+                    ui.add(egui::TextEdit::singleline(title).desired_width(f32::INFINITY));
+                if focus {
+                    response.request_focus();
+                }
+            }
         });
         if let Some(error) = &self.error {
             ui.colored_label(Color32::LIGHT_RED, error);
@@ -162,6 +198,7 @@ impl Form {
             let caption = match self.draft {
                 Draft::Project { .. } => "Create project",
                 Draft::Task { .. } => "Create task",
+                Draft::RenameTask { .. } => "Save title",
             };
             if ui
                 .add_enabled(!saving && operation.is_some(), egui::Button::new(caption))
@@ -197,7 +234,7 @@ impl Form {
         let (send, receive) = mpsc::channel();
         self.error = None;
         match std::thread::Builder::new()
-            .name("menda-map-create".into())
+            .name("menda-map-save".into())
             .spawn(move || {
                 let result =
                     runtime().and_then(|runtime| runtime.block_on(save(&paths, &submission)));
@@ -209,7 +246,7 @@ impl Form {
         }
     }
 
-    pub fn poll(&mut self) -> Option<Created> {
+    pub fn poll(&mut self) -> Option<Saved> {
         let result = match self.waiting.as_ref()?.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
@@ -217,7 +254,7 @@ impl Form {
         };
         self.waiting = None;
         match result {
-            Ok(created) => Some(created),
+            Ok(saved) => Some(saved),
             Err(error) => {
                 self.error = Some(format!("{error:#}"));
                 None
@@ -226,7 +263,20 @@ impl Form {
     }
 }
 
-pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Created> {
+pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Saved> {
+    if let Operation::RenameTodo { id, .. } = &submission.operation {
+        let ResponseBody::Config {
+            task_renaming: true,
+            ..
+        } = client::request(paths, Operation::GetConfig).await?
+        else {
+            bail!("Restart mendad with the new build before renaming tasks.");
+        };
+        return match client::exchange_body(paths, submission).await? {
+            ResponseBody::Mutation { change, .. } if change.todo.id == *id => Ok(Saved::Renamed),
+            _ => bail!("unexpected reply when renaming the task"),
+        };
+    }
     let cell = match &submission.operation {
         Operation::RegisterProject {
             hex: Some(cell), ..
@@ -254,12 +304,12 @@ pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Creat
         }
         _ => bail!("unexpected reply when saving the map"),
     };
-    Ok(Created {
+    Ok(Saved::Placed(Box::new(Created {
         project,
         task,
         cell,
         cursor,
-    })
+    })))
 }
 
 #[cfg(test)]
@@ -318,6 +368,15 @@ mod tests {
             title: "Read the map".into(),
             objective: String::new(),
             hex: cell,
+        });
+    }
+
+    #[test]
+    fn an_old_daemon_cannot_receive_a_rename_request() {
+        verify_old_daemon_rejects(Operation::RenameTodo {
+            id: "fixture-task".into(),
+            expected_revision: 1,
+            title: "Read the map".into(),
         });
     }
 
@@ -425,6 +484,7 @@ mod tests {
                                 kitty_hex_layout: true,
                                 kitty_project_placement: true,
                                 desktop_task_placement: true,
+                                task_renaming: true,
                             },
                         ),
                     )
@@ -450,6 +510,9 @@ mod tests {
                 .expect("a map write must finish at its acknowledgement");
                 created.expect("save an exact map record")
             });
+            let Saved::Placed(created) = created else {
+                panic!("expected an exact placement acknowledgment");
+            };
             assert_eq!(created.cell, cell);
             assert_eq!(created.project.id, project.id);
             assert_eq!(

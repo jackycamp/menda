@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use eframe::egui::{Context as UiContext, Ui};
 
 use self::activity::Feed;
-use self::creation::{Draft, Form};
+use self::creation::{Draft, Form, Saved};
 use self::map::{Map, Selection, World, run_window, selection_panel};
 use self::terminal::Sessions;
 use crate::core::layout::{HexCell, in_bounds};
@@ -93,12 +93,24 @@ impl App {
             }),
             Selection::Task(_, task) => {
                 if let Some(id) = &task.id {
+                    let state = self.saved.feed.run_state(id);
+                    if ui
+                        .add_enabled(state.is_some(), eframe::egui::Button::new("Rename task"))
+                        .clicked()
+                        && let Some(state) = &state
+                    {
+                        return Some(Draft::rename_task(
+                            id.clone(),
+                            state.revision,
+                            task.title.clone(),
+                        ));
+                    }
                     self.terminals
                         .manual_buttons(ui, id, &self.saved.paths, &task.title);
                     self.runs.show(
                         ui,
                         (id, &task.title),
-                        self.saved.feed.run_state(id),
+                        state,
                         &self.saved.paths,
                         &mut self.terminals,
                     );
@@ -109,16 +121,18 @@ impl App {
     }
 
     fn draw(&mut self, ctx: &UiContext) {
-        if let Some(created) = self.saved.form.as_mut().and_then(Form::poll) {
-            if let Some(task) = &created.task {
-                self.saved
-                    .feed
-                    .note_task_creation(task.id.clone(), created.cursor);
+        if let Some(saved) = self.saved.form.as_mut().and_then(Form::poll) {
+            if let Saved::Placed(created) = saved {
+                if let Some(task) = &created.task {
+                    self.saved
+                        .feed
+                        .note_task_creation(task.id.clone(), created.cursor);
+                }
+                self.map
+                    .world
+                    .insert_saved(created.project, created.task, created.cell);
+                self.map.select(ctx, Some(created.cell));
             }
-            self.map
-                .world
-                .insert_saved(created.project, created.task, created.cell);
-            self.map.select(ctx, Some(created.cell));
             self.saved.form = None;
         }
         let confirmed = self.saved.feed.sync(&mut self.map.world);

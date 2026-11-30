@@ -243,7 +243,7 @@ fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> 
 }
 
 #[test]
-fn create_project_and_tasks_with_or_without_titles_at_clicked_hexes() {
+fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     let dir = tempfile::tempdir().expect("private desktop creation test directory");
     let repo = dir.path().join("Observatory");
     fixture_repository(&repo);
@@ -317,6 +317,46 @@ fn create_project_and_tasks_with_or_without_titles_at_clicked_hexes() {
     );
     let card = frame(&ctx, &mut app, Vec::new());
     assert!(find_text(&card, &generated_title).is_some());
+    let generated_id = app
+        .map
+        .selected_task_id()
+        .expect("saved generated task ID")
+        .to_owned();
+    wait_for(&ctx, &mut app, "status feed for the new task", |app| {
+        app.saved.feed.run_state(&generated_id).is_some()
+    });
+    click(&ctx, &mut app, "Rename task");
+    let editor = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text(&editor, "Save title").is_some());
+    frame(
+        &ctx,
+        &mut app,
+        vec![
+            Event::Key {
+                key: Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            },
+            Event::Text("Plan the visit".into()),
+        ],
+    );
+    click(&ctx, &mut app, "Save title");
+    wait_for(&ctx, &mut app, "renamed task", |app| {
+        app.saved.form.is_none()
+            && app
+                .map
+                .world
+                .tasks
+                .iter()
+                .any(|task| task.title == "Plan the visit")
+    });
+    assert_eq!(app.map.selected, Some((1, 0)), "rename keeps the selection");
+    assert_eq!(app.map.selected_task_id(), Some(generated_id.as_str()));
+    let card = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text(&card, "Plan the visit").is_some());
+    assert!(find_text(&card, &generated_title).is_none());
 
     let persisted = runtime.block_on(load(&paths)).expect("reload saved map");
     assert_eq!(persisted.projects[0].name, "Observatory");
@@ -327,7 +367,8 @@ fn create_project_and_tasks_with_or_without_titles_at_clicked_hexes() {
     let task = &persisted.tasks[persisted.tiles[&(1, 0)]
         .task
         .expect("task on second reserve")];
-    assert_eq!(task.title, generated_title);
+    assert_eq!(task.title, "Plan the visit");
+    assert_eq!(task.id.as_deref(), Some(generated_id.as_str()));
     assert!(task.objective.is_empty(), "no objective was given");
 
     drop(app);

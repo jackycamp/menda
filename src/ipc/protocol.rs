@@ -150,6 +150,11 @@ pub(crate) enum Operation {
         expected_revision: i64,
         draft: TodoDraft,
     },
+    RenameTodo {
+        id: String,
+        expected_revision: i64,
+        title: String,
+    },
     ListProjects,
     ListTodos,
     GetTodo {
@@ -172,6 +177,7 @@ impl Operation {
                 | Self::CreateTodo { .. }
                 | Self::CreateTerritoryTask { .. }
                 | Self::UpdateTodo { .. }
+                | Self::RenameTodo { .. }
                 | Self::DeleteTodo { .. }
                 | Self::RegisterProject { .. }
                 | Self::Run { .. }
@@ -293,6 +299,8 @@ pub(crate) enum ResponseBody {
         kitty_project_placement: bool,
         #[serde(default)]
         desktop_task_placement: bool,
+        #[serde(default)]
+        task_renaming: bool,
     },
     Project {
         project: Box<Project>,

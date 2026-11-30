@@ -412,6 +412,7 @@ impl Store {
                 kitty_hex_layout: true,
                 kitty_project_placement: true,
                 desktop_task_placement: true,
+                task_renaming: true,
             },
             Operation::RegisterProject {
                 repo_path,
@@ -493,6 +494,17 @@ impl Store {
                 draft,
                 &self.config,
                 self.mode,
+            )?,
+            Operation::RenameTodo {
+                id,
+                expected_revision,
+                title,
+            } => rename(
+                &transaction,
+                &self.database_id,
+                id,
+                *expected_revision,
+                title,
             )?,
             Operation::ListTodos => ResponseBody::Todos {
                 todos: todos(&transaction)?,
@@ -783,6 +795,46 @@ fn update(
         hex_layout::task(transaction, &todo.id, &todo.project_id, None)?;
         layout::record_hex_change(transaction, &todo.id, now)?;
     }
+    record_change(
+        transaction,
+        database_id,
+        "WorkstreamUpdated",
+        Change { project, todo },
+        now,
+    )
+}
+
+fn rename(
+    transaction: &Transaction<'_>,
+    database_id: &str,
+    id: &str,
+    revision: i64,
+    title: &str,
+) -> Result<ResponseBody, Fault> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(Fault::new("validation", "A task title is required."));
+    }
+    let mut todo = todo(transaction, id)?;
+    if todo.revision != revision {
+        return Err(Fault::new(
+            "stale_revision",
+            "The task changed. Reopen Rename task and try again.",
+        ));
+    }
+    let project = transaction.query_row(
+        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
+        [&todo.project_id],
+        read_project,
+    )?;
+    let now = timestamp()?;
+    todo.title = title.into();
+    todo.revision += 1;
+    todo.updated_at = now;
+    transaction.execute(
+        "UPDATE tasks SET title=?1,revision=?2,updated_at=?3 WHERE id=?4",
+        params![todo.title, todo.revision, now, todo.id],
+    )?;
     record_change(
         transaction,
         database_id,

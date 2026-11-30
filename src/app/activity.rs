@@ -78,6 +78,7 @@ impl Activity {
 
 #[derive(PartialEq, Eq)]
 struct SavedState {
+    title: String,
     activity: Activity,
     run: run_card::State,
 }
@@ -145,6 +146,7 @@ impl Feed {
             world.sync_tasks(|task| {
                 let Some(id) = &task.id else { return true };
                 if let Some(status) = statuses.by_task.get(id) {
+                    task.title.clone_from(&status.title);
                     task.activity.clone_from(&status.activity);
                     true
                 } else {
@@ -220,7 +222,14 @@ async fn subscribe(
 fn project_status(task: Todo) -> (String, SavedState) {
     let activity = Activity::saved(&task);
     let run = run_card::State::saved(&task);
-    (task.id, SavedState { activity, run })
+    (
+        task.id,
+        SavedState {
+            title: task.title,
+            activity,
+            run,
+        },
+    )
 }
 
 #[cfg(test)]
