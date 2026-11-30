@@ -161,10 +161,7 @@ impl World {
                         title: task.title,
                         objective: task.objective,
                         workspace: territory.workspace.clone(),
-                        activity: Activity {
-                            kind: task.status,
-                            detail: task.detail,
-                        },
+                        activity: Activity::new(task.status, task.detail),
                     },
                 );
             }

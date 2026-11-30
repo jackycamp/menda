@@ -51,6 +51,9 @@ pub(crate) struct Todo {
     pub(crate) execution: Option<super::execution::Execution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) latest_run: Option<super::execution::Summary>,
+    /// A supervised run has recorded a process for this task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) has_started_run: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) task_report: Option<super::task_report::SavedStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 
 use super::scene::{Status, World};
+use crate::app::activity::{Activity, RunAppearance};
 use crate::core::layout::{HexCell, neighbors};
 
 const TILT: f32 = 0.64;
@@ -37,7 +38,10 @@ const RED_HEX: Color32 = Color32::from_rgb(165, 61, 70);
 const RED_MARK: Color32 = Color32::from_rgb(145, 54, 62);
 const YELLOW_HEX: Color32 = Color32::from_rgb(164, 125, 36);
 const YELLOW_MARK: Color32 = Color32::from_rgb(144, 110, 32);
-const PULSE_PERIOD: f64 = 3.2;
+const UNSTARTED_HEX: Color32 = Color32::from_rgba_premultiplied(98, 98, 98, 192);
+const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 210);
+const RUNNING_PULSE_PERIOD: f64 = 2.6;
+const SELECTED_PULSE_PERIOD: f64 = 3.2;
 
 pub(in crate::app) struct Camera {
     center: Vec2,
@@ -148,26 +152,6 @@ impl Camera {
             cells.sort_unstable_by_key(|&(q, r)| (q + 2 * r, q));
             cells
         };
-        let pick = |pointer: Pos2| {
-            visible
-                .iter()
-                .rev()
-                .find(|&&cell| {
-                    world.tiles.contains_key(&cell)
-                        && contains(&self.top(view.rect, cell, LIFT), pointer)
-                })
-                .copied()
-                .or_else(|| {
-                    let ground = self.ground_hex(view.rect, pointer);
-                    (!world.tiles.contains_key(&ground)).then_some(ground)
-                })
-        };
-        let hover = view.hover_pos().and_then(pick);
-        let clicked = if view.clicked() {
-            view.interact_pointer_pos().and_then(pick)
-        } else {
-            None
-        };
         painter.rect_filled(view.rect, 0.0, Color32::BLACK);
         let outline = Stroke::new(0.8, GRID_OUTLINE);
         if self.scale >= GRID_SCALE {
@@ -181,6 +165,41 @@ impl Camera {
         } else {
             self.paint_far_grid(&painter, view.rect);
         }
+        let animation_area = view.rect.expand(self.scale);
+        let tile_lift = |cell, activity: Option<&Activity>| {
+            let period = match activity?.run {
+                RunAppearance::Running => RUNNING_PULSE_PERIOD,
+                _ if selected == Some(cell) => SELECTED_PULSE_PERIOD,
+                _ => return None,
+            };
+            let time = animation_time?;
+            animation_area
+                .contains(self.center_of(view.rect, cell))
+                .then(|| pulse_lift(self.scale, time, cell, period))
+        };
+        let pick = |pointer: Pos2| {
+            visible
+                .iter()
+                .rev()
+                .find(|&&cell| {
+                    world.tiles.get(&cell).is_some_and(|tile| {
+                        let activity = tile.task.map(|i| &world.tasks[i].activity);
+                        let lift = tile_lift(cell, activity).unwrap_or(LIFT);
+                        contains(&self.top(view.rect, cell, lift), pointer)
+                    })
+                })
+                .copied()
+                .or_else(|| {
+                    let ground = self.ground_hex(view.rect, pointer);
+                    (!world.tiles.contains_key(&ground)).then_some(ground)
+                })
+        };
+        let hover = view.hover_pos().and_then(pick);
+        let clicked = if view.clicked() {
+            view.interact_pointer_pos().and_then(pick)
+        } else {
+            None
+        };
         self.paint_reserves(&painter, view.rect, world, hover, selected);
         for cell in [hover, selected].into_iter().flatten() {
             if !world.tiles.contains_key(&cell) && !world.reserves.contains_key(&cell) {
@@ -205,22 +224,13 @@ impl Camera {
                 continue;
             };
             let task = tile.task.map(|index| &world.tasks[index]);
-            let kind = task.map_or(Status::Idle, |task| task.activity.kind);
-            let lift = if let Some(time) = animation_time
-                && kind == Status::Running
-                && view
-                    .rect
-                    .expand(self.scale)
-                    .contains(self.center_of(view.rect, cell))
-            {
-                animating = true;
-                running_lift(self.scale, time, cell)
-            } else {
-                LIFT
-            };
+            let activity = task.map(|task| &task.activity);
+            let pulse = tile_lift(cell, activity);
+            animating |= pulse.is_some();
+            let lift = pulse.unwrap_or(LIFT);
             let base = self.top(view.rect, cell, 0.0);
             let top = self.top(view.rect, cell, lift);
-            let color = tile_color(kind, PROJECT_COLORS[world.projects[tile.project].color]);
+            let color = tile_color(activity, PROJECT_COLORS[world.projects[tile.project].color]);
             for i in 0..3 {
                 polygon(
                     &painter,
@@ -234,6 +244,8 @@ impl Camera {
                 GOLD
             } else if highlighted {
                 Color32::WHITE
+            } else if color == UNSTARTED_HEX {
+                UNSTARTED_EDGE
             } else {
                 color.gamma_multiply(1.5)
             };
@@ -245,7 +257,7 @@ impl Camera {
             );
             if let Some(task) = task {
                 let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
-                let has_mark = paint_status_mark(&painter, center, self.scale, kind);
+                let has_mark = paint_status_mark(&painter, center, self.scale, task.activity.kind);
                 if self.scale >= 42.0 {
                     let caption: String = task.title.chars().take(17).collect();
                     let text = painter.layout_no_wrap(
@@ -467,18 +479,26 @@ fn grid_tile() -> egui::ColorImage {
     image
 }
 
-fn running_lift(scale: f32, time: f64, (q, r): HexCell) -> f32 {
+fn pulse_lift(scale: f32, time: f64, (q, r): HexCell, period: f64) -> f32 {
     let offset = (i64::from(q) * 37 + i64::from(r) * 53).rem_euclid(97) as f64 / 97.0;
-    let angle = (time / PULSE_PERIOD + offset) * std::f64::consts::TAU;
+    let angle = (time / period + offset) * std::f64::consts::TAU;
     let height = (scale * 0.10).clamp(0.6, 8.0) / scale;
     LIFT + height * (0.5 - 0.5 * angle.cos()) as f32
 }
 
-fn tile_color(kind: Status, territory: Color32) -> Color32 {
-    match kind {
+fn tile_color(activity: Option<&Activity>, territory: Color32) -> Color32 {
+    let Some(activity) = activity else {
+        return territory;
+    };
+    match activity.kind {
         Status::Running => GREEN_HEX,
         Status::Blocked | Status::Failed => RED_HEX,
         Status::Waiting => YELLOW_HEX,
+        Status::Idle | Status::Queued => match activity.run {
+            RunAppearance::Unstarted => UNSTARTED_HEX,
+            RunAppearance::Running => GREEN_HEX,
+            RunAppearance::Started => territory,
+        },
         _ => territory,
     }
 }

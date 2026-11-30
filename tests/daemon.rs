@@ -46,7 +46,7 @@ fn todo_survives_disconnect_restart_and_duplicate_retry_without_execution() {
 }
 
 #[test]
-fn territory_task_title_and_exact_hex_are_validated_by_the_daemon() {
+fn territory_task_creation_keeps_generated_and_explicit_titles_at_the_requested_hexes() {
     let mut daemon = Daemon::new();
     daemon.start();
     let mut client = daemon.client();
@@ -71,7 +71,6 @@ fn territory_task_title_and_exact_hex_are_validated_by_the_daemon() {
         task
     };
     for (id, title, cell, code) in [
-        ("blank", " \t ", [8, -2], "validation"),
         ("unreserved", "Too far", [8, 0], "hex_not_available"),
         (
             "out-of-bounds",
@@ -98,13 +97,43 @@ fn territory_task_title_and_exact_hex_are_validated_by_the_daemon() {
         client.call(&task("occupied", "Cannot replace", [8, -2]))["code"],
         "hex_not_available"
     );
+    let blank = task("blank", " \t ", [9, -3]);
+    let mut omitted = task("omitted", "", [8, -3]);
+    omitted
+        .as_object_mut()
+        .expect("task request")
+        .remove("title");
+    let generated = [&blank, &omitted].map(|operation| {
+        let reply = client.call(operation);
+        assert_eq!(reply["kind"], "mutation");
+        let saved_task = &reply["change"]["todo"];
+        let title = saved_task["title"].as_str().expect("generated title");
+        let (adjective, animal) = title.split_once('-').expect("adjective-animal title");
+        for word in [adjective, animal] {
+            assert!(!word.is_empty() && word.bytes().all(|byte| byte.is_ascii_lowercase()));
+        }
+        assert_eq!(saved_task["objective"], "");
+        assert_eq!(saved_task["status"], "todo");
+        reply
+    });
 
     daemon.stop();
     daemon.start();
-    let snapshot = daemon.client().call(&request("snapshot", "after-restart"));
-    assert_eq!(snapshot["todos"], json!([created["change"]["todo"]]));
+    let mut client = daemon.client();
     assert_eq!(
-        snapshot["cursor"], created["cursor"],
+        client.call(&blank),
+        generated[0],
+        "a retry keeps the generated title"
+    );
+    let snapshot = client.call(&request("snapshot", "after-restart"));
+    let saved_tasks = snapshot["todos"].as_array().expect("saved tasks");
+    assert_eq!(saved_tasks.len(), 3);
+    assert!(saved_tasks.contains(&created["change"]["todo"]));
+    for reply in &generated {
+        assert!(saved_tasks.contains(&reply["change"]["todo"]));
+    }
+    assert_eq!(
+        snapshot["cursor"], generated[1]["cursor"],
         "failed requests did not create events"
     );
     let placement = snapshot["placements"]

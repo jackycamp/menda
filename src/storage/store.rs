@@ -14,6 +14,8 @@ mod managed;
 mod reservations;
 #[path = "task_outputs.rs"]
 mod task_outputs;
+#[path = "task_titles.rs"]
+mod task_titles;
 #[path = "task_workflows.rs"]
 mod task_workflows;
 #[path = "task_workspace.rs"]
@@ -27,6 +29,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::core::models::ExecutionMode;
+use crate::core::task_title;
 use crate::ipc::protocol::{EVENT_BATCH, MAX_RESPONSE, TodoStatus};
 use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
@@ -412,6 +415,7 @@ impl Store {
                 kitty_hex_layout: true,
                 kitty_project_placement: true,
                 desktop_task_placement: true,
+                desktop_task_titles: true,
             },
             Operation::RegisterProject {
                 repo_path,
@@ -493,6 +497,17 @@ impl Store {
                 draft,
                 &self.config,
                 self.mode,
+            )?,
+            Operation::RenameTodo {
+                id,
+                expected_revision,
+                title,
+            } => task_titles::rename(
+                &transaction,
+                &self.database_id,
+                id,
+                *expected_revision,
+                title,
             )?,
             Operation::ListTodos => ResponseBody::Todos {
                 todos: todos(&transaction)?,
@@ -651,11 +666,7 @@ fn create(
     config: &crate::config::Config,
     mode: crate::core::models::ExecutionMode,
 ) -> Result<ResponseBody, Fault> {
-    if territory.is_some() {
-        if draft.title.trim().is_empty() {
-            return Err(Fault::new("validation", "A task title is required."));
-        }
-    } else {
+    if territory.is_none() {
         draft
             .validate()
             .map_err(|message| Fault::new("validation", message))?;
@@ -668,10 +679,17 @@ fn create(
             "The selected project's repository now resolves to a different project.",
         ));
     }
+    let id = Uuid::new_v4();
+    let title = if draft.title.trim().is_empty() {
+        task_title::generate(id)
+    } else {
+        draft.title.clone()
+    };
     let todo = Todo {
         checkout: None,
         execution: None,
         latest_run: None,
+        has_started_run: false,
         task_report: None,
         latest_output_id: None,
         latest_workflow_id: None,
@@ -682,9 +700,9 @@ fn create(
             draft.base_branch.as_deref(),
             mode,
         )?),
-        id: Uuid::new_v4().to_string(),
+        id: id.to_string(),
         project_id: project.id.clone(),
-        title: draft.title.clone(),
+        title,
         objective: draft.objective.clone(),
         acceptance: draft.acceptance.clone(),
         status: TodoStatus::Todo,
@@ -809,7 +827,8 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     (SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),
     checkout,task_report,
     (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id),
-    (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id)";
+    (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id),
+    EXISTS(SELECT 1 FROM executions WHERE workstream_id=tasks.id AND json_type(record,'$.process')='object')";
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
     connection
@@ -827,6 +846,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
         managed: read_json(row, 10)?,
         execution: read_json(row, 11)?,
         latest_run: None,
+        has_started_run: row.get(16)?,
         task_report: read_json(row, 13)?,
         latest_output_id: row.get(14)?,
         latest_workflow_id: row.get(15)?,

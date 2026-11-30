@@ -173,6 +173,114 @@ fn release(daemon: &Daemon, execution: &Value) {
 }
 
 #[test]
+fn task_map_keeps_process_start_evidence_across_failed_attempts() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Launch evidence", [0, 0]);
+    let mut client = daemon.client();
+    let program = daemon.directory.path().join("local codex");
+    let working = fs::read(&program).expect("local test program");
+    // Keep the file executable and resolvable, but fail before spawning a process.
+    let unspawnable = "#!/no/such/menda-test-interpreter\n";
+    fs::write(&program, unspawnable).expect("break the local test program");
+    let attempt = client.call(&run_request(&task, "first-attempt", PROMPT));
+    assert_eq!(attempt["kind"], "mutation", "{attempt}");
+    assert_eq!(
+        attempt["change"]["todo"]["latest_run"]["phase"]["phase"],
+        "launch_intended"
+    );
+    assert!(attempt["change"]["todo"]["has_started_run"].is_null());
+    let failed = wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
+    assert!(failed["process"].is_null());
+    assert_eq!(failed["phase"]["success"], false);
+    let snapshot = client.call(&request("snapshot", "after-failed-spawn"));
+    assert!(snapshot["todos"][0]["has_started_run"].is_null());
+
+    fs::write(&program, working).expect("restore the local test program");
+    run(&daemon, &status(&daemon, &task), "successful-attempt");
+    let active = running(&daemon, &task);
+    release(&daemon, &active);
+    wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
+    let replay = client.call(
+        &json!({"version":9,"request_id":"start-event","kind":"subscribe","after":snapshot["cursor"]}),
+    );
+    let started = replay["events"]
+        .as_array()
+        .expect("replayed run events")
+        .iter()
+        .find(|event| event["event_type"] == "RunStarted")
+        .expect("saved process start event");
+    assert_eq!(started["payload"]["todo"]["has_started_run"], true);
+
+    fs::write(&program, unspawnable).expect("break the local test program again");
+    let queued = daemon.client().call(&run_request(
+        &status(&daemon, &task),
+        "later-attempt",
+        PROMPT,
+    ));
+    assert_eq!(queued["kind"], "mutation", "{queued}");
+    let queued_task = &queued["change"]["todo"];
+    assert_eq!(
+        queued_task["latest_run"]["phase"]["phase"],
+        "launch_intended"
+    );
+    assert_eq!(queued_task["has_started_run"], true);
+    wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
+    daemon.stop();
+    daemon.start();
+    let snapshot = daemon.client().call(&request("snapshot", "after-restart"));
+    assert_eq!(snapshot["todos"][0]["has_started_run"], true);
+    assert_eq!(
+        snapshot["todos"][0]["latest_run"]["id"],
+        queued_task["latest_run"]["id"]
+    );
+    daemon.stop();
+}
+
+#[test]
+fn renaming_a_running_task_keeps_its_active_execution_and_placement() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Initial title", [0, 1]);
+    let layout = daemon.client().call(&request("get_layout", "before"));
+    run(&daemon, &task, "start");
+    let execution = running(&daemon, &task);
+    let before = status(&daemon, &task);
+
+    let rename = |request_id, expected_revision, title| {
+        json!({
+            "version":9, "request_id":request_id, "kind":"rename_todo",
+            "id":task["id"], "expected_revision":expected_revision, "title":title,
+        })
+    };
+    let revision = before["revision"].as_i64().expect("task revision");
+    let invalid = daemon.client().call(&rename("blank", revision, " \t "));
+    assert_eq!(invalid["code"], "validation");
+    let stale = daemon
+        .client()
+        .call(&rename("stale", revision - 1, "Do not save"));
+    assert_eq!(stale["code"], "stale_revision");
+    assert_eq!(status(&daemon, &task), before);
+
+    let operation = rename("rename", revision, " New title ");
+    let renamed = daemon.client().call(&operation);
+    assert_eq!(renamed["kind"], "mutation", "{renamed}");
+    assert_eq!(daemon.client().call(&operation), renamed);
+    let after = status(&daemon, &task);
+    let mut expected = before;
+    expected["title"] = json!("New title");
+    expected["revision"] = json!(revision + 1);
+    expected["updated_at"] = after["updated_at"].clone();
+    assert_eq!(after, expected, "only the task title and revision changed");
+    assert_eq!(
+        daemon.client().call(&request("get_layout", "after"))["placements"],
+        layout["placements"]
+    );
+    release(&daemon, &execution);
+    wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
+    assert_eq!(status(&daemon, &task)["title"], "New title");
+    daemon.stop();
+}
+
+#[test]
 fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_session() {
     let mut daemon = harness();
     let task = create(&daemon, "Check a patch", [0, 0]);

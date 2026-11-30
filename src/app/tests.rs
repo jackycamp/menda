@@ -8,6 +8,7 @@ use eframe::egui::{
     Color32, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2,
 };
 
+use super::activity::Activity;
 use super::*;
 
 fn map_fixture(directory: &tempfile::TempDir) -> App {
@@ -76,6 +77,27 @@ fn find_text_matching(output: &FullOutput, matches: impl Fn(&str) -> bool) -> Op
 fn text_position(output: &FullOutput, label: &str) -> Pos2 {
     find_text(output, label)
         .unwrap_or_else(|| panic!("could not find {label:?} in the displayed frame"))
+}
+
+fn task_face<'output>(
+    output: &'output FullOutput,
+    title: &str,
+) -> &'output eframe::egui::epaint::PathShape {
+    let center = text_position(output, title);
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            Shape::Path(path)
+                if path.points.len() == 6
+                    && path.fill != Color32::TRANSPARENT
+                    && Rect::from_points(&path.points).center().distance(center) < 2.0 =>
+            {
+                Some(path)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("could not find the task face for {title:?}"))
 }
 
 fn click(ctx: &UiContext, app: &mut App, label: &str) {
@@ -158,30 +180,77 @@ fn a_selected_reserve_stays_filled_after_the_pointer_leaves() {
 }
 
 #[test]
-fn running_tile_rises_and_settles_without_moving_other_tasks() {
+fn running_task_pulses_faster_than_a_selected_task() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = map_fixture(&directory);
-    app.map.world.tasks[0].activity.kind = map::Status::Running;
     let ctx = UiContext::default();
-    let low = frame_at(&ctx, &mut app, Vec::new(), Some(0.0));
-    let high = frame_at(&ctx, &mut app, Vec::new(), Some(1.6));
-    let low_again = frame_at(&ctx, &mut app, Vec::new(), Some(3.2));
+    app.map.select(&ctx, Some((0, 0)));
     let height = |frame| text_position(frame, "First task").y;
+    let selected_low = frame_at(&ctx, &mut app, Vec::new(), Some(0.0));
+    let selected_high = frame_at(&ctx, &mut app, Vec::new(), Some(1.6));
+    let selected_low_again = frame_at(&ctx, &mut app, Vec::new(), Some(3.2));
     assert!(
-        height(&low) - height(&high) >= 4.0,
-        "the running face rises"
+        height(&selected_low) - height(&selected_high) >= 4.0,
+        "the selected face rises"
     );
     assert!(
-        (height(&low) - height(&low_again)).abs() < 1.0,
-        "the running face settles again"
+        (height(&selected_low) - height(&selected_low_again)).abs() < 1.0,
+        "the selected face settles after 3.2 seconds"
     );
     assert_eq!(
-        text_position(&low, "Neighbor task"),
-        text_position(&high, "Neighbor task")
+        text_position(&selected_low, "Neighbor task"),
+        text_position(&selected_high, "Neighbor task")
     );
-    click_at(&ctx, &mut app, text_position(&low, "First task"));
+
+    let ctx = UiContext::default();
+    app.map.world.tasks[0].activity = Activity::new(map::Status::Running, None);
+    let running_low = frame_at(&ctx, &mut app, Vec::new(), Some(0.0));
+    let running_high = frame_at(&ctx, &mut app, Vec::new(), Some(1.3));
+    let running_low_again = frame_at(&ctx, &mut app, Vec::new(), Some(2.6));
+    assert!(
+        height(&running_low) - height(&running_high) >= 4.0,
+        "the selected running task rises at the running rate"
+    );
+    assert!(
+        (height(&running_low) - height(&running_low_again)).abs() < 1.0,
+        "the selected running task settles after 2.6 seconds"
+    );
+}
+
+#[test]
+fn pointer_can_select_the_lifted_edge_of_a_running_task() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    app.map.world.tasks[0].activity = Activity::new(map::Status::Running, None);
+    let resting = frame_at(&ctx, &mut app, Vec::new(), Some(0.0));
+    let output = frame_at(&ctx, &mut app, Vec::new(), Some(1.3));
+    let face = Rect::from_points(&task_face(&output, "First task").points);
+    let rest = Rect::from_points(&task_face(&resting, "First task").points);
+    assert!(
+        rest.top() - face.top() >= 4.0,
+        "an unselected running task also pulses"
+    );
+    let pos = Pos2::new(face.center().x, face.top() + 1.0);
+    for pressed in [true, false] {
+        frame_at(
+            &ctx,
+            &mut app,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            Some(1.3),
+        );
+    }
     assert_eq!(app.map.selected, Some((0, 0)));
 }
+
 fn fixture_repository(repo: &Path) {
     fs::create_dir(repo).expect("fixture repository");
     let git = |args: &[&str]| {
@@ -242,8 +311,48 @@ fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> 
     );
 }
 
+fn prefilled_task_name(ctx: &UiContext, app: &mut App) -> String {
+    let Some(Draft::Task { title, .. }) = app.saved.form.as_ref().map(|form| &form.draft) else {
+        panic!("expected a new task draft");
+    };
+    let title = title.clone();
+    let (adjective, animal) = title
+        .split_once('-')
+        .expect("prefilled adjective-animal name");
+    assert!(
+        [adjective, animal]
+            .iter()
+            .all(|word| { !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_lowercase()) })
+    );
+    let form = frame(ctx, app, Vec::new());
+    let label = text_position(&form, "Name:");
+    let field = text_position(&form, &title);
+    assert!(
+        field.x > label.x && (field.y - label.y).abs() < 2.0,
+        "the generated name is on the same row as its label"
+    );
+    title
+}
+
+fn replace_focused_text(ctx: &UiContext, app: &mut App, text: &str) {
+    frame(
+        ctx,
+        app,
+        vec![
+            Event::Key {
+                key: Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            },
+            Event::Text(text.into()),
+        ],
+    );
+}
+
 #[test]
-fn create_project_and_title_only_task_at_clicked_hexes() {
+fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     let dir = tempfile::tempdir().expect("private desktop creation test directory");
     let repo = dir.path().join("Observatory");
     fixture_repository(&repo);
@@ -285,7 +394,9 @@ fn create_project_and_title_only_task_at_clicked_hexes() {
     click_at(&ctx, &mut app, Pos2::new(600.0, 472.0));
     assert_eq!(app.map.selected, Some((0, 1)), "selected the reserve");
     click(&ctx, &mut app, "Add task");
-    frame(&ctx, &mut app, vec![Event::Text("Review the route".into())]);
+    let suggested_name = prefilled_task_name(&ctx, &mut app);
+    click(&ctx, &mut app, &suggested_name);
+    replace_focused_text(&ctx, &mut app, "Review the route");
     click(&ctx, &mut app, "Create task");
     wait_for(&ctx, &mut app, "saved task", |app| {
         app.map.world.tasks.len() == 1
@@ -299,12 +410,86 @@ fn create_project_and_title_only_task_at_clicked_hexes() {
         "the occupied hex must not offer automatic placement"
     );
 
+    click_at(&ctx, &mut app, Pos2::new(690.0, 438.0));
+    assert_eq!(app.map.selected, Some((1, 0)), "selected another reserve");
+    click(&ctx, &mut app, "Add task");
+    let generated_title = prefilled_task_name(&ctx, &mut app);
+    click(&ctx, &mut app, "Create task");
+    wait_for(
+        &ctx,
+        &mut app,
+        "task saved with its prefilled name",
+        |app| app.map.world.tasks.len() == 2,
+    );
+    assert_eq!(app.map.selected, Some((1, 0)));
+    let generated = &app.map.world.tasks[app.map.world.tiles[&(1, 0)]
+        .task
+        .expect("task on second reserve")];
+    assert_eq!(generated.title, generated_title);
+    let card = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text(&card, &generated_title).is_some());
+    let generated_id = app
+        .map
+        .selected_task_id()
+        .expect("saved generated task ID")
+        .to_owned();
+    wait_for(&ctx, &mut app, "status feed for the new task", |app| {
+        app.saved.feed.run_state(&generated_id).is_some()
+    });
+    let card = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text(&card, "×").is_none());
+    let name = text_position(&card, "Name:") + vec2(36.0, 0.0);
+    click_at(&ctx, &mut app, name);
+    replace_focused_text(&ctx, &mut app, "Plan the visit");
+    let editor = frame(&ctx, &mut app, Vec::new());
+    let cancel = text_position(&editor, "×");
+    let check = editor
+        .shapes
+        .iter()
+        .find_map(|shape| {
+            let Shape::Path(path) = &shape.shape else {
+                return None;
+            };
+            let [start, bend, end] = path.points.as_slice() else {
+                return None;
+            };
+            (start.x < bend.x
+                && bend.x < end.x
+                && bend.y > start.y
+                && start.y > end.y
+                && (0.0..40.0).contains(&(cancel.x - bend.x))
+                && (bend.y - cancel.y).abs() < 8.0)
+                .then_some(*bend)
+        })
+        .expect("a drawn checkmark to the left of the cancel button");
+    click_at(&ctx, &mut app, check);
+    wait_for(&ctx, &mut app, "renamed task", |app| {
+        app.saved.form.is_none()
+            && app
+                .map
+                .world
+                .tasks
+                .iter()
+                .any(|task| task.title == "Plan the visit")
+    });
+    assert_eq!(app.map.selected, Some((1, 0)), "rename keeps the selection");
+    assert_eq!(app.map.selected_task_id(), Some(generated_id.as_str()));
+    let card = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text(&card, "Plan the visit").is_some());
+    assert!(find_text(&card, &generated_title).is_none());
+
     let persisted = runtime.block_on(load(&paths)).expect("reload saved map");
     assert_eq!(persisted.projects[0].name, "Observatory");
     assert_eq!(persisted.tiles[&(0, 0)].task, None, "anchor is still empty");
     let task = &persisted.tasks[persisted.tiles[&(0, 1)].task.expect("task on reserve")];
     assert_eq!(task.title, "Review the route");
     assert!(task.objective.is_empty(), "title alone is sufficient");
+    let task = &persisted.tasks[persisted.tiles[&(1, 0)]
+        .task
+        .expect("task on second reserve")];
+    assert_eq!(task.title, "Plan the visit");
+    assert_eq!(task.id.as_deref(), Some(generated_id.as_str()));
+    assert!(task.objective.is_empty(), "no objective was given");
 
     drop(app);
     runtime

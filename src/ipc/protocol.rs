@@ -134,6 +134,7 @@ pub(crate) enum Operation {
     },
     CreateTerritoryTask {
         project_id: String,
+        #[serde(default)]
         title: String,
         #[serde(default)]
         objective: String,
@@ -148,6 +149,11 @@ pub(crate) enum Operation {
         id: String,
         expected_revision: i64,
         draft: TodoDraft,
+    },
+    RenameTodo {
+        id: String,
+        expected_revision: i64,
+        title: String,
     },
     ListProjects,
     ListTodos,
@@ -171,6 +177,7 @@ impl Operation {
                 | Self::CreateTodo { .. }
                 | Self::CreateTerritoryTask { .. }
                 | Self::UpdateTodo { .. }
+                | Self::RenameTodo { .. }
                 | Self::DeleteTodo { .. }
                 | Self::RegisterProject { .. }
                 | Self::Run { .. }
@@ -292,6 +299,8 @@ pub(crate) enum ResponseBody {
         kitty_project_placement: bool,
         #[serde(default)]
         desktop_task_placement: bool,
+        #[serde(default)]
+        desktop_task_titles: bool,
     },
     Project {
         project: Box<Project>,

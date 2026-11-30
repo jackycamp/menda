@@ -317,9 +317,27 @@ fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Run check");
+    let idle = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
+    assert!(
+        idle.r() < 150 && idle.r() == idle.g() && idle.r() == idle.b() && idle.a() < 255,
+        "the unstarted tile has a darker translucent gray face"
+    );
     submit(&ctx, &mut app, "Background exchange only");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let running = loop {
+        let fill = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
+        if fill.g() > fill.r() && fill.g() > fill.b() {
+            break fill;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the live run never painted green"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    };
     wait_card(&ctx, &mut app, "$ fixture waiting\n");
     let run = fixture.execution(&task.id);
+    assert_ne!(running, idle);
     assert!(!card_text(&ctx, &mut app, "Open agent session"));
 
     click(&ctx, &mut app, "Open Codex");
@@ -344,6 +362,10 @@ fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
 
     fs::remove_file(fixture.repo.join(".hold-run")).expect("finish the provider");
     wait_card(&ctx, &mut app, "Open agent session");
+    let finished = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
+    assert_ne!(finished, idle, "a finished run is not an unstarted task");
+    assert_ne!(finished, running, "a finished run is no longer running");
+    assert_eq!(fixture.saved(&task.id).status, TodoStatus::Todo);
     click(&ctx, &mut app, "Open agent session");
     wait_for(&ctx, &mut app, "exact background exchange", |app| {
         contains(app, &task.id, &run.id, "Background exchange only")

@@ -20,14 +20,40 @@ use super::run_card;
 pub(super) struct Activity {
     pub kind: Status,
     pub detail: Option<String>,
+    pub run: RunAppearance,
+}
+
+/// The execution state that drives the map, separate from the reported task status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RunAppearance {
+    Unstarted,
+    Running,
+    Started,
 }
 
 impl Activity {
     pub fn saved(task: &Todo) -> Self {
+        let mut activity = Self::saved_status(task);
+        let phase = task
+            .latest_run
+            .as_ref()
+            .map(|run| &run.phase)
+            .or_else(|| task.execution.as_ref().map(|run| &run.phase));
+        if phase.is_some() || task.has_started_run {
+            activity.run = match phase {
+                Some(execution::Phase::Running) => RunAppearance::Running,
+                _ if task.has_started_run => RunAppearance::Started,
+                _ => RunAppearance::Unstarted,
+            };
+        }
+        activity
+    }
+
+    fn saved_status(task: &Todo) -> Self {
         if let Some(report) = &task.task_report {
             return match &report.status {
-                ReportStatus::Update(message) => Self::new(Status::Updated, Some(message)),
-                ReportStatus::Blocked(message) => Self::new(Status::Blocked, Some(message)),
+                ReportStatus::Update(message) => Self::new(Status::Updated, Some(message.clone())),
+                ReportStatus::Blocked(message) => Self::new(Status::Blocked, Some(message.clone())),
             };
         }
         if matches!(
@@ -63,21 +89,27 @@ impl Activity {
                 ..
             } = &run.phase
         {
-            return Self::new(Status::Failed, Some(reason));
+            return Self::new(Status::Failed, Some(reason.clone()));
         }
         Self::new(Status::Blocked, None)
     }
 
-    fn new(kind: Status, detail: Option<&str>) -> Self {
+    pub fn new(kind: Status, detail: Option<String>) -> Self {
         Self {
             kind,
-            detail: detail.map(str::to_owned),
+            detail,
+            run: match kind {
+                Status::Idle | Status::Queued => RunAppearance::Unstarted,
+                Status::Running => RunAppearance::Running,
+                _ => RunAppearance::Started,
+            },
         }
     }
 }
 
 #[derive(PartialEq, Eq)]
 struct SavedState {
+    title: String,
     activity: Activity,
     run: run_card::State,
 }
@@ -133,6 +165,15 @@ impl Feed {
             .map(|state| state.run.clone())
     }
 
+    pub fn rename_source(&self, id: &str) -> Option<(i64, String)> {
+        self.updates
+            .borrow()
+            .as_ref()?
+            .by_task
+            .get(id)
+            .map(|state| (state.run.revision, state.title.clone()))
+    }
+
     pub fn sync(&mut self, world: &mut World) -> bool {
         let refresh =
             self.updates.has_changed().unwrap_or(false) || !self.pending_creates.is_empty();
@@ -145,6 +186,7 @@ impl Feed {
             world.sync_tasks(|task| {
                 let Some(id) = &task.id else { return true };
                 if let Some(status) = statuses.by_task.get(id) {
+                    task.title.clone_from(&status.title);
                     task.activity.clone_from(&status.activity);
                     true
                 } else {
@@ -220,7 +262,14 @@ async fn subscribe(
 fn project_status(task: Todo) -> (String, SavedState) {
     let activity = Activity::saved(&task);
     let run = run_card::State::saved(&task);
-    (task.id, SavedState { activity, run })
+    (
+        task.id,
+        SavedState {
+            title: task.title,
+            activity,
+            run,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -305,6 +354,41 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_run_uses_any_prior_start_but_a_first_spawn_failure_stays_unstarted() {
+        let mut task: Todo = serde_json::from_value(serde_json::json!({
+            "id": "task", "project_id": "project", "title": "Saved task",
+            "objective": "", "acceptance": "", "status": "todo", "revision": 1,
+            "created_at": 0, "updated_at": 0,
+            "latest_run": {
+                "id": "run", "phase": {"phase": "launch_intended"},
+                "cancellation_requested": false, "provider": "codex", "directory": "/fixture"
+            }
+        }))
+        .expect("saved task with a projected lead run");
+        assert_eq!(Activity::saved(&task).run, RunAppearance::Unstarted);
+
+        let queued = task.latest_run.clone();
+        let run = task.latest_run.as_mut().expect("fixture lead run");
+        run.phase = execution::Phase::Finished {
+            success: false,
+            stopped: true,
+            reason: "spawn failed".into(),
+            exit_code: None,
+        };
+        let failed = Activity::saved(&task);
+        assert_eq!(
+            failed.kind,
+            Status::Idle,
+            "the lead run does not set task status"
+        );
+        assert_eq!(failed.run, RunAppearance::Unstarted);
+
+        task.latest_run = queued;
+        task.has_started_run = true;
+        assert_eq!(Activity::saved(&task).run, RunAppearance::Started);
+    }
+
+    #[test]
     fn a_confirmed_failed_run_is_distinct_from_a_block_or_a_stop() {
         let mut task: Todo = serde_json::from_value(serde_json::json!({
             "id": "test-task", "project_id": "test-project", "title": "Check status",
@@ -321,10 +405,9 @@ mod tests {
             }
         }))
         .expect("fixture task with a stopped failed execution");
-        assert_eq!(
-            Activity::saved(&task),
-            Activity::new(Status::Failed, Some("Verification failed"))
-        );
+        let failed = Activity::saved(&task);
+        assert_eq!(failed.kind, Status::Failed);
+        assert_eq!(failed.detail.as_deref(), Some("Verification failed"));
 
         task.execution.as_mut().expect("fixture execution").phase = execution::Phase::Interrupted {
             reason: "Lost connection".into(),

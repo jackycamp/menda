@@ -1,12 +1,14 @@
-//! Contextual forms for placing a project or adding a task to a territory.
+//! Contextual forms for placing projects and managing task titles.
 
 use std::path::Path;
 use std::sync::mpsc;
 
 use anyhow::{Result, bail};
 use eframe::egui::{self, Color32, Context as UiContext, Ui};
+use uuid::Uuid;
 
 use crate::core::layout::HexCell;
+use crate::core::task_title;
 use crate::ipc::{Cursor, Operation, Project, Request, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
@@ -21,8 +23,14 @@ pub(super) enum Draft {
     Task {
         project_id: String,
         project_name: String,
+        default_title: String,
         title: String,
         cell: HexCell,
+    },
+    RenameTask {
+        id: String,
+        expected_revision: i64,
+        title: String,
     },
 }
 
@@ -36,11 +44,21 @@ impl Draft {
     }
 
     pub fn task(project_id: String, project_name: String, cell: HexCell) -> Self {
+        let default_title = task_title::generate(Uuid::new_v4());
         Self::Task {
             project_id,
             project_name,
-            title: String::new(),
+            title: default_title.clone(),
+            default_title,
             cell,
+        }
+    }
+
+    pub fn rename_task(id: String, expected_revision: i64, title: String) -> Self {
+        Self::RenameTask {
+            id,
+            expected_revision,
+            title,
         }
     }
 
@@ -56,14 +74,31 @@ impl Draft {
             }
             Self::Task {
                 project_id,
+                default_title,
                 title,
                 cell,
                 ..
-            } if !title.trim().is_empty() => Some(Operation::CreateTerritoryTask {
-                project_id: project_id.clone(),
+            } => {
+                let title = title.trim();
+                Some(Operation::CreateTerritoryTask {
+                    project_id: project_id.clone(),
+                    title: if title.is_empty() {
+                        default_title.clone()
+                    } else {
+                        title.into()
+                    },
+                    objective: String::new(),
+                    hex: Some(*cell),
+                })
+            }
+            Self::RenameTask {
+                id,
+                expected_revision,
+                title,
+            } if !title.trim().is_empty() => Some(Operation::RenameTodo {
+                id: id.clone(),
+                expected_revision: *expected_revision,
                 title: title.trim().into(),
-                objective: String::new(),
-                hex: Some(*cell),
             }),
             _ => None,
         }
@@ -77,12 +112,89 @@ pub(super) struct Created {
     pub cursor: Cursor,
 }
 
+pub(super) enum Saved {
+    Placed(Box<Created>),
+    Renamed,
+}
+
+fn name_row<T>(ui: &mut Ui, value: impl FnOnce(&mut Ui, egui::Id) -> T) -> T {
+    ui.horizontal(|ui| {
+        let label = ui.label("Name:");
+        value(ui, label.id)
+    })
+    .inner
+}
+
+pub(super) fn name_text(ui: &mut Ui, name: &str, sense: egui::Sense) -> egui::Response {
+    name_row(ui, |ui, label| {
+        ui.add(egui::Label::new(name).sense(sense))
+            .labelled_by(label)
+    })
+}
+
+fn name_input(
+    ui: &mut Ui,
+    name: &mut String,
+    hint: &str,
+    size: egui::Vec2,
+    focus: bool,
+) -> egui::Response {
+    let response = ui.add_sized(
+        size,
+        egui::TextEdit::singleline(name)
+            .hint_text(hint)
+            .desired_width(f32::INFINITY),
+    );
+    if focus {
+        response.request_focus();
+    }
+    response
+}
+
+fn save_name_button(ui: &mut Ui, size: egui::Vec2, enabled: bool) -> egui::Response {
+    let button = ui.add_enabled(enabled, egui::Button::new("").min_size(size));
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, button.enabled(), "Save name")
+    });
+    let center = button.rect.center();
+    let color = ui.style().interact(&button).fg_stroke.color;
+    ui.painter().add(egui::Shape::line(
+        vec![
+            center + egui::vec2(-5.0, 0.0),
+            center + egui::vec2(-1.5, 3.5),
+            center + egui::vec2(5.0, -3.5),
+        ],
+        egui::Stroke::new(1.5, color),
+    ));
+    button.on_hover_text("Save name")
+}
+
+fn rename_row(ui: &mut Ui, title: &mut String, focus: bool) -> (bool, bool) {
+    name_row(ui, |ui, label| {
+        let button_size = egui::Vec2::splat(22.0);
+        let reserved = 2.0 * (button_size.x + ui.spacing().item_spacing.x);
+        let input_size = egui::vec2(
+            (ui.available_width() - reserved).max(0.0),
+            ui.spacing().interact_size.y,
+        );
+        let response = name_input(ui, title, "", input_size, focus).labelled_by(label);
+        let enter = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let save = save_name_button(ui, button_size, !title.trim().is_empty()).clicked();
+        let cancel = ui
+            .add(egui::Button::new("×").min_size(button_size))
+            .on_hover_text("Cancel edit")
+            .clicked();
+        (save || enter, cancel)
+    })
+}
+
 pub(super) struct Form {
     pub draft: Draft,
     submission: Option<Request>,
-    waiting: Option<mpsc::Receiver<Result<Created>>>,
+    waiting: Option<mpsc::Receiver<Result<Saved>>>,
     error: Option<String>,
     focus: bool,
+    name_before_edit: Option<String>,
 }
 
 impl Form {
@@ -102,7 +214,26 @@ impl Form {
             waiting: None,
             error: None,
             focus: true,
+            name_before_edit: None,
         }
+    }
+
+    pub fn rename_id(&self) -> Option<&str> {
+        match &self.draft {
+            Draft::RenameTask { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn cancel_draft_name_edit(&mut self) -> bool {
+        if let Draft::Task { title, .. } = &mut self.draft
+            && let Some(previous) = self.name_before_edit.take()
+        {
+            *title = previous;
+            self.focus = false;
+            return true;
+        }
+        false
     }
 
     pub fn is_saving(&self) -> bool {
@@ -113,6 +244,7 @@ impl Form {
     pub fn show(&mut self, ui: &mut Ui, paths: &AppPaths) -> bool {
         let focus = std::mem::take(&mut self.focus);
         let saving = self.is_saving();
+        let mut rename_actions = None;
         ui.add_enabled_ui(!saving, |ui| match &mut self.draft {
             Draft::Project { cell, repo, name } => {
                 ui.heading("New project");
@@ -135,6 +267,7 @@ impl Form {
             }
             Draft::Task {
                 project_name,
+                default_title,
                 title,
                 cell,
                 ..
@@ -142,41 +275,65 @@ impl Form {
                 ui.heading("New task");
                 ui.label(format!("Territory: {project_name}"));
                 ui.label(format!("Place at hex {}, {}", cell.0, cell.1));
-                ui.label("Title");
-                let response = ui.add(
-                    egui::TextEdit::singleline(title)
-                        .hint_text("What needs to be done?")
-                        .desired_width(f32::INFINITY),
-                );
-                if focus {
-                    response.request_focus();
+                if self.name_before_edit.is_some() {
+                    let response = name_row(ui, |ui, label| {
+                        let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                        name_input(ui, title, default_title, size, focus).labelled_by(label)
+                    });
+                    if response.lost_focus() {
+                        self.name_before_edit = None;
+                    }
+                } else {
+                    let name = if title.trim().is_empty() {
+                        default_title.as_str()
+                    } else {
+                        title.as_str()
+                    };
+                    if name_text(ui, name, egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::Text)
+                        .on_hover_text("Click to edit name")
+                        .clicked()
+                    {
+                        self.name_before_edit = Some(title.clone());
+                        self.focus = true;
+                        ui.ctx().request_repaint();
+                    }
                 }
+            }
+            Draft::RenameTask { title, .. } => {
+                rename_actions = Some(rename_row(ui, title, focus));
             }
         });
         if let Some(error) = &self.error {
             ui.colored_label(Color32::LIGHT_RED, error);
         }
         let operation = self.draft.operation();
-        let mut cancel = false;
-        ui.horizontal(|ui| {
-            let caption = match self.draft {
-                Draft::Project { .. } => "Create project",
-                Draft::Task { .. } => "Create task",
-            };
-            if ui
-                .add_enabled(!saving && operation.is_some(), egui::Button::new(caption))
-                .clicked()
-                && let Some(operation) = operation
-            {
-                self.submit(paths, operation, ui.ctx());
-            }
-            cancel = ui
-                .add_enabled(!saving, egui::Button::new("Cancel"))
-                .clicked();
-            if saving {
-                ui.spinner();
-            }
+        let (submit, cancel) = rename_actions.unwrap_or_else(|| {
+            ui.horizontal(|ui| {
+                let caption = if matches!(self.draft, Draft::Project { .. }) {
+                    "Create project"
+                } else {
+                    "Create task"
+                };
+                let submit = ui
+                    .add_enabled(!saving && operation.is_some(), egui::Button::new(caption))
+                    .clicked();
+                let cancel = ui
+                    .add_enabled(!saving, egui::Button::new("Cancel"))
+                    .clicked();
+                (submit, cancel)
+            })
+            .inner
         });
+        if !saving
+            && submit
+            && let Some(operation) = operation
+        {
+            self.submit(paths, operation, ui.ctx());
+        }
+        if saving {
+            ui.spinner();
+        }
         cancel
     }
 
@@ -197,7 +354,7 @@ impl Form {
         let (send, receive) = mpsc::channel();
         self.error = None;
         match std::thread::Builder::new()
-            .name("menda-map-create".into())
+            .name("menda-map-save".into())
             .spawn(move || {
                 let result =
                     runtime().and_then(|runtime| runtime.block_on(save(&paths, &submission)));
@@ -209,7 +366,7 @@ impl Form {
         }
     }
 
-    pub fn poll(&mut self) -> Option<Created> {
+    pub fn poll(&mut self) -> Option<Saved> {
         let result = match self.waiting.as_ref()?.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
@@ -217,7 +374,7 @@ impl Form {
         };
         self.waiting = None;
         match result {
-            Ok(created) => Some(created),
+            Ok(saved) => Some(saved),
             Err(error) => {
                 self.error = Some(format!("{error:#}"));
                 None
@@ -226,40 +383,59 @@ impl Form {
     }
 }
 
-pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Created> {
-    let cell = match &submission.operation {
+pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Saved> {
+    let (cell, needs_title_support) = match &submission.operation {
         Operation::RegisterProject {
             hex: Some(cell), ..
-        }
-        | Operation::CreateTerritoryTask {
-            hex: Some(cell), ..
-        } => *cell,
+        } => (Some(*cell), false),
+        Operation::CreateTerritoryTask {
+            hex: Some(cell),
+            title,
+            ..
+        } => (Some(*cell), title.trim().is_empty()),
+        Operation::RenameTodo { .. } => (None, true),
         _ => bail!("Select an exact map hex before saving."),
     };
     let ResponseBody::Config {
-        desktop_task_placement: true,
+        desktop_task_placement,
+        desktop_task_titles,
         ..
     } = client::request(paths, Operation::GetConfig).await?
     else {
-        bail!("Restart mendad with the new build before creating projects or tasks.");
+        bail!("unexpected reply when checking desktop task support");
     };
+    if cell.is_some() && !desktop_task_placement {
+        bail!("Restart mendad with the new build before creating projects or tasks.");
+    }
+    if needs_title_support && !desktop_task_titles {
+        bail!("Restart mendad with the new build to generate or rename task titles.");
+    }
 
     let reply = client::exchange_body(paths, submission).await?;
-    let (project, task, cursor) = match (&submission.operation, reply) {
-        (Operation::RegisterProject { .. }, ResponseBody::Project { project, cursor }) => {
-            (*project, None, cursor)
-        }
-        (Operation::CreateTerritoryTask { .. }, ResponseBody::Mutation { change, cursor }) => {
-            (change.project, Some(change.todo), cursor)
+    let (cell, project, task, cursor) = match (cell, &submission.operation, reply) {
+        (
+            Some(cell),
+            Operation::RegisterProject { .. },
+            ResponseBody::Project { project, cursor },
+        ) => (cell, *project, None, cursor),
+        (
+            Some(cell),
+            Operation::CreateTerritoryTask { .. },
+            ResponseBody::Mutation { change, cursor },
+        ) => (cell, change.project, Some(change.todo), cursor),
+        (None, Operation::RenameTodo { id, .. }, ResponseBody::Mutation { change, .. })
+            if change.todo.id == *id =>
+        {
+            return Ok(Saved::Renamed);
         }
         _ => bail!("unexpected reply when saving the map"),
     };
-    Ok(Created {
+    Ok(Saved::Placed(Box::new(Created {
         project,
         task,
         cell,
         cursor,
-    })
+    })))
 }
 
 #[cfg(test)]
@@ -273,6 +449,21 @@ mod tests {
     use crate::config::Config;
     use crate::ipc::protocol::MAX_REQUEST;
     use crate::ipc::{Change, Response, VERSION, read_frame, write_response};
+
+    #[test]
+    fn clearing_the_prefilled_name_keeps_the_original_suggestion() {
+        let mut draft = Draft::task("project".into(), "Fixture".into(), (1, 2));
+        let accepted = draft.operation().expect("prefilled task operation");
+        let Draft::Task { title, .. } = &mut draft else {
+            panic!("expected a task draft");
+        };
+        *title = "  \t ".into();
+        assert_eq!(
+            draft.operation(),
+            Some(accepted),
+            "clearing the name retains the same operation and exact hex"
+        );
+    }
 
     async fn receive_request(
         listener: &UnixListener,
@@ -308,20 +499,45 @@ mod tests {
     #[test]
     fn an_old_daemon_cannot_receive_exact_task_or_project_requests() {
         let cell = Some((3, 5));
-        verify_old_daemon_rejects(Operation::RegisterProject {
-            repo_path: "/fixture".into(),
-            name: None,
-            hex: cell,
-        });
-        verify_old_daemon_rejects(Operation::CreateTerritoryTask {
-            project_id: "fixture-project".into(),
-            title: "Read the map".into(),
-            objective: String::new(),
-            hex: cell,
-        });
+        verify_old_daemon_rejects(
+            Operation::RegisterProject {
+                repo_path: "/fixture".into(),
+                name: None,
+                hex: cell,
+            },
+            false,
+        );
+        verify_old_daemon_rejects(
+            Operation::CreateTerritoryTask {
+                project_id: "fixture-project".into(),
+                title: "Read the map".into(),
+                objective: String::new(),
+                hex: cell,
+            },
+            false,
+        );
     }
 
-    fn verify_old_daemon_rejects(operation: Operation) {
+    #[test]
+    fn a_daemon_without_task_title_support_cannot_receive_blank_or_rename_requests() {
+        for operation in [
+            Operation::CreateTerritoryTask {
+                project_id: "fixture-project".into(),
+                title: String::new(),
+                objective: String::new(),
+                hex: Some((3, 5)),
+            },
+            Operation::RenameTodo {
+                id: "fixture-task".into(),
+                expected_revision: 1,
+                title: "Read the map".into(),
+            },
+        ] {
+            verify_old_daemon_rejects(operation, true);
+        }
+    }
+
+    fn verify_old_daemon_rejects(operation: Operation, desktop_task_placement: bool) {
         let temp = tempfile::tempdir().expect("private data directory");
         let paths = AppPaths::prepare(&temp.path().join("data")).expect("prepare data");
         let submission = client::new_request(operation);
@@ -330,16 +546,18 @@ mod tests {
             let server = async {
                 let (request, mut writer) = receive_request(&listener, &paths).await;
                 assert!(matches!(request.operation, Operation::GetConfig));
-                // Version 8 before the desktop capability did not include its field.
-                let mut reply = serde_json::to_vec(&json!({
+                let mut config = json!({
                     "version": VERSION,
                     "request_id": request.request_id,
                     "kind": "config",
                     "config": Config::defaults(&paths.root),
                     "kitty_hex_layout": true,
                     "kitty_project_placement": true,
-                }))
-                .expect("old config response");
+                });
+                if desktop_task_placement {
+                    config["desktop_task_placement"] = json!(true);
+                }
+                let mut reply = serde_json::to_vec(&config).expect("old config response");
                 reply.push(b'\n');
                 writer.write_all(&reply).await.expect("send old config");
             };
@@ -425,6 +643,7 @@ mod tests {
                                 kitty_hex_layout: true,
                                 kitty_project_placement: true,
                                 desktop_task_placement: true,
+                                desktop_task_titles: false,
                             },
                         ),
                     )
@@ -450,6 +669,9 @@ mod tests {
                 .expect("a map write must finish at its acknowledgement");
                 created.expect("save an exact map record")
             });
+            let Saved::Placed(created) = created else {
+                panic!("expected an exact placement acknowledgment");
+            };
             assert_eq!(created.cell, cell);
             assert_eq!(created.project.id, project.id);
             assert_eq!(
