@@ -48,15 +48,6 @@ pub(crate) enum EventPayload {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
-    GetMainSession {
-        id: String,
-    },
-    BindMainSession {
-        id: String,
-        expected_revision: i64,
-        workspace: crate::core::workspace::Identity,
-        session_id: String,
-    },
     GetLayout,
     MoveLayout {
         target: crate::core::layout::Target,
@@ -120,15 +111,6 @@ pub(crate) enum Operation {
         id: String,
         execution_id: String,
     },
-    ReadSnapshot {
-        id: String,
-        snapshot_id: String,
-        offset: u64,
-        limit: u32,
-    },
-    GetHistory {
-        id: String,
-    },
     GetConfig,
     RegisterProject {
         repo_path: String,
@@ -175,7 +157,6 @@ impl Operation {
         matches!(
             self,
             Self::MoveLayout { .. }
-                | Self::BindMainSession { .. }
                 | Self::StartFixture { .. }
                 | Self::Cancel { .. }
                 | Self::CreateTodo { .. }
@@ -242,14 +223,6 @@ impl Response {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
-    MainSession {
-        id: String,
-        revision: i64,
-        workspace: crate::core::workspace::Identity,
-        title: String,
-        objective: String,
-        session_id: Option<String>,
-    },
     Placements {
         placements: Vec<crate::core::layout::Placement>,
     },
@@ -259,10 +232,6 @@ pub(crate) enum ResponseBody {
     },
     Preview {
         preview: crate::core::preview::Preview,
-    },
-    ReviewPage {
-        id: String,
-        page: crate::core::snapshot::Page,
     },
     TaskOutputs {
         outputs: Vec<crate::core::task_output::SavedOutput>,
@@ -310,10 +279,6 @@ pub(crate) enum ResponseBody {
     Project {
         project: Box<Project>,
         cursor: Cursor,
-    },
-    History {
-        id: String,
-        attempts: Vec<crate::core::models::Attempt>,
     },
     Pong {
         pid: u32,

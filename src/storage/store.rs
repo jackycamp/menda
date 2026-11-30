@@ -6,18 +6,12 @@ mod deletion;
 mod execution;
 #[path = "hex_layout.rs"]
 mod hex_layout;
-#[path = "history.rs"]
-mod history;
 #[path = "layout.rs"]
 mod layout;
-#[path = "main_session.rs"]
-mod main_session;
 #[path = "managed.rs"]
 mod managed;
 #[path = "reservations.rs"]
 mod reservations;
-#[path = "snapshots.rs"]
-mod snapshots;
 #[path = "task_outputs.rs"]
 mod task_outputs;
 use std::path::Path;
@@ -236,9 +230,6 @@ impl Store {
         store
             .interrupt_executions()
             .map_err(|f| anyhow::anyhow!("{}", f.message))?;
-        store
-            .archive_unfinished_workflows()
-            .map_err(|f| anyhow::anyhow!("{}", f.message))?;
         Ok(store)
     }
 
@@ -291,20 +282,6 @@ impl Store {
             ));
         }
         let body = match &request.operation {
-            Operation::GetMainSession { id } => main_session::get(&transaction, self.mode, id)?,
-            Operation::BindMainSession {
-                id,
-                expected_revision,
-                workspace,
-                session_id,
-            } => main_session::bind(
-                &transaction,
-                self.mode,
-                id,
-                *expected_revision,
-                workspace,
-                session_id,
-            )?,
             Operation::GetLayout => ResponseBody::Placements {
                 placements: layout::list(&transaction)?,
             },
@@ -326,19 +303,6 @@ impl Store {
                     "internal_error",
                     "preview requires daemon file worker",
                 ));
-            }
-            Operation::ReadSnapshot {
-                id,
-                snapshot_id,
-                offset,
-                limit,
-            } => {
-                let snapshot = snapshots::load(&transaction, id, snapshot_id)?;
-                ResponseBody::ReviewPage {
-                    id: id.clone(),
-                    page: crate::snapshots::review_page(&snapshot, *offset, *limit)
-                        .map_err(|reason| Fault::new("snapshot", reason))?,
-                }
             }
             Operation::Run {
                 id,
@@ -416,13 +380,6 @@ impl Store {
                     "internal_error",
                     "log reads require daemon file worker",
                 ));
-            }
-            Operation::GetHistory { id } => {
-                let _ = todo(&transaction, id)?;
-                ResponseBody::History {
-                    id: id.clone(),
-                    attempts: history::attempts(&transaction, id)?,
-                }
             }
             Operation::GetConfig => ResponseBody::Config {
                 config: Box::new(self.config.clone()),
@@ -686,14 +643,12 @@ fn create(
         ));
     }
     let todo = Todo {
-        exec: None,
         checkout: None,
         execution: None,
         latest_run: None,
         task_report: None,
         latest_output_id: None,
         managed: None,
-        workflow: None,
         planned: Some(prepare_planned(
             config,
             &project.repo_path,
@@ -742,7 +697,6 @@ fn update(
         .map_err(|message| Fault::new("validation", message))?;
     let mut todo = todo(transaction, id)?;
     if todo.status != TodoStatus::Todo
-        || todo.workflow.is_some()
         || todo.checkout.is_some()
         || todo.managed.is_some()
         || todo.execution.is_some()
@@ -824,9 +778,9 @@ fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
 }
 
 const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,created_at,updated_at,
-    planned,workflow,status,managed,
+    planned,status,managed,
     (SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),
-    checkout,production,task_report,
+    checkout,task_report,
     (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id)";
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
@@ -842,24 +796,22 @@ fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
 
 fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
     Ok(Todo {
-        exec: read_json(row, 14)?,
-        managed: read_json(row, 11)?,
-        execution: read_json(row, 12)?,
+        managed: read_json(row, 10)?,
+        execution: read_json(row, 11)?,
         latest_run: None,
-        task_report: read_json(row, 15)?,
-        latest_output_id: row.get(16)?,
-        checkout: read_json(row, 13)?,
-        workflow: read_json(row, 9)?,
+        task_report: read_json(row, 13)?,
+        latest_output_id: row.get(14)?,
+        checkout: read_json(row, 12)?,
         planned: read_json(row, 8)?,
         id: row.get(0)?,
         project_id: row.get(1)?,
         title: row.get(2)?,
         objective: row.get(3)?,
         acceptance: row.get(4)?,
-        status: serde_json::from_value(serde_json::Value::String(row.get(10)?)).map_err(
+        status: serde_json::from_value(serde_json::Value::String(row.get(9)?)).map_err(
             |error| {
                 rusqlite::Error::FromSqlConversionFailure(
-                    10,
+                    9,
                     rusqlite::types::Type::Text,
                     Box::new(error),
                 )

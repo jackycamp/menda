@@ -1,5 +1,4 @@
 //! Bounded, readable observations of retained agent output; never execution authority.
-use super::outcomes::Outcome;
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -7,7 +6,6 @@ use unicode_segmentation::UnicodeSegmentation;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Source {
     AssistantMessage,
-    LastResult,
     Unavailable,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -63,21 +61,6 @@ pub(crate) fn excerpt(text: &str) -> String {
     bounded.push('…');
     bounded
 }
-pub(crate) fn summary(outcome: &Outcome) -> String {
-    excerpt(&match outcome {
-        Outcome::Plan(value) => value.assignment.clone(),
-        Outcome::Implement(value) => value.summary.clone(),
-        Outcome::Review(value) => value.summary.clone(),
-        Outcome::Assess(value) => value.reason.clone(),
-        Outcome::NeedsIntervention {
-            reason,
-            requested_information,
-            ..
-        } => format!("{reason} {requested_information}"),
-        Outcome::SafeProcessFailure { reason } => reason.clone(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
