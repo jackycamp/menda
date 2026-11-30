@@ -318,7 +318,10 @@ fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Run check");
     let idle = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
-    assert!(idle.r() >= 180 && idle.r() == idle.g() && idle.r() == idle.b());
+    assert!(
+        idle.r() < 150 && idle.r() == idle.g() && idle.r() == idle.b() && idle.a() < 255,
+        "the unstarted tile has a darker translucent gray face"
+    );
     submit(&ctx, &mut app, "Background exchange only");
     let deadline = Instant::now() + Duration::from_secs(8);
     let running = loop {

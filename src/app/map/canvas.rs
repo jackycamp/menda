@@ -38,7 +38,8 @@ const RED_HEX: Color32 = Color32::from_rgb(165, 61, 70);
 const RED_MARK: Color32 = Color32::from_rgb(145, 54, 62);
 const YELLOW_HEX: Color32 = Color32::from_rgb(164, 125, 36);
 const YELLOW_MARK: Color32 = Color32::from_rgb(144, 110, 32);
-const UNSTARTED_HEX: Color32 = Color32::from_gray(190);
+const UNSTARTED_HEX: Color32 = Color32::from_rgba_premultiplied(98, 98, 98, 192);
+const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 210);
 const RUNNING_PULSE_PERIOD: f64 = 2.6;
 const SELECTED_PULSE_PERIOD: f64 = 3.2;
 
@@ -244,7 +245,7 @@ impl Camera {
             } else if highlighted {
                 Color32::WHITE
             } else if color == UNSTARTED_HEX {
-                Color32::from_gray(218)
+                UNSTARTED_EDGE
             } else {
                 color.gamma_multiply(1.5)
             };
@@ -272,12 +273,7 @@ impl Camera {
                             Color32::from_black_alpha(225),
                         );
                     }
-                    let caption_color = if color == UNSTARTED_HEX {
-                        Color32::from_gray(30)
-                    } else {
-                        Color32::from_rgb(244, 238, 217)
-                    };
-                    painter.galley(origin, text, caption_color);
+                    painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
                 }
             }
         }
