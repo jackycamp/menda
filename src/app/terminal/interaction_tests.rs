@@ -236,6 +236,7 @@ fn file_drops_paste_literal_paths_without_submitting_or_repeating() {
             &mut terminal,
             RawInput {
                 // macOS can deliver a native drop without a pointer position.
+                focused: false,
                 events: vec![Event::PointerGone],
                 dropped_files,
                 ..Default::default()

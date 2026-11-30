@@ -235,10 +235,11 @@ impl Terminal {
         if take_focus || area.clicked() {
             area.request_focus();
         }
-        // Native file drops can arrive without a pointer position. In that case,
-        // deliver the paths to the terminal that already has keyboard focus.
+        // Finder can drop into an inactive window without a pointer position.
+        // Response::has_focus also requires an active window, so use saved focus.
         let drop_target = area.contains_pointer()
-            || (area.has_focus() && ui.input(|input| input.pointer.hover_pos().is_none()));
+            || (ui.memory(|memory| memory.has_focus(area.id))
+                && ui.input(|input| input.pointer.hover_pos().is_none()));
         if drop_target && !self.ended {
             let dropped = ui.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
             if let Some(text) = files::paths(&dropped) {
