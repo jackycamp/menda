@@ -246,9 +246,8 @@ impl Form {
         let saving = self.is_saving();
         let mut rename_actions = None;
         ui.add_enabled_ui(!saving, |ui| match &mut self.draft {
-            Draft::Project { cell, repo, name } => {
+            Draft::Project { repo, name, .. } => {
                 ui.heading("New project");
-                ui.label(format!("Place at hex {}, {}", cell.0, cell.1));
                 ui.label("Repository path");
                 let response = ui.add(
                     egui::TextEdit::singleline(repo)
@@ -269,12 +268,10 @@ impl Form {
                 project_name,
                 default_title,
                 title,
-                cell,
                 ..
             } => {
                 ui.heading("New task");
                 ui.label(format!("Territory: {project_name}"));
-                ui.label(format!("Place at hex {}, {}", cell.0, cell.1));
                 if self.name_before_edit.is_some() {
                     let response = name_row(ui, |ui, label| {
                         let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
