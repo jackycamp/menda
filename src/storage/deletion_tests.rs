@@ -127,9 +127,7 @@ fn execution(task: &Todo, id: &str, phase: Phase, root: PathBuf) -> Execution {
         launch_token: format!("token-{id}"),
         fixture: true,
         scenario: None,
-        legacy_contract: None,
         lead: None,
-        native_result: None,
         spec: Spec {
             executable: "/never-spawn".into(),
             arguments: vec![],
@@ -248,7 +246,7 @@ fn all_execution_history_must_prove_stopped_even_when_inactive_and_latest_is_saf
 }
 
 #[test]
-fn stopped_terminal_tasks_keep_execution_artifacts_and_invalidate_pending_decisions() {
+fn stopped_tasks_keep_execution_artifacts_and_leave_retired_review_rows_intact() {
     for status in ["blocked", "needs_review", "completed", "cancelled"] {
         let (root, mut store, task) = fixture();
         let mut task = prepare(&mut store, &task);
@@ -276,39 +274,29 @@ fn stopped_terminal_tasks_keep_execution_artifacts_and_invalidate_pending_decisi
             "retained output"
         );
         assert_eq!(count(&store, "workspace_reservations"), 0);
-        assert_eq!(count(&store, "approval_decisions"), 1);
+        assert_eq!(count(&store, "approval_decisions"), 0);
         assert_eq!(
             store
                 .connection
                 .query_row("SELECT state FROM review_snapshots", [], |r| r
                     .get::<_, String>(0))
                 .expect("decision"),
-            "invalidated"
+            "pending"
         );
     }
 }
 
 #[test]
-fn event_and_receipt_failures_roll_back_tombstone_reservation_and_pending_decision() {
+fn event_and_receipt_failures_roll_back_tombstone_and_reservation() {
     for table in ["events", "requests"] {
         let (_root, mut store, task) = fixture();
         let task = prepare(&mut store, &task);
-        store.connection.execute("INSERT INTO review_snapshots(id,workstream_id,record,state,created_at) VALUES('pending',?1,'{}','pending',1)",[&task.id]).expect("pending");
         let before = count(&store, "events");
         store.connection.execute_batch(&format!("CREATE TRIGGER fail_delete BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'injected deletion failure'); END;")).expect("failure");
         assert!(store.handle(&delete(&task)).is_err());
         assert!(todo(&store.connection, &task.id).is_ok());
         assert_eq!(count(&store, "workspace_reservations"), 1);
-        assert_eq!(count(&store, "approval_decisions"), 0);
         assert_eq!(count(&store, "events"), before);
-        assert_eq!(
-            store
-                .connection
-                .query_row("SELECT state FROM review_snapshots", [], |r| r
-                    .get::<_, String>(0))
-                .expect("pending"),
-            "pending"
-        );
         store
             .connection
             .execute_batch("DROP TRIGGER fail_delete")
@@ -347,78 +335,117 @@ fn incomplete_preparation_and_mismatched_owner_are_never_released() {
 }
 
 #[test]
-fn unfinished_legacy_attempt_is_archived_and_its_history_remains_readable() {
+fn retired_workflow_data_stays_inert_and_does_not_block_a_new_run() {
     let (root, store, task) = fixture();
-    let workflow = serde_json::json!({
-        "started_at": 1,
-        "identifier": "implement-review",
-        "version": 1,
-        "simulated": true,
-        "phase": {"state":"running","step":"plan","attempt_id":"old-attempt"},
-        "scenario": "happy",
-        "effective": task.planned,
-        "revision_round": 0,
-        "process_retries_used": 0,
-        "invocation_count": 1,
-        "clarified": false,
-        "lead_session_id": "legacy-lead",
-        "implementation_session_id": "legacy-implementation",
-        "feedback_history": [],
-        "clarification_history": []
-    });
+    let workflow = r#"{"phase":{"state":"running"},"retired":"opaque metadata"}"#;
     store
         .connection
         .execute(
-            "UPDATE metadata SET value=?1 WHERE key='execution_mode'",
-            [r#""simulation""#],
-        )
-        .expect("archived mode");
-    store
-        .connection
-        .execute(
-            "UPDATE tasks SET status='running',workflow=?1 WHERE id=?2",
-            params![workflow.to_string(), task.id],
+            "UPDATE tasks SET status='running',workflow=?1,production=?2 WHERE id=?3",
+            params![workflow, r#"{"retired":"opaque role data"}"#, task.id],
         )
         .expect("old workflow");
     store.connection.execute(
         "INSERT INTO attempts(id,workstream_id,step,pass,attempt_number,session_id,started_at,artifact_path) VALUES('old-attempt',?1,?2,1,1,'legacy-lead',1,'legacy-artifact')",
         params![task.id, r#""plan""#],
     ).expect("old attempt");
-    fs::write(root.path().join("legacy-artifact"), b"old exchange").expect("old artifact");
-    assert_eq!(
-        store
-            .connection
-            .query_row("SELECT result FROM attempts", [], |r| r
-                .get::<_, Option<String>>(0))
-            .expect("saved attempt"),
-        None
-    );
+    let artifact = root.path().join("legacy-artifact");
+    fs::write(&artifact, b"old exchange").expect("old artifact");
+    let before = count(&store, "events");
     drop(store);
 
-    let mut store = Store::open(&root.path().join("db")).expect("reopen archived mode");
-    let archived = todo(&store.connection, &task.id).expect("archived task");
-    assert_eq!(archived.status, TodoStatus::Blocked);
-    let ResponseBody::History { attempts, .. } = store
-        .handle(&request(
-            "legacy-history",
-            Operation::GetHistory { id: task.id },
-        ))
-        .expect("legacy history")
-    else {
-        panic!("expected legacy history")
-    };
-    assert_eq!(attempts.len(), 1);
-    assert_eq!(attempts[0].id, "old-attempt");
-    assert!(matches!(
-        attempts[0].result,
-        Some(crate::core::models::AttemptResult::Interrupted)
-    ));
-    store
-        .handle(&delete(&archived))
-        .expect("archived task can be deleted");
+    let mut store = Store::open(&root.path().join("db")).expect("reopen with retired data");
     assert_eq!(
-        fs::read(root.path().join("legacy-artifact")).expect("retained artifact"),
+        count(&store, "events"),
+        before,
+        "startup must not archive the workflow"
+    );
+    let saved = todo(&store.connection, &task.id).expect("task remains readable");
+    assert_eq!(saved.status, TodoStatus::Running, "keep the saved status");
+    assert_eq!(
+        store
+            .handle(&delete(&saved))
+            .expect_err("unproven attempt")
+            .code,
+        "delete_active"
+    );
+    store.config.codex.command = "/bin/sh".into();
+    store
+        .handle(&request(
+            "new-run",
+            Operation::Run {
+                id: task.id.clone(),
+                expected_revision: saved.revision,
+                prompt: "A new run is independent of the retired workflow".into(),
+            },
+        ))
+        .expect("accept a new intent");
+    let actual: (String, String) = store
+        .connection
+        .query_row(
+            "SELECT workflow,production FROM tasks WHERE id=?1",
+            [&task.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("retained task record");
+    assert_eq!(actual.0, workflow);
+    assert_eq!(actual.1, r#"{"retired":"opaque role data"}"#);
+    let attempt: (Option<i64>, Option<String>) = store
+        .connection
+        .query_row(
+            "SELECT finished_at,result FROM attempts WHERE id='old-attempt'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("saved attempt");
+    assert_eq!(attempt, (None, None));
+    assert_eq!(
+        fs::read(&artifact).expect("retained artifact"),
         b"old exchange"
     );
-    assert_eq!(count(&store, "attempts"), 1);
+}
+
+#[test]
+fn an_opaque_retired_workflow_cannot_release_a_task_or_checkout_reservation() {
+    for (checkout, workflow) in [
+        (false, r#"{"opaque":"saved workflow"}"#),
+        (
+            true,
+            r#"{"phase":{"state":"unknown"},"simulated":"unknown"}"#,
+        ),
+    ] {
+        let (_root, mut store, task) = fixture();
+        let task = if checkout {
+            prepare(&mut store, &task)
+        } else {
+            task
+        };
+        store
+            .connection
+            .execute(
+                "UPDATE tasks SET workflow=?1 WHERE id=?2",
+                params![workflow, task.id],
+            )
+            .expect("save an opaque retired workflow");
+        assert_eq!(count(&store, "attempts"), 0);
+        let events = count(&store, "events");
+        assert_eq!(
+            store
+                .handle(&delete(&task))
+                .expect_err("unproven stop")
+                .code,
+            "delete_uncertain",
+        );
+        let retained: (String, Option<i64>) = store
+            .connection
+            .query_row(
+                "SELECT workflow,deleted_at FROM tasks WHERE id=?1",
+                [&task.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("retained task row");
+        assert_eq!(retained, (workflow.to_owned(), None));
+        assert_eq!(count(&store, "workspace_reservations"), i64::from(checkout));
+        assert_eq!(count(&store, "events"), events);
+    }
 }

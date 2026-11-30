@@ -14,15 +14,13 @@ fn persist(
     task.revision += 1;
     task.updated_at = timestamp()?;
     transaction.execute(
-        "UPDATE tasks SET status=?1,revision=?2,updated_at=?3,checkout=?4,planned=?5,workflow=?7,production=?8 WHERE id=?6",
+        "UPDATE tasks SET status=?1,revision=?2,updated_at=?3,checkout=?4 WHERE id=?5",
         params![
             serde_json::to_value(task.status)?.as_str(),
             task.revision,
             task.updated_at,
             serde_json::to_string(&task.checkout)?,
-            serde_json::to_string(&task.planned)?,
             task.id,
-            serde_json::to_string(&task.workflow)?,serde_json::to_string(&task.exec)?
         ],
     )?;
     let project = transaction.query_row(
@@ -103,13 +101,14 @@ pub(super) fn cancel(
             "normal Cancel applies only to a prepared checkout",
         )
     })?;
-    let launched:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM executions WHERE workstream_id=?1) OR EXISTS(SELECT 1 FROM attempts WHERE workstream_id=?1)",[id],|row|row.get(0))?;
-    if checkout.owner != task.id
-        || checkout.preparation_completed_at.is_none()
-        || launched
-        || task.execution.is_some()
-        || task.workflow.is_some()
-    {
+    let launched: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM executions WHERE workstream_id=?1)
+             OR EXISTS(SELECT 1 FROM attempts WHERE workstream_id=?1)
+             OR EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND workflow IS NOT NULL AND workflow!='null')",
+        [id],
+        |row| row.get(0),
+    )?;
+    if checkout.owner != task.id || checkout.preparation_completed_at.is_none() || launched {
         return Err(Fault::new(
             "checkout_uncertain",
             "preparation completion is unproven or execution history exists; ownership must remain reserved",

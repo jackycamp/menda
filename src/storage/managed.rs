@@ -78,7 +78,7 @@ impl Store {
         if task.status != TodoStatus::Todo
             || task.managed.is_some()
             || task.checkout.is_some()
-            || task.workflow.is_some()
+            || task.execution.is_some()
         {
             return Err(Fault::new(
                 "invalid_state",

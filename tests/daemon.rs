@@ -627,3 +627,34 @@ fn failed_start_finalization_still_publishes_committed_intent_to_subscribers() {
     );
     daemon.stop();
 }
+
+#[test]
+fn retired_routes_are_unavailable_without_affecting_desktop_snapshots() {
+    let mut daemon = Daemon::new();
+    daemon.start();
+    let mut client = daemon.client();
+    let saved = client.call(&create(&daemon, "save"));
+    let task = &saved["change"]["todo"];
+    let initial = client.call(&request("snapshot", "before"));
+    assert_eq!(initial["kind"], "snapshot");
+    assert_eq!(initial["todos"][0], *task);
+
+    for operation in [
+        json!({"kind":"get_history","id":task["id"]}),
+        json!({"kind":"get_main_session","id":task["id"]}),
+        json!({"kind":"bind_main_session","id":task["id"],"expected_revision":task["revision"],
+            "workspace":{"path":daemon.repo_path(),"device":0,"inode":0},
+            "session_id":"01900000-0000-7000-8000-000000000001"}),
+        json!({"kind":"read_snapshot","id":task["id"],"snapshot_id":"old-review","offset":0,"limit":1}),
+    ] {
+        let mut frame = operation;
+        frame["version"] = json!(9);
+        frame["request_id"] = json!("retired");
+        assert_eq!(client.call(&frame)["code"], "invalid_request", "{frame}");
+    }
+
+    let after = client.call(&request("snapshot", "after"));
+    assert_eq!(after["todos"], initial["todos"]);
+    assert_eq!(after["cursor"], initial["cursor"]);
+    daemon.stop();
+}

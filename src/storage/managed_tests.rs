@@ -152,7 +152,6 @@ fn explicit_start_pins_selected_commit_and_preserves_all_dirty_source_state() {
     let managed = saved.managed.as_ref().expect("managed");
     assert!(matches!(managed.state, State::Ready), "{:?}", managed.state);
     assert_eq!(saved.status, TodoStatus::Blocked);
-    assert!(saved.workflow.is_none());
     assert_eq!(managed.base_commit, base);
     assert_eq!(text(&managed.path, &["rev-parse", "HEAD"]), base);
     assert_eq!(
