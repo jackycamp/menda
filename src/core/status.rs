@@ -1,4 +1,4 @@
-//! Lifecycle states shared by records and the workflow.
+//! Saved task states. Run state is recorded separately.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

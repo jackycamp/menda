@@ -45,12 +45,6 @@ pub(crate) struct Project {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Todo {
-    #[serde(
-        rename = "production",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub(crate) exec: Option<super::exec::Exec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) checkout: Option<super::checkout::Checkout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,8 +55,6 @@ pub(crate) struct Todo {
     pub(crate) managed: Option<super::workspace::Managed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) planned: Option<super::settings::Planned>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) workflow: Option<super::workflow::Workflow>,
     pub(crate) id: String,
     pub(crate) project_id: String,
     pub(crate) title: String,
@@ -105,103 +97,4 @@ pub(crate) enum ExecutionMode {
     Preparation,
     Simulation,
     FixtureExecution,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Attempt {
-    pub(crate) id: String,
-    pub(crate) step: super::workflow::Step,
-    pub(crate) pass: u32,
-    pub(crate) attempt_number: u32,
-    pub(crate) session_id: String,
-    pub(crate) started_at: i64,
-    pub(crate) finished_at: Option<i64>,
-    pub(crate) result: Option<AttemptResult>,
-    pub(crate) artifact_path: Option<String>,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub(crate) enum AttemptResult {
-    Completed { outcome: super::outcomes::Outcome },
-    Invalid { reason: String },
-    Interrupted,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Todo;
-
-    #[test]
-    fn exec_state_preserves_the_existing_serialized_production_contract() {
-        let legacy = serde_json::json!({
-            "id": "01900000-0000-7000-8000-000000000001",
-            "project_id": "01900000-0000-7000-8000-000000000002",
-            "title": "Add greeting",
-            "objective": "Add a greeting function and a test",
-            "acceptance": "The greeting test passes",
-            "status": "needs_review",
-            "revision": 12,
-            "created_at": 100,
-            "updated_at": 200,
-            "production": {
-                "initial_snapshot": "01900000-0000-7000-8000-000000000003",
-                "expected_fingerprint": "retained-source-fingerprint",
-                "pending_snapshot": "01900000-0000-7000-8000-000000000004",
-                "approved_snapshot": null,
-                "review_snapshot": "01900000-0000-7000-8000-000000000004",
-                "review_fingerprint": "retained-source-fingerprint",
-                "cancellation_requested": false,
-                "sessions": [{
-                    "id": "01900000-0000-7000-8000-000000000005",
-                    "task": "01900000-0000-7000-8000-000000000001",
-                    "step": "plan",
-                    "agent": {
-                        "command": "/fixture/codex",
-                        "model": "fixture-model",
-                        "effort": "high",
-                        "model_configured": true,
-                        "effort_configured": true
-                    },
-                    "directory": {"path": "/fixture/repo", "device": 1, "inode": 123},
-                    "policy": "read-only"
-                }]
-            }
-        });
-        let task: Todo = serde_json::from_value(legacy.clone()).expect("existing task record");
-        let exec = task.exec.as_ref().expect("native execution state");
-        assert_eq!(exec.sessions[0].id, "01900000-0000-7000-8000-000000000005");
-        assert_eq!(
-            exec.sessions[0].directory.path,
-            std::path::Path::new("/fixture/repo")
-        );
-        let serialized = serde_json::to_value(&task).expect("task record");
-        assert_eq!(
-            serialized, legacy,
-            "saved records and IPC must keep the existing shape"
-        );
-        assert!(
-            serialized.get("exec").is_none(),
-            "the internal name must not become a wire key"
-        );
-
-        let mut absent = legacy;
-        absent
-            .as_object_mut()
-            .expect("task object")
-            .remove("production");
-        let without_exec: Todo = serde_json::from_value(absent.clone()).expect("unstarted task");
-        assert!(without_exec.exec.is_none());
-        assert_eq!(
-            serde_json::to_value(&without_exec).expect("unstarted task"),
-            absent
-        );
-        let mut explicit_null = absent.clone();
-        explicit_null["production"] = serde_json::Value::Null;
-        let without_exec: Todo = serde_json::from_value(explicit_null).expect("null native state");
-        assert!(without_exec.exec.is_none());
-        assert_eq!(
-            serde_json::to_value(&without_exec).expect("null native state"),
-            absent
-        );
-    }
 }

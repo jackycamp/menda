@@ -40,7 +40,7 @@ pub(super) fn prepare(
         .join("executions")
         .join(&id);
     let executable = std::env::current_exe().map_err(|e| Fault::new("execution", e.to_string()))?;
-    let execution=Execution { id:id.clone(),workstream_id:task.id.clone(),launch_token:token.clone(),fixture:true,scenario:Some(scenario),legacy_contract:None,native_result:None,lead:None,
+    let execution=Execution { id:id.clone(),workstream_id:task.id.clone(),launch_token:token.clone(),fixture:true,scenario:Some(scenario),lead:None,
         spec:Spec { executable,arguments:vec!["--fixture-child".into(),scenario.name().into(),id.clone(),token.clone(),artifacts.join("fixture-result.json").to_string_lossy().into_owned()],directory:managed.path.clone(),prompt:serde_json::json!({"fixture":true,"execution_id":id,"objective":task.objective,"acceptance":task.acceptance}).to_string(),timeout_seconds:managed.effective.step_timeout_seconds,output_limit:1024*1024,artifacts,permission:"fixed local fixture process; no provider; process-group supervision is not a filesystem sandbox".into() },
         phase:Phase::LaunchIntended,process:None,cancellation_requested:false,intended_at:timestamp()?,finished_at:None };
     transaction.execute(
@@ -141,10 +141,23 @@ fn persist(
     task.revision += 1;
     task.updated_at = timestamp()?;
     task.execution = Some(execution.clone());
+    // Preserve unmodeled data in historical rows while recording process state.
     transaction.execute(
-        "UPDATE executions SET record=?1,active=?2 WHERE id=?3",
+        "UPDATE executions SET record=json_set(
+             CASE WHEN ?1 IS NULL THEN record ELSE json_set(record,'$.lead',json(?1)) END,
+             '$.phase',json(?2), '$.process',json(?3),
+             '$.cancellation_requested',json(?4), '$.finished_at',json(?5)),
+             active=?6 WHERE id=?7",
         params![
-            serde_json::to_string(execution)?,
+            execution
+                .lead
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+            serde_json::to_string(&execution.phase)?,
+            serde_json::to_string(&execution.process)?,
+            serde_json::to_string(&execution.cancellation_requested)?,
+            serde_json::to_string(&execution.finished_at)?,
             if execution.lead.is_some() {
                 execution.phase.active()
             } else {

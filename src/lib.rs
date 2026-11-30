@@ -15,7 +15,6 @@ mod git_command;
 mod ipc;
 mod paths;
 mod runner;
-mod snapshots;
 mod storage;
 mod supervision;
 mod worktrees;
