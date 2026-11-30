@@ -41,16 +41,22 @@ fn stopped(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
             "Execution history has no confirmed stopped record. Keep this task for inspection.",
         ));
     }
-    let unfinished: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM attempts WHERE workstream_id=?1 AND (finished_at IS NULL OR result IS NULL))
-             OR EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND json_extract(workflow,'$.phase.state')='running')",
+    let (unfinished, has_retired_workflow): (bool, bool) = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attempts WHERE workstream_id=?1 AND (finished_at IS NULL OR result IS NULL)),
+                workflow IS NOT NULL AND workflow!='null'
+         FROM tasks WHERE id=?1",
         [&task.id],
-        |r| r.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if unfinished {
         return Err(Fault::new(
             "delete_active",
             "Cancel or wait for this task to stop before deleting it.",
+        ));
+    }
+    if has_retired_workflow {
+        return Err(uncertain(
+            "A retired workflow does not prove execution stopped. Keep the task for inspection.",
         ));
     }
     if task.status == crate::ipc::protocol::TodoStatus::Running
@@ -81,9 +87,7 @@ fn release(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
         (None, None) if task.execution.as_ref().is_none_or(|run| run.lead.is_some()) => {
             // Keep any old ownership evidence without interpreting retired role results.
             let saved_ownership: bool = transaction.query_row(
-                "SELECT (production IS NOT NULL AND production!='null')
-                     OR coalesce(json_extract(workflow,'$.simulated')=0,0)
-                 FROM tasks WHERE id=?1",
+                "SELECT production IS NOT NULL AND production!='null' FROM tasks WHERE id=?1",
                 [&task.id],
                 |row| row.get(0),
             )?;

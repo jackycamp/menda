@@ -404,3 +404,48 @@ fn retired_workflow_data_stays_inert_and_does_not_block_a_new_run() {
         b"old exchange"
     );
 }
+
+#[test]
+fn an_opaque_retired_workflow_cannot_release_a_task_or_checkout_reservation() {
+    for (checkout, workflow) in [
+        (false, r#"{"opaque":"saved workflow"}"#),
+        (
+            true,
+            r#"{"phase":{"state":"unknown"},"simulated":"unknown"}"#,
+        ),
+    ] {
+        let (_root, mut store, task) = fixture();
+        let task = if checkout {
+            prepare(&mut store, &task)
+        } else {
+            task
+        };
+        store
+            .connection
+            .execute(
+                "UPDATE tasks SET workflow=?1 WHERE id=?2",
+                params![workflow, task.id],
+            )
+            .expect("save an opaque retired workflow");
+        assert_eq!(count(&store, "attempts"), 0);
+        let events = count(&store, "events");
+        assert_eq!(
+            store
+                .handle(&delete(&task))
+                .expect_err("unproven stop")
+                .code,
+            "delete_uncertain",
+        );
+        let retained: (String, Option<i64>) = store
+            .connection
+            .query_row(
+                "SELECT workflow,deleted_at FROM tasks WHERE id=?1",
+                [&task.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("retained task row");
+        assert_eq!(retained, (workflow.to_owned(), None));
+        assert_eq!(count(&store, "workspace_reservations"), i64::from(checkout));
+        assert_eq!(count(&store, "events"), events);
+    }
+}
