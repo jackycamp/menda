@@ -140,6 +140,7 @@ fn persist(
     task.status = status;
     task.revision += 1;
     task.updated_at = timestamp()?;
+    task.has_started_run |= execution.process.is_some();
     task.execution = Some(execution.clone());
     // Preserve unmodeled data in historical rows while recording process state.
     transaction.execute(

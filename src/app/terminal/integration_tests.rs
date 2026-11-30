@@ -320,13 +320,20 @@ fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
     let idle = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
     assert!(idle.r() >= 180 && idle.r() == idle.g() && idle.r() == idle.b());
     submit(&ctx, &mut app, "Background exchange only");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let running = loop {
+        let fill = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
+        if fill.g() > fill.r() && fill.g() > fill.b() {
+            break fill;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the live run never painted green"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    };
     wait_card(&ctx, &mut app, "$ fixture waiting\n");
     let run = fixture.execution(&task.id);
-    let running = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
-    assert!(
-        running.g() > running.r() && running.g() > running.b(),
-        "a live lead run uses the green face"
-    );
     assert_ne!(running, idle);
     assert!(!card_text(&ctx, &mut app, "Open agent session"));
 

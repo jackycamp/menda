@@ -223,8 +223,14 @@ fn pointer_can_select_the_lifted_edge_of_a_running_task() {
     let mut app = map_fixture(&directory);
     let ctx = UiContext::default();
     app.map.world.tasks[0].activity = Activity::new(map::Status::Running, None);
+    let resting = frame_at(&ctx, &mut app, Vec::new(), Some(0.0));
     let output = frame_at(&ctx, &mut app, Vec::new(), Some(1.3));
     let face = Rect::from_points(&task_face(&output, "First task").points);
+    let rest = Rect::from_points(&task_face(&resting, "First task").points);
+    assert!(
+        rest.top() - face.top() >= 4.0,
+        "an unselected running task also pulses"
+    );
     let pos = Pos2::new(face.center().x, face.top() + 1.0);
     for pressed in [true, false] {
         frame_at(
@@ -244,6 +250,7 @@ fn pointer_can_select_the_lifted_edge_of_a_running_task() {
     }
     assert_eq!(app.map.selected, Some((0, 0)));
 }
+
 fn fixture_repository(repo: &Path) {
     fs::create_dir(repo).expect("fixture repository");
     let git = |args: &[&str]| {

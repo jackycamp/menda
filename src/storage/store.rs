@@ -688,6 +688,7 @@ fn create(
         checkout: None,
         execution: None,
         latest_run: None,
+        has_started_run: false,
         task_report: None,
         latest_output_id: None,
         latest_workflow_id: None,
@@ -825,7 +826,8 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     (SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),
     checkout,task_report,
     (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id),
-    (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id)";
+    (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id),
+    EXISTS(SELECT 1 FROM executions WHERE workstream_id=tasks.id AND json_type(record,'$.process')='object')";
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
     connection
@@ -843,6 +845,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
         managed: read_json(row, 10)?,
         execution: read_json(row, 11)?,
         latest_run: None,
+        has_started_run: row.get(16)?,
         task_report: read_json(row, 13)?,
         latest_output_id: row.get(14)?,
         latest_workflow_id: row.get(15)?,

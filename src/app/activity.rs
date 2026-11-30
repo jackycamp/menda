@@ -39,11 +39,11 @@ impl Activity {
             .as_ref()
             .map(|run| &run.phase)
             .or_else(|| task.execution.as_ref().map(|run| &run.phase));
-        if let Some(phase) = phase {
+        if phase.is_some() || task.has_started_run {
             activity.run = match phase {
-                execution::Phase::LaunchIntended => RunAppearance::Unstarted,
-                execution::Phase::Running => RunAppearance::Running,
-                _ => RunAppearance::Started,
+                Some(execution::Phase::Running) => RunAppearance::Running,
+                _ if task.has_started_run => RunAppearance::Started,
+                _ => RunAppearance::Unstarted,
             };
         }
         activity
@@ -354,6 +354,41 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_run_uses_any_prior_start_but_a_first_spawn_failure_stays_unstarted() {
+        let mut task: Todo = serde_json::from_value(serde_json::json!({
+            "id": "task", "project_id": "project", "title": "Saved task",
+            "objective": "", "acceptance": "", "status": "todo", "revision": 1,
+            "created_at": 0, "updated_at": 0,
+            "latest_run": {
+                "id": "run", "phase": {"phase": "launch_intended"},
+                "cancellation_requested": false, "provider": "codex", "directory": "/fixture"
+            }
+        }))
+        .expect("saved task with a projected lead run");
+        assert_eq!(Activity::saved(&task).run, RunAppearance::Unstarted);
+
+        let queued = task.latest_run.clone();
+        let run = task.latest_run.as_mut().expect("fixture lead run");
+        run.phase = execution::Phase::Finished {
+            success: false,
+            stopped: true,
+            reason: "spawn failed".into(),
+            exit_code: None,
+        };
+        let failed = Activity::saved(&task);
+        assert_eq!(
+            failed.kind,
+            Status::Idle,
+            "the lead run does not set task status"
+        );
+        assert_eq!(failed.run, RunAppearance::Unstarted);
+
+        task.latest_run = queued;
+        task.has_started_run = true;
+        assert_eq!(Activity::saved(&task).run, RunAppearance::Started);
+    }
+
+    #[test]
     fn a_confirmed_failed_run_is_distinct_from_a_block_or_a_stop() {
         let mut task: Todo = serde_json::from_value(serde_json::json!({
             "id": "test-task", "project_id": "test-project", "title": "Check status",
@@ -370,10 +405,9 @@ mod tests {
             }
         }))
         .expect("fixture task with a stopped failed execution");
-        assert_eq!(
-            Activity::saved(&task),
-            Activity::new(Status::Failed, Some("Verification failed".into()))
-        );
+        let failed = Activity::saved(&task);
+        assert_eq!(failed.kind, Status::Failed);
+        assert_eq!(failed.detail.as_deref(), Some("Verification failed"));
 
         task.execution.as_mut().expect("fixture execution").phase = execution::Phase::Interrupted {
             reason: "Lost connection".into(),
