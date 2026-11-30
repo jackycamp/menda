@@ -188,7 +188,8 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
     store
         .connection
         .execute_batch(
-            "DROP TABLE task_outputs;
+            "DROP TABLE task_workflows;
+         DROP TABLE task_outputs;
          ALTER TABLE tasks RENAME TO todos;
          ALTER TABLE todos DROP COLUMN task_report;
          ALTER TABLE map_positions DROP COLUMN r;
@@ -304,6 +305,7 @@ fn assert_current_task_schema(connection: &Connection) {
         ("executions", "workstream_id"),
         ("main_sessions", "task_id"),
         ("task_outputs", "task_id"),
+        ("task_workflows", "task_id"),
     ] {
         assert!(
             connection

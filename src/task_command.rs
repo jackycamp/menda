@@ -1,12 +1,16 @@
 //! Agent-facing report commands. These commands only write to stdout.
 
+use std::io::Read;
 use std::num::NonZeroU32;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
 use crate::core::task_output::{FileOutput, Output};
-use crate::core::task_report::{self, EXECUTION_ID_ENV, Report, Status};
+use crate::core::task_plan::Plan;
+use crate::core::task_report::{
+    self, EXECUTION_ID_ENV, MAX_RECORD_BYTES, Report, Status, WorkflowReport,
+};
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
     let report = match args {
@@ -17,13 +21,30 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             Report::Status(Status::Blocked(message.to_owned()))
         }
         [command, args @ ..] if command == "output" => Report::Output(output(args)?),
-        _ => bail!("usage: menda task [update | blocked] MESSAGE | menda task output …"),
+        [command] if command == "set-workflow" => {
+            Report::Workflow(WorkflowReport::SetWorkflow(plan(std::io::stdin().lock())?))
+        }
+        _ => bail!(
+            "usage: menda task [update | blocked] MESSAGE | menda task output … | menda task set-workflow"
+        ),
     };
     let execution_id = std::env::var(EXECUTION_ID_ENV)
         .ok()
         .and_then(|id| uuid::Uuid::parse_str(&id).ok())
         .context("run this command from a Menda agent run")?;
     task_report::write_record(std::io::stdout().lock(), execution_id, report)
+}
+
+fn plan(input: impl Read) -> Result<Plan> {
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_RECORD_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .context("could not read the plan from stdin")?;
+    if bytes.len() > MAX_RECORD_BYTES {
+        bail!("the plan document must be at most {MAX_RECORD_BYTES} bytes");
+    }
+    serde_json::from_slice(&bytes).context("expected one JSON plan document on stdin")
 }
 
 fn output(args: &[String]) -> Result<Output> {

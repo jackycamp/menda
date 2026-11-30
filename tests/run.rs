@@ -31,11 +31,11 @@ root.mkdir()
 ident = str(uuid.uuid5(uuid.NAMESPACE_OID, run))
 def emit(**event):
     print(json.dumps(event), flush=True)
-def report(*arguments, run_id=run, cwd=None):
+def report(*arguments, run_id=run, cwd=None, document=""):
     frontend = (folder / "frontend-path").read_text()
     return subprocess.check_output(
         [frontend, "task", *arguments], cwd=cwd,
-        env=dict(os.environ, MENDA_EXECUTION_ID=run_id), text=True,
+        env=dict(os.environ, MENDA_EXECUTION_ID=run_id), text=True, input=document,
     )
 def command_result(output, **fields):
     return dict(type="command_execution", exit_code=0, status="completed", aggregated_output=output) | fields
@@ -45,6 +45,7 @@ emit(type="item.started", item={"type":"command_execution","command":"fixture wo
 print("fixture stderr", file=sys.stderr, flush=True)
 reporting = False
 outputs_reported = False
+workflows_reported = False
 while not (root / "release").exists():
     if not reporting and (root / "report").exists():
         reporting = True
@@ -71,6 +72,19 @@ while not (root / "release").exists():
         emit(type="item.completed", item=command_result(false_output, type="agent_message"))
         emit(type="item.completed", item=command_result(false_output, exit_code=1))
         emit(type="item.completed", item=command_result(report("output", "branch", "foreign", run_id=str(uuid.UUID(int=0)))))
+    if not workflows_reported and (root / "workflows").exists():
+        workflows_reported = True
+        if (root / "retain-result").exists():
+            emit(type="item.completed", item=command_result(report("update", "The patch passed.")))
+            emit(type="item.completed", item=command_result(report("output", "branch", "retain/patch")))
+        for plan in json.loads((root / "workflows").read_text()):
+            emit(type="item.completed", item=command_result(report("set-workflow", document=json.dumps(plan))))
+        wrong_run = report("set-workflow", document='{"steps":[]}', run_id=str(uuid.UUID(int=0)))
+        emit(type="item.completed", item=command_result(wrong_run))
+        invalid = dict(version=1, execution_id=run, report=dict(kind="set_workflow", steps=[
+            dict(id="loop", name="Invalid cycle", depends_on=["loop"]),
+        ]))
+        emit(type="item.completed", item=command_result("MENDA_TASK_REPORT " + json.dumps(invalid) + "\n"))
     time.sleep(0.02)
 emit(type="item.completed", item={"type":"agent_message","text":"Fixture reply."})
 emit(type="turn.completed")
@@ -229,6 +243,8 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
     assert!(instructions.contains("task blocked MESSAGE"));
     assert!(instructions.contains("Do not report routine progress."));
     assert!(instructions.contains("task output file PATH [LINE]"));
+    assert!(instructions.contains("task set-workflow"));
+    assert!(instructions.contains("Plans are optional."));
     assert_eq!(&args[11..], ["-"]);
 
     assert_eq!(session(&daemon, &task, &execution)["code"], "busy");
@@ -275,7 +291,14 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
             .expect("no assignments"),
         0
     );
-    assert!(status(&daemon, &task)["workflow"].is_null());
+    let saved = status(&daemon, &task);
+    assert!(saved["workflow"].is_null());
+    assert!(saved.get("latest_workflow_id").is_none());
+    let plans = new_client.call(&json!({
+        "version":9,"request_id":"no-plan","kind":"get_task_workflows","id":task["id"],
+    }));
+    assert_eq!(plans["kind"], "task_workflows");
+    assert_eq!(plans["workflows"], json!([]));
     daemon.stop();
 }
 
@@ -702,5 +725,178 @@ fn output_reports_save_paged_task_results_from_the_actual_worktree() {
     let saved_file = daemon.client().call(&json!({"version":9,"request_id":"saved-file","kind":"get_task_output","id":task["id"],"output_id":file["id"]}));
     assert_eq!(&saved_file["output"], file);
     assert_eq!(status(&daemon, &task)["latest_output_id"], markers[9]);
+    daemon.stop();
+}
+
+fn send_workflows(daemon: &Daemon, run: &Value, plans: &[Value], result: bool) {
+    let root = daemon
+        .directory
+        .path()
+        .join(run["id"].as_str().expect("run ID"));
+    if result {
+        fs::write(root.join("retain-result"), "").expect("ask the fixture to report a result");
+    }
+    fs::write(
+        root.join("workflows-pending"),
+        serde_json::to_vec(plans).expect("encode fixture plans"),
+    )
+    .expect("write the fixture plan documents");
+    fs::rename(root.join("workflows-pending"), root.join("workflows"))
+        .expect("release the complete fixture plan documents");
+}
+
+fn workflow_events(subscriber: &mut support::Client, task: &Value, count: usize) -> Vec<i64> {
+    let mut ids = Vec::new();
+    while ids.len() < count {
+        let response = subscriber.receive();
+        assert_eq!(response["kind"], "events", "{response}");
+        for event in response["events"].as_array().expect("task events") {
+            if event["event_type"] == "TaskWorkflowReported" {
+                let todo = &event["payload"]["todo"];
+                assert_eq!(todo["id"], task["id"]);
+                assert!(
+                    todo.get("workflows").is_none(),
+                    "full plans in feed: {todo}"
+                );
+                assert!(
+                    todo.get("workflow").is_none(),
+                    "old workflow in feed: {todo}"
+                );
+                assert_eq!(todo["latest_run"]["phase"]["phase"], "running");
+                ids.push(
+                    todo["latest_workflow_id"]
+                        .as_i64()
+                        .expect("latest workflow ID"),
+                );
+            }
+        }
+    }
+    ids
+}
+
+#[test]
+fn workflow_reports_keep_revisions_run_history_and_results_without_scheduling() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Optional workflow", [0, 0]);
+    let other = create(&daemon, "Other task", [1, 0]);
+    let mut subscriber = daemon.client();
+    let initial =
+        subscriber.call(&json!({"version":9,"request_id":"workflow-feed","kind":"subscribe"}));
+    assert_eq!(initial["kind"], "snapshot");
+    let read_workflows = |daemon: &Daemon, task: &Value, before: Value| {
+        let response = daemon.client().call(&json!({
+            "version":9,"request_id":"plans","kind":"get_task_workflows",
+            "id":task["id"],"before":before,
+        }));
+        assert_eq!(response["kind"], "task_workflows", "{response}");
+        response
+    };
+    assert!(status(&daemon, &task).get("latest_workflow_id").is_none());
+    assert_eq!(
+        read_workflows(&daemon, &task, Value::Null)["workflows"],
+        json!([])
+    );
+
+    run(&daemon, &task, "original-plan-run");
+    let first_run = running(&daemon, &task);
+    let original = json!({"steps":[
+        {"id":"inspect","name":"Inspect patch","depends_on":[]},
+        {"id":"verify","name":"Verify","depends_on":["inspect"]},
+        {"id":"archive","name":"Archive notes","depends_on":["verify"]},
+    ]});
+    send_workflows(&daemon, &first_run, std::slice::from_ref(&original), true);
+    let first_marker = workflow_events(&mut subscriber, &task, 1)[0];
+    let first = read_workflows(&daemon, &task, Value::Null);
+    let saved_original = &first["workflows"][0];
+    assert_eq!(saved_original["id"], first_marker);
+    assert_eq!(saved_original["run_id"], first_run["id"]);
+    assert!(
+        saved_original["reported_at"]
+            .as_i64()
+            .is_some_and(|time| time > 0)
+    );
+    assert_eq!(saved_original["plan"], original);
+
+    release(&daemon, &first_run);
+    let finished = wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
+    assert_eq!(finished["phase"]["success"], true);
+    let first_session = session(&daemon, &task, &first_run);
+    assert_eq!(first_session["session_id"], first_run["lead"]["session_id"]);
+    let before_revision = status(&daemon, &task);
+    let outputs_request = json!({
+        "version":9,"request_id":"retained-output","kind":"get_task_outputs","id":task["id"],
+    });
+    let saved_outputs = daemon.client().call(&outputs_request);
+    assert_eq!(
+        saved_outputs["outputs"][0]["output"]["name"],
+        "retain/patch"
+    );
+    assert_eq!(
+        before_revision["task_report"]["status"]["message"],
+        "The patch passed."
+    );
+
+    run(&daemon, &before_revision, "revised-plan-run");
+    let second_run = running(&daemon, &task);
+    assert_ne!(second_run["id"], first_run["id"]);
+    let mut revisions = (1..=8)
+        .map(|number| {
+            json!({"steps":[
+                {"id":"verify","name":format!("Review revision {number}"),"depends_on":[]},
+                {"id":"inspect","name":"Inspect review notes","depends_on":["verify"]},
+            ]})
+        })
+        .collect::<Vec<_>>();
+    revisions.push(json!({"steps":[]}));
+    send_workflows(&daemon, &second_run, &revisions, false);
+    let markers = workflow_events(&mut subscriber, &task, revisions.len());
+    assert!(markers.windows(2).all(|pair| pair[0] < pair[1]));
+    let newest = read_workflows(&daemon, &task, Value::Null);
+    let newest_records = newest["workflows"].as_array().expect("one bounded page");
+    assert_eq!(newest_records.len(), 8);
+    assert_eq!(newest_records[0]["id"], markers[8]);
+    assert_eq!(newest_records[0]["plan"], json!({"steps":[]}));
+    for (record, expected) in newest_records.iter().zip(revisions.iter().rev()) {
+        assert_eq!(record["run_id"], second_run["id"]);
+        assert_eq!(&record["plan"], expected);
+    }
+    let older = read_workflows(&daemon, &task, newest["next"].clone());
+    assert_eq!(older["workflows"][0]["plan"], revisions[0]);
+    assert_eq!(&older["workflows"][1], saved_original);
+    assert_eq!(older["workflows"].as_array().expect("older page").len(), 2);
+    assert!(older["next"].is_null());
+    let unrelated = read_workflows(&daemon, &other, newest["next"].clone());
+    assert_eq!(unrelated["workflows"], json!([]));
+
+    release(&daemon, &second_run);
+    let finished = wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
+    assert_eq!(finished["phase"]["success"], true);
+    drop(subscriber);
+    daemon.stop();
+    daemon.start();
+    let retained = status(&daemon, &task);
+    assert_eq!(retained["latest_workflow_id"], markers[8]);
+    assert_eq!(retained["task_report"], before_revision["task_report"]);
+    assert_eq!(
+        retained["latest_output_id"],
+        before_revision["latest_output_id"]
+    );
+    assert_eq!(daemon.client().call(&outputs_request), saved_outputs);
+    assert_eq!(read_workflows(&daemon, &task, Value::Null), newest);
+    assert_eq!(
+        read_workflows(&daemon, &task, newest["next"].clone()),
+        older
+    );
+    assert_eq!(session(&daemon, &task, &first_run), first_session);
+    let history = daemon.client().call(&json!({
+        "version":9,"request_id":"workflow-runs","kind":"get_executions","id":task["id"],
+    }));
+    let runs = history["executions"].as_array().expect("run history");
+    assert_eq!(
+        runs.len(),
+        2,
+        "recorded dependencies must not schedule work"
+    );
+    assert!(runs.iter().all(|run| run["phase"]["success"] == true));
     daemon.stop();
 }

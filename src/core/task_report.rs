@@ -3,10 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 use super::task_output::Output;
+use super::task_plan::Plan;
 
 /// Each report stays small enough to include in task snapshots and status events.
 const MAX_MESSAGE_BYTES: usize = 512;
-const MAX_RECORD_BYTES: usize = 4096;
+/// Byte limit for an encoded report or a plan document read by the CLI.
+pub(crate) const MAX_RECORD_BYTES: usize = 4096;
 const PREFIX: &str = "MENDA_TASK_REPORT ";
 const VERSION: u32 = 1;
 
@@ -50,12 +52,20 @@ pub(crate) struct SavedStatus {
     pub(crate) status: Status,
 }
 
-/// A task status or output carried by the same command-result protocol.
+/// Task records carried by the same command-result protocol.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub(crate) enum Report {
     Status(Status),
     Output(Output),
+    Workflow(WorkflowReport),
+}
+
+/// A plan replacement that preserves all earlier revisions.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum WorkflowReport {
+    SetWorkflow(Plan),
 }
 
 impl Report {
@@ -63,6 +73,7 @@ impl Report {
         match self {
             Self::Status(status) => status.validate(),
             Self::Output(output) => output.validate(),
+            Self::Workflow(WorkflowReport::SetWorkflow(plan)) => plan.validate(),
         }
     }
 }

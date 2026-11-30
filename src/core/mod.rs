@@ -7,5 +7,6 @@ pub(crate) mod preview;
 pub(crate) mod settings;
 pub(crate) mod status;
 pub(crate) mod task_output;
+pub(crate) mod task_plan;
 pub(crate) mod task_report;
 pub(crate) mod workspace;
