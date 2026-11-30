@@ -6,6 +6,7 @@ use std::sync::{Arc, mpsc};
 
 use super::io::{Io, Message};
 use super::keys;
+use super::scroll::{self, ScrollAccumulator};
 use alacritty_terminal::event::{self, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::sync::FairMutex;
@@ -80,6 +81,7 @@ pub(super) struct Terminal {
     exit_code: Option<i32>,
     ended: bool,
     input_id: Option<egui::Id>,
+    scroll: ScrollAccumulator,
 }
 
 impl Terminal {
@@ -140,6 +142,7 @@ impl Terminal {
             exit_code: None,
             ended: false,
             input_id: None,
+            scroll: ScrollAccumulator::default(),
         })
     }
 
@@ -255,16 +258,44 @@ impl Terminal {
         }
         if area.hovered() {
             let scroll = ui.input(|input| input.raw_scroll_delta.y);
-            if scroll.abs() >= 1.0 {
-                let lines = (scroll / step.y).round() as i32;
+            let lines = self.scroll.lines(scroll, step.y);
+            if lines != 0 {
                 let mode = *self.grid.lock().mode();
-                if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && !self.ended {
-                    let arrow = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
-                    self.write(arrow.repeat(lines.unsigned_abs().min(12) as usize));
+                let modifiers = ui.input(|input| input.modifiers);
+                if mode.intersects(TermMode::MOUSE_MODE) && !modifiers.shift && !self.ended {
+                    if let Some(pointer) = area.hover_pos() {
+                        let column = ((pointer.x - rect.left()) / step.x)
+                            .floor()
+                            .clamp(0.0, f32::from(size.cols - 1))
+                            as usize;
+                        let row = ((pointer.y - rect.top()) / step.y)
+                            .floor()
+                            .clamp(0.0, f32::from(size.rows - 1))
+                            as i32;
+                        let point = alacritty_terminal::index::Point::new(
+                            alacritty_terminal::index::Line(row),
+                            alacritty_terminal::index::Column(column),
+                        );
+                        self.write(scroll::mouse_wheel(lines, point, modifiers, mode));
+                    }
+                } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+                    && !modifiers.shift
+                    && !self.ended
+                {
+                    let key = if lines > 0 {
+                        egui::Key::ArrowUp
+                    } else {
+                        egui::Key::ArrowDown
+                    };
+                    if let Some(bytes) = keys::key_bytes(key, egui::Modifiers::NONE, mode) {
+                        self.write(bytes.repeat(lines.unsigned_abs().min(64) as usize));
+                    }
                 } else {
                     self.grid.lock().scroll_display(Scroll::Delta(lines));
                 }
             }
+        } else {
+            self.scroll = ScrollAccumulator::default();
         }
         painter.rect_filled(area.rect, 6.0, BG);
         let painter = painter.with_clip_rect(rect);

@@ -38,7 +38,7 @@ fn paste(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
-fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
+pub(super) fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
     if mods.mac_cmd {
         return None;
     }

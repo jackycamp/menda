@@ -4,7 +4,7 @@ use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, Key, Modifiers, Pos2, RawInput};
+use eframe::egui::{Event, Key, Modifiers, MouseWheelUnit, Pos2, RawInput};
 
 use super::*;
 
@@ -95,4 +95,111 @@ fn control_enter_sends_a_newline_without_submitting_the_draft() {
         fs::read(input).expect("submitted bytes"),
         b"first\nsecond\r"
     );
+}
+
+fn wheel(delta: f32, modifiers: Modifiers) -> RawInput {
+    RawInput {
+        modifiers,
+        events: vec![
+            Event::PointerMoved(Pos2::new(80.0, 80.0)),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0.0, delta),
+                modifiers,
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn small_trackpad_movements_scroll_history_in_both_directions() {
+    let directory = tempfile::tempdir().expect("private terminal workspace");
+    let ctx = egui::Context::default();
+    let mut terminal = start(
+        &ctx,
+        directory.path(),
+        "n=0; while [ $n -lt 100 ]; do printf 'history row %s\n' $n; n=$((n+1)); done; printf READY; read -r line",
+    );
+    wait_for(&mut terminal, |terminal| {
+        terminal.test_text().contains("READY")
+    });
+    frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
+    for _ in 0..100 {
+        frame(&ctx, &mut terminal, wheel(0.5, Modifiers::NONE));
+    }
+    assert!(terminal.grid.lock().grid().display_offset() > 0);
+    assert!(!terminal.test_text().contains("READY"));
+    for _ in 0..100 {
+        frame(&ctx, &mut terminal, wheel(-0.5, Modifiers::NONE));
+    }
+    assert_eq!(terminal.grid.lock().grid().display_offset(), 0);
+    assert!(terminal.test_text().contains("READY"));
+}
+
+#[test]
+fn a_mouse_aware_child_receives_wheel_reports_instead_of_history_keys() {
+    let directory = tempfile::tempdir().expect("private terminal workspace");
+    let ctx = egui::Context::default();
+    let mut terminal = start(
+        &ctx,
+        directory.path(),
+        r"stty raw -echo; printf '\033[?1049h\033[?1000h\033[?1006hREADY'; dd bs=1 of=input.bin 2>/dev/null",
+    );
+    wait_for(&mut terminal, |terminal| {
+        terminal.test_text().contains("READY")
+    });
+    frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
+    frame(&ctx, &mut terminal, wheel(32.0, Modifiers::NONE));
+    let input = directory.path().join("input.bin");
+    wait_for(&mut terminal, |_| {
+        fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"M"))
+    });
+    let up = fs::read_to_string(&input).expect("upward mouse reports");
+    assert!(
+        up.split_terminator('M')
+            .all(|report| report.starts_with("\x1b[<64;"))
+    );
+    assert_eq!(terminal.grid.lock().grid().display_offset(), 0);
+    frame(&ctx, &mut terminal, wheel(-32.0, Modifiers::NONE));
+    wait_for(&mut terminal, |_| {
+        fs::read_to_string(&input).is_ok_and(|bytes| bytes.contains("\x1b[<65;"))
+    });
+    let before_shift = fs::read(&input).expect("mouse reports");
+    frame(&ctx, &mut terminal, wheel(64.0, Modifiers::SHIFT));
+    // An input marker travels behind any incorrectly forwarded Shift+wheel bytes.
+    terminal.write(b"MARKER".to_vec());
+    wait_for(&mut terminal, |_| {
+        fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"MARKER"))
+    });
+    assert_eq!(
+        fs::read(input).expect("local scroll override"),
+        [before_shift, b"MARKER".to_vec()].concat()
+    );
+}
+
+#[test]
+fn alternate_screen_scroll_uses_the_childs_cursor_key_mode() {
+    for (mode, arrow) in [("l", b"\x1b[A"), ("h", b"\x1bOA")] {
+        let directory = tempfile::tempdir().expect("private terminal workspace");
+        let ctx = egui::Context::default();
+        let mut terminal = start(
+            &ctx,
+            directory.path(),
+            &format!(
+                "stty raw -echo; printf '\\033[?1049h\\033[?1{mode}READY'; dd bs=1 of=input.bin 2>/dev/null"
+            ),
+        );
+        wait_for(&mut terminal, |terminal| {
+            terminal.test_text().contains("READY")
+        });
+        frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
+        frame(&ctx, &mut terminal, wheel(32.0, Modifiers::NONE));
+        let input = directory.path().join("input.bin");
+        wait_for(&mut terminal, |_| {
+            fs::read(&input).is_ok_and(|bytes| bytes.len() >= 3)
+        });
+        let bytes = fs::read(input).expect("alternate scroll keys");
+        assert!(bytes.chunks_exact(3).all(|bytes| bytes == arrow));
+    }
 }
