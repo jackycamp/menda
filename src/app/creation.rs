@@ -132,19 +132,47 @@ pub(super) fn name_text(ui: &mut Ui, name: &str, sense: egui::Sense) -> egui::Re
     })
 }
 
-fn name_input(ui: &mut Ui, name: &mut String, hint: &str, focus: bool) -> egui::Response {
+fn name_input(
+    ui: &mut Ui,
+    name: &mut String,
+    hint: &str,
+    size: egui::Vec2,
+    focus: bool,
+) -> egui::Response {
+    let response = ui.add_sized(
+        size,
+        egui::TextEdit::singleline(name)
+            .hint_text(hint)
+            .desired_width(f32::INFINITY),
+    );
+    if focus {
+        response.request_focus();
+    }
+    response
+}
+
+fn rename_row(ui: &mut Ui, title: &mut String, focus: bool) -> (bool, bool) {
     name_row(ui, |ui, label| {
-        let response = ui
-            .add(
-                egui::TextEdit::singleline(name)
-                    .hint_text(hint)
-                    .desired_width(f32::INFINITY),
+        let button_size = egui::Vec2::splat(22.0);
+        let reserved = 2.0 * (button_size.x + ui.spacing().item_spacing.x);
+        let input_size = egui::vec2(
+            (ui.available_width() - reserved).max(0.0),
+            ui.spacing().interact_size.y,
+        );
+        let response = name_input(ui, title, "", input_size, focus).labelled_by(label);
+        let enter = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let save = ui
+            .add_enabled(
+                !title.trim().is_empty(),
+                egui::Button::new("✓").min_size(button_size),
             )
-            .labelled_by(label);
-        if focus {
-            response.request_focus();
-        }
-        response
+            .on_hover_text("Save name")
+            .clicked();
+        let cancel = ui
+            .add(egui::Button::new("×").min_size(button_size))
+            .on_hover_text("Cancel edit")
+            .clicked();
+        (save || enter, cancel)
     })
 }
 
@@ -204,7 +232,7 @@ impl Form {
     pub fn show(&mut self, ui: &mut Ui, paths: &AppPaths) -> bool {
         let focus = std::mem::take(&mut self.focus);
         let saving = self.is_saving();
-        let mut enter = false;
+        let mut rename_actions = None;
         ui.add_enabled_ui(!saving, |ui| match &mut self.draft {
             Draft::Project { cell, repo, name } => {
                 ui.heading("New project");
@@ -236,7 +264,11 @@ impl Form {
                 ui.label(format!("Territory: {project_name}"));
                 ui.label(format!("Place at hex {}, {}", cell.0, cell.1));
                 if self.name_before_edit.is_some() {
-                    if name_input(ui, title, default_title, focus).lost_focus() {
+                    let response = name_row(ui, |ui, label| {
+                        let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                        name_input(ui, title, default_title, size, focus).labelled_by(label)
+                    });
+                    if response.lost_focus() {
                         self.name_before_edit = None;
                     }
                 } else {
@@ -257,37 +289,39 @@ impl Form {
                 }
             }
             Draft::RenameTask { title, .. } => {
-                enter = name_input(ui, title, "", focus).lost_focus()
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                rename_actions = Some(rename_row(ui, title, focus));
             }
         });
         if let Some(error) = &self.error {
             ui.colored_label(Color32::LIGHT_RED, error);
         }
         let operation = self.draft.operation();
-        let mut cancel = false;
-        ui.horizontal(|ui| {
-            let caption = match self.draft {
-                Draft::Project { .. } => "Create project",
-                Draft::Task { .. } => "Create task",
-                Draft::RenameTask { .. } => "Save title",
-            };
-            let clicked = ui
-                .add_enabled(!saving && operation.is_some(), egui::Button::new(caption))
-                .clicked();
-            if !saving
-                && (clicked || enter)
-                && let Some(operation) = operation
-            {
-                self.submit(paths, operation, ui.ctx());
-            }
-            cancel = ui
-                .add_enabled(!saving, egui::Button::new("Cancel"))
-                .clicked();
-            if saving {
-                ui.spinner();
-            }
+        let (submit, cancel) = rename_actions.unwrap_or_else(|| {
+            ui.horizontal(|ui| {
+                let caption = if matches!(self.draft, Draft::Project { .. }) {
+                    "Create project"
+                } else {
+                    "Create task"
+                };
+                let submit = ui
+                    .add_enabled(!saving && operation.is_some(), egui::Button::new(caption))
+                    .clicked();
+                let cancel = ui
+                    .add_enabled(!saving, egui::Button::new("Cancel"))
+                    .clicked();
+                (submit, cancel)
+            })
+            .inner
         });
+        if !saving
+            && submit
+            && let Some(operation) = operation
+        {
+            self.submit(paths, operation, ui.ctx());
+        }
+        if saving {
+            ui.spinner();
+        }
         cancel
     }
 

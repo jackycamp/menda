@@ -437,13 +437,14 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
         app.saved.feed.run_state(&generated_id).is_some()
     });
     let card = frame(&ctx, &mut app, Vec::new());
-    assert!(find_text(&card, "Save title").is_none());
+    assert!(find_text(&card, "✓").is_none());
     let name = text_position(&card, "Name:") + vec2(36.0, 0.0);
     click_at(&ctx, &mut app, name);
     let editor = frame(&ctx, &mut app, Vec::new());
-    assert!(find_text(&editor, "Save title").is_some());
+    assert!(find_text(&editor, "✓").is_some());
+    assert!(find_text(&editor, "×").is_some());
     replace_focused_text(&ctx, &mut app, "Plan the visit");
-    click(&ctx, &mut app, "Save title");
+    click(&ctx, &mut app, "✓");
     wait_for(&ctx, &mut app, "renamed task", |app| {
         app.saved.form.is_none()
             && app
