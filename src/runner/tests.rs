@@ -23,9 +23,7 @@ printf '{"fixture":true,"execution_id":"%s","launch_token":"%s","summary":"verif
         launch_token: "token".into(),
         fixture: true,
         scenario: Some(FixtureScenario::Happy),
-        legacy_contract: None,
         lead: None,
-        native_result: None,
         spec: Spec {
             executable: "/bin/sh".into(),
             arguments: vec![

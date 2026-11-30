@@ -56,8 +56,6 @@ pub(in crate::storage::store) fn run(
         launch_token: Uuid::new_v4().to_string(),
         fixture: false,
         scenario: None,
-        legacy_contract: None,
-        native_result: None,
         spec: Spec {
             executable: crate::adapters::codex::executable(&agent.command)?,
             arguments: crate::adapters::codex::run_arguments(&agent),

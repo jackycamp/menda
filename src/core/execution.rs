@@ -147,10 +147,6 @@ pub(crate) struct Execution {
     pub(crate) launch_token: String,
     pub(crate) fixture: bool,
     pub(crate) scenario: Option<FixtureScenario>,
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "contract")]
-    pub(crate) legacy_contract: Option<super::provider::ResultContract>,
-    #[serde(default)]
-    pub(crate) native_result: Option<super::provider::NativeResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) lead: Option<Lead>,
     pub(crate) spec: Spec,
