@@ -151,6 +151,24 @@ fn name_input(
     response
 }
 
+fn save_name_button(ui: &mut Ui, size: egui::Vec2, enabled: bool) -> egui::Response {
+    let button = ui.add_enabled(enabled, egui::Button::new("").min_size(size));
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, button.enabled(), "Save name")
+    });
+    let center = button.rect.center();
+    let color = ui.style().interact(&button).fg_stroke.color;
+    ui.painter().add(egui::Shape::line(
+        vec![
+            center + egui::vec2(-5.0, 0.0),
+            center + egui::vec2(-1.5, 3.5),
+            center + egui::vec2(5.0, -3.5),
+        ],
+        egui::Stroke::new(1.5, color),
+    ));
+    button.on_hover_text("Save name")
+}
+
 fn rename_row(ui: &mut Ui, title: &mut String, focus: bool) -> (bool, bool) {
     name_row(ui, |ui, label| {
         let button_size = egui::Vec2::splat(22.0);
@@ -161,13 +179,7 @@ fn rename_row(ui: &mut Ui, title: &mut String, focus: bool) -> (bool, bool) {
         );
         let response = name_input(ui, title, "", input_size, focus).labelled_by(label);
         let enter = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        let save = ui
-            .add_enabled(
-                !title.trim().is_empty(),
-                egui::Button::new("✓").min_size(button_size),
-            )
-            .on_hover_text("Save name")
-            .clicked();
+        let save = save_name_button(ui, button_size, !title.trim().is_empty()).clicked();
         let cancel = ui
             .add(egui::Button::new("×").min_size(button_size))
             .on_hover_text("Cancel edit")

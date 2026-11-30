@@ -437,14 +437,32 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
         app.saved.feed.run_state(&generated_id).is_some()
     });
     let card = frame(&ctx, &mut app, Vec::new());
-    assert!(find_text(&card, "✓").is_none());
+    assert!(find_text(&card, "×").is_none());
     let name = text_position(&card, "Name:") + vec2(36.0, 0.0);
     click_at(&ctx, &mut app, name);
-    let editor = frame(&ctx, &mut app, Vec::new());
-    assert!(find_text(&editor, "✓").is_some());
-    assert!(find_text(&editor, "×").is_some());
     replace_focused_text(&ctx, &mut app, "Plan the visit");
-    click(&ctx, &mut app, "✓");
+    let editor = frame(&ctx, &mut app, Vec::new());
+    let cancel = text_position(&editor, "×");
+    let check = editor
+        .shapes
+        .iter()
+        .find_map(|shape| {
+            let Shape::Path(path) = &shape.shape else {
+                return None;
+            };
+            let [start, bend, end] = path.points.as_slice() else {
+                return None;
+            };
+            (start.x < bend.x
+                && bend.x < end.x
+                && bend.y > start.y
+                && start.y > end.y
+                && (0.0..40.0).contains(&(cancel.x - bend.x))
+                && (bend.y - cancel.y).abs() < 8.0)
+                .then_some(*bend)
+        })
+        .expect("a drawn checkmark to the left of the cancel button");
+    click_at(&ctx, &mut app, check);
     wait_for(&ctx, &mut app, "renamed task", |app| {
         app.saved.form.is_none()
             && app
