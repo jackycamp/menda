@@ -234,3 +234,37 @@ fn crash_after_spawn_before_pid_persistence_fences_the_intent_without_touching_s
     child.kill().expect("stop child owned by test");
     child.wait().expect("reap test child");
 }
+
+#[test]
+fn restart_updates_the_process_fence_without_erasing_retired_data() {
+    let (root, store, task) = fixture();
+    let id = &task.execution.as_ref().expect("execution").id;
+    store.connection.execute(
+        r#"UPDATE executions SET record=json_set(record,'$.contract',json('{"provider":"retired"}'),
+            '$.native_result',json('{"old":"opaque result"}')) WHERE id=?1"#,
+        [id],
+    ).expect("write retired data");
+    drop(store);
+
+    let reopened = Store::open_with_mode(
+        &root.path().join("menda.db"),
+        ExecutionMode::FixtureExecution,
+    )
+    .expect("restart with retired data");
+    let record: (String, bool) = reopened
+        .connection
+        .query_row(
+            "SELECT record,active FROM executions WHERE id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("recover saved execution");
+    let json: serde_json::Value = serde_json::from_str(&record.0).expect("saved JSON");
+    assert_eq!(json["phase"]["phase"], "interrupted");
+    assert!(record.1, "the uncertain fixture keeps its slot");
+    assert_eq!(json["contract"], serde_json::json!({"provider":"retired"}));
+    assert_eq!(
+        json["native_result"],
+        serde_json::json!({"old":"opaque result"})
+    );
+}
