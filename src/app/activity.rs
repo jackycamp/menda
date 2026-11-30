@@ -165,6 +165,15 @@ impl Feed {
             .map(|state| state.run.clone())
     }
 
+    pub fn rename_source(&self, id: &str) -> Option<(i64, String)> {
+        self.updates
+            .borrow()
+            .as_ref()?
+            .by_task
+            .get(id)
+            .map(|state| (state.run.revision, state.title.clone()))
+    }
+
     pub fn sync(&mut self, world: &mut World) -> bool {
         let refresh =
             self.updates.has_changed().unwrap_or(false) || !self.pending_creates.is_empty();

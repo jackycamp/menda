@@ -97,13 +97,9 @@ impl App {
                     if ui
                         .add_enabled(state.is_some(), eframe::egui::Button::new("Rename task"))
                         .clicked()
-                        && let Some(state) = &state
+                        && let Some((revision, title)) = self.saved.feed.rename_source(id)
                     {
-                        return Some(Draft::rename_task(
-                            id.clone(),
-                            state.revision,
-                            task.title.clone(),
-                        ));
+                        return Some(Draft::rename_task(id.clone(), revision, title));
                     }
                     self.terminals
                         .manual_buttons(ui, id, &self.saved.paths, &task.title);

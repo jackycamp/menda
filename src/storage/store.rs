@@ -14,6 +14,8 @@ mod managed;
 mod reservations;
 #[path = "task_outputs.rs"]
 mod task_outputs;
+#[path = "task_titles.rs"]
+mod task_titles;
 #[path = "task_workflows.rs"]
 mod task_workflows;
 #[path = "task_workspace.rs"]
@@ -412,7 +414,7 @@ impl Store {
                 kitty_hex_layout: true,
                 kitty_project_placement: true,
                 desktop_task_placement: true,
-                task_renaming: true,
+                desktop_task_titles: true,
             },
             Operation::RegisterProject {
                 repo_path,
@@ -499,7 +501,7 @@ impl Store {
                 id,
                 expected_revision,
                 title,
-            } => rename(
+            } => task_titles::rename(
                 &transaction,
                 &self.database_id,
                 id,
@@ -655,27 +657,6 @@ fn prepare_planned(
     Ok(planned)
 }
 
-fn generated_task_title(id: Uuid) -> String {
-    const ADJECTIVES: [&str; 32] = [
-        "alert", "bold", "brave", "bright", "brisk", "calm", "cheery", "clever", "cozy", "curious",
-        "eager", "fair", "fast", "gentle", "glad", "grand", "happy", "jolly", "keen", "kind",
-        "lively", "lucky", "merry", "mighty", "nimble", "plucky", "quiet", "ready", "sharp",
-        "smart", "swift", "tidy",
-    ];
-    const ANIMALS: [&str; 32] = [
-        "badger", "bat", "bear", "bee", "bison", "boar", "camel", "crane", "dingo", "duck",
-        "eagle", "falcon", "ferret", "fox", "gecko", "goat", "hare", "heron", "hippo", "koala",
-        "lemur", "lynx", "moose", "otter", "owl", "panda", "puffin", "rabbit", "raven", "seal",
-        "tiger", "yak",
-    ];
-    let [adjective, animal, ..] = *id.as_bytes();
-    format!(
-        "{}-{}",
-        ADJECTIVES[usize::from(adjective) % ADJECTIVES.len()],
-        ANIMALS[usize::from(animal) % ANIMALS.len()]
-    )
-}
-
 fn create(
     transaction: &Transaction<'_>,
     database_id: &str,
@@ -699,7 +680,7 @@ fn create(
     }
     let id = Uuid::new_v4();
     let title = if draft.title.trim().is_empty() {
-        generated_task_title(id)
+        task_titles::generate(id)
     } else {
         draft.title.clone()
     };
@@ -795,46 +776,6 @@ fn update(
         hex_layout::task(transaction, &todo.id, &todo.project_id, None)?;
         layout::record_hex_change(transaction, &todo.id, now)?;
     }
-    record_change(
-        transaction,
-        database_id,
-        "WorkstreamUpdated",
-        Change { project, todo },
-        now,
-    )
-}
-
-fn rename(
-    transaction: &Transaction<'_>,
-    database_id: &str,
-    id: &str,
-    revision: i64,
-    title: &str,
-) -> Result<ResponseBody, Fault> {
-    let title = title.trim();
-    if title.is_empty() {
-        return Err(Fault::new("validation", "A task title is required."));
-    }
-    let mut todo = todo(transaction, id)?;
-    if todo.revision != revision {
-        return Err(Fault::new(
-            "stale_revision",
-            "The task changed. Reopen Rename task and try again.",
-        ));
-    }
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&todo.project_id],
-        read_project,
-    )?;
-    let now = timestamp()?;
-    todo.title = title.into();
-    todo.revision += 1;
-    todo.updated_at = now;
-    transaction.execute(
-        "UPDATE tasks SET title=?1,revision=?2,updated_at=?3 WHERE id=?4",
-        params![todo.title, todo.revision, now, todo.id],
-    )?;
     record_change(
         transaction,
         database_id,

@@ -300,7 +300,7 @@ pub(crate) enum ResponseBody {
         #[serde(default)]
         desktop_task_placement: bool,
         #[serde(default)]
-        task_renaming: bool,
+        desktop_task_titles: bool,
     },
     Project {
         project: Box<Project>,
