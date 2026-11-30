@@ -5,8 +5,10 @@ use std::sync::mpsc;
 
 use anyhow::{Result, bail};
 use eframe::egui::{self, Color32, Context as UiContext, Ui};
+use uuid::Uuid;
 
 use crate::core::layout::HexCell;
+use crate::core::task_title;
 use crate::ipc::{Cursor, Operation, Project, Request, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
@@ -21,6 +23,7 @@ pub(super) enum Draft {
     Task {
         project_id: String,
         project_name: String,
+        default_title: String,
         title: String,
         cell: HexCell,
     },
@@ -41,10 +44,12 @@ impl Draft {
     }
 
     pub fn task(project_id: String, project_name: String, cell: HexCell) -> Self {
+        let default_title = task_title::generate(Uuid::new_v4());
         Self::Task {
             project_id,
             project_name,
-            title: String::new(),
+            title: default_title.clone(),
+            default_title,
             cell,
         }
     }
@@ -69,15 +74,23 @@ impl Draft {
             }
             Self::Task {
                 project_id,
+                default_title,
                 title,
                 cell,
                 ..
-            } => Some(Operation::CreateTerritoryTask {
-                project_id: project_id.clone(),
-                title: title.trim().into(),
-                objective: String::new(),
-                hex: Some(*cell),
-            }),
+            } => {
+                let title = title.trim();
+                Some(Operation::CreateTerritoryTask {
+                    project_id: project_id.clone(),
+                    title: if title.is_empty() {
+                        default_title.clone()
+                    } else {
+                        title.into()
+                    },
+                    objective: String::new(),
+                    hex: Some(*cell),
+                })
+            }
             Self::RenameTask {
                 id,
                 expected_revision,
@@ -162,6 +175,7 @@ impl Form {
             }
             Draft::Task {
                 project_name,
+                default_title,
                 title,
                 cell,
                 ..
@@ -169,15 +183,19 @@ impl Form {
                 ui.heading("New task");
                 ui.label(format!("Territory: {project_name}"));
                 ui.label(format!("Place at hex {}, {}", cell.0, cell.1));
-                ui.label("Title (optional)");
-                let response = ui.add(
-                    egui::TextEdit::singleline(title)
-                        .hint_text("Generate a title if blank")
-                        .desired_width(f32::INFINITY),
-                );
-                if focus {
-                    response.request_focus();
-                }
+                ui.horizontal(|ui| {
+                    let label = ui.label("Name:");
+                    let response = ui
+                        .add(
+                            egui::TextEdit::singleline(title)
+                                .hint_text(default_title.as_str())
+                                .desired_width(f32::INFINITY),
+                        )
+                        .labelled_by(label.id);
+                    if focus {
+                        response.request_focus();
+                    }
+                });
             }
             Draft::RenameTask { title, .. } => {
                 ui.heading("Rename task");
@@ -329,6 +347,21 @@ mod tests {
     use crate::config::Config;
     use crate::ipc::protocol::MAX_REQUEST;
     use crate::ipc::{Change, Response, VERSION, read_frame, write_response};
+
+    #[test]
+    fn clearing_the_prefilled_name_keeps_the_original_suggestion() {
+        let mut draft = Draft::task("project".into(), "Fixture".into(), (1, 2));
+        let accepted = draft.operation().expect("prefilled task operation");
+        let Draft::Task { title, .. } = &mut draft else {
+            panic!("expected a task draft");
+        };
+        *title = "  \t ".into();
+        assert_eq!(
+            draft.operation(),
+            Some(accepted),
+            "clearing the name retains the same operation and exact hex"
+        );
+    }
 
     async fn receive_request(
         listener: &UnixListener,

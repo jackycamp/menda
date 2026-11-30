@@ -311,6 +311,46 @@ fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> 
     );
 }
 
+fn prefilled_task_name(ctx: &UiContext, app: &mut App) -> String {
+    let Some(Draft::Task { title, .. }) = app.saved.form.as_ref().map(|form| &form.draft) else {
+        panic!("expected a new task draft");
+    };
+    let title = title.clone();
+    let (adjective, animal) = title
+        .split_once('-')
+        .expect("prefilled adjective-animal name");
+    assert!(
+        [adjective, animal]
+            .iter()
+            .all(|word| { !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_lowercase()) })
+    );
+    let form = frame(ctx, app, Vec::new());
+    let label = text_position(&form, "Name:");
+    let field = text_position(&form, &title);
+    assert!(
+        field.x > label.x && (field.y - label.y).abs() < 2.0,
+        "the generated name is on the same row as its label"
+    );
+    title
+}
+
+fn replace_focused_text(ctx: &UiContext, app: &mut App, text: &str) {
+    frame(
+        ctx,
+        app,
+        vec![
+            Event::Key {
+                key: Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            },
+            Event::Text(text.into()),
+        ],
+    );
+}
+
 #[test]
 fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     let dir = tempfile::tempdir().expect("private desktop creation test directory");
@@ -354,7 +394,9 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     click_at(&ctx, &mut app, Pos2::new(600.0, 472.0));
     assert_eq!(app.map.selected, Some((0, 1)), "selected the reserve");
     click(&ctx, &mut app, "Add task");
-    frame(&ctx, &mut app, vec![Event::Text("Review the route".into())]);
+    let suggested_name = prefilled_task_name(&ctx, &mut app);
+    click(&ctx, &mut app, &suggested_name);
+    replace_focused_text(&ctx, &mut app, "Review the route");
     click(&ctx, &mut app, "Create task");
     wait_for(&ctx, &mut app, "saved task", |app| {
         app.map.world.tasks.len() == 1
@@ -371,19 +413,19 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     click_at(&ctx, &mut app, Pos2::new(690.0, 438.0));
     assert_eq!(app.map.selected, Some((1, 0)), "selected another reserve");
     click(&ctx, &mut app, "Add task");
+    let generated_title = prefilled_task_name(&ctx, &mut app);
     click(&ctx, &mut app, "Create task");
-    wait_for(&ctx, &mut app, "task saved without a title", |app| {
-        app.map.world.tasks.len() == 2
-    });
+    wait_for(
+        &ctx,
+        &mut app,
+        "task saved with its prefilled name",
+        |app| app.map.world.tasks.len() == 2,
+    );
     assert_eq!(app.map.selected, Some((1, 0)));
     let generated = &app.map.world.tasks[app.map.world.tiles[&(1, 0)]
         .task
         .expect("task on second reserve")];
-    let generated_title = generated.title.clone();
-    assert!(
-        generated_title.contains('-'),
-        "generated adjective-animal title"
-    );
+    assert_eq!(generated.title, generated_title);
     let card = frame(&ctx, &mut app, Vec::new());
     assert!(find_text(&card, &generated_title).is_some());
     let generated_id = app
@@ -397,20 +439,7 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     click(&ctx, &mut app, "Rename task");
     let editor = frame(&ctx, &mut app, Vec::new());
     assert!(find_text(&editor, "Save title").is_some());
-    frame(
-        &ctx,
-        &mut app,
-        vec![
-            Event::Key {
-                key: Key::A,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::COMMAND,
-            },
-            Event::Text("Plan the visit".into()),
-        ],
-    );
+    replace_focused_text(&ctx, &mut app, "Plan the visit");
     click(&ctx, &mut app, "Save title");
     wait_for(&ctx, &mut app, "renamed task", |app| {
         app.saved.form.is_none()

@@ -1,31 +1,9 @@
-//! Generate default task titles and persist title-only changes.
+//! Persist title-only changes.
 
 use rusqlite::{Transaction, params};
-use uuid::Uuid;
 
 use super::{read_project, record_change, timestamp, todo};
 use crate::ipc::{Change, Fault, ResponseBody};
-
-pub(super) fn generate(id: Uuid) -> String {
-    const ADJECTIVES: [&str; 32] = [
-        "alert", "bold", "brave", "bright", "brisk", "calm", "cheery", "clever", "cozy", "curious",
-        "eager", "fair", "fast", "gentle", "glad", "grand", "happy", "jolly", "keen", "kind",
-        "lively", "lucky", "merry", "mighty", "nimble", "plucky", "quiet", "ready", "sharp",
-        "smart", "swift", "tidy",
-    ];
-    const ANIMALS: [&str; 32] = [
-        "badger", "bat", "bear", "bee", "bison", "boar", "camel", "crane", "dingo", "duck",
-        "eagle", "falcon", "ferret", "fox", "gecko", "goat", "hare", "heron", "hippo", "koala",
-        "lemur", "lynx", "moose", "otter", "owl", "panda", "puffin", "rabbit", "raven", "seal",
-        "tiger", "yak",
-    ];
-    let [adjective, animal, ..] = *id.as_bytes();
-    format!(
-        "{}-{}",
-        ADJECTIVES[usize::from(adjective) % ADJECTIVES.len()],
-        ANIMALS[usize::from(animal) % ANIMALS.len()]
-    )
-}
 
 pub(super) fn rename(
     transaction: &Transaction<'_>,

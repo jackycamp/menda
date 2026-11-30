@@ -29,6 +29,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::core::models::ExecutionMode;
+use crate::core::task_title;
 use crate::ipc::protocol::{EVENT_BATCH, MAX_RESPONSE, TodoStatus};
 use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
@@ -680,7 +681,7 @@ fn create(
     }
     let id = Uuid::new_v4();
     let title = if draft.title.trim().is_empty() {
-        task_titles::generate(id)
+        task_title::generate(id)
     } else {
         draft.title.clone()
     };
