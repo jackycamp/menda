@@ -13,34 +13,41 @@ use eframe::egui::{self, Color32, Context, Key, Modifiers, RichText, Ui, Vec2, v
 
 use self::launch::Launch;
 use self::pty::Terminal;
+use crate::core::settings::Provider;
 use crate::paths::AppPaths;
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Target {
-    Agent(String),
+    Run(String),
+    Manual(Provider),
     File(i64),
 }
 
 impl Target {
     fn open_label(&self) -> &'static str {
         match self {
-            Self::Agent(_) => "Codex · session open",
+            Self::Run(_) => "Codex · session open",
+            Self::Manual(Provider::Codex) => "Codex · manual session open",
+            Self::Manual(Provider::Claude) => "Claude Code · manual session open",
             Self::File(_) => "Neovim · editor open",
         }
     }
 
     fn preparing_label(&self) -> &'static str {
         match self {
-            Self::Agent(_) => "Opening agent session…",
+            Self::Run(_) => "Opening agent session…",
+            Self::Manual(Provider::Codex) => "Opening Codex…",
+            Self::Manual(Provider::Claude) => "Opening Claude Code…",
             Self::File(_) => "Opening Neovim…",
         }
     }
 
     fn prepare(self, task: String, paths: AppPaths) -> Result<Launch> {
         match self {
-            Self::Agent(run) => Launch::prepare(task, run, paths),
+            Self::Run(run) => Launch::prepare(task, run, paths),
+            Self::Manual(provider) => Launch::manual(task, provider, paths),
             Self::File(output) => Launch::file(task, output, paths),
         }
     }
@@ -164,6 +171,54 @@ impl Sessions {
         dismiss
     }
 
+    pub(super) fn manual_buttons(
+        &mut self,
+        ui: &mut Ui,
+        task: &str,
+        paths: &AppPaths,
+        title: &str,
+    ) {
+        let choices = [
+            (Provider::Codex, "Open Codex", "Codex"),
+            (Provider::Claude, "Open Claude Code", "Claude Code"),
+        ];
+        let mut error = [None, None];
+        let mut launch = None;
+        ui.horizontal(|ui| {
+            for (index, (provider, button, name)) in choices.into_iter().enumerate() {
+                let key = SlotKey {
+                    task: task.to_owned(),
+                    target: Target::Manual(provider),
+                };
+                let slot = self.slots.get(&key);
+                let opening = matches!(slot, Some(Slot::Opening(_)));
+                if let Some(Slot::Failed { message, .. }) = slot {
+                    error[index] = Some(message);
+                }
+                let label = if opening {
+                    key.target.preparing_label()
+                } else {
+                    button
+                };
+                if ui
+                    .add_enabled(!opening, egui::Button::new(label))
+                    .on_hover_text("Open a standalone session or show its existing terminal")
+                    .clicked()
+                {
+                    launch = Some((key, name));
+                }
+            }
+        });
+        for (message, (_, _, name)) in error.into_iter().zip(choices) {
+            if let Some(message) = message {
+                ui.colored_label(Color32::LIGHT_RED, format!("{name}: {message}"));
+            }
+        }
+        if let Some((key, name)) = launch {
+            self.open(ui.ctx(), key, format!("{title} · {name}"), paths);
+        }
+    }
+
     pub(super) fn task_button(
         &mut self,
         ui: &mut Ui,
@@ -174,7 +229,7 @@ impl Sessions {
     ) {
         let key = SlotKey {
             task: task.to_owned(),
-            target: Target::Agent(run.to_owned()),
+            target: Target::Run(run.to_owned()),
         };
         match self.slots.get(&key) {
             Some(Slot::Opening(_)) => {
@@ -208,7 +263,7 @@ impl Sessions {
             .slots
             .iter()
             .filter_map(|(key, slot)| {
-                let Target::Agent(run) = &key.target else {
+                let Target::Run(run) = &key.target else {
                     return None;
                 };
                 (key.task == task
@@ -269,6 +324,10 @@ impl Sessions {
             task: task.to_owned(),
             target: Target::File(output),
         };
+        self.open(ctx, key, title, paths);
+    }
+
+    fn open(&mut self, ctx: &Context, key: SlotKey, title: String, paths: &AppPaths) {
         match self.slots.get(&key) {
             Some(Slot::Open(session)) if !session.terminal.ended() => self.show(ctx, key),
             Some(Slot::Opening(_)) => {}
@@ -414,10 +473,20 @@ impl Sessions {
     }
 
     #[cfg(test)]
+    pub(super) fn manual_text(&self, task: &str, provider: Provider) -> Option<String> {
+        self.terminal_text(task, Target::Manual(provider))
+    }
+
+    #[cfg(test)]
     pub(super) fn test_text(&self, task: &str, run: &str) -> Option<String> {
+        self.terminal_text(task, Target::Run(run.to_owned()))
+    }
+
+    #[cfg(test)]
+    fn terminal_text(&self, task: &str, target: Target) -> Option<String> {
         let key = SlotKey {
             task: task.to_owned(),
-            target: Target::Agent(run.to_owned()),
+            target,
         };
         match self.slots.get(&key) {
             Some(Slot::Open(session)) => Some(session.terminal.test_text()),

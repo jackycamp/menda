@@ -3,7 +3,7 @@
 mod lead;
 pub(super) use lead::{run, session, stop};
 
-use super::{Store, read_project, record_change, timestamp, todo};
+use super::{Store, read_project, record_change, task_workspace, timestamp, todo};
 use crate::core::execution::{Dispatch, Execution, FixtureScenario, Phase, Spec, Update};
 use crate::core::models::{ExecutionMode, TodoStatus};
 use crate::ipc::{Change, Fault, ResponseBody, Todo};
@@ -271,7 +271,7 @@ impl Store {
             && matches!(execution.phase, Phase::LaunchIntended)
         {
             if let Some(lead) = &execution.lead {
-                lead::verify_workspace(&lead.workspace)?;
+                task_workspace::verify(&lead.workspace)?;
                 if lead.workspace.path != execution.spec.directory {
                     return Err(Fault::new(
                         "workspace",

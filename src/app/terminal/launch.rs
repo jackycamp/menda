@@ -17,6 +17,31 @@ pub(super) struct Launch {
 }
 
 impl Launch {
+    pub(super) fn manual(id: String, provider: Provider, paths: AppPaths) -> Result<Self> {
+        let ResponseBody::ManualLaunch { directory, command } = crate::app::runtime()?.block_on(
+            client::request_existing(&paths, Operation::GetManualLaunch { id, provider }),
+        )?
+        else {
+            bail!("Expected the manual agent launch context.");
+        };
+        let program = crate::paths::find_executable(&command).with_context(|| {
+            format!(
+                "Could not find {}. Install the provider or set its command in menda.conf.",
+                command.display()
+            )
+        })?;
+        Ok(Self {
+            program: program
+                .into_os_string()
+                .into_string()
+                .ok()
+                .context("Agent executable path is not UTF-8.")?,
+            // Let the native CLI handle trust and interactive defaults. Never resume a run here.
+            args: Vec::new(),
+            cwd: directory,
+        })
+    }
+
     pub(super) fn prepare(id: String, execution_id: String, paths: AppPaths) -> Result<Self> {
         let ResponseBody::RunSession {
             provider,
