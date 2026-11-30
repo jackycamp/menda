@@ -138,6 +138,16 @@ pub(in crate::app) enum Selection<'a> {
 
 impl Selection<'_> {
     pub(in crate::app) fn show(&self, ui: &mut Ui) {
+        self.show_with_task_name(ui, |ui, name| {
+            ui.heading(name);
+        });
+    }
+
+    pub(in crate::app) fn show_with_task_name(
+        &self,
+        ui: &mut Ui,
+        show_name: impl FnOnce(&mut Ui, &str),
+    ) {
         match self {
             Self::Empty((q, r)) => {
                 ui.heading("Empty hex");
@@ -157,7 +167,7 @@ impl Selection<'_> {
                         .color(Color32::WHITE)
                         .strong(),
                 );
-                ui.heading(&task.title);
+                show_name(ui, &task.title);
                 ui.label(
                     RichText::new(format!("Task status · {}", task.activity.kind.label()))
                         .color(status_color(task.activity.kind)),

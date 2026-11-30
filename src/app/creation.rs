@@ -117,12 +117,44 @@ pub(super) enum Saved {
     Renamed,
 }
 
+fn name_row<T>(ui: &mut Ui, value: impl FnOnce(&mut Ui, egui::Id) -> T) -> T {
+    ui.horizontal(|ui| {
+        let label = ui.label("Name:");
+        value(ui, label.id)
+    })
+    .inner
+}
+
+pub(super) fn name_text(ui: &mut Ui, name: &str, sense: egui::Sense) -> egui::Response {
+    name_row(ui, |ui, label| {
+        ui.add(egui::Label::new(name).sense(sense))
+            .labelled_by(label)
+    })
+}
+
+fn name_input(ui: &mut Ui, name: &mut String, hint: &str, focus: bool) -> egui::Response {
+    name_row(ui, |ui, label| {
+        let response = ui
+            .add(
+                egui::TextEdit::singleline(name)
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label);
+        if focus {
+            response.request_focus();
+        }
+        response
+    })
+}
+
 pub(super) struct Form {
     pub draft: Draft,
     submission: Option<Request>,
     waiting: Option<mpsc::Receiver<Result<Saved>>>,
     error: Option<String>,
     focus: bool,
+    name_before_edit: Option<String>,
 }
 
 impl Form {
@@ -142,7 +174,26 @@ impl Form {
             waiting: None,
             error: None,
             focus: true,
+            name_before_edit: None,
         }
+    }
+
+    pub fn rename_id(&self) -> Option<&str> {
+        match &self.draft {
+            Draft::RenameTask { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn cancel_draft_name_edit(&mut self) -> bool {
+        if let Draft::Task { title, .. } = &mut self.draft
+            && let Some(previous) = self.name_before_edit.take()
+        {
+            *title = previous;
+            self.focus = false;
+            return true;
+        }
+        false
     }
 
     pub fn is_saving(&self) -> bool {
@@ -153,6 +204,7 @@ impl Form {
     pub fn show(&mut self, ui: &mut Ui, paths: &AppPaths) -> bool {
         let focus = std::mem::take(&mut self.focus);
         let saving = self.is_saving();
+        let mut enter = false;
         ui.add_enabled_ui(!saving, |ui| match &mut self.draft {
             Draft::Project { cell, repo, name } => {
                 ui.heading("New project");
@@ -183,28 +235,30 @@ impl Form {
                 ui.heading("New task");
                 ui.label(format!("Territory: {project_name}"));
                 ui.label(format!("Place at hex {}, {}", cell.0, cell.1));
-                ui.horizontal(|ui| {
-                    let label = ui.label("Name:");
-                    let response = ui
-                        .add(
-                            egui::TextEdit::singleline(title)
-                                .hint_text(default_title.as_str())
-                                .desired_width(f32::INFINITY),
-                        )
-                        .labelled_by(label.id);
-                    if focus {
-                        response.request_focus();
+                if self.name_before_edit.is_some() {
+                    if name_input(ui, title, default_title, focus).lost_focus() {
+                        self.name_before_edit = None;
                     }
-                });
+                } else {
+                    let name = if title.trim().is_empty() {
+                        default_title.as_str()
+                    } else {
+                        title.as_str()
+                    };
+                    if name_text(ui, name, egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::Text)
+                        .on_hover_text("Click to edit name")
+                        .clicked()
+                    {
+                        self.name_before_edit = Some(title.clone());
+                        self.focus = true;
+                        ui.ctx().request_repaint();
+                    }
+                }
             }
             Draft::RenameTask { title, .. } => {
-                ui.heading("Rename task");
-                ui.label("Title");
-                let response =
-                    ui.add(egui::TextEdit::singleline(title).desired_width(f32::INFINITY));
-                if focus {
-                    response.request_focus();
-                }
+                enter = name_input(ui, title, "", focus).lost_focus()
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
             }
         });
         if let Some(error) = &self.error {
@@ -218,9 +272,11 @@ impl Form {
                 Draft::Task { .. } => "Create task",
                 Draft::RenameTask { .. } => "Save title",
             };
-            if ui
+            let clicked = ui
                 .add_enabled(!saving && operation.is_some(), egui::Button::new(caption))
-                .clicked()
+                .clicked();
+            if !saving
+                && (clicked || enter)
                 && let Some(operation) = operation
             {
                 self.submit(paths, operation, ui.ctx());

@@ -9,10 +9,10 @@ mod terminal;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use eframe::egui::{Context as UiContext, Ui};
+use eframe::egui::{Context as UiContext, CursorIcon, Sense, Ui};
 
 use self::activity::Feed;
-use self::creation::{Draft, Form, Saved};
+use self::creation::{Draft, Form, Saved, name_text};
 use self::map::{Map, Selection, World, run_window, selection_panel};
 use self::terminal::Sessions;
 use crate::core::layout::{HexCell, in_bounds};
@@ -82,36 +82,63 @@ impl App {
 
     fn selection_card(&mut self, ui: &mut Ui, cell: HexCell) -> Option<Draft> {
         let selection = self.map.selection(cell);
-        selection.show(ui);
         match selection {
-            Selection::Empty(cell) => (in_bounds(cell) && ui.button("New project").clicked())
-                .then(|| Draft::project(cell)),
-            Selection::Territory { project, .. } => project.id.as_ref().and_then(|id| {
-                ui.button("Add task")
-                    .clicked()
-                    .then(|| Draft::task(id.clone(), project.name.clone(), cell))
-            }),
-            Selection::Task(_, task) => {
-                if let Some(id) = &task.id {
-                    let state = self.saved.feed.run_state(id);
-                    if ui
-                        .add_enabled(state.is_some(), eframe::egui::Button::new("Rename task"))
+            Selection::Empty(cell) => {
+                selection.show(ui);
+                (in_bounds(cell) && ui.button("New project").clicked())
+                    .then(|| Draft::project(cell))
+            }
+            Selection::Territory { project, .. } => {
+                selection.show(ui);
+                project.id.as_ref().and_then(|id| {
+                    ui.button("Add task")
                         .clicked()
-                        && let Some((revision, title)) = self.saved.feed.rename_source(id)
+                        .then(|| Draft::task(id.clone(), project.name.clone(), cell))
+                })
+            }
+            Selection::Task(_, task) => {
+                let editing = self.saved.form.is_some();
+                let state = task
+                    .id
+                    .as_deref()
+                    .and_then(|id| self.saved.feed.run_state(id));
+                let mut rename = None;
+                let mut cancel = false;
+                selection.show_with_task_name(ui, |ui, name| {
+                    if let Some(form) = &mut self.saved.form {
+                        cancel = form.show(ui, &self.saved.paths);
+                    } else if let Some(id) = &task.id
+                        && state.is_some()
                     {
-                        return Some(Draft::rename_task(id.clone(), revision, title));
+                        if name_text(ui, name, Sense::click())
+                            .on_hover_cursor(CursorIcon::Text)
+                            .on_hover_text("Click to edit name")
+                            .clicked()
+                            && let Some((revision, title)) = self.saved.feed.rename_source(id)
+                        {
+                            rename = Some(Draft::rename_task(id.clone(), revision, title));
+                        }
+                    } else {
+                        name_text(ui, name, Sense::hover());
                     }
-                    self.terminals
-                        .manual_buttons(ui, id, &self.saved.paths, &task.title);
-                    self.runs.show(
-                        ui,
-                        (id, &task.title),
-                        state,
-                        &self.saved.paths,
-                        &mut self.terminals,
-                    );
+                });
+                if cancel {
+                    self.saved.form = None;
                 }
-                None
+                if let Some(id) = &task.id {
+                    ui.add_enabled_ui(!editing && rename.is_none(), |ui| {
+                        self.terminals
+                            .manual_buttons(ui, id, &self.saved.paths, &task.title);
+                        self.runs.show(
+                            ui,
+                            (id, &task.title),
+                            state,
+                            &self.saved.paths,
+                            &mut self.terminals,
+                        );
+                    });
+                }
+                rename
             }
         }
     }
@@ -133,10 +160,28 @@ impl App {
         }
         let confirmed = self.saved.feed.sync(&mut self.map.world);
         self.runs.sync();
+        if self
+            .saved
+            .form
+            .as_ref()
+            .and_then(Form::rename_id)
+            .is_some_and(|id| self.map.selected_task_id() != Some(id))
+        {
+            self.saved.form = None;
+        }
         let form_open = self.saved.form.is_some();
         let saving = self.saved.form.as_ref().is_some_and(Form::is_saving);
-        if self.terminals.escape(ctx) && !saving {
-            self.map.select(ctx, None);
+        if self.terminals.escape(ctx)
+            && !saving
+            && !self
+                .saved
+                .form
+                .as_mut()
+                .is_some_and(Form::cancel_draft_name_edit)
+        {
+            if self.saved.form.as_ref().and_then(Form::rename_id).is_none() {
+                self.map.select(ctx, None);
+            }
             self.saved.form = None;
         }
 
@@ -146,7 +191,7 @@ impl App {
         {
             self.map.select(ctx, Some(cell));
         }
-        let selected_task = (!form_open).then(|| self.map.selected_task_id()).flatten();
+        let selected_task = self.map.selected_task_id();
         if selected_task.is_none() {
             self.runs.deselect();
         }
@@ -170,7 +215,9 @@ impl App {
                 return;
             };
             ui.set_width(322.0);
-            if let Some(form) = &mut self.saved.form {
+            if let Some(form) = &mut self.saved.form
+                && form.rename_id().is_none()
+            {
                 if form.show(ui, &self.saved.paths) {
                     self.saved.form = None;
                 }
