@@ -55,6 +55,7 @@ pub(crate) fn run(root: &Path, args: &[&str], input: Option<&str>) -> Result<Vec
     run_input(root, args, input.map(str::as_bytes))
 }
 
+#[cfg(test)]
 pub(crate) fn bytes_input(root: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Fault> {
     run_input(root, args, Some(input))
 }
@@ -79,13 +80,6 @@ fn run_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>
     }
     command.env("GIT_TERMINAL_PROMPT", "0");
     capture(command, input)
-}
-
-/// Execute a bounded native capability command without shell expansion.
-pub(crate) fn native(root: &Path, executable: &Path, args: &[&str]) -> Result<Vec<u8>, Fault> {
-    let mut command = Command::new(executable);
-    command.args(args).current_dir(root);
-    capture(command, None)
 }
 
 fn capture(mut command: Command, input: Option<&[u8]>) -> Result<Vec<u8>, Fault> {

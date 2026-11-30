@@ -42,11 +42,15 @@ pub(super) fn prepare(execution: &Execution) -> Result<(File, File), String> {
             return Err("artifact directory is not private and owned".into());
         }
     }
-    crate::adapters::codex::prepare(execution)?;
     let mut specification = create(&path.join("invocation.json"))?;
     serde_json::to_writer(&mut specification, execution).map_err(|e| e.to_string())?;
     specification.sync_all().map_err(|e| e.to_string())?;
-    let mut prompt = create(&path.join("prompt.json"))?;
+    let prompt_file = if execution.fixture {
+        "prompt.json"
+    } else {
+        "prompt.txt"
+    };
+    let mut prompt = create(&path.join(prompt_file))?;
     prompt
         .write_all(execution.spec.prompt.as_bytes())
         .and_then(|()| prompt.sync_all())
@@ -148,6 +152,16 @@ pub(crate) fn log(
     file.take(u64::from(limit))
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
+    // Codex writes UTF-8 JSONL. Leave a split character for the next read so
+    // output remains readable across page boundaries and concurrent writes.
+    if stream == LogStream::Stdout
+        && execution.lead.is_some()
+        && limit >= 4
+        && let Err(error) = std::str::from_utf8(&bytes)
+        && error.error_len().is_none()
+    {
+        bytes.truncate(error.valid_up_to());
+    }
     Ok(ResponseBody::Log {
         execution_id: execution.id.clone(),
         stream,

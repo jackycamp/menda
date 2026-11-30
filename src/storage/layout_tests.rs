@@ -375,27 +375,19 @@ fn assert_legacy_snapshot(store: &mut Store, workspace: Identity, latest: Option
         ],
         "text positions, hex positions, and their revisions must survive migration"
     );
-    let ResponseBody::MainSession {
-        id,
-        revision,
-        workspace: saved_workspace,
-        session_id,
-        ..
-    } = store
-        .handle(&request(
-            "session",
-            Operation::GetMainSession {
-                id: "z-task".into(),
-            },
-        ))
-        .expect("open the saved session")
-    else {
-        panic!("main session metadata");
-    };
-    assert_eq!(id, "z-task");
-    assert_eq!(revision, 2);
-    assert_eq!(saved_workspace, workspace);
-    assert_eq!(session_id.as_deref(), Some(LEGACY_SESSION));
+    let (session, saved_workspace): (String, String) = store
+        .connection
+        .query_row(
+            "SELECT session_id,workspace FROM main_sessions WHERE task_id='z-task'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("migrated session row remains stored");
+    assert_eq!(session, LEGACY_SESSION);
+    assert_eq!(
+        serde_json::from_str::<Identity>(&saved_workspace).expect("recorded workspace"),
+        workspace
+    );
 }
 
 #[test]
@@ -453,8 +445,7 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
                 launch_token: format!("{id}-token"),
                 fixture: true,
                 scenario: None,
-                contract: Default::default(),
-                native_result: None,
+                lead: None,
                 spec: Spec {
                     executable: "/unused/fixture".into(),
                     arguments: Vec::new(),
@@ -499,13 +490,15 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
             .handle(&request(
                 "executions",
                 Operation::GetExecutions {
-                    id: "z-task".into()
+                    id: "z-task".into(),
+                    after: None,
                 }
             ))
             .expect("read migrated execution history"),
         ResponseBody::Executions {
             id: "z-task".into(),
-            executions: history.into()
+            executions: history.into(),
+            next: None,
         }
     );
 }

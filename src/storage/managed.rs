@@ -41,16 +41,11 @@ impl Store {
             return Ok(response);
         }
         let (id, expected_revision, fixture) = match &request.operation {
-            Operation::Start {
+            #[cfg(test)]
+            Operation::PrepareLegacyFixture {
                 id,
                 expected_revision,
-                scenario,
-                ..
-            } if self.mode == crate::core::models::ExecutionMode::Preparation
-                && *scenario == crate::core::workflow::Scenario::Happy =>
-            {
-                (id, expected_revision, None)
-            }
+            } => (id, expected_revision, None),
             Operation::StartFixture {
                 id,
                 expected_revision,
@@ -83,7 +78,7 @@ impl Store {
         if task.status != TodoStatus::Todo
             || task.managed.is_some()
             || task.checkout.is_some()
-            || task.workflow.is_some()
+            || task.execution.is_some()
         {
             return Err(Fault::new(
                 "invalid_state",

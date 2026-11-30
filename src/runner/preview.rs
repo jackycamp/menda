@@ -1,4 +1,4 @@
-//! Read-only previews of complete assistant messages from bounded retained native logs.
+//! Read-only previews of complete assistant messages from retained run logs.
 use crate::core::{
     execution::Execution,
     preview::{self, Preview, Source},
@@ -22,18 +22,12 @@ pub(crate) fn read(execution: &Execution) -> Preview {
     let mut result = Preview {
         task_id: execution.workstream_id.clone(),
         execution_id: execution.id.clone(),
-        session_id: execution
-            .native_result
-            .as_ref()
-            .map(|v| v.session_id.clone()),
+        session_id: None,
         finished_at: execution.finished_at,
         source: Source::Unavailable,
         text: "No retained assistant message is available.".into(),
     };
-    // Validated terminal results are immutable and require no log reads.
-    if let Some(native) = &execution.native_result {
-        result.source = Source::LastResult;
-        result.text = preview::summary(&native.outcome);
+    if execution.lead.is_none() {
         return result;
     }
     if let Ok((file, observation)) = super::artifacts::preview_file(execution) {
@@ -100,10 +94,6 @@ fn decode(bytes: &[u8]) -> (Option<String>, Option<String>) {
             }
             Some("item.completed") if event["item"]["type"] == "agent_message" => {
                 if let Some(text) = event["item"]["text"].as_str() {
-                    // Structured role results become readable only after normal validation.
-                    if serde_json::from_str::<Value>(text).is_ok() {
-                        continue;
-                    }
                     let text = preview::excerpt(text);
                     if !text.is_empty() {
                         message = Some(text);
@@ -122,7 +112,6 @@ mod tests {
     fn only_complete_assistant_text_is_exposed() {
         let log=b"{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Hello duck\"}}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"text\":\"secret tool output\"}}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"incomplete";
         assert_eq!(decode(log).1.as_deref(), Some("Hello duck"));
-        assert_eq!(decode(b"bad\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"{\\\"status\\\":\\\"success\\\"}\"}}\n").1,None);
     }
 }
 

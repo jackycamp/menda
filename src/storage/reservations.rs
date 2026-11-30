@@ -54,24 +54,3 @@ pub(super) fn backfill_managed(connection: &mut Connection) -> Result<(), Fault>
     transaction.commit()?;
     Ok(())
 }
-
-/// An interrupted legacy operation can retain a native lock without committed inode proof.
-/// Matching its durable reservation excludes another owner without adopting the resource.
-pub(super) fn reject_retained_lock(
-    transaction: &Transaction<'_>,
-    git_directory: &Identity,
-) -> Result<(), Fault> {
-    let Some(lock) = crate::worktrees::reservation_lock(&git_directory.path)? else {
-        return Ok(());
-    };
-    let claimed: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM workspace_reservations WHERE 'menda:' || workstream_id || ':' || token = ?1)",
-        [lock], |row| row.get(0))?;
-    if claimed {
-        return Err(Fault::new(
-            "workspace_conflict",
-            "a retained managed operation owns this native worktree lock; no resource was adopted or released",
-        ));
-    }
-    Ok(())
-}

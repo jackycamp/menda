@@ -3,6 +3,7 @@
 mod activity;
 mod creation;
 pub mod map;
+mod run_card;
 mod terminal;
 
 use std::path::PathBuf;
@@ -66,6 +67,7 @@ struct App {
     map: Map,
     saved: SavedMap,
     terminals: Sessions,
+    runs: run_card::Card,
 }
 
 impl App {
@@ -74,6 +76,7 @@ impl App {
             map,
             saved,
             terminals: Sessions::default(),
+            runs: run_card::Card::default(),
         }
     }
 
@@ -88,11 +91,15 @@ impl App {
                     .clicked()
                     .then(|| Draft::task(id.clone(), project.name.clone(), cell))
             }),
-            Selection::Task(project, task) => {
+            Selection::Task(_, task) => {
                 if let Some(id) = &task.id {
-                    self.terminals.task_buttons(ui, id, &self.saved.paths, || {
-                        format!("{} / {}", project.name, task.title)
-                    });
+                    self.runs.show(
+                        ui,
+                        (id, &task.title),
+                        self.saved.feed.run_state(id),
+                        &self.saved.paths,
+                        &mut self.terminals,
+                    );
                 }
                 None
             }
@@ -113,6 +120,7 @@ impl App {
             self.saved.form = None;
         }
         let confirmed = self.saved.feed.sync(&mut self.map.world);
+        self.runs.sync();
         let form_open = self.saved.form.is_some();
         let saving = self.saved.form.as_ref().is_some_and(Form::is_saving);
         if self.terminals.escape(ctx) && !saving {
@@ -127,6 +135,9 @@ impl App {
             self.map.select(ctx, Some(cell));
         }
         let selected_task = (!form_open).then(|| self.map.selected_task_id()).flatten();
+        if selected_task.is_none() {
+            self.runs.deselect();
+        }
         self.terminals.sync(ctx, selected_task, |id| {
             self.map
                 .world

@@ -38,7 +38,6 @@ impl Client {
 pub struct Daemon {
     pub directory: tempfile::TempDir,
     children: Vec<Child>,
-    pub simulation: bool,
     pub fixture_execution: bool,
 }
 
@@ -74,7 +73,6 @@ impl Daemon {
         Self {
             directory,
             children: vec![],
-            simulation: false,
             fixture_execution: false,
         }
     }
@@ -98,9 +96,6 @@ impl Daemon {
         )
         .expect("test log");
         let mut command = Command::new(env!("CARGO_BIN_EXE_mendad"));
-        if self.simulation {
-            command.arg("--simulate");
-        }
         if self.fixture_execution {
             command.arg("--fixture-execution");
         }
@@ -190,9 +185,6 @@ impl Daemon {
     }
     pub fn cli(&self, value: &Value) -> Child {
         let mut command = Command::new(env!("CARGO_BIN_EXE_menda"));
-        if self.simulation {
-            command.arg("--simulate");
-        }
         if self.fixture_execution {
             command.arg("--fixture-execution");
         }
@@ -242,11 +234,11 @@ impl Drop for Daemon {
 }
 
 pub fn request(kind: &str, id: &str) -> Value {
-    json!({"version":8,"request_id":id,"kind":kind})
+    json!({"version":9,"request_id":id,"kind":kind})
 }
 
 pub fn create(daemon: &Daemon, id: &str) -> Value {
-    json!({"version":8,"request_id":id,"kind":"create_todo","draft": {
+    json!({"version":9,"request_id":id,"kind":"create_todo","draft": {
         "repo_path":daemon.repo_path(), "title":"Greeting", "objective":"Add a greeting and a test", "acceptance":"Tests pass"
     }})
 }

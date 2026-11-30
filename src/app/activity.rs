@@ -1,4 +1,4 @@
-//! Project saved workflow and execution records into desktop task states.
+//! Project saved tasks and execution records into desktop status.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -7,12 +7,13 @@ use anyhow::{Result, bail};
 use eframe::egui;
 use tokio::sync::watch;
 
-use crate::core::{execution, outcomes::Outcome, status::TodoStatus, workflow};
+use crate::core::{execution, status::TodoStatus};
 use crate::ipc::protocol::EventPayload;
 use crate::ipc::{Cursor, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
 use super::map::{Status, World};
+use super::run_card;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Activity {
@@ -22,14 +23,22 @@ pub(super) struct Activity {
 
 impl Activity {
     pub fn saved(task: &Todo) -> Self {
+        if matches!(
+            task.status,
+            TodoStatus::Queued | TodoStatus::Running | TodoStatus::Cancelling
+        ) && !task
+            .execution
+            .as_ref()
+            .is_some_and(|run| run.lead.is_none() && run.phase.active())
+        {
+            return Self::new(Status::Blocked, None);
+        }
         match task.status {
             TodoStatus::Todo => Self::new(Status::Idle, None),
             TodoStatus::Queued => Self::new(Status::Queued, None),
             TodoStatus::Running => Self::new(Status::Running, None),
             TodoStatus::Blocked => Self::blocked(task),
-            TodoStatus::NeedsReview => {
-                Self::new(Status::Waiting, Some("Review and approve the result."))
-            }
+            TodoStatus::NeedsReview => Self::new(Status::Waiting, None),
             TodoStatus::Completed => Self::new(Status::Completed, None),
             TodoStatus::Cancelling => Self::new(Status::Cancelling, None),
             TodoStatus::Cancelled => Self::new(Status::Stopped, None),
@@ -37,45 +46,19 @@ impl Activity {
     }
 
     fn blocked(task: &Todo) -> Self {
-        let reason = match task.workflow.as_ref().map(|workflow| &workflow.phase) {
-            Some(workflow::Phase::Blocked {
-                requested_information: Some(question),
-                recoverable: true,
-                continuation: Some(_),
-                response,
-                ..
-            }) => {
-                return Self::new(
-                    Status::Waiting,
-                    Some(if response.is_some() {
-                        "Answer saved. Resume the task to continue."
-                    } else {
-                        question
-                    }),
-                );
-            }
-            Some(workflow::Phase::Blocked { reason, .. }) => Some(reason.as_str()),
-            _ => None,
-        };
         if let Some(run) = &task.execution
+            && run.lead.is_none()
             && !run.cancellation_requested
             && let execution::Phase::Finished {
-                success,
+                success: false,
                 stopped: true,
-                reason: failure,
+                reason,
                 ..
             } = &run.phase
         {
-            if !success {
-                return Self::new(Status::Failed, Some(failure));
-            }
-            if let Some(Outcome::SafeProcessFailure { reason }) =
-                run.native_result.as_ref().map(|result| &result.outcome)
-            {
-                return Self::new(Status::Failed, Some(reason));
-            }
+            return Self::new(Status::Failed, Some(reason));
         }
-        Self::new(Status::Blocked, reason)
+        Self::new(Status::Blocked, None)
     }
 
     fn new(kind: Status, detail: Option<&str>) -> Self {
@@ -86,8 +69,14 @@ impl Activity {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct SavedState {
+    activity: Activity,
+    run: run_card::State,
+}
+
 struct Statuses {
-    by_task: HashMap<String, Activity>,
+    by_task: HashMap<String, SavedState>,
     cursor: Cursor,
 }
 
@@ -128,6 +117,15 @@ impl Feed {
         self.pending_creates.insert(id, cursor);
     }
 
+    pub fn run_state(&self, id: &str) -> Option<run_card::State> {
+        self.updates
+            .borrow()
+            .as_ref()?
+            .by_task
+            .get(id)
+            .map(|state| state.run.clone())
+    }
+
     pub fn sync(&mut self, world: &mut World) -> bool {
         let refresh =
             self.updates.has_changed().unwrap_or(false) || !self.pending_creates.is_empty();
@@ -140,7 +138,7 @@ impl Feed {
             world.sync_tasks(|task| {
                 let Some(id) = &task.id else { return true };
                 if let Some(status) = statuses.by_task.get(id) {
-                    task.activity.clone_from(status);
+                    task.activity.clone_from(&status.activity);
                     true
                 } else {
                     self.pending_creates.contains_key(id)
@@ -212,9 +210,10 @@ async fn subscribe(
     }
 }
 
-fn project_status(task: Todo) -> (String, Activity) {
+fn project_status(task: Todo) -> (String, SavedState) {
     let activity = Activity::saved(&task);
-    (task.id, activity)
+    let run = run_card::State::saved(&task);
+    (task.id, SavedState { activity, run })
 }
 
 #[cfg(test)]
@@ -280,6 +279,25 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_active_status_does_not_show_activity_without_live_execution() {
+        let mut task: Todo = serde_json::from_value(serde_json::json!({
+            "id": "task", "project_id": "project", "title": "Saved task",
+            "objective": "", "acceptance": "", "status": "running", "revision": 1,
+            "created_at": 0, "updated_at": 0,
+            "workflow": {"phase": {"state": "running"}}
+        }))
+        .expect("saved task with retired metadata");
+        for status in [
+            TodoStatus::Queued,
+            TodoStatus::Running,
+            TodoStatus::Cancelling,
+        ] {
+            task.status = status;
+            assert_eq!(Activity::saved(&task).kind, Status::Blocked);
+        }
+    }
+
+    #[test]
     fn a_confirmed_failed_run_is_distinct_from_a_block_or_a_stop() {
         let mut task: Todo = serde_json::from_value(serde_json::json!({
             "id": "test-task", "project_id": "test-project", "title": "Check status",
@@ -303,6 +321,7 @@ mod tests {
 
         task.execution.as_mut().expect("fixture execution").phase = execution::Phase::Interrupted {
             reason: "Lost connection".into(),
+            stopped: false,
         };
         assert_eq!(Activity::saved(&task).kind, Status::Blocked);
         task.status = TodoStatus::Cancelled;

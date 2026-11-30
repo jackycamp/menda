@@ -17,13 +17,13 @@ const DATABASE_QUEUE: usize = 32;
 enum Job {
     Dispatch(oneshot::Sender<Result<crate::core::execution::Dispatch, crate::ipc::Fault>>),
     Request(Request, oneshot::Sender<Response>),
+    InterruptQueuedRun(oneshot::Sender<Result<(), crate::ipc::Fault>>),
     Execution {
         id: Option<String>,
         update: crate::core::execution::Update,
         response:
             oneshot::Sender<Result<Option<crate::core::execution::Execution>, crate::ipc::Fault>>,
     },
-    Tick(oneshot::Sender<Result<Option<crate::ipc::ResponseBody>, crate::ipc::Fault>>),
 }
 
 #[derive(Clone, Debug)]
@@ -58,15 +58,15 @@ impl Database {
                         let body = store.handle(&request).unwrap_or_else(Into::into);
                         let _ = response.send(Response::new(request.request_id, body));
                     }
+                    Job::InterruptQueuedRun(response) => {
+                        let _ = response.send(store.interrupt_queued_run());
+                    }
                     Job::Execution {
                         id,
                         update,
                         response,
                     } => {
                         let _ = response.send(store.execution_job(id.as_deref(), update));
-                    }
-                    Job::Tick(response) => {
-                        let _ = response.send(store.tick());
                     }
                 }
             }
@@ -105,10 +105,10 @@ impl Database {
             .await?
             .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))
     }
-    pub(crate) async fn tick(&self) -> Result<Option<crate::ipc::ResponseBody>> {
+    pub(crate) async fn interrupt_queued_run(&self) -> Result<()> {
         let (sender, receiver) = oneshot::channel();
         self.sender
-            .send(Job::Tick(sender))
+            .send(Job::InterruptQueuedRun(sender))
             .await
             .context("database worker unavailable")?;
         receiver

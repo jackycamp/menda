@@ -16,6 +16,7 @@ fn fixture() -> (tempfile::TempDir, Execution) {
     let execution = serde_json::from_value(serde_json::json!({
         "id":uuid::Uuid::new_v4().to_string(),"workstream_id":"task","launch_token":"token","fixture":false,"scenario":null,
         "spec":{"executable":"/never-called","arguments":[],"directory":root.path(),"prompt":"","timeout_seconds":1,"output_limit":1048576,"artifacts":path,"permission":"read-only"},
+        "lead":{"provider":"codex","workspace":{"path":root.path(),"device":0,"inode":0},"session_id":null},
         "phase":{"phase":"running"},"process":null,"cancellation_requested":false,"intended_at":1,"finished_at":null
     })).expect("recorded execution");
     (root, execution)
@@ -109,16 +110,14 @@ fn missing_identity_file_and_invalid_events_are_explicitly_unavailable() {
     );
 }
 #[test]
-fn validated_completed_summary_does_not_depend_on_the_log() {
+fn retired_executions_do_not_supply_previews() {
     let (_root, mut execution) = fixture();
-    execution.native_result = Some(crate::core::provider::NativeResult {
-        session_id: THREAD.into(),
-        outcome: crate::core::outcomes::Outcome::SafeProcessFailure {
-            reason: "Known validated failure summary".into(),
-        },
-    });
+    execution.lead = None;
+    write(
+        &execution,
+        format!("{}{}", thread(), event("agent_message", "Old role result")).as_bytes(),
+    );
     let preview = read(&execution);
-    assert_eq!(preview.source, Source::LastResult);
-    assert_eq!(preview.session_id.as_deref(), Some(THREAD));
-    assert_eq!(preview.text, "Known validated failure summary");
+    assert_eq!(preview.source, Source::Unavailable);
+    assert!(preview.session_id.is_none());
 }

@@ -1,30 +1,34 @@
-//! Daemon-owned fixture dispatch. The SQLite actor never waits for subprocess lifetime.
+//! Daemon-owned subprocess dispatch. The SQLite actor never waits for subprocess lifetime.
 use crate::core::execution::{Dispatch, Update};
 use crate::storage::Database;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use tokio::sync::{Notify, broadcast, watch};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Exit {
+    Drained,
+    FinalizationFailed,
+}
+
 pub(crate) async fn run(
     database: Database,
     wake: Arc<Notify>,
     changes: broadcast::Sender<()>,
     mut shutdown: watch::Receiver<bool>,
-) {
+) -> Exit {
     loop {
-        tokio::select! {_=wake.notified()=>{},_=shutdown.changed()=>return}
+        tokio::select! {
+            _ = wake.notified() => {}
+            _ = shutdown.changed() => {}
+        }
         if *shutdown.borrow() {
-            return;
+            return Exit::Drained;
         }
         let execution = match database.dispatch().await {
             Ok(Dispatch::Launch(execution)) => {
                 let _ = changes.send(());
                 *execution
-            }
-            Ok(Dispatch::Changed) => {
-                let _ = changes.send(());
-                wake.notify_one();
-                continue;
             }
             Ok(Dispatch::Idle) => continue,
             Err(error) => {
@@ -32,7 +36,11 @@ pub(crate) async fn run(
                 continue;
             }
         };
+        if *shutdown.borrow() {
+            return Exit::Drained;
+        }
         let id = execution.id.clone();
+        let lead = execution.lead.is_some();
         let stop = Arc::new(AtomicU8::new(0));
         let runner_stop = stop.clone();
         let worker_database = database.clone();
@@ -65,6 +73,17 @@ pub(crate) async fn run(
             }
         };
         let result = match outcome {
+            Ok(outcome) if lead && outcome.interrupted => {
+                database
+                    .execution(
+                        Some(&id),
+                        Update::Interrupted {
+                            stopped: outcome.stopped,
+                            reason: outcome.reason,
+                        },
+                    )
+                    .await
+            }
             Ok(outcome) => {
                 database
                     .execution(
@@ -98,12 +117,12 @@ pub(crate) async fn run(
             // capacity and startup reconciliation fences the unfinished execution.
             eprintln!("mendad: execution finalization failed; dispatch stopped: {error}");
             let _ = changes.send(());
-            return;
+            return Exit::FinalizationFailed;
         }
         let _ = changes.send(());
         wake.notify_one();
         if *shutdown.borrow() {
-            return;
+            return Exit::Drained;
         }
     }
 }

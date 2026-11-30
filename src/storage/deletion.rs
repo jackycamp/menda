@@ -21,7 +21,7 @@ fn stopped(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
             ));
         }
         match execution.phase {
-            Phase::Finished { stopped: true, .. } if !active => {}
+            ref phase if phase.stopped() && !active => {}
             Phase::LaunchIntended | Phase::Running | Phase::Cancelling => {
                 return Err(Fault::new(
                     "delete_active",
@@ -41,20 +41,22 @@ fn stopped(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
             "Execution history has no confirmed stopped record. Keep this task for inspection.",
         ));
     }
-    let unfinished: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM attempts WHERE workstream_id=?1 AND (finished_at IS NULL OR result IS NULL))",
+    let (unfinished, has_retired_workflow): (bool, bool) = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attempts WHERE workstream_id=?1 AND (finished_at IS NULL OR result IS NULL)),
+                workflow IS NOT NULL AND workflow!='null'
+         FROM tasks WHERE id=?1",
         [&task.id],
-        |r| r.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if unfinished
-        || matches!(
-            task.workflow.as_ref().map(|w| &w.phase),
-            Some(crate::core::workflow::Phase::Running { .. })
-        )
-    {
+    if unfinished {
         return Err(Fault::new(
             "delete_active",
             "Cancel or wait for this task to stop before deleting it.",
+        ));
+    }
+    if has_retired_workflow {
+        return Err(uncertain(
+            "A retired workflow does not prove execution stopped. Keep the task for inspection.",
         ));
     }
     if task.status == crate::ipc::protocol::TodoStatus::Running
@@ -82,14 +84,18 @@ fn release(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
         {
             Some(managed.token.as_str())
         }
-        (None, None)
-            if task.exec.is_none()
-                && task
-                    .workflow
-                    .as_ref()
-                    .is_none_or(|workflow| workflow.simulated)
-                && task.execution.is_none() =>
-        {
+        (None, None) if task.execution.as_ref().is_none_or(|run| run.lead.is_some()) => {
+            // Keep any old ownership evidence without interpreting retired role results.
+            let saved_ownership: bool = transaction.query_row(
+                "SELECT production IS NOT NULL AND production!='null' FROM tasks WHERE id=?1",
+                [&task.id],
+                |row| row.get(0),
+            )?;
+            if saved_ownership {
+                return Err(uncertain(
+                    "Workspace ownership is unproven. Keep the task for inspection.",
+                ));
+            }
             None
         }
         _ => {
@@ -149,17 +155,6 @@ pub(super) fn delete(
     }
     stopped(transaction, &task)?;
     release(transaction, &task)?;
-    let pending = {
-        let mut statement = transaction.prepare(
-            "SELECT id FROM review_snapshots WHERE workstream_id=?1 AND state='pending'",
-        )?;
-        statement
-            .query_map([id], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    for snapshot in pending {
-        super::snapshots::decision(transaction, id, &snapshot, false)?;
-    }
     let now = timestamp()?;
     transaction.execute(
         "UPDATE tasks SET deleted_at=?1 WHERE id=?2",

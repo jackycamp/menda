@@ -23,8 +23,7 @@ printf '{"fixture":true,"execution_id":"%s","launch_token":"%s","summary":"verif
         launch_token: "token".into(),
         fixture: true,
         scenario: Some(FixtureScenario::Happy),
-        contract: Default::default(),
-        native_result: None,
+        lead: None,
         spec: Spec {
             executable: "/bin/sh".into(),
             arguments: vec![
@@ -123,19 +122,13 @@ child=subprocess.Popen([sys.executable,'-c',"import signal,time; signal.signal(s
 pathlib.Path(sys.argv[1]).write_text(str(child.pid))
 while True: time.sleep(.1)
 "#).expect("test-owned provider script");
-    let agent = crate::config::Config::defaults(root.path()).codex;
-    let identity = crate::worktrees::identity(&execution.spec.directory).expect("fixture identity");
-    execution.contract = crate::core::provider::ResultContract::Codex(
-        crate::adapters::codex::contract(
-            "task",
-            crate::core::workflow::Step::Implement,
-            agent,
-            &identity,
-            "codex-cli 0.166.0".into(),
-            None,
-        )
-        .expect("test contract"),
-    );
+    let workspace =
+        crate::worktrees::identity(&execution.spec.directory).expect("fixture identity");
+    execution.lead = Some(crate::core::execution::Lead {
+        provider: crate::core::settings::Provider::Codex,
+        workspace,
+        session_id: None,
+    });
     execution.fixture = false;
     execution.scenario = None;
     execution.spec.executable = "python3".into();

@@ -14,25 +14,11 @@ pub(crate) enum Choice {
     },
     Worktree,
 }
-impl Choice {
-    pub(crate) fn is_current(&self) -> bool {
-        matches!(self, Self::Current)
-    }
-}
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct InitialChanges {
     pub(crate) staged: bool,
     pub(crate) unstaged: bool,
     pub(crate) untracked: u32,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Preview {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) execution: Option<Box<Planned>>,
-    pub(crate) directory: PathBuf,
-    pub(crate) branch: String,
-    pub(crate) commit: String,
-    pub(crate) initial_changes: InitialChanges,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Baseline {

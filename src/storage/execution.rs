@@ -1,6 +1,10 @@
 //! Durable subprocess intent, cancellation precedence, result persistence, and restart fencing.
+#[path = "lead_runs.rs"]
+mod lead;
+pub(super) use lead::{run, session, stop};
+
 use super::{Store, read_project, record_change, timestamp, todo};
-use crate::core::execution::{Execution, FixtureScenario, Phase, Spec, Update};
+use crate::core::execution::{Dispatch, Execution, FixtureScenario, Phase, Spec, Update};
 use crate::core::models::{ExecutionMode, TodoStatus};
 use crate::ipc::{Change, Fault, ResponseBody, Todo};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -36,7 +40,7 @@ pub(super) fn prepare(
         .join("executions")
         .join(&id);
     let executable = std::env::current_exe().map_err(|e| Fault::new("execution", e.to_string()))?;
-    let execution=Execution { id:id.clone(),workstream_id:task.id.clone(),launch_token:token.clone(),fixture:true,scenario:Some(scenario),contract:Default::default(),native_result:None,
+    let execution=Execution { id:id.clone(),workstream_id:task.id.clone(),launch_token:token.clone(),fixture:true,scenario:Some(scenario),lead:None,
         spec:Spec { executable,arguments:vec!["--fixture-child".into(),scenario.name().into(),id.clone(),token.clone(),artifacts.join("fixture-result.json").to_string_lossy().into_owned()],directory:managed.path.clone(),prompt:serde_json::json!({"fixture":true,"execution_id":id,"objective":task.objective,"acceptance":task.acceptance}).to_string(),timeout_seconds:managed.effective.step_timeout_seconds,output_limit:1024*1024,artifacts,permission:"fixed local fixture process; no provider; process-group supervision is not a filesystem sandbox".into() },
         phase:Phase::LaunchIntended,process:None,cancellation_requested:false,intended_at:timestamp()?,finished_at:None };
     transaction.execute(
@@ -56,26 +60,74 @@ pub(super) fn load(connection: &Connection, id: &str) -> Result<Execution, Fault
         .ok_or_else(|| Fault::new("not_found", "execution does not exist"))?;
     Ok(serde_json::from_str(&json)?)
 }
-pub(super) fn history(connection: &Connection, id: &str) -> Result<Vec<Execution>, Fault> {
-    let mut query = connection
-        .prepare("SELECT record FROM executions WHERE workstream_id=?1 ORDER BY rowid")?;
-    let mut records = Vec::new();
-    let mut size = 0;
-    for row in query.query_map([id], |r| r.get::<_, String>(0))? {
-        let json = row?;
-        size += json.len();
-        if size > crate::ipc::protocol::MAX_RESPONSE / 2 {
-            return Err(Fault::new(
-                "history_limit",
-                "Execution history exceeds the bounded response limit; retained artifacts remain available",
-            ));
-        }
-        records.push(json);
+pub(super) fn owned(
+    connection: &Connection,
+    id: &str,
+    execution_id: &str,
+) -> Result<Execution, Fault> {
+    let record: Option<String> = connection
+        .query_row(
+            "SELECT e.record FROM executions e JOIN tasks t ON t.id=e.workstream_id
+             WHERE e.id=?1 AND t.id=?2 AND t.deleted_at IS NULL",
+            params![execution_id, id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let execution: Execution = serde_json::from_str(
+        &record
+            .ok_or_else(|| Fault::new("not_found", "Execution does not belong to this task."))?,
+    )?;
+    if execution.workstream_id != id || execution.id != execution_id {
+        return Err(Fault::new(
+            "execution",
+            "Saved execution identity does not match its owner.",
+        ));
     }
-    records
-        .into_iter()
-        .map(|s| serde_json::from_str(&s).map_err(Into::into))
-        .collect()
+
+    Ok(execution)
+}
+
+pub(super) fn history(
+    connection: &Connection,
+    id: &str,
+    after: Option<&str>,
+) -> Result<(Vec<Execution>, Option<String>), Fault> {
+    let start = if let Some(after) = after {
+        connection
+            .query_row(
+                "SELECT rowid FROM executions WHERE id=?1 AND workstream_id=?2",
+                params![after, id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .ok_or_else(|| {
+                Fault::new("not_found", "History cursor does not belong to this task.")
+            })?
+    } else {
+        0
+    };
+    let mut query = connection.prepare(
+        "SELECT record FROM executions WHERE workstream_id=?1 AND rowid>?2 ORDER BY rowid",
+    )?;
+    let mut records: Vec<Execution> = Vec::new();
+    let mut size = 0;
+    for row in query.query_map(params![id, start], |r| r.get::<_, String>(0))? {
+        let record: Execution = serde_json::from_str(&row?)?;
+        let bytes = serde_json::to_vec(&record)?.len() + 1;
+        if size + bytes > crate::ipc::protocol::MAX_RESPONSE / 2 {
+            let previous = records.last().ok_or_else(|| {
+                Fault::new(
+                    "history_limit",
+                    "A saved execution exceeds the history page size.",
+                )
+            })?;
+            let next = previous.id.clone();
+            return Ok((records, Some(next)));
+        }
+        records.push(record);
+        size += bytes;
+    }
+    Ok((records, None))
 }
 fn persist(
     transaction: &Transaction<'_>,
@@ -89,11 +141,28 @@ fn persist(
     task.revision += 1;
     task.updated_at = timestamp()?;
     task.execution = Some(execution.clone());
+    // Preserve unmodeled data in historical rows while recording process state.
     transaction.execute(
-        "UPDATE executions SET record=?1,active=?2 WHERE id=?3",
+        "UPDATE executions SET record=json_set(
+             CASE WHEN ?1 IS NULL THEN record ELSE json_set(record,'$.lead',json(?1)) END,
+             '$.phase',json(?2), '$.process',json(?3),
+             '$.cancellation_requested',json(?4), '$.finished_at',json(?5)),
+             active=?6 WHERE id=?7",
         params![
-            serde_json::to_string(execution)?,
-            !matches!(execution.phase, Phase::Finished { stopped: true, .. }),
+            execution
+                .lead
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+            serde_json::to_string(&execution.phase)?,
+            serde_json::to_string(&execution.process)?,
+            serde_json::to_string(&execution.cancellation_requested)?,
+            serde_json::to_string(&execution.finished_at)?,
+            if execution.lead.is_some() {
+                execution.phase.active()
+            } else {
+                !execution.phase.stopped()
+            },
             execution.id
         ],
     )?;
@@ -182,7 +251,7 @@ impl Store {
                 serde_json::from_str(&json)?,
             )));
         }
-        self.prepare_next_exec()
+        Ok(Dispatch::Idle)
     }
     pub(crate) fn execution_job(
         &mut self,
@@ -193,20 +262,22 @@ impl Store {
             load(&self.connection, id)?
         } else {
             match self.dispatch()? {
-                crate::core::execution::Dispatch::Launch(execution) => *execution,
-                crate::core::execution::Dispatch::Idle
-                | crate::core::execution::Dispatch::Changed => return Ok(None),
+                Dispatch::Launch(execution) => *execution,
+                Dispatch::Idle => return Ok(None),
             }
         };
         if matches!(update, Update::Inspect)
             && id.is_some()
             && matches!(execution.phase, Phase::LaunchIntended)
         {
-            if matches!(
-                execution.contract,
-                crate::core::provider::ResultContract::Codex(_)
-            ) {
-                super::exec::validate_launch(&self.connection, &execution)?;
+            if let Some(lead) = &execution.lead {
+                lead::verify_workspace(&lead.workspace)?;
+                if lead.workspace.path != execution.spec.directory {
+                    return Err(Fault::new(
+                        "workspace",
+                        "Launch directory does not match the run.",
+                    ));
+                }
             } else {
                 let task = todo(&self.connection, &execution.workstream_id)?;
                 let managed = task
@@ -227,11 +298,8 @@ impl Store {
         if matches!(update, Update::Inspect) {
             return Ok(Some(execution));
         }
-        if matches!(
-            execution.contract,
-            crate::core::provider::ResultContract::Codex(_)
-        ) {
-            return self.native_update(execution, update);
+        if execution.lead.is_some() {
+            return self.lead_update(execution, update);
         }
         let mut execution = execution;
         let transaction = self.connection.transaction()?;
@@ -279,11 +347,33 @@ impl Store {
                 )
             }
             Update::Inspect => unreachable!("inspection returned before transaction"),
+            Update::SessionStarted(_) | Update::Interrupted { .. } => {
+                return Err(Fault::new(
+                    "execution",
+                    "Lead update on a fixture execution.",
+                ));
+            }
         };
         persist(&transaction, &self.database_id, &execution, status, kind)?;
         transaction.commit()?;
         Ok(Some(execution))
     }
+    /// After a clean supervisor exit, complete any lead intent that never spawned.
+    pub(crate) fn interrupt_queued_run(&mut self) -> Result<(), Fault> {
+        if let Dispatch::Launch(run) = self.dispatch()?
+            && run.lead.is_some()
+        {
+            self.lead_update(
+                *run,
+                Update::Interrupted {
+                    stopped: true,
+                    reason: "Daemon shutdown interrupted the run before launch.".into(),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn interrupt_executions(&mut self) -> Result<(), Fault> {
         let records = {
             let mut stmt = self
@@ -294,6 +384,16 @@ impl Store {
         };
         for record in records {
             let mut execution: Execution = serde_json::from_str(&record)?;
+            if matches!(execution.phase, Phase::Interrupted { .. }) {
+                // Earlier versions kept interrupted lead runs in the runtime slot.
+                if execution.lead.is_some() {
+                    self.connection.execute(
+                        "UPDATE executions SET active=0 WHERE id=?1",
+                        [&execution.id],
+                    )?;
+                }
+                continue;
+            }
             let observation = execution
                 .process
                 .as_ref()
@@ -306,18 +406,22 @@ impl Store {
                 })
                 .unwrap_or_else(|| "spawn ownership metadata absent".into());
             execution.phase = Phase::Interrupted {
+                stopped: false,
                 reason: format!(
-                    "Restart fenced execution; {observation}. Descendants and partial side effects are uncertain. No signals or replacement; Resume disabled; reservation retained."
+                    "The daemon restarted. Menda cannot confirm termination ({observation}). Menda kept ownership and did not start a replacement."
                 ),
             };
+            execution.finished_at = Some(timestamp()?);
             let transaction = self.connection.transaction()?;
-            persist(
-                &transaction,
-                &self.database_id,
-                &execution,
-                TodoStatus::Blocked,
-                "ExecutionInterrupted",
-            )?;
+            let (status, kind) = if execution.lead.is_some() {
+                (
+                    todo(&transaction, &execution.workstream_id)?.status,
+                    "RunInterrupted",
+                )
+            } else {
+                (TodoStatus::Blocked, "ExecutionInterrupted")
+            };
+            persist(&transaction, &self.database_id, &execution, status, kind)?;
             transaction.commit()?;
         }
         Ok(())

@@ -1,4 +1,4 @@
-//! Immutable subprocess specifications and durable supervision state; no provider sessions.
+//! Durable run specifications, provider identity, and supervision state.
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -82,6 +82,8 @@ pub(crate) enum Phase {
     },
     Interrupted {
         reason: String,
+        #[serde(default)]
+        stopped: bool,
     },
 }
 impl Phase {
@@ -91,7 +93,48 @@ impl Phase {
             Self::LaunchIntended | Self::Running | Self::Cancelling
         )
     }
+
+    pub(crate) fn stopped(&self) -> bool {
+        matches!(
+            self,
+            Self::Finished { stopped: true, .. } | Self::Interrupted { stopped: true, .. }
+        )
+    }
 }
+
+/// Session identity learned from the lead provider, not inferred from conversation text.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct Lead {
+    pub(crate) provider: super::settings::Provider,
+    pub(crate) workspace: super::workspace::Identity,
+    pub(crate) session_id: Option<String>,
+}
+
+/// The bounded run fields needed by a task card and its status subscription.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct Summary {
+    pub(crate) id: String,
+    pub(crate) phase: Phase,
+    pub(crate) cancellation_requested: bool,
+    pub(crate) provider: super::settings::Provider,
+    pub(crate) directory: PathBuf,
+    pub(crate) session_id: Option<String>,
+}
+
+impl Summary {
+    pub(crate) fn from_run(execution: &Execution) -> Option<Self> {
+        let lead = execution.lead.as_ref()?;
+        Some(Self {
+            id: execution.id.clone(),
+            phase: execution.phase.clone(),
+            cancellation_requested: execution.cancellation_requested,
+            provider: lead.provider,
+            directory: lead.workspace.path.clone(),
+            session_id: lead.session_id.clone(),
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Execution {
     pub(crate) id: String,
@@ -99,10 +142,8 @@ pub(crate) struct Execution {
     pub(crate) launch_token: String,
     pub(crate) fixture: bool,
     pub(crate) scenario: Option<FixtureScenario>,
-    #[serde(default)]
-    pub(crate) contract: super::provider::ResultContract,
-    #[serde(default)]
-    pub(crate) native_result: Option<super::provider::NativeResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lead: Option<Lead>,
     pub(crate) spec: Spec,
     pub(crate) phase: Phase,
     pub(crate) process: Option<ProcessIdentity>,
@@ -137,6 +178,11 @@ impl LogStream {
 pub(crate) enum Update {
     Inspect,
     Started(ProcessIdentity),
+    SessionStarted(String),
+    Interrupted {
+        stopped: bool,
+        reason: String,
+    },
     Finished {
         success: bool,
         stopped: bool,
@@ -149,6 +195,5 @@ pub(crate) enum Update {
 #[derive(Debug)]
 pub(crate) enum Dispatch {
     Idle,
-    Changed,
     Launch(Box<Execution>),
 }

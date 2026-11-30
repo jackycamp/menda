@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 8;
+pub(crate) const VERSION: u32 = 9;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
@@ -48,15 +48,6 @@ pub(crate) enum EventPayload {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
-    GetMainSession {
-        id: String,
-    },
-    BindMainSession {
-        id: String,
-        expected_revision: i64,
-        workspace: crate::core::workspace::Identity,
-        session_id: String,
-    },
     GetLayout,
     MoveLayout {
         target: crate::core::layout::Target,
@@ -67,6 +58,11 @@ pub(crate) enum Operation {
     ReadPreview {
         id: String,
         execution_id: String,
+    },
+    #[cfg(test)]
+    PrepareLegacyFixture {
+        id: String,
+        expected_revision: i64,
     },
     StartFixture {
         id: String,
@@ -80,6 +76,12 @@ pub(crate) enum Operation {
     },
     GetExecutions {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    GetExecution {
+        id: String,
+        execution_id: String,
     },
     ReadLog {
         execution_id: String,
@@ -87,54 +89,18 @@ pub(crate) enum Operation {
         offset: u64,
         limit: u32,
     },
-    GetStartOptions {
-        id: String,
-    },
-    Start {
-        #[serde(default)]
-        consent: bool,
-        #[serde(
-            default,
-            skip_serializing_if = "crate::core::checkout::Choice::is_current"
-        )]
-        choice: crate::core::checkout::Choice,
+    Run {
         id: String,
         expected_revision: i64,
-        #[serde(default)]
-        scenario: crate::core::workflow::Scenario,
+        prompt: String,
     },
-    ReadSnapshot {
+    Stop {
         id: String,
-        snapshot_id: String,
-        offset: u64,
-        limit: u32,
+        execution_id: String,
     },
-    ApproveSnapshot {
+    GetRunSession {
         id: String,
-        expected_revision: i64,
-        snapshot_id: String,
-    },
-    RequestChanges {
-        id: String,
-        expected_revision: i64,
-        feedback: String,
-    },
-    Approve {
-        id: String,
-        expected_revision: i64,
-        review_token: String,
-    },
-    Respond {
-        id: String,
-        expected_revision: i64,
-        response: String,
-    },
-    Resume {
-        id: String,
-        expected_revision: i64,
-    },
-    GetHistory {
-        id: String,
+        execution_id: String,
     },
     GetConfig,
     RegisterProject {
@@ -182,8 +148,6 @@ impl Operation {
         matches!(
             self,
             Self::MoveLayout { .. }
-                | Self::BindMainSession { .. }
-                | Self::ApproveSnapshot { .. }
                 | Self::StartFixture { .. }
                 | Self::Cancel { .. }
                 | Self::CreateTodo { .. }
@@ -191,11 +155,8 @@ impl Operation {
                 | Self::UpdateTodo { .. }
                 | Self::DeleteTodo { .. }
                 | Self::RegisterProject { .. }
-                | Self::Start { .. }
-                | Self::RequestChanges { .. }
-                | Self::Approve { .. }
-                | Self::Respond { .. }
-                | Self::Resume { .. }
+                | Self::Run { .. }
+                | Self::Stop { .. }
         )
     }
 }
@@ -253,14 +214,6 @@ impl Response {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
-    MainSession {
-        id: String,
-        revision: i64,
-        workspace: crate::core::workspace::Identity,
-        title: String,
-        objective: String,
-        session_id: Option<String>,
-    },
     Placements {
         placements: Vec<crate::core::layout::Placement>,
     },
@@ -271,17 +224,20 @@ pub(crate) enum ResponseBody {
     Preview {
         preview: crate::core::preview::Preview,
     },
-    ReviewPage {
-        id: String,
-        page: crate::core::snapshot::Page,
-    },
-    StartOptions {
-        id: String,
-        preview: crate::core::checkout::Preview,
+    RunSession {
+        provider: crate::core::settings::Provider,
+        session_id: String,
+        directory: std::path::PathBuf,
+        executable: std::path::PathBuf,
     },
     Executions {
         id: String,
         executions: Vec<crate::core::execution::Execution>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+    },
+    Execution {
+        execution: Box<crate::core::execution::Execution>,
     },
     Log {
         execution_id: String,
@@ -296,7 +252,7 @@ pub(crate) enum ResponseBody {
     },
     Config {
         config: Box<crate::config::Config>,
-        // Keep the layout capability names for IPC version 8 clients.
+        // Keep the established layout capability names.
         #[serde(default)]
         kitty_hex_layout: bool,
         #[serde(default)]
@@ -307,10 +263,6 @@ pub(crate) enum ResponseBody {
     Project {
         project: Box<Project>,
         cursor: Cursor,
-    },
-    History {
-        id: String,
-        attempts: Vec<crate::core::models::Attempt>,
     },
     Pong {
         pid: u32,

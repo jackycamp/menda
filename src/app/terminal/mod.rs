@@ -11,21 +11,18 @@ use std::sync::mpsc;
 use anyhow::Result;
 use eframe::egui::{self, Color32, Context, Key, Modifiers, RichText, Ui, Vec2, vec2};
 
-use self::launch::{Launch, label};
+use self::launch::Launch;
 use self::pty::Terminal;
-use crate::config::Provider;
 use crate::paths::AppPaths;
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
 struct Pending {
-    provider: Provider,
     title: String,
     result: mpsc::Receiver<Result<Launch>>,
 }
 
 struct Session {
-    provider: Provider,
     title: String,
     terminal: Terminal,
 }
@@ -35,7 +32,7 @@ impl Session {
         if self.terminal.ended() {
             self.terminal.exit_message()
         } else {
-            format!("{} · session open", label(self.provider))
+            "Codex · session open".into()
         }
     }
 }
@@ -46,10 +43,16 @@ enum Slot {
     Failed(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct KeyByRun {
+    task: String,
+    run: String,
+}
+
 #[derive(Default)]
 pub(super) struct Sessions {
-    slots: HashMap<String, Slot>,
-    shown: Option<String>,
+    slots: HashMap<KeyByRun, Slot>,
+    shown: Option<KeyByRun>,
     focus: bool,
 }
 
@@ -60,10 +63,14 @@ impl Sessions {
         selected: Option<&str>,
         keep_saved: impl Fn(&str) -> bool,
     ) {
-        if self.shown.as_ref().is_some_and(|key| !keep_saved(key)) {
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|key| !keep_saved(&key.task))
+        {
             self.hide(ctx);
         }
-        self.slots.retain(|key, _| keep_saved(key));
+        self.slots.retain(|key, _| keep_saved(&key.task));
 
         let mut show = None;
         for (key, slot) in &mut self.slots {
@@ -86,11 +93,10 @@ impl Sessions {
             {
                 Ok(terminal) => {
                     *slot = Slot::Open(Session {
-                        provider: pending.provider,
                         title: std::mem::take(&mut pending.title),
                         terminal,
                     });
-                    if self.shown.is_none() && selected == Some(key.as_str()) {
+                    if self.shown.is_none() && selected == Some(key.task.as_str()) {
                         show = Some(key.clone());
                     }
                 }
@@ -124,24 +130,29 @@ impl Sessions {
         dismiss
     }
 
-    pub(super) fn task_buttons(
+    pub(super) fn task_button(
         &mut self,
         ui: &mut Ui,
-        key: &str,
+        task: &str,
+        run: &str,
         paths: &AppPaths,
-        title: impl FnOnce() -> String,
+        title: &str,
     ) {
-        match self.slots.get(key) {
+        let key = KeyByRun {
+            task: task.to_owned(),
+            run: run.to_owned(),
+        };
+        match self.slots.get(&key) {
             Some(Slot::Opening(_)) => {
                 ui.spinner();
-                ui.label("Opening agent…");
+                ui.label("Opening agent session…");
                 return;
             }
             Some(Slot::Open(session)) => {
                 let ended = session.terminal.ended();
                 ui.label(RichText::new(session.status()).color(MUTED));
                 if ui.button("Show terminal").clicked() {
-                    self.show(ui.ctx(), key.to_owned());
+                    self.show(ui.ctx(), key);
                     return;
                 }
                 if !ended {
@@ -153,16 +164,59 @@ impl Sessions {
             }
             None => {}
         }
-        ui.separator();
-        let provider = ui
-            .horizontal(|ui| {
-                [Provider::Codex, Provider::Claude]
-                    .into_iter()
-                    .find(|&provider| ui.button(format!("Open {}", label(provider))).clicked())
+        if ui.button("Open agent session").clicked() {
+            self.start(ui.ctx(), key, title.to_owned(), paths.clone());
+        }
+    }
+
+    pub(super) fn earlier_buttons(&mut self, ui: &mut Ui, task: &str, latest: Option<&str>) {
+        let mut live: Vec<_> = self
+            .slots
+            .iter()
+            .filter_map(|(key, slot)| {
+                (key.task == task
+                    && Some(key.run.as_str()) != latest
+                    && matches!(slot, Slot::Open(session) if !session.terminal.ended()))
+                .then_some(key)
             })
-            .inner;
-        if let Some(provider) = provider {
-            self.start(ui.ctx(), key.to_owned(), title(), paths.clone(), provider);
+            .collect();
+        if live.is_empty() {
+            return;
+        }
+        live.sort_unstable_by(|left, right| left.run.cmp(&right.run));
+        let mut show = None;
+        let mut close = None;
+        egui::CollapsingHeader::new("Earlier terminals")
+            .id_salt(task)
+            .default_open(true)
+            .show(ui, |ui| {
+                for key in live {
+                    ui.push_id(&key.run, |ui| {
+                        let short_id: String = key.run.chars().take(8).collect();
+                        ui.label(format!("Run {short_id}"));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button("Show earlier terminal")
+                                .on_hover_text(&key.run)
+                                .clicked()
+                            {
+                                show = Some(key.clone());
+                            }
+                            if ui
+                                .button("Close earlier terminal")
+                                .on_hover_text(&key.run)
+                                .clicked()
+                            {
+                                close = Some(key.clone());
+                            }
+                        });
+                    });
+                }
+            });
+        if let Some(key) = show {
+            self.show(ui.ctx(), key);
+        } else if let Some(key) = close {
+            self.slots.remove(&key);
         }
     }
 
@@ -223,43 +277,37 @@ impl Sessions {
         self.focus = false;
     }
 
-    fn show(&mut self, ctx: &Context, key: String) {
+    fn show(&mut self, ctx: &Context, key: KeyByRun) {
         self.hide(ctx);
         self.shown = Some(key);
         self.focus = true;
         ctx.request_repaint();
     }
 
-    fn start(
-        &mut self,
-        ctx: &Context,
-        key: String,
-        title: String,
-        paths: AppPaths,
-        provider: Provider,
-    ) {
+    fn start(&mut self, ctx: &Context, key: KeyByRun, title: String, paths: AppPaths) {
         let lookup = key.clone();
         let (send, result) = mpsc::channel();
         let ctx = ctx.clone();
         let spawn = std::thread::Builder::new()
             .name("menda-terminal-lookup".into())
             .spawn(move || {
-                let _ = send.send(Launch::prepare(lookup, paths, provider));
+                let _ = send.send(Launch::prepare(lookup.task, lookup.run, paths));
                 ctx.request_repaint();
             });
         let slot = match spawn {
-            Ok(_) => Slot::Opening(Pending {
-                provider,
-                title,
-                result,
-            }),
+            Ok(_) => Slot::Opening(Pending { title, result }),
             Err(error) => Slot::Failed(error.to_string()),
         };
         self.slots.insert(key, slot);
     }
+
     #[cfg(test)]
-    pub(super) fn test_text(&self, key: &str) -> Option<String> {
-        match self.slots.get(key) {
+    pub(super) fn test_text(&self, task: &str, run: &str) -> Option<String> {
+        let key = KeyByRun {
+            task: task.to_owned(),
+            run: run.to_owned(),
+        };
+        match self.slots.get(&key) {
             Some(Slot::Open(session)) => Some(session.terminal.test_text()),
             _ => None,
         }

@@ -19,34 +19,6 @@ fn assert_keys(store: &Store, task: &Todo) {
         )
     );
 }
-fn normal_start(store: &mut Store, repo: &Path) -> Result<ResponseBody, Fault> {
-    let task = started(
-        store
-            .preparation_request(&request(
-                "normal-create",
-                Operation::CreateTodo {
-                    draft: TodoDraft {
-                        repo_path: repo.to_string_lossy().into_owned(),
-                        base_branch: None,
-                        title: "Another owner".into(),
-                        objective: "Preserve ownership".into(),
-                        acceptance: String::new(),
-                    },
-                },
-            ))
-            .expect("normal save"),
-    );
-    store.preparation_request(&request(
-        "normal-start",
-        Operation::Start {
-            consent: false,
-            id: task.id,
-            expected_revision: task.revision,
-            scenario: crate::core::workflow::Scenario::Happy,
-            choice: Default::default(),
-        },
-    ))
-}
 fn move_and_rebranch(root: &Path, repo: &Path, task: &Todo, retain_lock: bool) -> PathBuf {
     let managed = task.managed.as_ref().expect("managed");
     let moved = root.join("moved");
@@ -66,12 +38,11 @@ fn move_and_rebranch(root: &Path, repo: &Path, task: &Todo, retain_lock: bool) -
 }
 
 #[test]
-fn managed_completion_reserves_native_keys_and_separate_linked_checkout_remains_usable() {
-    let (_root, mut store, repo, task) = fixture();
+fn managed_completion_retains_native_ownership_keys() {
+    let (_root, mut store, _repo, task) = fixture();
     let prepared = started(start(&mut store, &task).expect("managed Start"));
     assert_keys(&store, &prepared);
-    normal_start(&mut store, &repo).expect("different checkout and git directory can be owned");
-    assert_eq!(reservations(&store), 2);
+    assert_eq!(reservations(&store), 1);
 }
 
 #[test]
@@ -100,15 +71,8 @@ fn moved_rebranched_managed_workspace_keeps_native_reservation_when_reconciliati
         )
         .expect("old schema seven record");
     drop(store);
-    let mut store =
-        Store::open(&root.path().join("menda.db")).expect("backfill before reconciliation");
+    let store = Store::open(&root.path().join("menda.db")).expect("backfill before reconciliation");
     assert_keys(&store, &prepared);
-    assert_eq!(
-        normal_start(&mut store, &moved)
-            .expect_err("retained inode proof prevents another owner")
-            .code,
-        "workspace_conflict"
-    );
     assert_eq!(reservations(&store), 1);
     assert_eq!(text(&moved, &["branch", "--show-current"]), "external-name");
 }
@@ -136,17 +100,17 @@ fn interrupted_managed_without_committed_native_proof_retains_its_moved_lock_cla
         )
         .expect("uncommitted keys");
     drop(store);
-    let mut store = Store::open(&root.path().join("menda.db")).expect("conservative restart");
+    let store = Store::open(&root.path().join("menda.db")).expect("conservative restart");
     assert_eq!(
         keys(&store, &task.id),
         (None, None),
         "no invented ownership proof"
     );
-    assert_eq!(
-        normal_start(&mut store, &moved)
-            .expect_err("retained lock prevents another owner")
-            .code,
-        "workspace_conflict"
+    let moved_git = text(&moved, &["rev-parse", "--absolute-git-dir"]);
+    assert!(
+        crate::worktrees::reservation_lock(Path::new(&moved_git))
+            .expect("retained lock")
+            .is_some()
     );
     assert_eq!(reservations(&store), 1);
     assert_eq!(text(&moved, &["branch", "--show-current"]), "external-name");
@@ -158,7 +122,7 @@ fn conflicting_legacy_native_claims_fail_startup_without_releasing_either_owner(
     let prepared = started(start(&mut store, &task).expect("managed Start"));
     let conflicting = started(
         store
-            .preparation_request(&request(
+            .handle(&request(
                 "conflicting-create",
                 Operation::CreateTodo {
                     draft: TodoDraft {

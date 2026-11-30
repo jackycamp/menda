@@ -95,12 +95,9 @@ fn fixture() -> (tempfile::TempDir, Store, PathBuf, Todo) {
 fn start(store: &mut Store, task: &Todo) -> Result<ResponseBody, Fault> {
     store.start_managed(&request(
         "start",
-        Operation::Start {
-            consent: false,
-            choice: Default::default(),
+        Operation::PrepareLegacyFixture {
             id: task.id.clone(),
             expected_revision: task.revision,
-            scenario: crate::core::workflow::Scenario::Happy,
         },
     ))
 }
@@ -155,7 +152,6 @@ fn explicit_start_pins_selected_commit_and_preserves_all_dirty_source_state() {
     let managed = saved.managed.as_ref().expect("managed");
     assert!(matches!(managed.state, State::Ready), "{:?}", managed.state);
     assert_eq!(saved.status, TodoStatus::Blocked);
-    assert!(saved.workflow.is_none());
     assert_eq!(managed.base_commit, base);
     assert_eq!(text(&managed.path, &["rev-parse", "HEAD"]), base);
     assert_eq!(
@@ -177,12 +173,9 @@ fn explicit_start_pins_selected_commit_and_preserves_all_dirty_source_state() {
     let duplicate = store
         .handle(&request(
             "start-again",
-            Operation::Start {
-                consent: false,
-                choice: Default::default(),
+            Operation::PrepareLegacyFixture {
                 id: task.id.clone(),
                 expected_revision: saved.revision,
-                scenario: crate::core::workflow::Scenario::Happy,
             },
         ))
         .expect_err("already started");
@@ -501,12 +494,9 @@ fn pending_intent(store: &mut Store, repo: &Path, task: &Todo) -> Managed {
         )
         .expect("intent");
     store.connection.execute("INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token) VALUES(?1,?2,?3,?4,?5)",params![task.id,serde_json::to_string(&managed.repository).expect("repo"),managed.branch,managed.path.to_string_lossy(),managed.token]).expect("reserve");
-    let operation = Operation::Start {
-        consent: false,
-        choice: Default::default(),
+    let operation = Operation::PrepareLegacyFixture {
         id: task.id.clone(),
         expected_revision: task.revision,
-        scenario: crate::core::workflow::Scenario::Happy,
     };
     store.connection.execute("INSERT INTO provisioning_requests(request_id,operation,workstream_id) VALUES('start',?1,?2)",params![serde_json::to_string(&operation).expect("operation"),task.id]).expect("receipt");
     managed
@@ -685,4 +675,40 @@ fn deleting_incomplete_managed_intent_never_releases_ownership() {
         "delete_uncertain"
     );
     assert_eq!(reservations(&store), 1);
+}
+
+#[test]
+fn clean_shutdown_interrupts_a_queued_run_without_fencing_its_workspace() {
+    let (_directory, mut store, _repo, task) = fixture();
+    store.config.codex.command = "/bin/sh".into();
+    store
+        .handle(&request(
+            "queued",
+            Operation::Run {
+                id: task.id.clone(),
+                expected_revision: task.revision,
+                prompt: "Queued while the daemon stops".into(),
+            },
+        ))
+        .expect("accepted lead intent");
+    store
+        .interrupt_queued_run()
+        .expect("final shutdown job after the supervisor exits");
+    let saved = todo(&store.connection, &task.id).expect("interrupted task");
+    let run = saved.execution.expect("retained intent");
+    assert!(matches!(
+        run.phase,
+        crate::core::execution::Phase::Interrupted { stopped: true, .. }
+    ));
+    assert!(run.process.is_none());
+    store
+        .handle(&request(
+            "replacement",
+            Operation::Run {
+                id: task.id,
+                expected_revision: saved.revision,
+                prompt: "Run again in the same workspace".into(),
+            },
+        ))
+        .expect("clean interruption leaves no workspace fence");
 }
