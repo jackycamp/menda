@@ -59,7 +59,7 @@ impl Draft {
                 title,
                 cell,
                 ..
-            } if !title.trim().is_empty() => Some(Operation::CreateTerritoryTask {
+            } => Some(Operation::CreateTerritoryTask {
                 project_id: project_id.clone(),
                 title: title.trim().into(),
                 objective: String::new(),
@@ -142,10 +142,10 @@ impl Form {
                 ui.heading("New task");
                 ui.label(format!("Territory: {project_name}"));
                 ui.label(format!("Place at hex {}, {}", cell.0, cell.1));
-                ui.label("Title");
+                ui.label("Title (optional)");
                 let response = ui.add(
                     egui::TextEdit::singleline(title)
-                        .hint_text("What needs to be done?")
+                        .hint_text("Generate a title if blank")
                         .desired_width(f32::INFINITY),
                 );
                 if focus {

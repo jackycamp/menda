@@ -243,7 +243,7 @@ fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> 
 }
 
 #[test]
-fn create_project_and_title_only_task_at_clicked_hexes() {
+fn create_project_and_tasks_with_or_without_titles_at_clicked_hexes() {
     let dir = tempfile::tempdir().expect("private desktop creation test directory");
     let repo = dir.path().join("Observatory");
     fixture_repository(&repo);
@@ -299,12 +299,36 @@ fn create_project_and_title_only_task_at_clicked_hexes() {
         "the occupied hex must not offer automatic placement"
     );
 
+    click_at(&ctx, &mut app, Pos2::new(690.0, 438.0));
+    assert_eq!(app.map.selected, Some((1, 0)), "selected another reserve");
+    click(&ctx, &mut app, "Add task");
+    click(&ctx, &mut app, "Create task");
+    wait_for(&ctx, &mut app, "task saved without a title", |app| {
+        app.map.world.tasks.len() == 2
+    });
+    assert_eq!(app.map.selected, Some((1, 0)));
+    let generated = &app.map.world.tasks[app.map.world.tiles[&(1, 0)]
+        .task
+        .expect("task on second reserve")];
+    let generated_title = generated.title.clone();
+    assert!(
+        generated_title.contains('-'),
+        "generated adjective-animal title"
+    );
+    let card = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text(&card, &generated_title).is_some());
+
     let persisted = runtime.block_on(load(&paths)).expect("reload saved map");
     assert_eq!(persisted.projects[0].name, "Observatory");
     assert_eq!(persisted.tiles[&(0, 0)].task, None, "anchor is still empty");
     let task = &persisted.tasks[persisted.tiles[&(0, 1)].task.expect("task on reserve")];
     assert_eq!(task.title, "Review the route");
     assert!(task.objective.is_empty(), "title alone is sufficient");
+    let task = &persisted.tasks[persisted.tiles[&(1, 0)]
+        .task
+        .expect("task on second reserve")];
+    assert_eq!(task.title, generated_title);
+    assert!(task.objective.is_empty(), "no objective was given");
 
     drop(app);
     runtime

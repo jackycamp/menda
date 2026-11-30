@@ -643,6 +643,27 @@ fn prepare_planned(
     Ok(planned)
 }
 
+fn generated_task_title(id: Uuid) -> String {
+    const ADJECTIVES: [&str; 32] = [
+        "alert", "bold", "brave", "bright", "brisk", "calm", "cheery", "clever", "cozy", "curious",
+        "eager", "fair", "fast", "gentle", "glad", "grand", "happy", "jolly", "keen", "kind",
+        "lively", "lucky", "merry", "mighty", "nimble", "plucky", "quiet", "ready", "sharp",
+        "smart", "swift", "tidy",
+    ];
+    const ANIMALS: [&str; 32] = [
+        "badger", "bat", "bear", "bee", "bison", "boar", "camel", "crane", "dingo", "duck",
+        "eagle", "falcon", "ferret", "fox", "gecko", "goat", "hare", "heron", "hippo", "koala",
+        "lemur", "lynx", "moose", "otter", "owl", "panda", "puffin", "rabbit", "raven", "seal",
+        "tiger", "yak",
+    ];
+    let [adjective, animal, ..] = *id.as_bytes();
+    format!(
+        "{}-{}",
+        ADJECTIVES[usize::from(adjective) % ADJECTIVES.len()],
+        ANIMALS[usize::from(animal) % ANIMALS.len()]
+    )
+}
+
 fn create(
     transaction: &Transaction<'_>,
     database_id: &str,
@@ -651,11 +672,7 @@ fn create(
     config: &crate::config::Config,
     mode: crate::core::models::ExecutionMode,
 ) -> Result<ResponseBody, Fault> {
-    if territory.is_some() {
-        if draft.title.trim().is_empty() {
-            return Err(Fault::new("validation", "A task title is required."));
-        }
-    } else {
+    if territory.is_none() {
         draft
             .validate()
             .map_err(|message| Fault::new("validation", message))?;
@@ -668,6 +685,12 @@ fn create(
             "The selected project's repository now resolves to a different project.",
         ));
     }
+    let id = Uuid::new_v4();
+    let title = if draft.title.trim().is_empty() {
+        generated_task_title(id)
+    } else {
+        draft.title.clone()
+    };
     let todo = Todo {
         checkout: None,
         execution: None,
@@ -682,9 +705,9 @@ fn create(
             draft.base_branch.as_deref(),
             mode,
         )?),
-        id: Uuid::new_v4().to_string(),
+        id: id.to_string(),
         project_id: project.id.clone(),
-        title: draft.title.clone(),
+        title,
         objective: draft.objective.clone(),
         acceptance: draft.acceptance.clone(),
         status: TodoStatus::Todo,

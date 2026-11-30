@@ -134,6 +134,7 @@ pub(crate) enum Operation {
     },
     CreateTerritoryTask {
         project_id: String,
+        #[serde(default)]
         title: String,
         #[serde(default)]
         objective: String,
