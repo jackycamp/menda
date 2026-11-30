@@ -2,23 +2,34 @@
 
 use serde_json::Value;
 
+use crate::core::task_report::{self, Status};
+
 const MAX_EVENT: usize = 256 * 1024;
 
-#[derive(Default)]
+/// Structured observations of the lead session and its command results.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Event {
+    SessionStarted(String),
+    TaskReport(Status),
+}
+
+#[derive(Debug, Default)]
 pub(crate) struct Events {
     line: Vec<u8>,
     discard: bool,
     session: Option<String>,
+    turn_active: bool,
     completed: bool,
     failed: bool,
 }
 
 impl Events {
-    /// Inspect complete JSON lines and publish the first provider session identity.
+    /// Inspect complete provider events from the stdout of one supervised run.
     pub(crate) fn push(
         &mut self,
         bytes: &[u8],
-        mut session_started: impl FnMut(String) -> Result<(), String>,
+        execution_id: &str,
+        mut observe: impl FnMut(Event) -> Result<(), String>,
     ) -> Result<(), String> {
         for part in bytes.split_inclusive(|&byte| byte == b'\n') {
             if self.line.len() + part.len() > MAX_EVENT {
@@ -40,7 +51,7 @@ impl Events {
                                 .ok_or("Codex reported an invalid session ID")?;
                             match self.session.as_deref() {
                                 None => {
-                                    session_started(id.to_owned())?;
+                                    observe(Event::SessionStarted(id.to_owned()))?;
                                     self.session = Some(id.to_owned());
                                 }
                                 Some(saved) if saved != id => {
@@ -49,8 +60,33 @@ impl Events {
                                 Some(_) => {}
                             }
                         }
-                        Some("turn.completed") => self.completed = true,
-                        Some("turn.failed") => self.failed = true,
+                        Some("turn.started") => {
+                            self.turn_active =
+                                self.session.is_some() && !self.completed && !self.failed;
+                        }
+                        Some("turn.completed") => {
+                            self.completed = true;
+                            self.turn_active = false;
+                        }
+                        Some("turn.failed") => {
+                            self.failed = true;
+                            self.turn_active = false;
+                        }
+                        Some("item.completed") if self.turn_active => {
+                            let item = &event["item"];
+                            if item["type"] == "command_execution"
+                                && item["exit_code"].as_i64() == Some(0)
+                                && (item["status"].is_null() || item["status"] == "completed")
+                                && let Some(output) = item["aggregated_output"].as_str()
+                            {
+                                for report in output
+                                    .lines()
+                                    .filter_map(|line| task_report::read_record(line, execution_id))
+                                {
+                                    observe(Event::TaskReport(report))?;
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -74,26 +110,32 @@ impl Events {
 
 #[cfg(test)]
 mod tests {
-    use super::Events;
+    use super::{Event, Events};
+
+    const RUN: &str = "01900000-0000-7000-8000-000000000002";
 
     #[test]
     fn captures_only_complete_provider_events_and_requires_a_complete_turn() {
         let id = "01900000-0000-7000-8000-000000000001";
         let mut events = Events::default();
         let mut observed = Vec::new();
-        let mut observe = |id| {
-            observed.push(id);
+        let mut observe = |event| {
+            observed.push(event);
             Ok(())
         };
-        events.push(b"{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"thread.started\"}}\n", &mut observe).unwrap();
+        events.push(b"{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"thread.started\"}}\n", RUN, &mut observe).unwrap();
         let event = format!("{{\"type\":\"thread.started\",\"thread_id\":\"{id}\"}}\n");
-        events.push(&event.as_bytes()[..20], &mut observe).unwrap();
-        assert!(events.finish().is_err());
-        events.push(&event.as_bytes()[20..], &mut observe).unwrap();
-        events.push(event.as_bytes(), &mut observe).unwrap();
-        assert_eq!(observed, [id]);
         events
-            .push(b"{\"type\":\"turn.completed\"}\n", |_| unreachable!())
+            .push(&event.as_bytes()[..20], RUN, &mut observe)
+            .unwrap();
+        assert!(events.finish().is_err());
+        events
+            .push(&event.as_bytes()[20..], RUN, &mut observe)
+            .unwrap();
+        events.push(event.as_bytes(), RUN, &mut observe).unwrap();
+        assert_eq!(observed, [Event::SessionStarted(id.into())]);
+        events
+            .push(b"{\"type\":\"turn.completed\"}\n", RUN, |_| unreachable!())
             .unwrap();
         assert!(events.finish().is_ok());
     }

@@ -53,12 +53,16 @@ fn frame_at(ctx: &UiContext, app: &mut App, events: Vec<Event>, time: Option<f64
 }
 
 fn find_text(output: &FullOutput, label: &str) -> Option<Pos2> {
-    fn find(shape: &Shape, label: &str) -> Option<Pos2> {
+    find_text_matching(output, |text| text == label)
+}
+
+fn find_text_matching(output: &FullOutput, matches: impl Fn(&str) -> bool) -> Option<Pos2> {
+    fn find(shape: &Shape, matches: &impl Fn(&str) -> bool) -> Option<Pos2> {
         match shape {
-            Shape::Text(text) if text.galley.text() == label => {
+            Shape::Text(text) if matches(text.galley.text()) => {
                 Some(text.pos + text.galley.rect.center().to_vec2())
             }
-            Shape::Vec(children) => children.iter().find_map(|shape| find(shape, label)),
+            Shape::Vec(children) => children.iter().find_map(|shape| find(shape, matches)),
             _ => None,
         }
     }
@@ -66,7 +70,7 @@ fn find_text(output: &FullOutput, label: &str) -> Option<Pos2> {
     output
         .shapes
         .iter()
-        .find_map(|value| find(&value.shape, label))
+        .find_map(|value| find(&value.shape, &matches))
 }
 
 fn text_position(output: &FullOutput, label: &str) -> Pos2 {

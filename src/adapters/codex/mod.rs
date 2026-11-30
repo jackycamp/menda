@@ -1,7 +1,7 @@
 //! Open-ended Codex runs and exact interactive resume.
 
 mod events;
-pub(crate) use events::Events;
+pub(crate) use events::{Event, Events};
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -62,8 +62,27 @@ pub(crate) fn run_arguments(agent: &Agent) -> Vec<String> {
         };
         args.extend(["-c".into(), format!("model_reasoning_effort={name:?}")]);
     }
+    let instructions = serde_json::Value::String(report_instructions());
+    args.extend([
+        "-c".into(),
+        format!("developer_instructions={instructions}"),
+    ]);
     args.push("-".into());
     args
+}
+
+fn report_instructions() -> String {
+    let menda = std::env::current_exe()
+        .ok()
+        .and_then(|path| executable(&path.with_file_name("menda")).ok())
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .map_or_else(
+            || "menda".into(),
+            |path| format!("'{}'", path.replace('\'', "'\\''")),
+        );
+    format!(
+        "Report meaningful task outcomes with `{menda} task update MESSAGE`. If you cannot proceed, use `{menda} task blocked MESSAGE` with the reason or question. Quote the message as one argument. Do not report routine progress."
+    )
 }
 
 #[cfg(feature = "desktop")]

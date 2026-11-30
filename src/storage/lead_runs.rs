@@ -5,11 +5,12 @@ use std::path::Path;
 use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
-use super::{Store, persist, timestamp, todo};
+use super::{Store, persist, read_project, record_change, timestamp, todo};
 use crate::core::execution::{Execution, Lead, Phase, Spec, Update};
 use crate::core::settings::Provider;
+use crate::core::task_report::{SavedStatus, Status};
 use crate::core::workspace::Identity;
-use crate::ipc::{Fault, ResponseBody, Todo};
+use crate::ipc::{Change, Fault, ResponseBody, Todo};
 
 /// Record a user-authorized run before the supervisor launches the provider.
 pub(in crate::storage::store) fn run(
@@ -223,6 +224,10 @@ impl Store {
                 lead.session_id = Some(id);
                 "RunSessionStarted"
             }
+            Update::TaskReport(report) => {
+                self.record_task_status(&run, report)?;
+                return Ok(Some(run));
+            }
             Update::Finished {
                 success,
                 stopped,
@@ -254,5 +259,52 @@ impl Store {
         persist(&transaction, &self.database_id, &run, status, kind)?;
         transaction.commit()?;
         Ok(Some(run))
+    }
+
+    fn record_task_status(&mut self, run: &Execution, status: Status) -> Result<(), Fault> {
+        if !matches!(run.phase, Phase::Running | Phase::Cancelling)
+            || run
+                .lead
+                .as_ref()
+                .and_then(|lead| lead.session_id.as_ref())
+                .is_none()
+        {
+            return Err(Fault::new(
+                "invalid_state",
+                "Only an active lead can report task status.",
+            ));
+        }
+        let transaction = self.connection.transaction()?;
+        let mut task = todo(&transaction, &run.workstream_id)?;
+        let now = timestamp()?;
+        let report = SavedStatus {
+            run_id: run.id.clone(),
+            reported_at: now,
+            status,
+        };
+        task.revision += 1;
+        task.updated_at = now;
+        transaction.execute(
+            "UPDATE tasks SET task_report=?1,revision=?2,updated_at=?3 WHERE id=?4",
+            params![serde_json::to_string(&report)?, task.revision, now, task.id],
+        )?;
+        task.task_report = Some(report);
+        let project = transaction.query_row(
+            "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
+            [&task.project_id],
+            read_project,
+        )?;
+        record_change(
+            &transaction,
+            &self.database_id,
+            "TaskStatusReported",
+            Change {
+                project,
+                todo: task,
+            },
+            now,
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 }

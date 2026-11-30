@@ -2,6 +2,66 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[test]
+fn task_reports_write_one_record_without_opening_application_data() {
+    let directory = tempfile::tempdir().expect("isolated HOME");
+    let run = "01900000-0000-7000-8000-000000000002";
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_menda"));
+        command
+            .current_dir(directory.path())
+            .env("HOME", directory.path())
+            .env("MENDA_EXECUTION_ID", run);
+        command
+    };
+    for kind in ["update", "blocked"] {
+        let message = "Should the choice be \"Ω\" or $default?";
+        let result = command()
+            .args(["task", kind, message])
+            .output()
+            .expect("run task report command");
+        assert!(result.status.success(), "{:?}", result.stderr);
+        assert!(result.stderr.is_empty());
+        let output = String::from_utf8(result.stdout).expect("UTF-8 report output");
+        assert_eq!(output.lines().count(), 1);
+        assert!(output.ends_with('\n'));
+        let record: serde_json::Value = serde_json::from_str(
+            output
+                .strip_prefix("MENDA_TASK_REPORT ")
+                .expect("marked report"),
+        )
+        .expect("structured report record");
+        assert_eq!(
+            record,
+            serde_json::json!({"version":1,"execution_id":run,"report":{"kind":kind,"message":message}})
+        );
+    }
+    for message in [" ".into(), "line\nbreak".into(), "Ω".repeat(257)] {
+        let result = command()
+            .args(["task", "update", &message])
+            .output()
+            .expect("reject invalid report");
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+    }
+    let result = command()
+        .env_remove("MENDA_EXECUTION_ID")
+        .args(["task", "blocked", "A reason."])
+        .output()
+        .expect("reject report outside run");
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("from a Menda agent run"));
+    assert!(result.stdout.is_empty());
+    assert_eq!(
+        directory
+            .path()
+            .read_dir()
+            .expect("inspect test directory")
+            .count(),
+        0
+    );
+}
+
+#[test]
 fn unknown_arguments_do_not_open_the_desktop() {
     let directory = tempfile::tempdir().expect("isolated data directory");
     let data = directory.path().join("data");

@@ -347,7 +347,7 @@ impl Store {
                 )
             }
             Update::Inspect => unreachable!("inspection returned before transaction"),
-            Update::SessionStarted(_) | Update::Interrupted { .. } => {
+            Update::SessionStarted(_) | Update::TaskReport(_) | Update::Interrupted { .. } => {
                 return Err(Fault::new(
                     "execution",
                     "Lead update on a fixture execution.",

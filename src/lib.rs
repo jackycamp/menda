@@ -17,18 +17,20 @@ mod paths;
 mod runner;
 mod storage;
 mod supervision;
+mod task_command;
 mod worktrees;
 
 use std::process::ExitCode;
 
 use core::models::ExecutionMode;
 
-const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate]\n       menda --fixture-execution --data-dir ABSOLUTE_PATH ipc";
+const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate]\n       menda --fixture-execution --data-dir ABSOLUTE_PATH ipc\n       menda task [update | blocked] MESSAGE";
 
 /// Open the saved desktop map or handle a headless command.
 pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
     match args.as_slice() {
+        [group, rest @ ..] if group == "task" => report("menda task", task_command::run(rest)),
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{USAGE}\n");
             #[cfg(feature = "desktop")]

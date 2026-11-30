@@ -20,6 +20,8 @@ pub enum Status {
     Queued,
     /// Work is in progress.
     Running,
+    /// The lead reported an outcome without closing the task.
+    Updated,
     /// Needs user input.
     Waiting,
     /// Cannot proceed.
@@ -40,6 +42,7 @@ impl Status {
             Self::Idle => "Idle",
             Self::Queued => "Queued",
             Self::Running => "Running",
+            Self::Updated => "Updated",
             Self::Waiting => "Waiting on you",
             Self::Blocked => "Blocked",
             Self::Failed => "Failed",

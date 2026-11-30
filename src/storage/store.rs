@@ -26,6 +26,8 @@ use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
 };
 
+const SCHEMA_VERSION: u32 = 15;
+
 pub(super) struct Store {
     config: crate::config::Config,
     connection: Connection,
@@ -49,8 +51,10 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 14 {
-            bail!("unsupported database schema {version}; this daemon supports schema 14");
+        if version > SCHEMA_VERSION {
+            bail!(
+                "unsupported database schema {version}; this daemon supports schema {SCHEMA_VERSION}"
+            );
         }
         if version != 0 {
             let saved_mode: Option<String> = connection
@@ -181,6 +185,11 @@ impl Store {
         if version < 14 {
             let transaction = connection.transaction()?;
             transaction.execute_batch(include_str!("migrations/014_rename_todos_to_tasks.sql"))?;
+            transaction.commit()?;
+        }
+        if version < 15 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migrations/015_task_status_report.sql"))?;
             transaction.commit()?;
         }
         connection.execute(
@@ -624,6 +633,7 @@ fn create(
         checkout: None,
         execution: None,
         latest_run: None,
+        task_report: None,
         managed: None,
         planned: Some(prepare_planned(
             config,
@@ -754,7 +764,7 @@ fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
 }
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
-    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,status,managed,(SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),checkout FROM tasks WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
+    connection.query_row("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,status,managed,(SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),checkout,task_report FROM tasks WHERE id=?1 AND deleted_at IS NULL", [id], read_todo)
         .optional()?.ok_or_else(|| Fault::new("not_found", "Todo does not exist"))
 }
 
@@ -763,6 +773,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
         managed: read_json(row, 10)?,
         execution: read_json(row, 11)?,
         latest_run: None,
+        task_report: read_json(row, 13)?,
         checkout: read_json(row, 12)?,
         planned: read_json(row, 8)?,
         id: row.get(0)?,
@@ -834,7 +845,7 @@ fn bounded_rows<T: Serialize>(
 }
 
 fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
-    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,status,managed,(SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),checkout FROM tasks WHERE deleted_at IS NULL ORDER BY rowid")?;
+    let mut statement = connection.prepare("SELECT id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned,status,managed,(SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),checkout,task_report FROM tasks WHERE deleted_at IS NULL ORDER BY rowid")?;
     bounded_rows(statement.query_map([], |row| {
         let mut task = read_todo(row)?;
         task.project_run();

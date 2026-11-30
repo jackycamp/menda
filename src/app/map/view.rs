@@ -159,7 +159,7 @@ impl Selection<'_> {
                 );
                 ui.heading(&task.title);
                 ui.label(
-                    RichText::new(task.activity.kind.label())
+                    RichText::new(format!("Task status · {}", task.activity.kind.label()))
                         .color(status_color(task.activity.kind)),
                 );
                 if let Some(detail) = &task.activity.detail {
