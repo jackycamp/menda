@@ -143,7 +143,7 @@ impl Camera {
         egui::Area::new(egui::Id::new("map-settings"))
             .fixed_pos(egui::pos2(
                 panel.response.rect.left(),
-                panel.response.rect.top() - 38.0,
+                panel.response.rect.top() - 32.0,
             ))
             .order(egui::Order::Foreground)
             .show(ctx, settings_button);
