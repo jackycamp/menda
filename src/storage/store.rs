@@ -347,11 +347,13 @@ impl Store {
             Operation::SessionEvent {
                 execution_id,
                 state,
+                provider_session_id,
             } => execution::interactive::attention(
                 &transaction,
                 &self.database_id,
                 execution_id,
                 *state,
+                provider_session_id.as_deref(),
             )?,
             Operation::InteractiveStarted { execution_id, pid } => execution::interactive::started(
                 &transaction,

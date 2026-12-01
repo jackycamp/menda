@@ -53,6 +53,8 @@ pub(crate) enum Operation {
         report: crate::core::task_report::Report,
     },
     SessionEvent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_session_id: Option<String>,
         execution_id: String,
         state: crate::core::execution::Attention,
     },
