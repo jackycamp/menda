@@ -52,9 +52,7 @@ impl Io {
         let mut pty = OwnedPty(tty::new(options, size, 0)?);
         let child = pty.pid();
         if let Some(session) = &session {
-            session
-                .started(child.as_raw_nonzero().get() as u32)
-                .map_err(io::Error::other)?;
+            session.started(child.as_raw_nonzero().get() as u32);
         }
         let thread = thread::Builder::new()
             .name("menda-terminal-io".into())

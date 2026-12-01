@@ -237,6 +237,12 @@ pub(in crate::storage::store) fn record_task_report(
     run: &Execution,
     report: Report,
 ) -> Result<ResponseBody, Fault> {
+    if run.interactive() && run.phase == Phase::LaunchIntended {
+        return Err(Fault::new(
+            "registration_pending",
+            "The desktop is registering the terminal process.",
+        ));
+    }
     if !matches!(run.phase, Phase::Running | Phase::Cancelling) || run.lead.is_none() {
         return Err(Fault::new(
             "invalid_state",

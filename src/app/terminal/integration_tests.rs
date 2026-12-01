@@ -133,6 +133,13 @@ fn program(directory: &Path, name: &str) -> PathBuf {
         r#"#!/bin/sh
 if [ "$2" != exec ] && [ "$2" != resume ]; then
     agent="${0##*/}"
+    if [ -f .sandbox-probe ]; then
+        frontend=$(cat .sandbox-probe)
+        codex sandbox -c 'sandbox_mode="workspace-write"' -- /bin/sh -c '
+            /usr/bin/python3 -c "import os,socket;socket.socket(socket.AF_UNIX).connect(os.environ[\"MENDA_SOCKET\"])" && exit 12
+            exec "$1" task blocked "Sandbox report delivered"
+        ' sh "$frontend" || exit 13
+    fi
     stty -echo
     printf '%s\n' "$$" >> "$agent-manual.pid"
     printf '%s\n' "$PWD" > "$agent-manual.cwd"
@@ -707,4 +714,33 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
         "the stale path did not start an editor"
     );
     fs::remove_file(fixture.repo.join(".hold-run")).expect("release the fixture provider");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires codex sandbox and a built menda binary"]
+fn real_workspace_sandbox_delivers_an_interactive_report() {
+    let fixture = Fixture::new();
+    let exe = std::env::current_exe().unwrap();
+    let frontend = exe.parent().unwrap().parent().unwrap().join("menda");
+    fs::write(
+        fixture.repo.join(".sandbox-probe"),
+        frontend.to_str().unwrap(),
+    )
+    .unwrap();
+    let task = fixture.task(fixture.project(), "Probe status");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Probe status");
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(
+        &ctx,
+        &mut app,
+        "sandboxed provider reported through CLI",
+        |app| manual_contains(app, &task.id, Provider::Codex, "manual codex READY"),
+    );
+    assert_eq!(
+        fixture.saved(&task.id).task_report.unwrap().status,
+        crate::core::task_report::Status::Blocked("Sandbox report delivered".into())
+    );
 }

@@ -728,7 +728,7 @@ fn manual_launch_uses_the_saved_workspace_and_creates_an_interactive_execution()
                 command,
                 Operation::StartInteractive {
                     parent_execution_id: None,
-                    owner_pid: i32::MAX as u32,
+                    owner_pid: std::process::id(),
                     id: saved.id.clone(),
                     provider,
                 },

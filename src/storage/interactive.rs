@@ -134,7 +134,16 @@ pub(in crate::storage::store) fn exited(
     id: &str,
     code: Option<i32>,
 ) -> Result<ResponseBody, Fault> {
-    let mut run = active(tx, id)?;
+    let mut run = super::load(tx, id)?;
+    // Reconciliation can observe a dead PID before a delayed desktop exit arrives.
+    if !run.interactive()
+        || (!run.phase.active() && !matches!(run.phase, Phase::Interrupted { .. }))
+    {
+        return Err(Fault::new(
+            "invalid_state",
+            "This interactive session has already ended.",
+        ));
+    }
     run.phase = Phase::Finished {
         success: code == Some(0),
         stopped: true,
@@ -166,7 +175,7 @@ pub(in crate::storage::store) fn reconcile(store: &mut super::Store) -> Result<b
     let mut changed = false;
     for (record, owner) in records {
         let mut run: Execution = serde_json::from_str(&record)?;
-        // While the app lives, its PTY worker can still deliver a precise exit code.
+        // The owner covers the gap before PID registration. After registration, check the child.
         let dead = |pid: u32| {
             i32::try_from(pid)
                 .ok()
@@ -175,7 +184,11 @@ pub(in crate::storage::store) fn reconcile(store: &mut super::Store) -> Result<b
                     rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
                 })
         };
-        if dead(owner) && run.process.as_ref().is_none_or(|p| dead(p.pid)) {
+        if run
+            .process
+            .as_ref()
+            .map_or_else(|| dead(owner), |p| dead(p.pid))
+        {
             run.phase = Phase::Interrupted {
                 stopped: true,
                 reason: "Interactive terminal process disappeared.".into(),

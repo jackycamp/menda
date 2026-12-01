@@ -10,13 +10,13 @@ fn layout_events_reach_another_client_and_survive_restart_without_touching_task_
     let saved = daemon.client().call(&create(&daemon, "save"));
     let task = &saved["change"]["todo"];
     let mut subscriber = daemon.client();
-    let initial =
-        subscriber.call(&json!({"version":9,"kind":"subscribe","request_id":"watch","after":null}));
+    let initial = subscriber
+        .call(&json!({"version":10,"kind":"subscribe","request_id":"watch","after":null}));
     assert_eq!(
         initial["placements"].as_array().expect("placements").len(),
         2
     );
-    let movement = json!({"version":9,"kind":"move_layout","request_id":"move","target":{"kind":"task","id":task["id"]},"expected_revision":1,"x":140,"y":-25});
+    let movement = json!({"version":10,"kind":"move_layout","request_id":"move","target":{"kind":"task","id":task["id"]},"expected_revision":1,"x":140,"y":-25});
     let moved = daemon.client().call(&movement);
     assert_eq!(moved["kind"], "layout", "{moved}");
     let event = subscriber.receive();
@@ -48,11 +48,11 @@ fn layout_events_reach_another_client_and_survive_restart_without_touching_task_
             .contains(&moved["placement"])
     );
     assert_eq!(after["todos"][0], *task);
-    let invalid = json!({"version":9,"kind":"move_layout","request_id":"invalid","target":{"kind":"task","id":task["id"]},"expected_revision":2,"x":-2147483648i64,"y":0});
+    let invalid = json!({"version":10,"kind":"move_layout","request_id":"invalid","target":{"kind":"task","id":task["id"]},"expected_revision":2,"x":-2147483648i64,"y":0});
     assert_eq!(daemon.client().call(&invalid)["code"], "validation");
-    let stale = json!({"version":9,"kind":"move_layout","request_id":"stale","target":{"kind":"task","id":task["id"]},"expected_revision":1,"x":0,"y":0});
+    let stale = json!({"version":10,"kind":"move_layout","request_id":"stale","target":{"kind":"task","id":task["id"]},"expected_revision":1,"x":0,"y":0});
     assert_eq!(daemon.client().call(&stale)["code"], "stale_layout");
-    let deleted=daemon.client().call(&json!({"version":9,"kind":"delete_todo","request_id":"delete","id":task["id"],"expected_revision":1}));
+    let deleted=daemon.client().call(&json!({"version":10,"kind":"delete_todo","request_id":"delete","id":task["id"],"expected_revision":1}));
     assert_eq!(deleted["kind"], "deleted");
     let mut unknown = movement;
     unknown["request_id"] = json!("new-move");
@@ -66,7 +66,7 @@ fn output_preview_rejects_unknown_or_unowned_execution_references() {
     let mut daemon = Daemon::new();
     daemon.start();
     let saved = daemon.client().call(&create(&daemon, "save"));
-    let request = json!({"version":9,"kind":"read_preview","request_id":"preview","id":saved["change"]["todo"]["id"],"execution_id":"not-recorded"});
+    let request = json!({"version":10,"kind":"read_preview","request_id":"preview","id":saved["change"]["todo"]["id"],"execution_id":"not-recorded"});
     assert_eq!(daemon.client().call(&request)["code"], "not_found");
     let snapshot = daemon.client().call(&support::request("snapshot", "after"));
     assert_eq!(snapshot["todos"][0], saved["change"]["todo"]);
