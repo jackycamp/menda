@@ -122,6 +122,79 @@ fn click_at(ctx: &UiContext, app: &mut App, pos: Pos2) {
     frame(ctx, app, Vec::new());
 }
 
+#[test]
+fn minimap_shows_the_world_and_repositions_the_canvas() {
+    fn map_surface(shape: &Shape) -> Option<Rect> {
+        match shape {
+            Shape::Rect(shape)
+                if (shape.rect.width() - 230.0).abs() < 1.0
+                    && (shape.rect.height() - 146.0).abs() < 1.0
+                    && shape.fill != Color32::TRANSPARENT =>
+            {
+                Some(shape.rect)
+            }
+            Shape::Vec(children) => children.iter().find_map(map_surface),
+            _ => None,
+        }
+    }
+
+    fn has_mini_hex(shape: &Shape, map_rect: Rect) -> bool {
+        match shape {
+            Shape::Path(path) if path.points.len() == 6 => {
+                map_rect.contains(Rect::from_points(&path.points).center())
+            }
+            Shape::Vec(children) => children.iter().any(|shape| has_mini_hex(shape, map_rect)),
+            _ => false,
+        }
+    }
+
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    frame(&ctx, &mut app, Vec::new());
+    let first = frame(&ctx, &mut app, Vec::new());
+    let map_rect = first
+        .shapes
+        .iter()
+        .find_map(|shape| map_surface(&shape.shape))
+        .expect("the minimap has a map surface");
+    assert!(
+        map_rect.left() < 40.0 && (750.0..795.0).contains(&map_rect.bottom()),
+        "the minimap fits in the bottom left of the window: {map_rect:?}"
+    );
+    assert!(find_text(&first, "WORLD MAP").is_some());
+    assert!(find_text(&first, "⚙ Settings").is_some());
+    assert!(
+        first
+            .shapes
+            .iter()
+            .any(|shape| has_mini_hex(&shape.shape, map_rect)),
+        "occupied hexes are visible in the minimap"
+    );
+
+    let before = text_position(&first, "First task");
+    click_at(&ctx, &mut app, map_rect.center() + vec2(45.0, 0.0));
+    let moved = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        text_position(&moved, "First task").distance(before) > 10.0,
+        "clicking the minimap moves the main camera"
+    );
+    assert_eq!(
+        app.map.selected, None,
+        "the map click does not select a tile"
+    );
+
+    let settings = text_position(&moved, "⚙ Settings");
+    let before_settings = text_position(&moved, "First task");
+    click_at(&ctx, &mut app, settings);
+    let after_settings = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        text_position(&after_settings, "First task").distance(before_settings) < 1.0,
+        "the settings button does not change the camera"
+    );
+    assert_eq!(app.map.selected, None, "settings does not select a tile");
+}
+
 fn escape(ctx: &UiContext, app: &mut App, modifiers: Modifiers) {
     frame(
         ctx,
@@ -153,6 +226,7 @@ fn a_selected_reserve_stays_filled_after_the_pointer_leaves() {
     let ctx = UiContext::default();
     let reserve = Pos2::new(600.0, 472.0);
     let away = Pos2::new(240.0, 600.0);
+    frame(&ctx, &mut app, Vec::new());
     let first = frame(&ctx, &mut app, vec![Event::PointerMoved(away)]);
     let zoom = text_position(&first, "Zoom 100%");
     assert!(
