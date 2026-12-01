@@ -299,7 +299,11 @@ pub(crate) async fn send_agent_operation(socket: &Path, operation: Operation) ->
     let request = new_request(operation);
     match deliver(socket, &request).await? {
         Delivery::Denied => match std::env::var_os(super::mailbox::MAILBOX_ENV) {
-            Some(path) => super::mailbox::send(&path, &request).await,
+            Some(path) => {
+                let key =
+                    std::env::var(super::mailbox::KEY_ENV).context("missing report mailbox key")?;
+                super::mailbox::send(&path, &key, &request).await
+            }
             None => Ok(false),
         },
         Delivery::Offline => Ok(false),

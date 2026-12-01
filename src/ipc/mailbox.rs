@@ -18,6 +18,7 @@ use super::protocol::MAX_REQUEST;
 use super::{Operation, Request, client};
 
 pub(crate) const MAILBOX_ENV: &str = "MENDA_REPORT_MAILBOX";
+pub(crate) const KEY_ENV: &str = "MENDA_REPORT_KEY";
 const POLL: Duration = Duration::from_millis(60);
 #[derive(Serialize, Deserialize)]
 enum Reply {
@@ -29,6 +30,7 @@ enum Reply {
 /// Dropping the handle stops the receiver after its current request.
 pub(crate) struct Mailbox {
     path: PathBuf,
+    pub(crate) key: String,
     _owner: mpsc::Sender<()>,
 }
 impl Mailbox {
@@ -43,12 +45,16 @@ impl Mailbox {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
+        let key = uuid::Uuid::new_v4().simple().to_string();
+        let receiver_key = key.clone();
         let (owner, stop) = mpsc::channel();
         std::thread::Builder::new()
             .name("menda-report-mailbox".into())
             .spawn(move || {
                 while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(POLL) {
-                    if let Err(error) = drain(&directory, &socket, &execution_id, &runtime) {
+                    if let Err(error) =
+                        drain(&directory, &socket, &execution_id, &receiver_key, &runtime)
+                    {
                         eprintln!("menda: report mailbox: {error:#}");
                         break;
                     }
@@ -57,6 +63,7 @@ impl Mailbox {
             })?;
         Ok(Self {
             path,
+            key,
             _owner: owner,
         })
     }
@@ -74,6 +81,7 @@ fn drain(
     dir: &File,
     socket: &Path,
     execution_id: &str,
+    key: &str,
     runtime: &tokio::runtime::Runtime,
 ) -> Result<()> {
     for entry in Dir::read_from(dir)? {
@@ -81,7 +89,7 @@ fn drain(
         let file = entry.file_name();
         let Some(id) = request_id(file) else { continue };
         let result = (|| -> Result<Reply> {
-            let request: Request = read(dir, file.to_str()?, MAX_REQUEST)?;
+            let request: Request = read_signed(dir, file.to_str()?, key)?;
             ensure!(
                 request.request_id == id.to_string(),
                 "report request ID mismatch"
@@ -96,10 +104,44 @@ fn drain(
             })
         })();
         let reply = result.unwrap_or_else(|error| Reply::Error(format!("{error:#}")));
-        let _ = publish(dir, &format!("{id}.reply"), &reply);
+        let _ = publish_signed(dir, &format!("{id}.reply"), &reply, key);
         let _ = unlinkat(dir, file, AtFlags::empty());
     }
     Ok(())
+}
+
+// The directory can be discovered by another process with the same OS user.
+// Authenticate both directions without writing the per-launch key to disk.
+#[derive(Serialize, Deserialize)]
+struct Signed<T> {
+    body: T,
+    tag: Vec<u8>,
+}
+
+fn signature(name: &str, body: &impl Serialize, key: &str) -> Result<hmac::Hmac<sha2::Sha256>> {
+    use hmac::Mac;
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes())
+        .expect("HMAC accepts arbitrary key lengths");
+    mac.update(name.as_bytes());
+    mac.update(&serde_json::to_vec(body)?);
+    Ok(mac)
+}
+fn publish_signed(dir: &File, name: &str, body: &impl Serialize, key: &str) -> Result<()> {
+    use hmac::Mac;
+    let tag = signature(name, body, key)?.finalize().into_bytes().to_vec();
+    publish(dir, name, &Signed { body, tag })
+}
+fn read_signed<T: serde::de::DeserializeOwned + Serialize>(
+    dir: &File,
+    name: &str,
+    key: &str,
+) -> Result<T> {
+    use hmac::Mac;
+    let envelope: Signed<T> = read(dir, name, MAX_REQUEST)?;
+    signature(name, &envelope.body, key)?
+        .verify_slice(&envelope.tag)
+        .map_err(|_| anyhow::anyhow!("report mailbox authentication failed"))?;
+    Ok(envelope.body)
 }
 
 fn read<T: serde::de::DeserializeOwned>(dir: &File, name: &str, limit: usize) -> Result<T> {
@@ -141,14 +183,14 @@ fn publish(dir: &File, name: &str, value: &impl Serialize) -> Result<()> {
     }
     result
 }
-pub(super) async fn send(path: &OsStr, request: &Request) -> Result<bool> {
+pub(super) async fn send(path: &OsStr, key: &str, request: &Request) -> Result<bool> {
     let dir = File::open(path).context("opening execution report mailbox")?;
     let name = format!("{}.request", request.request_id);
     let reply = format!("{}.reply", request.request_id);
-    publish(&dir, &name, request)?;
+    publish_signed(&dir, &name, request, key)?;
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
-        match read::<Reply>(&dir, &reply, MAX_REQUEST) {
+        match read_signed::<Reply>(&dir, &reply, key) {
             Ok(response) => {
                 let _ = unlinkat(&dir, reply.as_str(), AtFlags::empty());
                 return match response {
@@ -187,12 +229,26 @@ mod tests {
             execution_id: id,
             report: crate::core::task_report::Status::Update("Result".into()).into(),
         };
+        let forged = runtime.block_on(send(
+            mailbox.path().as_os_str(),
+            "different launch",
+            &client::new_request(report(id.clone())),
+        ));
+        assert!(
+            forged
+                .unwrap_err()
+                .to_string()
+                .contains("authentication failed")
+        );
         for op in [
             report(uuid::Uuid::new_v4().to_string()),
             Operation::Shutdown,
         ] {
-            let result =
-                runtime.block_on(send(mailbox.path().as_os_str(), &client::new_request(op)));
+            let result = runtime.block_on(send(
+                mailbox.path().as_os_str(),
+                &mailbox.key,
+                &client::new_request(op),
+            ));
             assert!(
                 result
                     .unwrap_err()
@@ -204,6 +260,7 @@ mod tests {
             !runtime
                 .block_on(send(
                     mailbox.path().as_os_str(),
+                    &mailbox.key,
                     &client::new_request(report(id))
                 ))
                 .unwrap()

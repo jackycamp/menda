@@ -87,9 +87,13 @@ fn execute(
         None
     };
     let mut command = Command::new(&execution.spec.executable);
-    command.env_remove(crate::ipc::mailbox::MAILBOX_ENV);
+    command
+        .env_remove(crate::ipc::mailbox::MAILBOX_ENV)
+        .env_remove(crate::ipc::mailbox::KEY_ENV);
     if let Some(mailbox) = &mailbox {
-        command.env(crate::ipc::mailbox::MAILBOX_ENV, mailbox.path());
+        command
+            .env(crate::ipc::mailbox::MAILBOX_ENV, mailbox.path())
+            .env(crate::ipc::mailbox::KEY_ENV, &mailbox.key);
     }
     let mut child = command
         .args(&execution.spec.arguments)
