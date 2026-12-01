@@ -131,7 +131,7 @@ fn program(directory: &Path, name: &str) -> PathBuf {
     fs::write(
         &file,
         r#"#!/bin/sh
-if [ "$#" -eq 0 ]; then
+if [ "$2" != exec ] && [ "$2" != resume ]; then
     agent="${0##*/}"
     stty -echo
     printf '%s\n' "$$" >> "$agent-manual.pid"
@@ -302,10 +302,18 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     assert_eq!(fixture.pid("claude-manual"), claude);
     click(&ctx, &mut app, "Close terminal");
     assert_eq!(test_kill_process(claude), Err(rustix::io::Errno::SRCH));
-    assert_eq!(
-        fixture.saved(&task.id),
-        task,
-        "manual launches do not change task data"
+    assert!(fixture.saved(&task.id).revision > task.revision);
+    let ResponseBody::Executions { executions, .. } = fixture.request(Operation::GetExecutions {
+        id: task.id,
+        after: None,
+    }) else {
+        panic!("expected executions")
+    };
+    assert_eq!(executions.len(), 2);
+    assert!(
+        executions
+            .iter()
+            .all(|run| run.interactive() && run.phase.stopped() && run.process.is_some())
     );
 }
 
@@ -467,6 +475,20 @@ fn task_card_reconnects_to_live_output_then_resumes_the_exact_exchange() {
         .expect("saved provider")
         .session_id
         .expect("saved session ID");
+    let ResponseBody::Executions { executions, .. } = fixture.request(Operation::GetExecutions {
+        id: task.id.clone(),
+        after: None,
+    }) else {
+        panic!("expected executions")
+    };
+    let resumed = executions
+        .iter()
+        .find(|child| child.parent_execution_id.as_ref() == Some(&run.id))
+        .expect("linked resume");
+    assert_eq!(
+        resumed.lead.as_ref().unwrap().session_id.as_ref(),
+        Some(&session_id)
+    );
     let terminal_pid = fixture.pid(&session_id);
     assert!(test_kill_process(terminal_pid).is_ok());
     assert_eq!(fixture.saved(&task.id).status, TodoStatus::Todo);

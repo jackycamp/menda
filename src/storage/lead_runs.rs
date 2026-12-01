@@ -37,7 +37,7 @@ pub(in crate::storage::store) fn run(
         ));
     }
     let busy: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM executions WHERE active=1)",
+        "SELECT EXISTS(SELECT 1 FROM executions WHERE active=1 AND kind='autonomous')",
         [],
         |row| row.get(0),
     )?;
@@ -55,6 +55,8 @@ pub(in crate::storage::store) fn run(
         workstream_id: task.id.clone(),
         launch_token: Uuid::new_v4().to_string(),
         fixture: false,
+        kind: Default::default(),
+        parent_execution_id: None,
         scenario: None,
         spec: Spec {
             executable: crate::adapters::codex::executable(&agent.command)?,
@@ -129,7 +131,7 @@ pub(in crate::storage::store) fn stop(
     run_id: &str,
 ) -> Result<ResponseBody, Fault> {
     let mut run = owned(transaction, id, run_id)?;
-    if !run.phase.active() {
+    if run.interactive() || !run.phase.active() {
         return Err(Fault::new(
             "invalid_state",
             "This agent run is no longer active.",
@@ -235,13 +237,7 @@ pub(in crate::storage::store) fn record_task_report(
     run: &Execution,
     report: Report,
 ) -> Result<ResponseBody, Fault> {
-    if !matches!(run.phase, Phase::Running | Phase::Cancelling)
-        || run
-            .lead
-            .as_ref()
-            .and_then(|lead| lead.session_id.as_ref())
-            .is_none()
-    {
+    if !matches!(run.phase, Phase::Running | Phase::Cancelling) || run.lead.is_none() {
         return Err(Fault::new(
             "invalid_state",
             "Only an active lead can submit task reports.",

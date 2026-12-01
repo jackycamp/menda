@@ -15,6 +15,7 @@ use store::Store;
 const DATABASE_QUEUE: usize = 32;
 
 enum Job {
+    ReconcileInteractive(oneshot::Sender<Result<bool, crate::ipc::Fault>>),
     Dispatch(oneshot::Sender<Result<crate::core::execution::Dispatch, crate::ipc::Fault>>),
     Request(Request, oneshot::Sender<Response>),
     InterruptQueuedRun(oneshot::Sender<Result<(), crate::ipc::Fault>>),
@@ -51,6 +52,9 @@ impl Database {
             };
             while let Some(job) = receiver.blocking_recv() {
                 match job {
+                    Job::ReconcileInteractive(reply) => {
+                        let _ = reply.send(store.reconcile_interactive());
+                    }
                     Job::Dispatch(response) => {
                         let _ = response.send(store.dispatch());
                     }
@@ -77,6 +81,15 @@ impl Database {
         Ok((Self { sender }, worker))
     }
 
+    pub(crate) async fn reconcile_interactive(&self) -> Result<bool> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(Job::ReconcileInteractive(tx))
+            .await
+            .context("database worker unavailable")?;
+        rx.await?
+            .map_err(|fault| anyhow::anyhow!("{}", fault.message))
+    }
     pub(crate) async fn dispatch(&self) -> Result<crate::core::execution::Dispatch> {
         let (sender, receiver) = oneshot::channel();
         self.sender

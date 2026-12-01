@@ -127,9 +127,15 @@ impl Sessions {
                 },
                 Slot::Failed { .. } => continue,
             };
-            match result
-                .and_then(|launch| Terminal::start(ctx, launch.program, launch.args, &launch.cwd))
-            {
+            match result.and_then(|launch| {
+                Terminal::start_tracked(
+                    ctx,
+                    launch.program,
+                    launch.args,
+                    &launch.cwd,
+                    launch.session,
+                )
+            }) {
                 Ok(terminal) => {
                     *slot = Slot::Open(Session {
                         title: std::mem::take(&mut pending.title),

@@ -105,11 +105,21 @@ pub(super) struct Terminal {
 }
 
 impl Terminal {
+    #[cfg(test)]
     pub fn start(
         ctx: &egui::Context,
         program: String,
         args: Vec<String>,
         cwd: &Path,
+    ) -> Result<Self> {
+        Self::start_tracked(ctx, program, args, cwd, None)
+    }
+    pub fn start_tracked(
+        ctx: &egui::Context,
+        program: String,
+        args: Vec<String>,
+        cwd: &Path,
+        session: Option<super::launch::InteractiveSession>,
     ) -> Result<Self> {
         let size = Size {
             cols: 90,
@@ -130,7 +140,7 @@ impl Terminal {
             program,
         ];
         shell_args.extend(args);
-        let options = tty::Options {
+        let mut options = tty::Options {
             shell: Some(tty::Shell::new("/bin/sh".into(), shell_args)),
             env: HashMap::from([
                 ("TERM".into(), "xterm-256color".into()),
@@ -139,6 +149,21 @@ impl Terminal {
             ]),
             ..Default::default()
         };
+        if let Some(session) = &session {
+            options.env.insert(
+                crate::core::task_report::EXECUTION_ID_ENV.into(),
+                session.id.clone(),
+            );
+            options.env.insert(
+                crate::core::task_report::SOCKET_ENV.into(),
+                session
+                    .paths
+                    .socket()
+                    .to_str()
+                    .context("Socket path is not UTF-8.")?
+                    .into(),
+            );
+        }
         let (send, events) = mpsc::channel();
         let listener = Listener {
             ctx: ctx.clone(),
@@ -152,7 +177,7 @@ impl Terminal {
             &size,
             listener.clone(),
         )));
-        let io = Io::start(&options, size.into(), Arc::clone(&grid), listener)
+        let io = Io::start(&options, size.into(), Arc::clone(&grid), listener, session)
             .context("opening the agent terminal")?;
         Ok(Self {
             grid,

@@ -40,8 +40,10 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let capacity = Arc::new(Semaphore::new(MAX_CLIENTS));
     let mut clients = JoinSet::new();
+    let mut liveness = tokio::time::interval(std::time::Duration::from_secs(3));
     let result = loop {
         tokio::select! {
+            _=liveness.tick()=>{if database.reconcile_interactive().await? {let _=changes.send(());}}
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, _)) => {
@@ -178,6 +180,9 @@ async fn connection(
                 };
                 let record = database.request(read).await?;
                 let body = match record.body {
+                    ResponseBody::Execution { execution } if execution.interactive() => {
+                        Fault::new("preview", "Interactive output belongs to its terminal.").into()
+                    }
                     ResponseBody::Execution { execution } => {
                         match tokio::task::spawn_blocking(move || {
                             crate::runner::preview::read(&execution)
@@ -202,6 +207,9 @@ async fn connection(
                     .execution(Some(execution_id), crate::core::execution::Update::Inspect)
                     .await
                 {
+                    Ok(Some(execution)) if execution.interactive() => {
+                        Fault::new("log", "Interactive output belongs to its terminal.").into()
+                    }
                     Ok(Some(execution)) => match tokio::task::spawn_blocking(move || {
                         crate::runner::log(&execution, stream, offset, limit)
                     })

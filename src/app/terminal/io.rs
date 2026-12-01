@@ -42,6 +42,7 @@ impl Io {
         size: WindowSize,
         grid: Arc<FairMutex<Term<L>>>,
         listener: L,
+        mut session: Option<super::launch::InteractiveSession>,
     ) -> io::Result<Self> {
         let (messages, receive) = mpsc::channel();
         let (wake, wake_reader) = UnixStream::pair()?;
@@ -49,13 +50,20 @@ impl Io {
         wake_reader.set_nonblocking(true)?;
         // This guard also cleans up if the OS cannot start the worker thread.
         let mut pty = OwnedPty(tty::new(options, size, 0)?);
-        #[cfg(test)]
         let child = pty.pid();
+        if let Some(session) = &session {
+            session
+                .started(child.as_raw_nonzero().get() as u32)
+                .map_err(io::Error::other)?;
+        }
         let thread = thread::Builder::new()
             .name("menda-terminal-io".into())
             .spawn(move || {
                 let outcome = drive(&mut pty, wake_reader, receive, &grid, &listener);
                 drop(pty);
+                if let Some(mut session) = session.take() {
+                    session.exit_code = outcome.as_ref().ok().copied().flatten();
+                }
                 if let Ok(Some(code)) = outcome {
                     listener.send_event(Event::ChildExit(code));
                 }

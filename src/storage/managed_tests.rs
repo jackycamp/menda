@@ -714,7 +714,7 @@ fn clean_shutdown_interrupts_a_queued_run_without_fencing_its_workspace() {
 }
 
 #[test]
-fn manual_launch_uses_the_saved_workspace_without_binding_a_session() {
+fn manual_launch_uses_the_saved_workspace_and_creates_an_interactive_execution() {
     use crate::core::settings::Provider;
 
     let (_directory, mut store, repo, task) = fixture();
@@ -726,24 +726,65 @@ fn manual_launch_uses_the_saved_workspace_without_binding_a_session() {
         let response = store
             .handle(&request(
                 command,
-                Operation::GetManualLaunch {
+                Operation::StartInteractive {
+                    parent_execution_id: None,
+                    owner_pid: i32::MAX as u32,
                     id: saved.id.clone(),
                     provider,
                 },
             ))
             .expect("manual launch context");
+        let ResponseBody::InteractiveLaunch {
+            directory,
+            command: executable,
+            execution_id,
+            ..
+        } = response
+        else {
+            panic!("expected interactive launch")
+        };
+        store
+            .handle(&request(
+                &format!("{command}-pid"),
+                Operation::InteractiveStarted {
+                    execution_id: execution_id.clone(),
+                    pid: i32::MAX as u32,
+                },
+            ))
+            .expect("attach the PTY");
+        let message = format!("Update from {command}");
+        store
+            .handle(&request(
+                &format!("{command}-report"),
+                Operation::ReportTask {
+                    execution_id: execution_id.clone(),
+                    report: crate::core::task_report::Status::Update(message.clone()).into(),
+                },
+            ))
+            .expect("interactive report");
         assert_eq!(
-            response,
-            ResponseBody::ManualLaunch {
-                directory: workspace.clone(),
-                command: command.into(),
-            }
+            todo(&store.connection, &saved.id)
+                .unwrap()
+                .task_report
+                .unwrap()
+                .status,
+            crate::core::task_report::Status::Update(message)
+        );
+        assert_eq!(directory, *workspace);
+        assert_eq!(executable, std::path::Path::new(command));
+        assert!(
+            super::execution::load(&store.connection, &execution_id)
+                .unwrap()
+                .interactive()
         );
     }
-    assert_eq!(
-        todo(&store.connection, &saved.id).expect("saved task"),
-        saved
+    assert!(
+        store
+            .reconcile_interactive()
+            .expect("check dead desktop processes")
     );
+    let interrupted:i64=store.connection.query_row("SELECT count(*) FROM executions WHERE kind='interactive' AND active=0 AND json_extract(record,'$.phase.phase')='interrupted'",[],|row|row.get(0)).unwrap();
+    assert_eq!(interrupted, 2);
     let bindings: u32 = store
         .connection
         .query_row("SELECT count(*) FROM main_sessions", [], |row| row.get(0))

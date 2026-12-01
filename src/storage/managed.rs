@@ -63,7 +63,7 @@ impl Store {
         };
         if fixture.is_some() {
             let busy: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM executions WHERE active=1)",
+                "SELECT EXISTS(SELECT 1 FROM executions WHERE active=1 AND kind='autonomous')",
                 [],
                 |r| r.get(0),
             )?;

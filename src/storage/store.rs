@@ -35,7 +35,7 @@ use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
 };
 
-const SCHEMA_VERSION: u32 = 17;
+const SCHEMA_VERSION: u32 = 18;
 
 pub(super) struct Store {
     config: crate::config::Config,
@@ -211,6 +211,11 @@ impl Store {
             transaction.execute_batch(include_str!("migrations/017_task_workflows.sql"))?;
             transaction.commit()?;
         }
+        if version < 18 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migrations/018_interactive_sessions.sql"))?;
+            transaction.commit()?;
+        }
         connection.execute(
             "INSERT INTO metadata(key,value) VALUES('execution_mode',?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
@@ -242,9 +247,15 @@ impl Store {
         store
             .interrupt_executions()
             .map_err(|f| anyhow::anyhow!("{}", f.message))?;
+        store
+            .reconcile_interactive()
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
         Ok(store)
     }
 
+    pub(super) fn reconcile_interactive(&mut self) -> Result<bool, Fault> {
+        execution::interactive::reconcile(self)
+    }
     pub(super) fn handle(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
         request.validate()?;
         if self.mode == crate::core::models::ExecutionMode::FixtureExecution
@@ -306,20 +317,43 @@ impl Store {
                     report.clone(),
                 )?
             }
-            Operation::GetManualLaunch { id, provider } => {
+            Operation::StartInteractive {
+                id,
+                provider,
+                parent_execution_id,
+                owner_pid,
+            } => {
                 if self.mode != ExecutionMode::Preparation {
                     return Err(Fault::new(
                         "execution_disabled",
-                        "Manual sessions require normal mode.",
+                        "Interactive sessions require normal mode.",
                     ));
                 }
-                let task = todo(&transaction, id)?;
-                let workspace = task_workspace::resolve(&transaction, &task)?;
-                ResponseBody::ManualLaunch {
-                    directory: workspace.path,
-                    command: self.config.agent(*provider).command,
-                }
+                execution::interactive::start(
+                    &transaction,
+                    &self.database_id,
+                    &self.config,
+                    id,
+                    *provider,
+                    parent_execution_id.as_deref(),
+                    *owner_pid,
+                )?
             }
+            Operation::InteractiveStarted { execution_id, pid } => execution::interactive::started(
+                &transaction,
+                &self.database_id,
+                execution_id,
+                *pid,
+            )?,
+            Operation::InteractiveExited {
+                execution_id,
+                exit_code,
+            } => execution::interactive::exited(
+                &transaction,
+                &self.database_id,
+                execution_id,
+                *exit_code,
+            )?,
             Operation::GetLayout => ResponseBody::Placements {
                 placements: layout::list(&transaction)?,
             },
@@ -836,7 +870,7 @@ fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
 
 const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,created_at,updated_at,
     planned,status,managed,
-    (SELECT record FROM executions WHERE workstream_id=tasks.id ORDER BY rowid DESC LIMIT 1),
+    (SELECT record FROM executions WHERE workstream_id=tasks.id AND kind='autonomous' ORDER BY rowid DESC LIMIT 1),
     checkout,task_report,
     (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id),
     (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id),

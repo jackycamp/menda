@@ -102,6 +102,18 @@ impl Phase {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Kind {
+    #[default]
+    Autonomous,
+    Interactive,
+}
+impl Execution {
+    pub(crate) fn interactive(&self) -> bool {
+        self.kind == Kind::Interactive
+    }
+}
 /// Session identity learned from the lead provider, not inferred from conversation text.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Lead {
@@ -142,6 +154,10 @@ pub(crate) struct Execution {
     pub(crate) launch_token: String,
     pub(crate) fixture: bool,
     pub(crate) scenario: Option<FixtureScenario>,
+    #[serde(default)]
+    pub(crate) kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) parent_execution_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) lead: Option<Lead>,
     pub(crate) spec: Spec,

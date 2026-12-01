@@ -1,4 +1,6 @@
 //! Durable subprocess intent, cancellation precedence, result persistence, and restart fencing.
+#[path = "interactive.rs"]
+pub(super) mod interactive;
 #[path = "lead_runs.rs"]
 mod lead;
 pub(super) use lead::{record_task_report, run, session, stop};
@@ -17,7 +19,7 @@ pub(super) fn prepare(
     scenario: FixtureScenario,
 ) -> Result<(), Fault> {
     let busy: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM executions WHERE active=1)",
+        "SELECT EXISTS(SELECT 1 FROM executions WHERE active=1 AND kind='autonomous')",
         [],
         |r| r.get(0),
     )?;
@@ -40,7 +42,7 @@ pub(super) fn prepare(
         .join("executions")
         .join(&id);
     let executable = std::env::current_exe().map_err(|e| Fault::new("execution", e.to_string()))?;
-    let execution=Execution { id:id.clone(),workstream_id:task.id.clone(),launch_token:token.clone(),fixture:true,scenario:Some(scenario),lead:None,
+    let execution=Execution { id:id.clone(),workstream_id:task.id.clone(),launch_token:token.clone(),fixture:true,kind: Default::default(), parent_execution_id: None, scenario:Some(scenario),lead:None,
         spec:Spec { executable,arguments:vec!["--fixture-child".into(),scenario.name().into(),id.clone(),token.clone(),artifacts.join("fixture-result.json").to_string_lossy().into_owned()],directory:managed.path.clone(),prompt:serde_json::json!({"fixture":true,"execution_id":id,"objective":task.objective,"acceptance":task.acceptance}).to_string(),timeout_seconds:managed.effective.step_timeout_seconds,output_limit:1024*1024,artifacts,permission:"fixed local fixture process; no provider; process-group supervision is not a filesystem sandbox".into() },
         phase:Phase::LaunchIntended,process:None,cancellation_requested:false,intended_at:timestamp()?,finished_at:None };
     transaction.execute(
@@ -141,7 +143,9 @@ fn persist(
     task.revision += 1;
     task.updated_at = timestamp()?;
     task.has_started_run |= execution.process.is_some();
-    task.execution = Some(execution.clone());
+    if !execution.interactive() {
+        task.execution = Some(execution.clone());
+    }
     // Preserve unmodeled data in historical rows while recording process state.
     transaction.execute(
         "UPDATE executions SET record=json_set(
@@ -246,7 +250,7 @@ pub(super) fn cancel(
 }
 impl Store {
     pub(crate) fn dispatch(&mut self) -> Result<crate::core::execution::Dispatch, Fault> {
-        let json:Option<String>=self.connection.query_row("SELECT record FROM executions WHERE active=1 AND (json_extract(record,'$.phase.phase')='launch_intended' OR (json_extract(record,'$.phase.phase')='cancelling' AND json_type(record,'$.process')='null'))",[],|r|r.get(0)).optional()?;
+        let json:Option<String>=self.connection.query_row("SELECT record FROM executions WHERE active=1 AND kind='autonomous' AND (json_extract(record,'$.phase.phase')='launch_intended' OR (json_extract(record,'$.phase.phase')='cancelling' AND json_type(record,'$.process')='null'))",[],|r|r.get(0)).optional()?;
         if let Some(json) = json {
             return Ok(crate::core::execution::Dispatch::Launch(Box::new(
                 serde_json::from_str(&json)?,
@@ -379,7 +383,7 @@ impl Store {
         let records = {
             let mut stmt = self
                 .connection
-                .prepare("SELECT record FROM executions WHERE active=1")?;
+                .prepare("SELECT record FROM executions WHERE active=1 AND kind='autonomous'")?;
             stmt.query_map([], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?
         };

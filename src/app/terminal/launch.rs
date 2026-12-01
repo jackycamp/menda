@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 
 use crate::adapters::codex;
 use crate::core::settings::Provider;
@@ -13,16 +13,46 @@ use crate::paths::AppPaths;
 pub(super) struct Launch {
     pub(super) program: String,
     pub(super) args: Vec<String>,
+    pub(super) session: Option<InteractiveSession>,
     pub(super) cwd: PathBuf,
 }
 
 impl Launch {
     pub(super) fn manual(id: String, provider: Provider, paths: AppPaths) -> Result<Self> {
-        let ResponseBody::ManualLaunch { directory, command } = crate::app::runtime()?.block_on(
-            client::request_existing(&paths, Operation::GetManualLaunch { id, provider }),
-        )?
+        Self::interactive(id, provider, None, paths)
+    }
+    pub(super) fn prepare(id: String, execution_id: String, paths: AppPaths) -> Result<Self> {
+        Self::interactive(id, Provider::Codex, Some(execution_id), paths)
+    }
+    fn interactive(
+        id: String,
+        provider: Provider,
+        parent_execution_id: Option<String>,
+        paths: AppPaths,
+    ) -> Result<Self> {
+        let resume = parent_execution_id.is_some();
+        let ResponseBody::InteractiveLaunch {
+            provider,
+            execution_id,
+            session_id,
+            directory,
+            command,
+        } = crate::app::runtime()?.block_on(client::request_existing(
+            &paths,
+            Operation::StartInteractive {
+                id,
+                provider,
+                parent_execution_id,
+                owner_pid: std::process::id(),
+            },
+        ))?
         else {
-            bail!("Expected the manual agent launch context.");
+            bail!("Expected the interactive launch context.")
+        };
+        let session = InteractiveSession {
+            paths,
+            id: execution_id,
+            exit_code: None,
         };
         let program = crate::paths::find_executable(&command).with_context(|| {
             format!(
@@ -30,45 +60,36 @@ impl Launch {
                 command.display()
             )
         })?;
-        Ok(Self {
-            program: program
-                .into_os_string()
-                .into_string()
-                .ok()
-                .context("Agent executable path is not UTF-8.")?,
-            // Let the native CLI handle trust and interactive defaults. Never resume a run here.
-            args: Vec::new(),
-            cwd: directory,
-        })
-    }
-
-    pub(super) fn prepare(id: String, execution_id: String, paths: AppPaths) -> Result<Self> {
-        let ResponseBody::RunSession {
-            provider,
-            session_id,
-            directory,
-            executable,
-        } = crate::app::runtime()?.block_on(client::request_existing(
-            &paths,
-            Operation::GetRunSession { id, execution_id },
-        ))?
-        else {
-            bail!("Expected the saved agent session.");
+        let instructions = crate::adapters::report_instructions();
+        let args = match provider {
+            Provider::Codex => {
+                let mut args = session_id
+                    .map(codex::resume_arguments)
+                    .unwrap_or_else(|| vec!["--no-daemon".into()]);
+                args.extend([
+                    "-c".into(),
+                    format!(
+                        "developer_instructions={}",
+                        serde_json::Value::String(instructions)
+                    ),
+                ]);
+                args
+            }
+            Provider::Claude => vec![
+                if resume { "--resume" } else { "--session-id" }.into(),
+                session_id.context("Claude session ID missing.")?,
+                "--append-system-prompt".into(),
+                instructions,
+            ],
         };
-        ensure!(
-            provider == Provider::Codex,
-            "This provider does not support interactive resume."
-        );
-        let program =
-            codex::executable(&executable).map_err(|fault| anyhow::anyhow!("{}", fault.message))?;
         Ok(Self {
             program: program
-                .into_os_string()
-                .into_string()
-                .ok()
-                .context("Codex executable path is not UTF-8.")?,
-            args: codex::resume_arguments(session_id),
+                .to_str()
+                .context("Agent executable path is not UTF-8.")?
+                .into(),
+            args,
             cwd: directory,
+            session: Some(session),
         })
     }
 
@@ -104,7 +125,42 @@ impl Launch {
                 .ok()
                 .context("Neovim executable path is not UTF-8.")?,
             args,
+            session: None,
             cwd: file.worktree.path,
         })
+    }
+}
+
+pub(super) struct InteractiveSession {
+    pub(super) paths: AppPaths,
+    pub(super) id: String,
+    pub(super) exit_code: Option<i32>,
+}
+impl InteractiveSession {
+    pub(super) fn started(&self, pid: u32) -> Result<()> {
+        crate::app::runtime()?.block_on(client::request_existing(
+            &self.paths,
+            Operation::InteractiveStarted {
+                execution_id: self.id.clone(),
+                pid,
+            },
+        ))?;
+        Ok(())
+    }
+}
+impl Drop for InteractiveSession {
+    fn drop(&mut self) {
+        let sent = crate::app::runtime().and_then(|rt| {
+            rt.block_on(client::request_existing(
+                &self.paths,
+                Operation::InteractiveExited {
+                    execution_id: self.id.clone(),
+                    exit_code: self.exit_code,
+                },
+            ))
+        });
+        if let Err(error) = sent {
+            eprintln!("menda: could not record terminal exit: {error:#}");
+        }
     }
 }
