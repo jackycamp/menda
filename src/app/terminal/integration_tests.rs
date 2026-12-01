@@ -133,6 +133,13 @@ fn program(directory: &Path, name: &str) -> PathBuf {
         r#"#!/bin/sh
 if [ "$2" != exec ] && [ "$2" != resume ]; then
     agent="${0##*/}"
+    if [ -f .sandbox-probe ]; then
+        frontend=$(cat .sandbox-probe)
+        codex sandbox -c 'sandbox_mode="workspace-write"' -- /bin/sh -c '
+            /usr/bin/python3 -c "import os,socket;socket.socket(socket.AF_UNIX).connect(os.environ[\"MENDA_SOCKET\"])" && exit 12
+            exec "$1" task blocked "Sandbox report delivered"
+        ' sh "$frontend" || exit 13
+    fi
     stty -echo
     printf '%s\n' "$$" >> "$agent-manual.pid"
     printf '%s\n' "$PWD" > "$agent-manual.cwd"
@@ -269,7 +276,7 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
         )
     });
     assert_eq!(
-        fixture.saved(&task.id).session.unwrap().attention,
+        fixture.saved(&task.id).sessions[0].attention,
         crate::core::execution::Attention::Working
     );
     click(&ctx, &mut app, "Hide");
@@ -279,12 +286,18 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
         app.terminals.shown()
             && manual_contains(app, &task.id, Provider::Claude, "manual claude READY")
     });
-    let session = fixture
-        .saved(&task.id)
-        .session
-        .expect("newest active session");
-    assert_eq!(session.provider, Provider::Claude);
-    assert_eq!(session.attention, crate::core::execution::Attention::Idle);
+    let sessions = fixture.saved(&task.id).sessions;
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0].provider, Provider::Claude);
+    assert_eq!(
+        sessions[0].attention,
+        crate::core::execution::Attention::Idle
+    );
+    assert_eq!(sessions[1].provider, Provider::Codex);
+    assert_eq!(
+        sessions[1].attention,
+        crate::core::execution::Attention::Working
+    );
     let claude = fixture.pid("claude-manual");
     assert_ne!(codex, claude);
     let workspace = fixture.repo.to_str().expect("fixture workspace");
@@ -717,4 +730,33 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
         "the stale path did not start an editor"
     );
     fs::remove_file(fixture.repo.join(".hold-run")).expect("release the fixture provider");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires codex sandbox and a built menda binary"]
+fn real_workspace_sandbox_delivers_an_interactive_report() {
+    let fixture = Fixture::new();
+    let exe = std::env::current_exe().unwrap();
+    let frontend = exe.parent().unwrap().parent().unwrap().join("menda");
+    fs::write(
+        fixture.repo.join(".sandbox-probe"),
+        frontend.to_str().unwrap(),
+    )
+    .unwrap();
+    let task = fixture.task(fixture.project(), "Probe status");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Probe status");
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(
+        &ctx,
+        &mut app,
+        "sandboxed provider reported through CLI",
+        |app| manual_contains(app, &task.id, Provider::Codex, "manual codex READY"),
+    );
+    assert_eq!(
+        fixture.saved(&task.id).task_report.unwrap().status,
+        crate::core::task_report::Status::Blocked("Sandbox report delivered".into())
+    );
 }

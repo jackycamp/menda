@@ -6,6 +6,7 @@ mod io;
 mod keys;
 mod launch;
 mod pty;
+mod reporting;
 mod scroll;
 mod selection;
 
@@ -30,8 +31,9 @@ enum Target {
 }
 
 impl Target {
-    fn open_label(&self) -> &'static str {
+    fn open_label(&self, provider: Option<Provider>) -> &'static str {
         match self {
+            Self::Run(_) if provider == Some(Provider::Claude) => "Claude Code · session open",
             Self::Run(_) => "Codex · session open",
             Self::Manual(Provider::Codex) => "Codex · manual session open",
             Self::Manual(Provider::Claude) => "Claude Code · manual session open",
@@ -63,6 +65,7 @@ struct Pending {
 }
 
 struct Session {
+    provider: Option<Provider>,
     title: String,
     terminal: Terminal,
 }
@@ -72,7 +75,7 @@ impl Session {
         if self.terminal.ended() {
             self.terminal.exit_message()
         } else {
-            target.open_label().into()
+            target.open_label(self.provider).into()
         }
     }
 }
@@ -129,16 +132,19 @@ impl Sessions {
                 Slot::Failed { .. } => continue,
             };
             match result.and_then(|launch| {
-                Terminal::start_tracked(
+                let provider = launch.session.as_ref().map(|s| s.provider);
+                let terminal = Terminal::start_tracked(
                     ctx,
                     launch.program,
                     launch.args,
                     &launch.cwd,
                     launch.session,
-                )
+                )?;
+                Ok((terminal, provider))
             }) {
-                Ok(terminal) => {
+                Ok((terminal, provider)) => {
                     *slot = Slot::Open(Session {
+                        provider,
                         title: std::mem::take(&mut pending.title),
                         terminal,
                     });
