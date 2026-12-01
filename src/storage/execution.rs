@@ -138,14 +138,6 @@ fn persist(
     status: TodoStatus,
     kind: &str,
 ) -> Result<ResponseBody, Fault> {
-    let mut task = todo(transaction, &execution.workstream_id)?;
-    task.status = status;
-    task.revision += 1;
-    task.updated_at = timestamp()?;
-    task.has_started_run |= execution.process.is_some();
-    if !execution.interactive() {
-        task.execution = Some(execution.clone());
-    }
     // Preserve unmodeled data in historical rows while recording process state.
     transaction.execute(
         "UPDATE executions SET record=json_set(
@@ -171,6 +163,20 @@ fn persist(
             execution.id
         ],
     )?;
+    let attention = match execution.phase {
+        Phase::Finished { success: true, .. } => Some(crate::core::execution::Attention::Finished),
+        Phase::Finished { .. } | Phase::Interrupted { .. } => {
+            Some(crate::core::execution::Attention::Failed)
+        }
+        _ => None,
+    };
+    if let Some(attention) = attention {
+        set_attention(transaction, &execution.id, attention)?;
+    }
+    let mut task = todo(transaction, &execution.workstream_id)?;
+    task.status = status;
+    task.revision += 1;
+    task.updated_at = timestamp()?;
     transaction.execute(
         "UPDATE tasks SET status=?1,revision=?2,updated_at=?3 WHERE id=?4",
         params![
@@ -352,7 +358,10 @@ impl Store {
                 )
             }
             Update::Inspect => unreachable!("inspection returned before transaction"),
-            Update::SessionStarted(_) | Update::TaskReport(_) | Update::Interrupted { .. } => {
+            Update::Attention(_)
+            | Update::SessionStarted(_)
+            | Update::TaskReport(_)
+            | Update::Interrupted { .. } => {
                 return Err(Fault::new(
                     "execution",
                     "Lead update on a fixture execution.",
@@ -431,4 +440,16 @@ impl Store {
         }
         Ok(())
     }
+}
+
+pub(super) fn set_attention(
+    tx: &Transaction,
+    id: &str,
+    state: crate::core::execution::Attention,
+) -> Result<(), Fault> {
+    tx.execute(
+        "UPDATE executions SET attention=?1 WHERE id=?2",
+        params![state.as_str(), id],
+    )?;
+    Ok(())
 }

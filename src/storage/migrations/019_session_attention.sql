@@ -1,0 +1,9 @@
+ALTER TABLE executions ADD COLUMN attention TEXT NOT NULL DEFAULT 'working' CHECK(attention IN ('working','waiting','idle','finished','failed'));
+UPDATE executions SET attention = CASE
+  WHEN json_extract(record,'$.phase.phase')='finished' AND json_extract(record,'$.phase.success') THEN 'finished'
+  WHEN json_extract(record,'$.phase.phase') IN ('finished','interrupted') THEN 'failed'
+  WHEN EXISTS(SELECT 1 FROM tasks WHERE json_extract(task_report,'$.run_id')=executions.id AND json_extract(task_report,'$.status.kind')='blocked') THEN 'waiting'
+  WHEN kind='interactive' THEN 'idle'
+  ELSE 'working' END;
+CREATE INDEX execution_session_order ON executions(workstream_id,active);
+PRAGMA user_version=19;

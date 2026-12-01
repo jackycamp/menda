@@ -268,6 +268,10 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
             "manual codex REPLY=codex note",
         )
     });
+    assert_eq!(
+        fixture.saved(&task.id).session.unwrap().attention,
+        crate::core::execution::Attention::Working
+    );
     click(&ctx, &mut app, "Hide");
 
     click(&ctx, &mut app, "Open Claude Code");
@@ -275,6 +279,12 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
         app.terminals.shown()
             && manual_contains(app, &task.id, Provider::Claude, "manual claude READY")
     });
+    let session = fixture
+        .saved(&task.id)
+        .session
+        .expect("newest active session");
+    assert_eq!(session.provider, Provider::Claude);
+    assert_eq!(session.attention, crate::core::execution::Attention::Idle);
     let claude = fixture.pid("claude-manual");
     assert_ne!(codex, claude);
     let workspace = fixture.repo.to_str().expect("fixture workspace");
@@ -431,7 +441,7 @@ fn task_card_reconnects_to_live_output_then_resumes_the_exact_exchange() {
     fs::write(&pending_report, format!("{report_event}\n")).expect("write fixture tool output");
     fs::rename(pending_report, fixture.repo.join(".fixture-report"))
         .expect("publish fixture tool output");
-    wait_card(&ctx, &mut app, "Task status · Blocked");
+    wait_card(&ctx, &mut app, "Task status · Waiting on you");
     wait_card(&ctx, &mut app, "Which output format do you want?");
     assert!(card_text(&ctx, &mut app, "Codex · Running"));
     let process = run.process.as_ref().expect("running provider PID");

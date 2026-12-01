@@ -46,6 +46,21 @@ impl Activity {
                 _ => RunAppearance::Unstarted,
             };
         }
+        if let Some(session) = task.session.as_ref().filter(|s| s.active) {
+            use execution::Attention;
+            activity.kind = match session.attention {
+                Attention::Waiting => Status::Waiting,
+                Attention::Working => Status::Running,
+                Attention::Idle => Status::Idle,
+                Attention::Finished => Status::Completed,
+                Attention::Failed => Status::Failed,
+            };
+            activity.run = if session.attention == Attention::Working {
+                RunAppearance::Running
+            } else {
+                RunAppearance::Started
+            };
+        }
         activity
     }
 

@@ -184,6 +184,19 @@ impl Store {
                 }
                 "RunStarted"
             }
+            Update::Attention(state) => {
+                let tx = self.connection.transaction()?;
+                super::set_attention(&tx, &run.id, state)?;
+                persist(
+                    &tx,
+                    &self.database_id,
+                    &run,
+                    todo(&tx, &run.workstream_id)?.status,
+                    "SessionAttentionChanged",
+                )?;
+                tx.commit()?;
+                return Ok(Some(run));
+            }
             Update::SessionStarted(id) => {
                 let lead = run
                     .lead
@@ -246,6 +259,16 @@ pub(in crate::storage::store) fn record_task_report(
     report
         .validate()
         .map_err(|error| Fault::new("validation", error.to_string()))?;
+    if matches!(
+        &report,
+        Report::Status(crate::core::task_report::Status::Blocked(_))
+    ) {
+        super::set_attention(
+            transaction,
+            &run.id,
+            crate::core::execution::Attention::Waiting,
+        )?;
+    }
     let mut task = todo(transaction, &run.workstream_id)?;
     let now = timestamp()?;
     let kind = match report {

@@ -137,6 +137,16 @@ pub(super) struct InteractiveSession {
     pub(super) exit_code: Option<i32>,
 }
 impl InteractiveSession {
+    pub(super) fn submitted(&self) -> Result<()> {
+        crate::app::runtime()?.block_on(client::request_existing(
+            &self.paths,
+            Operation::SessionEvent {
+                execution_id: self.id.clone(),
+                state: crate::core::execution::Attention::Working,
+            },
+        ))?;
+        Ok(())
+    }
     pub(super) fn started(&self, pid: u32) -> Result<()> {
         crate::app::runtime()?.block_on(client::request_existing(
             &self.paths,

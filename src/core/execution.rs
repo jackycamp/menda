@@ -109,6 +109,46 @@ pub(crate) enum Kind {
     Autonomous,
     Interactive,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Attention {
+    Working,
+    Waiting,
+    Idle,
+    Finished,
+    Failed,
+}
+impl Attention {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Waiting => "waiting",
+            Self::Idle => "idle",
+            Self::Finished => "finished",
+            Self::Failed => "failed",
+        }
+    }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Working => "Working",
+            Self::Waiting => "Waiting on you",
+            Self::Idle => "Idle",
+            Self::Finished => "Finished",
+            Self::Failed => "Failed",
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SessionStatus {
+    #[serde(default)]
+    pub(crate) resumable: bool,
+    pub(crate) id: String,
+    pub(crate) kind: Kind,
+    pub(crate) provider: super::settings::Provider,
+    pub(crate) attention: Attention,
+    pub(crate) active: bool,
+}
 impl Execution {
     pub(crate) fn interactive(&self) -> bool {
         self.kind == Kind::Interactive
@@ -195,6 +235,7 @@ pub(crate) enum Update {
     Inspect,
     Started(ProcessIdentity),
     SessionStarted(String),
+    Attention(Attention),
     TaskReport(super::task_report::Report),
     Interrupted {
         stopped: bool,

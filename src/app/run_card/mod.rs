@@ -19,6 +19,7 @@ use super::terminal::Sessions;
 pub(super) struct State {
     pub revision: i64,
     pub latest: Option<Summary>,
+    pub session: Option<crate::core::execution::SessionStatus>,
     pub latest_output_id: Option<i64>,
 }
 
@@ -26,6 +27,7 @@ impl State {
     pub fn saved(task: &Todo) -> Self {
         Self {
             revision: task.revision,
+            session: task.session.clone(),
             latest_output_id: task.latest_output_id,
             latest: task
                 .latest_run
@@ -191,6 +193,29 @@ impl Card {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
 
+        if let Some(session) = state.and_then(|s| s.session.as_ref()) {
+            use crate::core::execution::Kind;
+            use crate::core::settings::Provider;
+            let provider = match session.provider {
+                Provider::Codex => "Codex",
+                Provider::Claude => "Claude Code",
+            };
+            let kind = match session.kind {
+                Kind::Interactive => "Interactive",
+                Kind::Autonomous => "Autonomous",
+            };
+            ui.label(format!(
+                "{provider} · {kind} · {}",
+                session.attention.label()
+            ));
+            if connected
+                && session.kind == Kind::Interactive
+                && !session.active
+                && session.resumable
+            {
+                terminals.task_button(ui, id, &session.id, paths, title);
+            }
+        }
         if let Some(run) = latest {
             ui.label(egui::RichText::new(format!("Codex · {}", run_label(run))).strong())
                 .on_hover_text(format!("Run workspace: {}", run.directory.display()));

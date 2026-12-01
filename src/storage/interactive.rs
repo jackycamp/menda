@@ -75,7 +75,7 @@ pub(in crate::storage::store) fn start(
         intended_at: timestamp()?,
         finished_at: None,
     };
-    tx.execute("INSERT INTO executions(id,workstream_id,record,active,kind,parent_execution_id,owner_pid) VALUES(?1,?2,?3,1,'interactive',?4,?5)",params![id,task_id,serde_json::to_string(&execution)?,parent,owner_pid])?;
+    tx.execute("INSERT INTO executions(id,workstream_id,record,active,kind,parent_execution_id,owner_pid,attention) VALUES(?1,?2,?3,1,'interactive',?4,?5,'idle')",params![id,task_id,serde_json::to_string(&execution)?,parent,owner_pid])?;
     persist(tx, database, &execution, task.status, "InteractiveOpening")?;
     Ok(ResponseBody::InteractiveLaunch {
         provider,
@@ -193,4 +193,28 @@ pub(in crate::storage::store) fn reconcile(store: &mut super::Store) -> Result<b
     }
     tx.commit()?;
     Ok(changed)
+}
+
+pub(in crate::storage::store) fn attention(
+    tx: &Transaction,
+    db: &str,
+    id: &str,
+    state: crate::core::execution::Attention,
+) -> Result<ResponseBody, Fault> {
+    use crate::core::execution::Attention;
+    let run = active(tx, id)?;
+    if matches!(state, Attention::Failed | Attention::Finished) {
+        return Err(Fault::new(
+            "validation",
+            "Session event must be working, idle, or waiting.",
+        ));
+    }
+    super::set_attention(tx, id, state)?;
+    persist(
+        tx,
+        db,
+        &run,
+        todo(tx, &run.workstream_id)?.status,
+        "SessionAttentionChanged",
+    )
 }

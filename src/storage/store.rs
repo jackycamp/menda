@@ -35,7 +35,7 @@ use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
 };
 
-const SCHEMA_VERSION: u32 = 18;
+const SCHEMA_VERSION: u32 = 19;
 
 pub(super) struct Store {
     config: crate::config::Config,
@@ -216,6 +216,11 @@ impl Store {
             transaction.execute_batch(include_str!("migrations/018_interactive_sessions.sql"))?;
             transaction.commit()?;
         }
+        if version < 19 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migrations/019_session_attention.sql"))?;
+            transaction.commit()?;
+        }
         connection.execute(
             "INSERT INTO metadata(key,value) VALUES('execution_mode',?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
@@ -339,6 +344,15 @@ impl Store {
                     *owner_pid,
                 )?
             }
+            Operation::SessionEvent {
+                execution_id,
+                state,
+            } => execution::interactive::attention(
+                &transaction,
+                &self.database_id,
+                execution_id,
+                *state,
+            )?,
             Operation::InteractiveStarted { execution_id, pid } => execution::interactive::started(
                 &transaction,
                 &self.database_id,
@@ -735,6 +749,7 @@ fn create(
         checkout: None,
         execution: None,
         latest_run: None,
+        session: None,
         has_started_run: false,
         task_report: None,
         latest_output_id: None,
@@ -874,7 +889,8 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     checkout,task_report,
     (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id),
     (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id),
-    EXISTS(SELECT 1 FROM executions WHERE workstream_id=tasks.id AND json_type(record,'$.process')='object')";
+    EXISTS(SELECT 1 FROM executions WHERE workstream_id=tasks.id AND json_type(record,'$.process')='object'),
+    (SELECT json_object('resumable',json(CASE WHEN json_type(record,'$.lead.session_id')='text' THEN 'true' ELSE 'false' END),'id',id,'kind',kind,'provider',json_extract(record,'$.lead.provider'),'attention',attention,'active',json(CASE active WHEN 1 THEN 'true' ELSE 'false' END)) FROM executions WHERE workstream_id=tasks.id AND json_type(record,'$.lead')='object' ORDER BY active DESC,rowid DESC LIMIT 1)";
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
     connection
@@ -892,6 +908,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
         managed: read_json(row, 10)?,
         execution: read_json(row, 11)?,
         latest_run: None,
+        session: read_json(row, 17)?,
         has_started_run: row.get(16)?,
         task_report: read_json(row, 13)?,
         latest_output_id: row.get(14)?,
