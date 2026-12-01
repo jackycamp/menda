@@ -226,6 +226,23 @@ impl Store {
             transaction.execute_batch(include_str!("migrations/020_task_step_events.sql"))?;
             transaction.commit()?;
         }
+        // Published schemas 19 and 20 can have the original attention table.
+        // Install its additive fields without re-running the attention backfill.
+        {
+            let transaction = connection.transaction()?;
+            let has_clock: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('executions') WHERE name='attention_observed_at')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_clock {
+                transaction.execute_batch(
+                    "ALTER TABLE executions ADD COLUMN attention_observed_at INTEGER NOT NULL DEFAULT 0",
+                )?;
+            }
+            transaction.execute_batch(include_str!("migrations/task_session_status.sql"))?;
+            transaction.commit()?;
+        }
         connection.execute(
             "INSERT INTO metadata(key,value) VALUES('execution_mode',?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
