@@ -447,9 +447,15 @@ pub(super) fn set_attention(
     id: &str,
     state: crate::core::execution::Attention,
 ) -> Result<(), Fault> {
-    tx.execute(
-        "UPDATE executions SET attention=?1 WHERE id=?2",
-        params![state.as_str(), id],
-    )?;
+    set_attention_at(tx, id, state, crate::core::execution::attention_time())
+}
+pub(super) fn set_attention_at(
+    tx: &Transaction,
+    id: &str,
+    state: crate::core::execution::Attention,
+    observed_at: i64,
+) -> Result<(), Fault> {
+    tx.execute("UPDATE executions SET attention=?1,attention_observed_at=?3 WHERE id=?2 AND attention_observed_at<=?3",
+        params![state.as_str(),id,observed_at.min(crate::core::execution::attention_time())])?;
     Ok(())
 }

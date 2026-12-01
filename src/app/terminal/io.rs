@@ -24,7 +24,7 @@ const KILL_DRAIN_GRACE: Duration = Duration::from_millis(200);
 
 pub(super) enum Message {
     Input(Vec<u8>),
-    Submit(Vec<u8>),
+    Submit(Vec<u8>, i64),
     Resize(WindowSize),
     Stop,
 }
@@ -53,9 +53,7 @@ impl Io {
         let mut pty = OwnedPty(tty::new(options, size, 0)?);
         let child = pty.pid();
         if let Some(session) = &session {
-            session
-                .started(child.as_raw_nonzero().get() as u32)
-                .map_err(io::Error::other)?;
+            session.started(child.as_raw_nonzero().get() as u32);
         }
         let thread = thread::Builder::new()
             .name("menda-terminal-io".into())
@@ -184,11 +182,9 @@ fn drive<L: EventListener>(
     loop {
         loop {
             match receive.try_recv() {
-                Ok(Message::Submit(bytes)) => {
-                    if let Some(session) = session
-                        && let Err(error) = session.submitted()
-                    {
-                        eprintln!("menda: could not record terminal input: {error:#}");
+                Ok(Message::Submit(bytes, observed_at)) => {
+                    if let Some(session) = session {
+                        session.submitted(observed_at);
                     }
                     pending_input.extend(bytes);
                 }
