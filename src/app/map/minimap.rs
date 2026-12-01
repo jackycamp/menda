@@ -89,7 +89,6 @@ impl Camera {
                         ui.set_width(MAP_SIZE.x);
                         let (rect, response) = ui.allocate_exact_size(MAP_SIZE, Sense::click());
                         let painter = ui.painter_at(rect);
-                        painter.rect_filled(rect, 0.0, PANEL_BG);
                         let projection = Projection::new(world, rect);
                         if let Some(projection) = &projection {
                             for &cell in world.reserves.keys() {

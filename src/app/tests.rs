@@ -83,11 +83,15 @@ fn minimap_surface(output: &FullOutput) -> Rect {
     fn find(shape: &Shape) -> Option<Rect> {
         match shape {
             Shape::Rect(shape)
-                if (shape.rect.width() - 230.0).abs() < 1.0
-                    && (shape.rect.height() - 146.0).abs() < 1.0
+                if (shape.rect.width() - 250.0).abs() < 1.0
+                    && (170.0..210.0).contains(&shape.rect.height())
+                    && shape.rect.left() < 40.0
                     && shape.fill != Color32::TRANSPARENT =>
             {
-                Some(shape.rect)
+                Some(Rect::from_min_size(
+                    shape.rect.min + vec2(10.0, 10.0),
+                    vec2(230.0, 146.0),
+                ))
             }
             Shape::Vec(children) => children.iter().find_map(find),
             _ => None,
