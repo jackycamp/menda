@@ -3,6 +3,20 @@
 use alacritty_terminal::term::TermMode;
 use eframe::egui::{Event, Key, Modifiers};
 
+pub(super) fn is_copy(event: &Event, modifiers: Modifiers) -> bool {
+    match event {
+        // Keep plain Ctrl+C available for interruption, including with a selection.
+        Event::Copy => !(modifiers.ctrl && !modifiers.shift && !modifiers.mac_cmd),
+        Event::Key {
+            key: Key::C,
+            pressed: true,
+            modifiers,
+            ..
+        } => !modifiers.alt && (modifiers.mac_cmd || (modifiers.ctrl && modifiers.shift)),
+        _ => false,
+    }
+}
+
 pub(super) fn encode(event: &Event, mode: TermMode, modifiers: Modifiers) -> Option<Vec<u8>> {
     // egui-winit translates Linux Ctrl+C and Ctrl+X into clipboard events
     // without their own modifiers. Do not interrupt for an ordinary copy key.
@@ -99,6 +113,33 @@ pub(super) fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_shortcuts_do_not_claim_plain_control_c() {
+        let command = Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        for modifiers in [Modifiers::NONE, command, Modifiers::CTRL | Modifiers::SHIFT] {
+            assert!(is_copy(&Event::Copy, modifiers));
+        }
+        assert!(!is_copy(&Event::Copy, Modifiers::CTRL));
+        for (modifiers, copy) in [
+            (Modifiers::CTRL, false),
+            (command, true),
+            (Modifiers::CTRL | Modifiers::SHIFT, true),
+        ] {
+            let event = Event::Key {
+                key: Key::C,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            assert_eq!(is_copy(&event, modifiers), copy);
+        }
+    }
 
     #[test]
     fn only_unmodified_linux_ctrl_clipboard_events_send_control_bytes() {

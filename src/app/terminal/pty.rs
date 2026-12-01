@@ -6,6 +6,7 @@ use std::sync::{Arc, mpsc};
 
 use super::io::{Io, Message};
 use super::scroll::{self, ScrollAccumulator};
+use super::selection::SelectionInput;
 use super::{files, keys};
 use alacritty_terminal::event::{self, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -18,6 +19,7 @@ use eframe::egui::{self, Color32, FontId, Rect, Ui, vec2};
 
 const TEXT: Color32 = Color32::from_rgb(223, 227, 221);
 const BG: Color32 = Color32::BLACK;
+const SELECTION_BG: Color32 = Color32::from_rgb(49, 73, 98);
 const ANSI: [u32; 16] = [
     0x182121, 0xf27875, 0x95c58b, 0xeac784, 0x83a8df, 0xc19bd8, 0x8bc9c3, 0xdfe3dd, 0x617174,
     0xff9a96, 0xb9dea9, 0xffdda3, 0xa2c8fd, 0xe2b6f3, 0xaef1ec, 0xf7faf3,
@@ -26,6 +28,10 @@ const ANSI: [u32; 16] = [
 #[cfg(test)]
 #[path = "interaction_tests.rs"]
 mod interaction_tests;
+
+#[cfg(test)]
+#[path = "selection_tests.rs"]
+mod selection_tests;
 
 #[derive(Clone)]
 struct Listener {
@@ -82,6 +88,7 @@ pub(super) struct Terminal {
     ended: bool,
     input_id: Option<egui::Id>,
     scroll: ScrollAccumulator,
+    selection_input: SelectionInput,
 }
 
 impl Terminal {
@@ -143,6 +150,7 @@ impl Terminal {
             ended: false,
             input_id: None,
             scroll: ScrollAccumulator::default(),
+            selection_input: SelectionInput::default(),
         })
     }
 
@@ -215,7 +223,8 @@ impl Terminal {
                 fonts.row_height(&font).ceil(),
             )
         });
-        let (area, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click());
+        let (area, painter) =
+            ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         self.input_id = Some(area.id);
         let rect = area.rect.shrink(6.0);
         let pixels = ui.ctx().pixels_per_point();
@@ -245,11 +254,13 @@ impl Terminal {
             if let Some(text) = files::paths(&dropped) {
                 area.request_focus();
                 let mode = *self.grid.lock().mode();
-                self.grid.lock().scroll_display(Scroll::Bottom);
-                self.write(keys::paste(&text, mode));
+                self.input(keys::paste(&text, mode));
             }
         }
-        if area.has_focus() && !self.ended {
+        self.scroll_input(ui, &area, rect, step);
+        self.selection_input
+            .update(ui, &area, rect, step, &mut self.grid.lock());
+        if area.has_focus() {
             ui.memory_mut(|memory| {
                 memory.set_focus_lock_filter(
                     area.id,
@@ -264,53 +275,38 @@ impl Terminal {
             let mode = *self.grid.lock().mode();
             let (events, modifiers) = ui.input(|input| (input.events.clone(), input.modifiers));
             for event in &events {
-                if let Some(bytes) = keys::encode(event, mode, modifiers) {
-                    self.grid.lock().scroll_display(Scroll::Bottom);
-                    self.write(bytes);
-                }
-            }
-        }
-        if area.hovered() {
-            let scroll = ui.input(|input| input.raw_scroll_delta.y);
-            let lines = self.scroll.lines(scroll, step.y);
-            if lines != 0 {
-                let mode = *self.grid.lock().mode();
-                let modifiers = ui.input(|input| input.modifiers);
-                if mode.intersects(TermMode::MOUSE_MODE) && !modifiers.shift && !self.ended {
-                    if let Some(pointer) = area.hover_pos() {
-                        let column = ((pointer.x - rect.left()) / step.x)
-                            .floor()
-                            .clamp(0.0, f32::from(size.cols - 1))
-                            as usize;
-                        let row = ((pointer.y - rect.top()) / step.y)
-                            .floor()
-                            .clamp(0.0, f32::from(size.rows - 1))
-                            as i32;
-                        let point = alacritty_terminal::index::Point::new(
-                            alacritty_terminal::index::Line(row),
-                            alacritty_terminal::index::Column(column),
-                        );
-                        self.write(scroll::mouse_wheel(lines, point, modifiers, mode));
+                if keys::is_copy(event, modifiers) {
+                    if let Some(text) = self
+                        .grid
+                        .lock()
+                        .selection_to_string()
+                        .filter(|text| !text.is_empty())
+                    {
+                        ui.ctx().copy_text(text);
                     }
-                } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
-                    && !modifiers.shift
-                    && !self.ended
+                } else if !self.ended
+                    && let Some(bytes) = keys::encode(event, mode, modifiers)
                 {
-                    let key = if lines > 0 {
-                        egui::Key::ArrowUp
-                    } else {
-                        egui::Key::ArrowDown
-                    };
-                    if let Some(bytes) = keys::key_bytes(key, egui::Modifiers::NONE, mode) {
-                        self.write(bytes.repeat(lines.unsigned_abs().min(64) as usize));
-                    }
-                } else {
-                    self.grid.lock().scroll_display(Scroll::Delta(lines));
+                    self.input(bytes);
                 }
             }
-        } else {
-            self.scroll = ScrollAccumulator::default();
         }
+        area.context_menu(|ui| {
+            let text = self
+                .grid
+                .lock()
+                .selection_to_string()
+                .filter(|text| !text.is_empty());
+            if ui
+                .add_enabled(text.is_some(), egui::Button::new("Copy"))
+                .clicked()
+            {
+                if let Some(text) = text {
+                    ui.ctx().copy_text(text);
+                }
+                ui.close_menu();
+            }
+        });
         painter.rect_filled(area.rect, 6.0, BG);
         let painter = painter.with_clip_rect(rect);
         let (cells, cursor) = self.visible_cells();
@@ -340,14 +336,58 @@ impl Terminal {
         }
     }
 
+    fn scroll_input(&mut self, ui: &Ui, area: &egui::Response, rect: Rect, step: egui::Vec2) {
+        if area.hovered() {
+            let scroll = ui.input(|input| input.raw_scroll_delta.y);
+            let lines = self.scroll.lines(scroll, step.y);
+            if lines != 0 {
+                let mode = *self.grid.lock().mode();
+                let modifiers = ui.input(|input| input.modifiers);
+                if mode.intersects(TermMode::MOUSE_MODE) && !modifiers.shift && !self.ended {
+                    if let Some(pointer) = area.hover_pos() {
+                        let column = ((pointer.x - rect.left()) / step.x)
+                            .floor()
+                            .clamp(0.0, f32::from(self.size.cols - 1))
+                            as usize;
+                        let row = ((pointer.y - rect.top()) / step.y)
+                            .floor()
+                            .clamp(0.0, f32::from(self.size.rows - 1))
+                            as i32;
+                        let point = alacritty_terminal::index::Point::new(
+                            alacritty_terminal::index::Line(row),
+                            alacritty_terminal::index::Column(column),
+                        );
+                        self.write(scroll::mouse_wheel(lines, point, modifiers, mode));
+                    }
+                } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+                    && !modifiers.shift
+                    && !self.ended
+                {
+                    let key = if lines > 0 {
+                        egui::Key::ArrowUp
+                    } else {
+                        egui::Key::ArrowDown
+                    };
+                    if let Some(bytes) = keys::key_bytes(key, egui::Modifiers::NONE, mode) {
+                        self.write(bytes.repeat(lines.unsigned_abs().min(64) as usize));
+                    }
+                } else {
+                    self.grid.lock().scroll_display(Scroll::Delta(lines));
+                }
+            }
+        } else {
+            self.scroll = ScrollAccumulator::default();
+        }
+    }
+
     fn visible_cells(&self) -> (Vec<Cell>, Option<(usize, i32)>) {
         let term = self.grid.lock();
         let content = term.renderable_content();
         let offset = content.display_offset as i32;
-        let cursor = content.cursor;
-        let cursor = (cursor.shape != alacritty_terminal::vte::ansi::CursorShape::Hidden
+        let render_cursor = content.cursor;
+        let cursor = (render_cursor.shape != alacritty_terminal::vte::ansi::CursorShape::Hidden
             && offset == 0)
-            .then_some((cursor.point.column.0, cursor.point.line.0));
+            .then_some((render_cursor.point.column.0, render_cursor.point.line.0));
         let cells = content
             .display_iter
             .filter_map(|item| {
@@ -359,6 +399,13 @@ impl Terminal {
                 let mut bg = resolve(item.bg, content.colors);
                 if flags.contains(Flags::INVERSE) {
                     std::mem::swap(&mut fg, &mut bg);
+                }
+                let selected = content.selection.is_some_and(|selection| {
+                    selection.contains_cell(&item, render_cursor.point, render_cursor.shape)
+                });
+                if selected {
+                    fg = TEXT;
+                    bg = SELECTION_BG;
                 }
                 let text = (!flags.contains(Flags::HIDDEN) && item.c != ' ').then(|| {
                     let mut text = item.c.to_string();
@@ -377,7 +424,7 @@ impl Terminal {
                     bg,
                     underline,
                     wide: flags.contains(Flags::WIDE_CHAR),
-                    dim: flags.contains(Flags::DIM),
+                    dim: !selected && flags.contains(Flags::DIM),
                 })
             })
             .collect();
@@ -395,6 +442,18 @@ impl Terminal {
             text.push(data.c);
         }
         text
+    }
+
+    fn input(&self, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        {
+            let mut term = self.grid.lock();
+            term.selection = None;
+            term.scroll_display(Scroll::Bottom);
+        }
+        self.write(bytes);
     }
 
     fn write(&self, bytes: Vec<u8>) {

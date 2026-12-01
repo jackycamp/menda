@@ -6,6 +6,7 @@ mod keys;
 mod launch;
 mod pty;
 mod scroll;
+mod selection;
 
 use std::collections::HashMap;
 use std::sync::mpsc;
