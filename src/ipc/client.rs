@@ -296,6 +296,26 @@ pub(crate) fn mode_args(
 
 /// Return false only when the daemon socket is unavailable before delivery.
 pub(crate) async fn send_agent_operation(socket: &Path, operation: Operation) -> Result<bool> {
+    let request = new_request(operation);
+    match deliver(socket, &request).await? {
+        Delivery::Denied => match std::env::var_os(super::mailbox::MAILBOX_ENV) {
+            Some(path) => super::mailbox::send(&path, &request).await,
+            None => Ok(false),
+        },
+        Delivery::Offline => Ok(false),
+        Delivery::Saved => Ok(true),
+    }
+}
+
+pub(super) enum Delivery {
+    Saved,
+    Offline,
+    Denied,
+}
+
+/// A connect failure is safe to retry through another transport. After connect,
+/// any failure can mean that the daemon committed the request and lost its reply.
+pub(super) async fn deliver(socket: &Path, request: &Request) -> Result<Delivery> {
     let stream = match UnixStream::connect(socket).await {
         Ok(stream) => stream,
         Err(error)
@@ -304,13 +324,16 @@ pub(crate) async fn send_agent_operation(socket: &Path, operation: Operation) ->
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            return Ok(false);
+            return Ok(Delivery::Offline);
+        }
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            return Ok(Delivery::Denied);
         }
         Err(error) => return Err(error.into()),
     };
-    match exchange_on(stream, &new_request(operation)).await?.body {
+    match exchange_on(stream, request).await?.body {
         ResponseBody::Error { message, .. } => bail!("{message}"),
-        ResponseBody::Mutation { .. } => Ok(true),
+        ResponseBody::Mutation { .. } => Ok(Delivery::Saved),
         _ => bail!("unexpected report response"),
     }
 }

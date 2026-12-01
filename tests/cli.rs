@@ -11,6 +11,8 @@ fn task_reports_write_one_record_without_opening_application_data() {
         command
             .current_dir(directory.path())
             .env("HOME", directory.path())
+            .env_remove("MENDA_SOCKET")
+            .env_remove("MENDA_REPORT_MAILBOX")
             .env("MENDA_EXECUTION_ID", run);
         command
     };
@@ -282,6 +284,8 @@ fn task_output_rejects_invalid_references_without_creating_app_data() {
         let result = Command::new(env!("CARGO_BIN_EXE_menda"))
             .current_dir(directory.path())
             .env("HOME", directory.path())
+            .env_remove("MENDA_SOCKET")
+            .env_remove("MENDA_REPORT_MAILBOX")
             .env("MENDA_EXECUTION_ID", "01900000-0000-7000-8000-000000000002")
             .args(["task", "output"])
             .args(&args)
@@ -301,6 +305,8 @@ fn task_set_workflow_reads_one_bounded_strict_document() {
         let mut child = Command::new(env!("CARGO_BIN_EXE_menda"))
             .current_dir(directory.path())
             .env("HOME", directory.path())
+            .env_remove("MENDA_SOCKET")
+            .env_remove("MENDA_REPORT_MAILBOX")
             .env("MENDA_EXECUTION_ID", run)
             .args(["task", "set-workflow"])
             .stdin(Stdio::piped())

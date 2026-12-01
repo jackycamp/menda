@@ -78,7 +78,20 @@ fn execute(
         return Err("launch intent no longer permits spawn".into());
     }
     let (mut stdout_log, mut stderr_log) = artifacts::prepare(execution)?;
-    let mut child = Command::new(&execution.spec.executable)
+    let mailbox = if execution.lead.is_some() {
+        Some(
+            crate::ipc::mailbox::Mailbox::start(socket.into(), execution.id.clone())
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
+    let mut command = Command::new(&execution.spec.executable);
+    command.env_remove(crate::ipc::mailbox::MAILBOX_ENV);
+    if let Some(mailbox) = &mailbox {
+        command.env(crate::ipc::mailbox::MAILBOX_ENV, mailbox.path());
+    }
+    let mut child = command
         .args(&execution.spec.arguments)
         .current_dir(&execution.spec.directory)
         .env(crate::core::task_report::SOCKET_ENV, socket)

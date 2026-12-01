@@ -50,7 +50,7 @@ while not (root / "release").exists():
     if not reporting and (root / "report").exists():
         reporting = True
         update = report("update", "The existing checks pass.")
-        blocked = report("blocked", "Which output format do you want?")
+        blocked = report("blocked", "Which output format do you want?", offline=True)
         fake = report("update", "Do not save this report.", offline=True)
         emit(type="item.completed", item=command_result(update))
         emit(type="item.completed", item=command_result(blocked))
