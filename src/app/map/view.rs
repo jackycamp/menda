@@ -80,8 +80,7 @@ impl Map {
                 self.camera
                     .show(ui, &self.world, self.selected, animation_time)
             });
-        self.camera
-            .show_minimap(ctx, &self.world, canvas.response.rect);
+        self.camera.show_minimap(ctx, &self.world);
         canvas.inner
     }
 

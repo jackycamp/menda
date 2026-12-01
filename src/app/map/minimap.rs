@@ -2,16 +2,42 @@
 
 use eframe::egui::{self, Align2, Color32, Frame, Rect, Sense, Stroke, vec2};
 
-use super::{CORNERS, Camera, DEFAULT_SCALE, PROJECT_COLORS, TILT, World, basis, tile_color};
+use super::{CORNERS, Camera, DEFAULT_SCALE, TILT, World, basis};
 
 const MAP_SIZE: egui::Vec2 = vec2(230.0, 146.0);
-const PANEL_BG: Color32 = Color32::from_rgb(23, 29, 27);
-const MAP_BG: Color32 = Color32::from_rgb(31, 40, 36);
-const BORDER: Color32 = Color32::from_rgb(155, 130, 82);
+const PANEL_BG: Color32 = Color32::from_gray(18);
+const BORDER: Color32 = Color32::from_gray(70);
+const RESERVED_HEX: Color32 = Color32::from_gray(48);
+const OCCUPIED_HEX: Color32 = Color32::from_gray(92);
+const VIEW_BORDER: Color32 = Color32::from_gray(190);
 
 struct Projection {
     center: egui::Vec2,
     scale: f32,
+}
+
+fn settings_button(ui: &mut egui::Ui) {
+    let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+    let painter = ui.painter_at(rect);
+    let center = rect.center();
+    let points: [egui::Pos2; 6] = std::array::from_fn(|index| {
+        let angle = -std::f32::consts::FRAC_PI_2 + index as f32 * std::f32::consts::TAU / 6.0;
+        center + vec2(angle.cos(), angle.sin()) * 14.0
+    });
+    painter.add(egui::Shape::convex_polygon(
+        points.to_vec(),
+        Color32::from_gray(if response.hovered() { 62 } else { 38 }),
+        Stroke::new(1.0, Color32::from_gray(105)),
+    ));
+    let icon = Stroke::new(1.8, Color32::from_gray(190));
+    for index in 0..8 {
+        let angle = index as f32 * std::f32::consts::TAU / 8.0;
+        let direction = vec2(angle.cos(), angle.sin());
+        painter.line_segment([center + direction * 6.0, center + direction * 9.0], icon);
+    }
+    painter.circle_stroke(center, 5.0, icon);
+    painter.circle_filled(center, 1.6, Color32::from_gray(190));
+    response.on_hover_text("Settings");
 }
 
 impl Projection {
@@ -43,13 +69,8 @@ impl Projection {
 
 impl Camera {
     /// Draw the overlay after the canvas so it receives pointer input first.
-    pub(in crate::app::map) fn show_minimap(
-        &mut self,
-        ctx: &egui::Context,
-        world: &World,
-        canvas: Rect,
-    ) {
-        egui::Area::new(egui::Id::new("map-minimap"))
+    pub(in crate::app::map) fn show_minimap(&mut self, ctx: &egui::Context, world: &World) {
+        let panel = egui::Area::new(egui::Id::new("map-minimap"))
             .anchor(Align2::LEFT_BOTTOM, [18.0, -18.0])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
@@ -66,64 +87,34 @@ impl Camera {
                     })
                     .show(ui, |ui| {
                         ui.set_width(MAP_SIZE.x);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("WORLD MAP")
-                                    .small()
-                                    .strong()
-                                    .color(BORDER),
-                            );
-                            ui.add_space(73.0);
-                            ui.button("⚙ Settings").on_hover_text("Settings");
-                        });
                         let (rect, response) = ui.allocate_exact_size(MAP_SIZE, Sense::click());
                         let painter = ui.painter_at(rect);
-                        painter.rect_filled(rect, 2.0, MAP_BG);
+                        painter.rect_filled(rect, 0.0, PANEL_BG);
                         let projection = Projection::new(world, rect);
                         if let Some(projection) = &projection {
-                            for (&cell, &owner) in &world.reserves {
+                            for &cell in world.reserves.keys() {
                                 let center = projection.point(rect, basis(cell));
                                 let points = CORNERS
                                     .map(|(x, y)| center + projection.scale * vec2(x, y * TILT));
                                 painter.add(egui::Shape::convex_polygon(
                                     points.to_vec(),
-                                    PROJECT_COLORS[world.projects[owner].color]
-                                        .gamma_multiply(0.45),
+                                    RESERVED_HEX,
                                     Stroke::NONE,
                                 ));
                             }
-                            for (&cell, tile) in &world.tiles {
+                            for &cell in world.tiles.keys() {
                                 let center = projection.point(rect, basis(cell));
                                 let points = CORNERS
                                     .map(|(x, y)| center + projection.scale * vec2(x, y * TILT));
-                                let activity = tile.task.map(|index| &world.tasks[index].activity);
                                 painter.add(egui::Shape::convex_polygon(
                                     points.to_vec(),
-                                    tile_color(
-                                        activity,
-                                        PROJECT_COLORS[world.projects[tile.project].color],
-                                    ),
-                                    Stroke::new(0.5, Color32::from_rgb(205, 190, 148)),
+                                    OCCUPIED_HEX,
+                                    Stroke::new(0.5, Color32::from_gray(120)),
                                 ));
                             }
-                            let half_view = canvas.size() * (0.5 / self.scale);
                             let center = projection.point(rect, self.center);
-                            let viewport = Rect::from_center_size(
-                                center,
-                                half_view * (2.0 * projection.scale),
-                            );
-                            if let Some(visible) = viewport
-                                .intersect(rect)
-                                .is_positive()
-                                .then(|| viewport.intersect(rect))
-                            {
-                                painter.rect_stroke(
-                                    visible,
-                                    1.0,
-                                    Stroke::new(1.5, Color32::from_rgb(244, 218, 151)),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
+                            painter.circle_stroke(center, 5.0, Stroke::new(1.2, VIEW_BORDER));
+                            painter.circle_filled(center, 1.5, VIEW_BORDER);
                             if response.clicked()
                                 && let Some(pointer) = response.interact_pointer_pos()
                             {
@@ -139,12 +130,6 @@ impl Camera {
                                 Color32::from_gray(160),
                             );
                         }
-                        painter.rect_stroke(
-                            rect,
-                            2.0,
-                            Stroke::new(1.0, BORDER.gamma_multiply(0.6)),
-                            egui::StrokeKind::Inside,
-                        );
                         ui.label(
                             egui::RichText::new(format!(
                                 "Zoom {:.0}%",
@@ -156,5 +141,12 @@ impl Camera {
                         );
                     });
             });
+        egui::Area::new(egui::Id::new("map-settings"))
+            .fixed_pos(egui::pos2(
+                panel.response.rect.left(),
+                panel.response.rect.top() - 38.0,
+            ))
+            .order(egui::Order::Foreground)
+            .show(ctx, settings_button);
     }
 }
