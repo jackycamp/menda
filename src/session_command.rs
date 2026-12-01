@@ -7,6 +7,7 @@ use std::io::Read;
 use std::path::Path;
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
+    let observed_at = crate::core::execution::attention_time();
     let [event, state, extra @ ..] = args else {
         bail!("usage: menda session event working|waiting|idle")
     };
@@ -48,6 +49,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         std::env::var(EXECUTION_ID_ENV).context("run this command inside a Menda terminal")?;
     let socket = std::env::var_os(SOCKET_ENV).context("missing Menda socket")?;
     let operation = Operation::SessionEvent {
+        observed_at: Some(observed_at),
         execution_id,
         state,
         provider_session_id,

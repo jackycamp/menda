@@ -118,6 +118,14 @@ pub(crate) enum Attention {
     Finished,
     Failed,
 }
+/// Signals cross processes. Capture the time at observation, before queuing delivery.
+pub(crate) fn attention_time() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        .min(i64::MAX as u128) as i64
+}
 impl Attention {
     pub(crate) fn as_str(self) -> &'static str {
         match self {

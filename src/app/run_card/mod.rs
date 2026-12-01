@@ -20,9 +20,9 @@ use super::terminal::Sessions;
 pub(super) struct State {
     pub revision: i64,
     pub latest: Option<Summary>,
-    pub session: Option<crate::core::execution::SessionStatus>,
     pub latest_step_event_id: Option<i64>,
     pub latest_workflow_id: Option<i64>,
+    pub sessions: Vec<crate::core::execution::SessionStatus>,
     pub latest_output_id: Option<i64>,
 }
 
@@ -30,9 +30,9 @@ impl State {
     pub fn saved(task: &Todo) -> Self {
         Self {
             revision: task.revision,
-            session: task.session.clone(),
             latest_step_event_id: task.latest_step_event_id,
             latest_workflow_id: task.latest_workflow_id,
+            sessions: task.sessions.clone(),
             latest_output_id: task.latest_output_id,
             latest: task
                 .latest_run
@@ -199,7 +199,8 @@ impl Card {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
 
-        if let Some(session) = state.and_then(|s| s.session.as_ref()) {
+        let sessions = state.map_or(&[][..], |state| state.sessions.as_slice());
+        for session in sessions {
             use crate::core::execution::Kind;
             use crate::core::settings::Provider;
             let provider = match session.provider {
@@ -210,10 +211,18 @@ impl Card {
                 Kind::Interactive => "Interactive",
                 Kind::Autonomous => "Autonomous",
             };
-            ui.label(format!(
-                "{provider} · {kind} · {}",
-                session.attention.label()
-            ));
+            let mut label = format!("{provider} · {kind} · {}", session.attention.label());
+            if sessions.iter().any(|other| {
+                other.id != session.id
+                    && other.kind == session.kind
+                    && other.provider == session.provider
+            }) {
+                label.push_str(&format!(
+                    " · {}",
+                    session.id.chars().take(8).collect::<String>()
+                ));
+            }
+            ui.label(label).on_hover_text(&session.id);
             if connected
                 && session.kind == Kind::Interactive
                 && !session.active

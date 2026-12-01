@@ -728,7 +728,7 @@ fn manual_launch_uses_the_saved_workspace_and_creates_an_interactive_execution()
                 command,
                 Operation::StartInteractive {
                     parent_execution_id: None,
-                    owner_pid: i32::MAX as u32,
+                    owner_pid: std::process::id(),
                     id: saved.id.clone(),
                     provider,
                 },
@@ -785,7 +785,10 @@ fn manual_launch_uses_the_saved_workspace_and_creates_an_interactive_execution()
     );
     let interrupted:i64=store.connection.query_row("SELECT count(*) FROM executions WHERE kind='interactive' AND active=0 AND json_extract(record,'$.phase.phase')='interrupted'",[],|row|row.get(0)).unwrap();
     assert_eq!(interrupted, 2);
-    let session = todo(&store.connection, &saved.id).unwrap().session.unwrap();
+    let session = todo(&store.connection, &saved.id)
+        .unwrap()
+        .sessions
+        .remove(0);
     assert_eq!(session.attention, crate::core::execution::Attention::Failed);
     assert!(!session.active);
     let bindings: u32 = store

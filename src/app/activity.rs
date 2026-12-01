@@ -46,7 +46,7 @@ impl Activity {
                 _ => RunAppearance::Unstarted,
             };
         }
-        if let Some(session) = task.session.as_ref().filter(|s| s.active) {
+        if let Some(session) = task.sessions.first().filter(|s| s.active) {
             use execution::Attention;
             activity.kind = match session.attention {
                 Attention::Waiting => Status::Waiting,
