@@ -151,6 +151,9 @@ impl Terminal {
         };
         if let Some(session) = &session {
             if let Some(mailbox) = &session.mailbox {
+                options
+                    .env
+                    .insert(crate::ipc::mailbox::KEY_ENV.into(), mailbox.key.clone());
                 options.env.insert(
                     crate::ipc::mailbox::MAILBOX_ENV.into(),
                     mailbox
