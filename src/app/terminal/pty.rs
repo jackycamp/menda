@@ -305,6 +305,7 @@ impl Terminal {
                     ui.ctx().copy_text(text);
                 }
                 ui.close_menu();
+                area.request_focus();
             }
         });
         painter.rect_filled(area.rect, 6.0, BG);

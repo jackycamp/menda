@@ -196,6 +196,83 @@ fn a_drag_within_one_frame_keeps_its_original_anchor() {
 }
 
 #[test]
+fn context_menu_copy_restores_keyboard_focus_for_paste() {
+    let directory = tempfile::tempdir().expect("private workspace");
+    let ctx = egui::Context::default();
+    let mut terminal = start(
+        &ctx,
+        directory.path(),
+        r"stty raw -echo; printf 'alpha beta'; dd bs=1 of=input.bin 2>/dev/null",
+    );
+    wait_for(&mut terminal, |terminal| {
+        terminal.test_text().contains("alpha beta")
+    });
+    let (_, rect, step) = frame(&ctx, &mut terminal, RawInput::default());
+    drag(
+        &ctx,
+        &mut terminal,
+        rect.min + step * 0.1,
+        rect.min + vec2(step.x * 5.1, step.y * 0.1),
+    );
+    let at = rect.min + vec2(50.0, 40.0);
+    for pressed in [true, false] {
+        frame(
+            &ctx,
+            &mut terminal,
+            RawInput {
+                events: vec![
+                    Event::PointerMoved(at),
+                    Event::PointerButton {
+                        pos: at,
+                        button: PointerButton::Secondary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+    }
+    let (output, _, _) = frame(&ctx, &mut terminal, RawInput::default());
+    let copy_at = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Copy" => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+        .expect("visible Copy menu item");
+    let mut clipboard = None;
+    for pressed in [true, false] {
+        let (output, _, _) = frame(
+            &ctx,
+            &mut terminal,
+            RawInput {
+                events: vec![Event::PointerMoved(copy_at), button(copy_at, pressed)],
+                ..Default::default()
+            },
+        );
+        clipboard = copied(output).or(clipboard);
+    }
+    assert_eq!(clipboard.as_deref(), Some("alpha"));
+    assert!(terminal.has_keyboard_focus(&ctx));
+    frame(
+        &ctx,
+        &mut terminal,
+        RawInput {
+            events: vec![Event::Paste("pasted".into())],
+            ..Default::default()
+        },
+    );
+    let input = directory.path().join("input.bin");
+    wait_for(&mut terminal, |_| {
+        fs::read(&input).is_ok_and(|bytes| bytes == b"pasted")
+    });
+}
+
+#[test]
 fn copy_from_scrollback_keeps_the_view_at_its_current_position() {
     let directory = tempfile::tempdir().expect("private workspace");
     let ctx = egui::Context::default();
