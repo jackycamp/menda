@@ -188,7 +188,7 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
     store
         .connection
         .execute_batch(
-            "DROP INDEX one_execution_slot; DROP INDEX execution_session_order; ALTER TABLE executions DROP COLUMN attention; ALTER TABLE executions DROP COLUMN owner_pid; ALTER TABLE executions DROP COLUMN kind; ALTER TABLE executions DROP COLUMN parent_execution_id; CREATE UNIQUE INDEX one_execution_slot ON executions(active) WHERE active=1; DROP TABLE task_workflows;
+            "DROP INDEX one_execution_slot; DROP INDEX execution_session_order; ALTER TABLE executions DROP COLUMN attention; ALTER TABLE executions DROP COLUMN owner_pid; ALTER TABLE executions DROP COLUMN kind; ALTER TABLE executions DROP COLUMN parent_execution_id; CREATE UNIQUE INDEX one_execution_slot ON executions(active) WHERE active=1; DROP TABLE task_step_events; DROP TABLE task_workflows;
          DROP TABLE task_outputs;
          ALTER TABLE tasks RENAME TO todos;
          ALTER TABLE todos DROP COLUMN task_report;

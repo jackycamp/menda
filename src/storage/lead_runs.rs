@@ -294,6 +294,11 @@ pub(in crate::storage::store) fn record_task_report(
             )?);
             "TaskOutputReported"
         }
+        Report::Step(crate::core::task_report::StepReport::Step { id, state }) => {
+            transaction.execute("INSERT INTO task_step_events(task_id,run_id,step_id,state,reported_at) VALUES(?1,?2,?3,?4,?5)",params![task.id,run.id,id,serde_json::to_value(state)?.as_str(),now])?;
+            task.latest_step_event_id = Some(transaction.last_insert_rowid());
+            "TaskStepReported"
+        }
         Report::Workflow(WorkflowReport::SetWorkflow(plan)) => {
             task.latest_workflow_id = Some(super::super::task_workflows::append(
                 transaction,

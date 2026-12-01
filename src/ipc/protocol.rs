@@ -132,6 +132,9 @@ pub(crate) enum Operation {
         id: String,
         output_id: i64,
     },
+    GetTaskPlan {
+        id: String,
+    },
     GetTaskWorkflows {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -288,6 +291,9 @@ pub(crate) enum ResponseBody {
     },
     TaskOutput {
         output: crate::core::task_output::SavedOutput,
+    },
+    TaskPlan {
+        graph: Option<crate::core::task_plan::Graph>,
     },
     TaskWorkflows {
         workflows: Vec<crate::core::task_plan::SavedPlan>,

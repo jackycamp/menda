@@ -21,6 +21,7 @@ pub(super) struct State {
     pub revision: i64,
     pub latest: Option<Summary>,
     pub session: Option<crate::core::execution::SessionStatus>,
+    pub latest_step_event_id: Option<i64>,
     pub latest_workflow_id: Option<i64>,
     pub latest_output_id: Option<i64>,
 }
@@ -30,6 +31,7 @@ impl State {
         Self {
             revision: task.revision,
             session: task.session.clone(),
+            latest_step_event_id: task.latest_step_event_id,
             latest_workflow_id: task.latest_workflow_id,
             latest_output_id: task.latest_output_id,
             latest: task
@@ -230,7 +232,7 @@ impl Card {
         self.plan.show(
             ui,
             id,
-            state.and_then(|state| state.latest_workflow_id),
+            state.and_then(|s| s.latest_workflow_id.map(|id| (id, s.latest_step_event_id))),
             paths,
         );
         if let Some(run) = latest {

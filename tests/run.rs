@@ -72,6 +72,21 @@ while not (root / "release").exists():
         emit(type="item.completed", item=command_result(false_output, type="agent_message"))
         emit(type="item.completed", item=command_result(false_output, exit_code=1))
         emit(type="item.completed", item=command_result(report("output", "branch", "foreign", run_id=str(uuid.UUID(int=0)), offline=True)))
+    if (root / "step-scenario").exists() and not (root / "checkpoint").exists():
+        report("set-workflow", document=json.dumps({"steps":[{"id":"build","name":"Build"},{"id":"review","name":"Review","depends_on":["build"]}]}))
+        report("step","build","started")
+        report("step","build","done")
+        report("step","review","blocked")
+        report("blocked","Please review.")
+        report("step","later","failed")
+        (root / "checkpoint").touch()
+    if (root / "revise").exists() and not (root / "revised").exists():
+        report("set-workflow", document=json.dumps({"steps":[{"id":"later","name":"Test"},{"id":"build","name":"Compile"}]}))
+        (root / "revised").touch()
+    if (root / "finish-steps").exists() and not (root / "steps-done").exists():
+        report("step","later","started")
+        report("step","later","done")
+        (root / "steps-done").touch()
     if not workflows_reported and (root / "workflows").exists():
         workflows_reported = True
         if (root / "retain-result").exists():
@@ -352,7 +367,7 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
     assert!(instructions.contains("Do not report routine progress."));
     assert!(instructions.contains("task output file PATH [LINE]"));
     assert!(instructions.contains("task set-workflow"));
-    assert!(instructions.contains("Plans are optional."));
+    assert!(instructions.contains("Send the plan before delegating"));
     assert_eq!(&args[11..], ["-"]);
 
     assert_eq!(session(&daemon, &task, &execution)["code"], "busy");
@@ -1050,5 +1065,61 @@ fn provider_hook_command_updates_the_interactive_session() {
         assert!(reply.stdout.is_empty());
         assert_eq!(status(&daemon, &task)["session"]["attention"], state);
     }
+    daemon.stop();
+}
+
+#[test]
+fn reported_steps_follow_the_task_across_plan_revisions() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Track plan progress", [0, 0]);
+    run(&daemon, &task, "step-run");
+    let execution = running(&daemon, &task);
+    let root = daemon
+        .directory
+        .path()
+        .join(execution["id"].as_str().unwrap());
+    let graph = || {
+        daemon
+            .client()
+            .call(&json!({"version":9,"request_id":"graph","kind":"get_task_plan","id":task["id"]}))
+            ["graph"]
+            .clone()
+    };
+    let advance = |signal: &str, ack: &str| {
+        fs::write(root.join(signal), "").unwrap();
+        let start = Instant::now();
+        while !root.join(ack).exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "provider failed to acknowledge {signal}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    advance("step-scenario", "checkpoint");
+    assert_eq!(
+        graph()["states"],
+        json!({"build":"done","review":"blocked"})
+    );
+    let saved = status(&daemon, &task);
+    assert_eq!(saved["session"]["attention"], "waiting");
+    let marker = saved["latest_step_event_id"].as_i64().unwrap();
+    advance("revise", "revised");
+    let revised = graph();
+    assert_eq!(revised["workflow"]["revision"], 2);
+    assert_eq!(revised["states"], json!({"build":"done","later":"failed"}));
+    advance("finish-steps", "steps-done");
+    assert_eq!(graph()["states"], json!({"build":"done","later":"done"}));
+    assert!(
+        status(&daemon, &task)["latest_step_event_id"]
+            .as_i64()
+            .unwrap()
+            > marker
+    );
+    release(&daemon, &execution);
+    assert_eq!(
+        wait(&daemon, &task, |r| r["phase"]["phase"] == "finished")["phase"]["success"],
+        true
+    );
     daemon.stop();
 }

@@ -47,7 +47,9 @@ pub(crate) fn run_arguments(agent: &Agent) -> Vec<String> {
         };
         args.extend(["-c".into(), format!("model_reasoning_effort={name:?}")]);
     }
-    let instructions = serde_json::Value::String(super::report_instructions());
+    let instructions = serde_json::Value::String(super::report_instructions(
+        crate::core::execution::Kind::Autonomous,
+    ));
     args.extend([
         "-c".into(),
         format!("developer_instructions={instructions}"),

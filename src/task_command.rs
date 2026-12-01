@@ -14,6 +14,14 @@ use crate::core::task_report::{
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
     let report = match args {
+        [command, id, state] if command == "step" => {
+            let state = serde_json::from_value(serde_json::Value::String(state.clone()))
+                .context("expected started, done, failed, or blocked")?;
+            Report::Step(task_report::StepReport::Step {
+                id: id.clone(),
+                state,
+            })
+        }
         [command, message] if command == "update" => {
             Report::Status(Status::Update(message.to_owned()))
         }

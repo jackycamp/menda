@@ -61,7 +61,8 @@ impl Launch {
                 command.display()
             )
         })?;
-        let instructions = crate::adapters::report_instructions();
+        let instructions =
+            crate::adapters::report_instructions(crate::core::execution::Kind::Interactive);
         let mut args = match provider {
             Provider::Codex => {
                 let mut args = session_id
