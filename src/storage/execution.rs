@@ -1,7 +1,7 @@
 //! Durable subprocess intent, cancellation precedence, result persistence, and restart fencing.
 #[path = "lead_runs.rs"]
 mod lead;
-pub(super) use lead::{run, session, stop};
+pub(super) use lead::{record_task_report, run, session, stop};
 
 use super::{Store, read_project, record_change, task_workspace, timestamp, todo};
 use crate::core::execution::{Dispatch, Execution, FixtureScenario, Phase, Spec, Update};

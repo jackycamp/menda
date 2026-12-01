@@ -101,6 +101,7 @@ fn cancellation_before_claim_is_finalized_without_spawn_and_overrides_late_succe
     assert!(matches!(claimed.phase, Phase::Cancelling));
     let stopped = crate::runner::run(
         claimed.clone(),
+        std::path::Path::new("/unused"),
         std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
         |update| {
             assert!(

@@ -31,6 +31,7 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
     let wake = Arc::new(Notify::new());
     let (stop_sender, mut stop_receiver) = watch::channel(false);
     let supervisor = tokio::spawn(crate::supervision::run(
+        paths.socket(),
         database.clone(),
         wake.clone(),
         changes.clone(),

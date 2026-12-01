@@ -48,6 +48,10 @@ pub(crate) enum EventPayload {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
+    ReportTask {
+        execution_id: String,
+        report: crate::core::task_report::Report,
+    },
     GetManualLaunch {
         id: String,
         provider: crate::core::settings::Provider,
@@ -171,7 +175,8 @@ impl Operation {
     pub(crate) fn is_mutation(&self) -> bool {
         matches!(
             self,
-            Self::MoveLayout { .. }
+            Self::ReportTask { .. }
+                | Self::MoveLayout { .. }
                 | Self::StartFixture { .. }
                 | Self::Cancel { .. }
                 | Self::CreateTodo { .. }

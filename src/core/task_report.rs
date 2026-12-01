@@ -13,6 +13,7 @@ const PREFIX: &str = "MENDA_TASK_REPORT ";
 const VERSION: u32 = 1;
 
 /// Supplied by the daemon to the provider and its commands.
+pub(crate) const SOCKET_ENV: &str = "MENDA_SOCKET";
 pub(crate) const EXECUTION_ID_ENV: &str = "MENDA_EXECUTION_ID";
 
 /// An outcome or a blocker. Neither variant changes the provider run phase.
@@ -69,7 +70,7 @@ pub(crate) enum WorkflowReport {
 }
 
 impl Report {
-    fn validate(&self) -> anyhow::Result<()> {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
         match self {
             Self::Status(status) => status.validate(),
             Self::Output(output) => output.validate(),

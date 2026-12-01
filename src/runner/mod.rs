@@ -43,10 +43,11 @@ impl Outcome {
 
 pub(crate) fn run(
     execution: Execution,
+    socket: &std::path::Path,
     stop: Arc<AtomicU8>,
     mut update: impl FnMut(Update) -> Result<Execution, String>,
 ) -> Outcome {
-    let result = execute(&execution, &stop, &mut update);
+    let result = execute(&execution, socket, &stop, &mut update);
     let mut outcome = match result {
         Ok(outcome) => outcome,
         Err(reason) => Outcome::failure(reason, true),
@@ -62,6 +63,7 @@ pub(crate) fn run(
 }
 fn execute(
     execution: &Execution,
+    socket: &std::path::Path,
     stop: &AtomicU8,
     update: &mut impl FnMut(Update) -> Result<Execution, String>,
 ) -> Result<Outcome, String> {
@@ -79,6 +81,7 @@ fn execute(
     let mut child = Command::new(&execution.spec.executable)
         .args(&execution.spec.arguments)
         .current_dir(&execution.spec.directory)
+        .env(crate::core::task_report::SOCKET_ENV, socket)
         .env(EXECUTION_ID_ENV, &execution.id)
         .env("MENDA_LAUNCH_TOKEN", &execution.launch_token)
         .process_group(0)

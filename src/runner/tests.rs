@@ -60,9 +60,12 @@ fn explicit_argv_cwd_prompt_and_both_streams_round_trip_without_shell_interpolat
     let root = tempfile::tempdir().expect("isolated application");
     let execution = specification(root.path());
     let mut observed = execution.clone();
-    let outcome = run(execution.clone(), Arc::new(AtomicU8::new(0)), |update| {
-        apply(&mut observed, update)
-    });
+    let outcome = run(
+        execution.clone(),
+        std::path::Path::new("/unused"),
+        Arc::new(AtomicU8::new(0)),
+        |update| apply(&mut observed, update),
+    );
     assert!(outcome.success, "{outcome:?}");
     assert!(outcome.stopped);
     assert_eq!(
@@ -95,9 +98,12 @@ fn retained_log_failure_prevents_spawn_and_never_follows_an_artifact_directory_a
     let outside = tempfile::tempdir().expect("outside");
     std::os::unix::fs::symlink(outside.path(), root.path().join("artifacts/task")).expect("alias");
     let mut observed = execution.clone();
-    let outcome = run(execution.clone(), Arc::new(AtomicU8::new(0)), |update| {
-        apply(&mut observed, update)
-    });
+    let outcome = run(
+        execution.clone(),
+        std::path::Path::new("/unused"),
+        Arc::new(AtomicU8::new(0)),
+        |update| apply(&mut observed, update),
+    );
     assert!(!outcome.success);
     assert!(outcome.stopped);
     assert!(observed.process.is_none());
@@ -141,9 +147,12 @@ while True: time.sleep(.1)
     let runner_stop = stop.clone();
     let worker = std::thread::spawn(move || {
         let mut observed = execution.clone();
-        run(execution, runner_stop, |update| {
-            apply(&mut observed, update)
-        })
+        run(
+            execution,
+            std::path::Path::new("/unused"),
+            runner_stop,
+            |update| apply(&mut observed, update),
+        )
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !child_pid.exists() && std::time::Instant::now() < deadline {
@@ -199,9 +208,12 @@ exit 0
         turn_end.into(),
     ];
     let mut observed = execution.clone();
-    let outcome = run(execution.clone(), Arc::new(AtomicU8::new(0)), |update| {
-        apply(&mut observed, update)
-    });
+    let outcome = run(
+        execution.clone(),
+        std::path::Path::new("/unused"),
+        Arc::new(AtomicU8::new(0)),
+        |update| apply(&mut observed, update),
+    );
     (execution, outcome)
 }
 

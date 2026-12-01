@@ -182,7 +182,6 @@ async fn exchange(paths: &AppPaths, request: &Request) -> Result<Response> {
     exchange_on(connect_or_start(paths).await?, request).await
 }
 
-#[cfg(feature = "desktop")]
 async fn exchange_on(mut stream: UnixStream, request: &Request) -> Result<Response> {
     send(&mut stream, request).await?;
     let frame = timeout(
@@ -200,7 +199,6 @@ async fn exchange_on(mut stream: UnixStream, request: &Request) -> Result<Respon
 }
 
 /// Make a request with a unique ID. Keep that ID when a mutation is retried.
-#[cfg(feature = "desktop")]
 pub(crate) fn new_request(operation: Operation) -> Request {
     Request {
         version: VERSION,
@@ -271,7 +269,6 @@ impl Subscription {
     }
 }
 
-#[cfg(feature = "desktop")]
 async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
     let mut bytes = serde_json::to_vec(request)?;
     bytes.push(b'\n');
@@ -294,5 +291,26 @@ pub(crate) fn mode_args(
         ))
     } else {
         Ok((crate::core::models::ExecutionMode::Preparation, args))
+    }
+}
+
+/// Return false only when the daemon socket is unavailable before delivery.
+pub(crate) async fn send_agent_operation(socket: &Path, operation: Operation) -> Result<bool> {
+    let stream = match UnixStream::connect(socket).await {
+        Ok(stream) => stream,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    match exchange_on(stream, &new_request(operation)).await?.body {
+        ResponseBody::Error { message, .. } => bail!("{message}"),
+        ResponseBody::Mutation { .. } => Ok(true),
+        _ => bail!("unexpected report response"),
     }
 }

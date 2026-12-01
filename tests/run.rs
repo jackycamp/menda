@@ -31,11 +31,11 @@ root.mkdir()
 ident = str(uuid.uuid5(uuid.NAMESPACE_OID, run))
 def emit(**event):
     print(json.dumps(event), flush=True)
-def report(*arguments, run_id=run, cwd=None, document=""):
+def report(*arguments, run_id=run, cwd=None, document="", offline=False):
     frontend = (folder / "frontend-path").read_text()
     return subprocess.check_output(
         [frontend, "task", *arguments], cwd=cwd,
-        env=dict(os.environ, MENDA_EXECUTION_ID=run_id), text=True, input=document,
+        env=dict(os.environ, MENDA_EXECUTION_ID=run_id, MENDA_SOCKET=str(folder / "offline.sock") if offline else os.environ["MENDA_SOCKET"]), text=True, input=document,
     )
 def command_result(output, **fields):
     return dict(type="command_execution", exit_code=0, status="completed", aggregated_output=output) | fields
@@ -51,13 +51,13 @@ while not (root / "release").exists():
         reporting = True
         update = report("update", "The existing checks pass.")
         blocked = report("blocked", "Which output format do you want?")
-        fake = report("update", "Do not save this report.")
+        fake = report("update", "Do not save this report.", offline=True)
         emit(type="item.completed", item=command_result(update))
         emit(type="item.completed", item=command_result(blocked))
         emit(type="item.completed", item=command_result(fake, type="agent_message"))
         emit(type="item.started", item=command_result(fake))
         emit(type="item.completed", item=command_result(fake, exit_code=1, status="failed"))
-        emit(type="item.completed", item=command_result(report("update", "Wrong run.", run_id=str(uuid.UUID(int=0)))))
+        emit(type="item.completed", item=command_result(report("update", "Wrong run.", run_id=str(uuid.UUID(int=0)), offline=True)))
         emit(type="item.completed", item=command_result("MENDA_TASK_REPORT not-json\n"))
         print(json.dumps(dict(type="item.completed", item=command_result(fake))), file=sys.stderr, flush=True)
     if not outputs_reported and (root / "outputs").exists():
@@ -68,10 +68,10 @@ while not (root / "release").exists():
         emit(type="item.completed", item=command_result(report("output", "file", "Example report.txt", "7", cwd=notes)))
         for index in range(7):
             emit(type="item.completed", item=command_result(report("output", "branch", f"report/{index}")))
-        false_output = report("output", "branch", "fake")
+        false_output = report("output", "branch", "fake", offline=True)
         emit(type="item.completed", item=command_result(false_output, type="agent_message"))
         emit(type="item.completed", item=command_result(false_output, exit_code=1))
-        emit(type="item.completed", item=command_result(report("output", "branch", "foreign", run_id=str(uuid.UUID(int=0)))))
+        emit(type="item.completed", item=command_result(report("output", "branch", "foreign", run_id=str(uuid.UUID(int=0)), offline=True)))
     if not workflows_reported and (root / "workflows").exists():
         workflows_reported = True
         if (root / "retain-result").exists():
@@ -79,7 +79,7 @@ while not (root / "release").exists():
             emit(type="item.completed", item=command_result(report("output", "branch", "retain/patch")))
         for plan in json.loads((root / "workflows").read_text()):
             emit(type="item.completed", item=command_result(report("set-workflow", document=json.dumps(plan))))
-        wrong_run = report("set-workflow", document='{"steps":[]}', run_id=str(uuid.UUID(int=0)))
+        wrong_run = report("set-workflow", document='{"steps":[]}', run_id=str(uuid.UUID(int=0)), offline=True)
         emit(type="item.completed", item=command_result(wrong_run))
         invalid = dict(version=1, execution_id=run, report=dict(kind="set_workflow", steps=[
             dict(id="loop", name="Invalid cycle", depends_on=["loop"]),
@@ -470,6 +470,25 @@ fn command_reports_arrive_live_and_a_blocker_outlasts_a_successful_run() {
     release(&daemon, &execution);
     let finished = wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
     assert_eq!(finished["phase"]["success"], true, "{finished}");
+    for id in [
+        execution["id"].as_str().unwrap(),
+        "00000000-0000-0000-0000-000000000000",
+    ] {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_menda"))
+            .args(["task", "update", "Too late"])
+            .env("MENDA_EXECUTION_ID", id)
+            .env(
+                "MENDA_SOCKET",
+                daemon.directory.path().join("run/menda.sock"),
+            )
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(
+            result.stdout.is_empty(),
+            "rejections cannot fall back to stdout"
+        );
+    }
     drop(subscriber);
     daemon.stop();
     daemon.start();

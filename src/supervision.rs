@@ -12,6 +12,7 @@ pub(crate) enum Exit {
 }
 
 pub(crate) async fn run(
+    socket: std::path::PathBuf,
     database: Database,
     wake: Arc<Notify>,
     changes: broadcast::Sender<()>,
@@ -47,8 +48,9 @@ pub(crate) async fn run(
         let worker_changes = changes.clone();
         let handle = tokio::runtime::Handle::current();
         let worker_id = id.clone();
+        let socket = socket.clone();
         let mut worker = tokio::task::spawn_blocking(move || {
-            crate::runner::run(execution, runner_stop, |update| {
+            crate::runner::run(execution, &socket, runner_stop, |update| {
                 let mutation = !matches!(update, Update::Inspect);
                 let result = handle
                     .block_on(worker_database.execution(Some(&worker_id), update))
