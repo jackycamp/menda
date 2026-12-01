@@ -30,7 +30,7 @@ pub(super) fn page(
 ) -> Result<ResponseBody, Fault> {
     let _ = todo(connection, task_id)?;
     let mut statement = connection.prepare(
-        "SELECT id,run_id,reported_at,plan FROM task_workflows
+        "SELECT id,run_id,reported_at,plan, (SELECT count(*) FROM task_workflows prior WHERE prior.task_id=?1 AND prior.id<=task_workflows.id) FROM task_workflows
          WHERE task_id=?1 AND (?2 IS NULL OR id<?2)
          ORDER BY id DESC LIMIT ?3",
     )?;
@@ -48,6 +48,7 @@ pub(super) fn page(
 
 fn read(row: &Row<'_>) -> rusqlite::Result<SavedPlan> {
     Ok(SavedPlan {
+        revision: row.get(4)?,
         id: row.get(0)?,
         run_id: row.get(1)?,
         reported_at: row.get(2)?,

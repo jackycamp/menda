@@ -101,6 +101,8 @@ impl Plan {
 /// One immutable plan revision associated with the run that reported it.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct SavedPlan {
+    #[serde(default)]
+    pub(crate) revision: i64,
     pub(crate) id: i64,
     pub(crate) run_id: String,
     pub(crate) reported_at: i64,
