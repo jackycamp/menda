@@ -7,7 +7,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::Term;
-use eframe::egui::{PointerButton, Pos2, Rect, Response, Ui, Vec2};
+use eframe::egui::{Event, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 
 #[derive(Default)]
 pub(super) struct SelectionInput {
@@ -24,23 +24,34 @@ impl SelectionInput {
         step: Vec2,
         term: &mut Term<T>,
     ) {
-        let (pressed, down, released, pointer, time) = ui.input(|input| {
+        let (press, down, released, pointer, time) = ui.input(|input| {
             (
-                input.pointer.primary_pressed(),
+                // The press and release can arrive in one frame. The pointer's
+                // current position is then the endpoint, not the selection anchor.
+                input.events.iter().find_map(|event| match event {
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } => Some(*pos),
+                    _ => None,
+                }),
                 input.pointer.primary_down(),
                 input.pointer.primary_released(),
                 input.pointer.interact_pos(),
                 input.time,
             )
         });
-        if pressed && area.contains_pointer() {
+        if let Some(press) = press
+            && area.rect.contains(press)
+            && ui.ctx().layer_id_at(press) == Some(area.layer_id)
+        {
             area.request_focus();
             self.dragging = true;
             self.next_scroll = time;
-            if let Some(pointer) = pointer {
-                let (point, side) = cell(pointer, rect, step, term);
-                term.selection = Some(Selection::new(SelectionType::Simple, point, side));
-            }
+            let (point, side) = cell(press, rect, step, term);
+            term.selection = Some(Selection::new(SelectionType::Simple, point, side));
         }
         if self.dragging {
             if let Some(pointer) = pointer {

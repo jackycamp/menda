@@ -166,6 +166,36 @@ fn drag_selects_and_copies_multiple_lines_in_both_directions() {
 }
 
 #[test]
+fn a_drag_within_one_frame_keeps_its_original_anchor() {
+    let directory = tempfile::tempdir().expect("private workspace");
+    let ctx = egui::Context::default();
+    let mut terminal = start(&ctx, directory.path(), "printf 'alpha beta'; read -r line");
+    wait_for(&mut terminal, |terminal| {
+        terminal.test_text().contains("alpha beta")
+    });
+    let (_, rect, step) = frame(&ctx, &mut terminal, RawInput::default());
+    let from = rect.min + step * 0.1;
+    let to = rect.min + vec2(step.x * 5.1, step.y * 0.1);
+    frame(
+        &ctx,
+        &mut terminal,
+        RawInput {
+            events: vec![
+                Event::PointerMoved(from),
+                button(from, true),
+                Event::PointerMoved(to),
+                button(to, false),
+            ],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        terminal.grid.lock().selection_to_string().as_deref(),
+        Some("alpha")
+    );
+}
+
+#[test]
 fn copy_from_scrollback_keeps_the_view_at_its_current_position() {
     let directory = tempfile::tempdir().expect("private workspace");
     let ctx = egui::Context::default();
