@@ -64,7 +64,7 @@ pub(super) fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec
     }
     let sequence = match key {
         // Native agent composers use Ctrl+J (LF) to insert a newline.
-        Key::Enter if mods.ctrl && !mods.alt => "\n",
+        Key::Enter if (mods.ctrl || mods.shift) && !mods.alt => "\n",
         Key::Enter => "\r",
         Key::Tab if mods.shift => "\x1b[Z",
         Key::Tab => "\t",
@@ -153,8 +153,12 @@ mod tests {
     }
 
     #[test]
-    fn control_enter_inserts_a_newline_and_plain_enter_submits() {
-        for modifiers in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT] {
+    fn modified_enter_inserts_a_newline_and_plain_enter_submits() {
+        for modifiers in [
+            Modifiers::CTRL,
+            Modifiers::SHIFT,
+            Modifiers::CTRL | Modifiers::SHIFT,
+        ] {
             assert_eq!(
                 key_bytes(Key::Enter, modifiers, TermMode::empty()).as_deref(),
                 Some(b"\n".as_slice())

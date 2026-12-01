@@ -52,50 +52,56 @@ fn enter(modifiers: Modifiers) -> Event {
 }
 
 #[test]
-fn control_enter_sends_a_newline_without_submitting_the_draft() {
-    let directory = tempfile::tempdir().expect("private terminal workspace");
-    let ctx = egui::Context::default();
-    let mut terminal = start(
-        &ctx,
-        directory.path(),
-        "stty raw -echo; printf READY; dd bs=1 count=13 of=input.bin 2>/dev/null; printf RECEIVED",
-    );
-    wait_for(&mut terminal, |terminal| {
-        terminal.test_text().contains("READY")
-    });
-    frame(
-        &ctx,
-        &mut terminal,
-        RawInput {
-            events: vec![
-                Event::Text("first".into()),
-                enter(Modifiers::CTRL),
-                Event::Text("second".into()),
-            ],
-            ..Default::default()
-        },
-    );
-    let input = directory.path().join("input.bin");
-    wait_for(&mut terminal, |_| {
-        fs::read(&input).is_ok_and(|bytes| bytes.len() == 12)
-    });
-    assert_eq!(fs::read(&input).expect("draft bytes"), b"first\nsecond");
-    assert!(!terminal.test_text().contains("RECEIVED"));
-    frame(
-        &ctx,
-        &mut terminal,
-        RawInput {
-            events: vec![enter(Modifiers::NONE)],
-            ..Default::default()
-        },
-    );
-    wait_for(&mut terminal, |terminal| {
-        terminal.test_text().contains("RECEIVED")
-    });
-    assert_eq!(
-        fs::read(input).expect("submitted bytes"),
-        b"first\nsecond\r"
-    );
+fn modified_enter_sends_a_newline_without_submitting_the_draft() {
+    for modifiers in [
+        Modifiers::CTRL,
+        Modifiers::SHIFT,
+        Modifiers::CTRL | Modifiers::SHIFT,
+    ] {
+        let directory = tempfile::tempdir().expect("private terminal workspace");
+        let ctx = egui::Context::default();
+        let mut terminal = start(
+            &ctx,
+            directory.path(),
+            "stty raw -echo; printf READY; dd bs=1 count=13 of=input.bin 2>/dev/null; printf RECEIVED",
+        );
+        wait_for(&mut terminal, |terminal| {
+            terminal.test_text().contains("READY")
+        });
+        frame(
+            &ctx,
+            &mut terminal,
+            RawInput {
+                events: vec![
+                    Event::Text("first".into()),
+                    enter(modifiers),
+                    Event::Text("second".into()),
+                ],
+                ..Default::default()
+            },
+        );
+        let input = directory.path().join("input.bin");
+        wait_for(&mut terminal, |_| {
+            fs::read(&input).is_ok_and(|bytes| bytes.len() == 12)
+        });
+        assert_eq!(fs::read(&input).expect("draft bytes"), b"first\nsecond");
+        assert!(!terminal.test_text().contains("RECEIVED"));
+        frame(
+            &ctx,
+            &mut terminal,
+            RawInput {
+                events: vec![enter(Modifiers::NONE)],
+                ..Default::default()
+            },
+        );
+        wait_for(&mut terminal, |terminal| {
+            terminal.test_text().contains("RECEIVED")
+        });
+        assert_eq!(
+            fs::read(input).expect("submitted bytes"),
+            b"first\nsecond\r"
+        );
+    }
 }
 
 fn wheel(delta: f32, modifiers: Modifiers) -> RawInput {
