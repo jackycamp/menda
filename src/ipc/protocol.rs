@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 9;
+pub(crate) const VERSION: u32 = 10;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
@@ -53,6 +53,8 @@ pub(crate) enum Operation {
         report: crate::core::task_report::Report,
     },
     SessionEvent {
+        #[serde(default)]
+        observed_at: Option<i64>,
         execution_id: String,
         state: crate::core::execution::Attention,
     },

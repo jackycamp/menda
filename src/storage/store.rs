@@ -345,6 +345,7 @@ impl Store {
                 )?
             }
             Operation::SessionEvent {
+                observed_at,
                 execution_id,
                 state,
             } => execution::interactive::attention(
@@ -352,6 +353,7 @@ impl Store {
                 &self.database_id,
                 execution_id,
                 *state,
+                *observed_at,
             )?,
             Operation::InteractiveStarted { execution_id, pid } => execution::interactive::started(
                 &transaction,
@@ -749,7 +751,7 @@ fn create(
         checkout: None,
         execution: None,
         latest_run: None,
-        session: None,
+        sessions: Vec::new(),
         has_started_run: false,
         task_report: None,
         latest_output_id: None,
@@ -890,7 +892,12 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id),
     (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id),
     EXISTS(SELECT 1 FROM executions WHERE workstream_id=tasks.id AND json_type(record,'$.process')='object'),
-    (SELECT json_object('resumable',json(CASE WHEN json_type(record,'$.lead.session_id')='text' THEN 'true' ELSE 'false' END),'id',id,'kind',kind,'provider',json_extract(record,'$.lead.provider'),'attention',attention,'active',json(CASE active WHEN 1 THEN 'true' ELSE 'false' END)) FROM executions WHERE workstream_id=tasks.id AND json_type(record,'$.lead')='object' ORDER BY active DESC,rowid DESC LIMIT 1)";
+    (SELECT json_group_array(json(summary)) FROM (
+        SELECT summary FROM task_session_status
+        WHERE workstream_id=tasks.id AND (active=1 OR ordinal=(
+            SELECT ordinal FROM task_session_status WHERE workstream_id=tasks.id
+            ORDER BY active DESC,ordinal DESC LIMIT 1))
+        ORDER BY active DESC,ordinal DESC))";
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
     connection
@@ -908,7 +915,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
         managed: read_json(row, 10)?,
         execution: read_json(row, 11)?,
         latest_run: None,
-        session: read_json(row, 17)?,
+        sessions: read_json(row, 17)?.unwrap_or_default(),
         has_started_run: row.get(16)?,
         task_report: read_json(row, 13)?,
         latest_output_id: row.get(14)?,
