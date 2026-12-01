@@ -5,7 +5,6 @@ use eframe::egui::{self, Align2, Color32, Frame, Rect, Sense, Stroke, vec2};
 use super::{CORNERS, Camera, DEFAULT_SCALE, TILT, World, basis};
 
 const MAP_SIZE: egui::Vec2 = vec2(230.0, 146.0);
-const PANEL_BG: Color32 = Color32::from_gray(18);
 const BORDER: Color32 = Color32::from_gray(70);
 const RESERVED_HEX: Color32 = Color32::from_gray(48);
 const OCCUPIED_HEX: Color32 = Color32::from_gray(92);
@@ -75,7 +74,7 @@ impl Camera {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(PANEL_BG)
+                    .fill(Color32::BLACK)
                     .stroke(Stroke::new(1.0, BORDER))
                     .corner_radius(5)
                     .inner_margin(9)
