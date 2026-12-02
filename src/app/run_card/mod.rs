@@ -252,13 +252,8 @@ impl Card {
         } else {
             self.reported = None;
         }
-        let revision = state.map(|state| state.revision);
-        if let Some(choice) = delete_controls(
-            ui,
-            &mut self.confirm_delete,
-            id,
-            ready.then_some(revision).flatten(),
-        ) {
+        let revision = state.map(|state| state.revision).filter(|_| ready);
+        if let Some(choice) = delete_controls(ui, &mut self.confirm_delete, id, revision) {
             operation = Some(choice);
         }
         if let Some(operation) = operation {
@@ -289,32 +284,33 @@ fn delete_controls(
         }
         return None;
     }
-    let mut choice = None;
     ui.label("Delete this task?");
-    ui.add_enabled_ui(revision.is_some(), |ui| {
-        if ui
-            .button("Delete task")
-            .on_hover_text("Remove the task from the map. Menda keeps its records.")
-            .clicked()
-            && let Some(expected_revision) = revision
-        {
-            choice = Some(Operation::DeleteTodo {
-                id: id.to_owned(),
+    let enabled = revision.is_some();
+    let hide = ui
+        .add_enabled(enabled, egui::Button::new("Delete task"))
+        .on_hover_text("Remove the task from the map. Menda keeps its records.")
+        .clicked();
+    let erase_label = egui::RichText::new("Delete all data").color(ui.visuals().error_fg_color);
+    let erase = ui
+        .add_enabled(enabled, egui::Button::new(erase_label))
+        .on_hover_text(
+            "Erase the task's records, runs, and logs. The Git worktree and branch stay.",
+        )
+        .clicked();
+    let id = id.to_owned();
+    let choice = revision.and_then(|expected_revision| {
+        if hide {
+            Some(Operation::DeleteTodo {
+                id,
                 expected_revision,
-            });
-        }
-        if ui
-            .button(egui::RichText::new("Delete all data").color(ui.visuals().error_fg_color))
-            .on_hover_text(
-                "Erase the task's records, runs, and logs. The Git worktree and branch stay.",
-            )
-            .clicked()
-            && let Some(expected_revision) = revision
-        {
-            choice = Some(Operation::PurgeTodo {
-                id: id.to_owned(),
+            })
+        } else if erase {
+            Some(Operation::PurgeTodo {
+                id,
                 expected_revision,
-            });
+            })
+        } else {
+            None
         }
     });
     if ui.button("Cancel").clicked() || choice.is_some() {
@@ -341,7 +337,7 @@ fn start_command(
                             Ok(Reply::Saved(State::saved(&change.todo)))
                         }
                         ResponseBody::Deleted { .. } => Ok(Reply::Deleted),
-                        _ => bail!("Expected a saved run state."),
+                        _ => bail!("Expected a saved run state or a deletion."),
                     }
                 })
             });
