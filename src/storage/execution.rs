@@ -36,9 +36,7 @@ pub(super) fn prepare(
     crate::worktrees::reconcile(managed)?;
     let id = Uuid::new_v4().to_string();
     let token = Uuid::new_v4().to_string();
-    let artifacts = root
-        .join("artifacts")
-        .join(&task.id)
+    let artifacts = super::task_artifacts(root, &task.id)?
         .join("executions")
         .join(&id);
     let executable = std::env::current_exe().map_err(|e| Fault::new("execution", e.to_string()))?;

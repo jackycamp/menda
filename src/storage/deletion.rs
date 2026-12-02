@@ -1,9 +1,9 @@
 //! Task removal hides a task or purges its records, and releases only proven stopped ownership.
-use super::{cursor, timestamp, todo};
+use super::{cursor, task_artifacts, timestamp, todo};
 use crate::core::execution::{Execution, Phase};
 use crate::ipc::{Fault, ResponseBody, Todo};
 use rusqlite::{OptionalExtension, Transaction, params};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn uncertain(message: &str) -> Fault {
     Fault::new("delete_uncertain", message)
@@ -142,7 +142,7 @@ fn release(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
 }
 
 /// Confirms that a task can leave the map and releases its proven reservation.
-fn removable(
+fn prepare_removal(
     transaction: &Transaction<'_>,
     id: &str,
     expected_revision: i64,
@@ -188,7 +188,7 @@ pub(super) fn delete(
     id: &str,
     expected_revision: i64,
 ) -> Result<ResponseBody, Fault> {
-    removable(transaction, id, expected_revision)?;
+    prepare_removal(transaction, id, expected_revision)?;
     let now = timestamp()?;
     transaction.execute(
         "UPDATE tasks SET deleted_at=?1 WHERE id=?2",
@@ -226,44 +226,103 @@ const PURGED_ROWS: &[&str] = &[
 /// Removes every saved record of a stopped task. Git worktrees and branches stay on disk.
 ///
 /// The deletion event has no task reference, so it outlives the purge and tells
-/// subscribers to remove the task. The caller removes artifact files after commit.
+/// subscribers to remove the task. The task's artifacts move to a tombstone, which
+/// the caller discards after commit. Dropping the tombstone puts them back.
 pub(super) fn purge(
     transaction: &Transaction<'_>,
     database_id: &str,
+    root: &Path,
     id: &str,
     expected_revision: i64,
-) -> Result<ResponseBody, Fault> {
-    removable(transaction, id, expected_revision)?;
+) -> Result<(ResponseBody, Option<Tombstone>), Fault> {
+    let artifacts = task_artifacts(root, id)?;
+    prepare_removal(transaction, id, expected_revision)?;
     for statement in PURGED_ROWS {
         transaction.execute(statement, [id])?;
     }
     record_deletion(transaction, None, "WorkstreamPurged", id, timestamp()?)?;
-    Ok(ResponseBody::Deleted {
+    let body = ResponseBody::Deleted {
         deleted_todo_id: id.into(),
         cursor: cursor(transaction, database_id)?,
-    })
+    };
+    Ok((body, Tombstone::new(artifacts, id)?))
 }
 
-/// Removes the task's run artifacts from the application directory.
-pub(super) fn remove_artifacts(root: &Path, id: &str) -> Result<(), Fault> {
-    let mut parts = Path::new(id).components();
-    if !matches!(
-        (parts.next(), parts.next()),
-        (Some(std::path::Component::Normal(_)), None)
-    ) {
-        return Err(Fault::new("invalid_task_id", "Task ID is not a file name."));
+const TOMBSTONE_PREFIX: &str = ".purged-";
+
+/// Artifacts of a purged task, moved aside until the purge commits.
+pub(super) struct Tombstone {
+    original: PathBuf,
+    moved: PathBuf,
+    committed: bool,
+}
+
+impl Tombstone {
+    /// Moves the artifacts aside. Returns `None` when the task has no artifacts.
+    fn new(original: PathBuf, id: &str) -> Result<Option<Self>, Fault> {
+        let moved =
+            original.with_file_name(format!("{TOMBSTONE_PREFIX}{id}-{}", uuid::Uuid::new_v4()));
+        match std::fs::rename(&original, &moved) {
+            Ok(()) => Ok(Some(Self {
+                original,
+                moved,
+                committed: false,
+            })),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(Fault::new(
+                "purge_files",
+                format!(
+                    "Could not move {} aside, so the task was kept: {error}",
+                    original.display()
+                ),
+            )),
+        }
     }
-    let path = root.join("artifacts").join(id);
-    match std::fs::remove_dir_all(&path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(Fault::new(
-            "purge_files",
-            format!(
-                "Deleted the task records, but could not remove {}: {error}",
-                path.display()
-            ),
-        )),
+
+    /// Removes the artifacts after the purge commits. A failure is logged, and the
+    /// startup sweep removes the tombstone later.
+    pub(super) fn discard(mut self) {
+        self.committed = true;
+        remove_tombstone(&self.moved);
+    }
+}
+
+impl Drop for Tombstone {
+    fn drop(&mut self) {
+        if !self.committed
+            && let Err(error) = std::fs::rename(&self.moved, &self.original)
+        {
+            eprintln!(
+                "mendad: could not restore {} to {}: {error}",
+                self.moved.display(),
+                self.original.display()
+            );
+        }
+    }
+}
+
+fn remove_tombstone(path: &Path) {
+    if let Err(error) = std::fs::remove_dir_all(path) {
+        eprintln!(
+            "mendad: could not remove purged artifacts {}: {error}",
+            path.display()
+        );
+    }
+}
+
+/// Removes tombstones that an earlier purge could not discard.
+pub(super) fn sweep_purged(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root.join("artifacts")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(TOMBSTONE_PREFIX))
+        {
+            remove_tombstone(&entry.path());
+        }
     }
 }
 

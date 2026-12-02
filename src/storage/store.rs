@@ -277,6 +277,7 @@ impl Store {
         store
             .reconcile_interactive()
             .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        deletion::sweep_purged(&store.root);
         Ok(store)
     }
 
@@ -331,6 +332,8 @@ impl Store {
                 "request_id belongs to a recorded provisioning intent",
             ));
         }
+        // Restores purged artifacts if this request does not commit.
+        let mut purged_artifacts = None;
         let body = match &request.operation {
             Operation::ReportTask {
                 execution_id,
@@ -575,7 +578,17 @@ impl Store {
             Operation::PurgeTodo {
                 id,
                 expected_revision,
-            } => deletion::purge(&transaction, &self.database_id, id, *expected_revision)?,
+            } => {
+                let (body, artifacts) = deletion::purge(
+                    &transaction,
+                    &self.database_id,
+                    &self.root,
+                    id,
+                    *expected_revision,
+                )?;
+                purged_artifacts = artifacts;
+                body
+            }
             Operation::UpdateTodo {
                 id,
                 expected_revision,
@@ -641,10 +654,23 @@ impl Store {
             )?;
         }
         transaction.commit()?;
-        if let Operation::PurgeTodo { id, .. } = &request.operation {
-            deletion::remove_artifacts(&self.root, id)?;
+        if let Some(artifacts) = purged_artifacts {
+            artifacts.discard();
         }
         Ok(body)
+    }
+}
+
+/// Returns the directory that holds a task's run artifacts.
+///
+/// The task ID must be one plain file name, so the path stays inside `artifacts`.
+fn task_artifacts(root: &Path, id: &str) -> Result<std::path::PathBuf, Fault> {
+    let mut parts = Path::new(id).components();
+    match (parts.next(), parts.next()) {
+        (Some(std::path::Component::Normal(_)), None) if !id.starts_with('.') => {
+            Ok(root.join("artifacts").join(id))
+        }
+        _ => Err(Fault::new("invalid_task_id", "Task ID is not a file name.")),
     }
 }
 

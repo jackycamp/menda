@@ -65,9 +65,7 @@ pub(in crate::storage::store) fn run(
             prompt: prompt.to_owned(),
             timeout_seconds: config.step_timeout_seconds,
             output_limit: 8 * 1024 * 1024,
-            artifacts: root
-                .join("artifacts")
-                .join(&task.id)
+            artifacts: super::super::task_artifacts(root, &task.id)?
                 .join("executions")
                 .join(&run_id),
             permission: config.codex_run.description(),
