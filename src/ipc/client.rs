@@ -350,7 +350,9 @@ pub(super) async fn deliver(socket: &Path, request: &Request) -> Result<Delivery
                 continue;
             }
             ResponseBody::Error { message, .. } => bail!("{message}"),
-            ResponseBody::Mutation { .. } => return Ok(Delivery::Saved),
+            ResponseBody::Mutation { .. } | ResponseBody::SessionEventIgnored => {
+                return Ok(Delivery::Saved);
+            }
             _ => bail!("unexpected report response"),
         }
     }

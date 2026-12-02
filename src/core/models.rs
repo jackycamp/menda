@@ -61,6 +61,8 @@ pub(crate) struct Todo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) latest_output_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) latest_step_event_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) latest_workflow_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) managed: Option<super::workspace::Managed>,

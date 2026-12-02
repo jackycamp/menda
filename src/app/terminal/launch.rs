@@ -69,7 +69,8 @@ impl Launch {
                 command.display()
             )
         })?;
-        let instructions = crate::adapters::report_instructions();
+        let instructions =
+            crate::adapters::report_instructions(crate::core::execution::Kind::Interactive);
         let mut args = match provider {
             Provider::Codex => {
                 let mut args = session_id
@@ -155,7 +156,7 @@ impl InteractiveSession {
         self.reports.send(Operation::SessionEvent {
             provider_session_id: None,
             execution_id: self.id.clone(),
-            state: crate::core::execution::Attention::Working,
+            state: Some(crate::core::execution::Attention::Working),
             observed_at: Some(observed_at),
         });
     }

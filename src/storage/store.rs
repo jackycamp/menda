@@ -35,7 +35,7 @@ use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
 };
 
-const SCHEMA_VERSION: u32 = 19;
+const SCHEMA_VERSION: u32 = 20;
 
 pub(super) struct Store {
     config: crate::config::Config,
@@ -219,6 +219,11 @@ impl Store {
         if version < 19 {
             let transaction = connection.transaction()?;
             transaction.execute_batch(include_str!("migrations/019_session_attention.sql"))?;
+            transaction.commit()?;
+        }
+        if version < 20 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migrations/020_task_step_events.sql"))?;
             transaction.commit()?;
         }
         // Published schemas 19 and 20 can have the original attention table.
@@ -441,6 +446,7 @@ impl Store {
             Operation::GetTaskOutput { id, output_id } => {
                 task_outputs::get(&transaction, id, *output_id)?
             }
+            Operation::GetTaskPlan { id } => task_workflows::graph(&transaction, id)?,
             Operation::GetTaskWorkflows { id, before } => {
                 task_workflows::page(&transaction, id, *before)?
             }
@@ -774,6 +780,7 @@ fn create(
         has_started_run: false,
         task_report: None,
         latest_output_id: None,
+        latest_step_event_id: None,
         latest_workflow_id: None,
         managed: None,
         planned: Some(prepare_planned(
@@ -916,7 +923,8 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
         WHERE workstream_id=tasks.id AND (active=1 OR ordinal=(
             SELECT ordinal FROM task_session_status WHERE workstream_id=tasks.id
             ORDER BY active DESC,ordinal DESC LIMIT 1))
-        ORDER BY active DESC,ordinal DESC))";
+        ORDER BY active DESC,ordinal DESC)),
+    (SELECT max(id) FROM task_step_events WHERE task_id=tasks.id)";
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
     connection
@@ -938,6 +946,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
         has_started_run: row.get(16)?,
         task_report: read_json(row, 13)?,
         latest_output_id: row.get(14)?,
+        latest_step_event_id: row.get(18)?,
         latest_workflow_id: row.get(15)?,
         checkout: read_json(row, 12)?,
         planned: read_json(row, 8)?,

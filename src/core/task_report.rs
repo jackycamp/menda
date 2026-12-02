@@ -60,6 +60,7 @@ pub(crate) enum Report {
     Status(Status),
     Output(Output),
     Workflow(WorkflowReport),
+    Step(StepReport),
 }
 
 /// A plan replacement that preserves all earlier revisions.
@@ -69,9 +70,18 @@ pub(crate) enum WorkflowReport {
     SetWorkflow(Plan),
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum StepReport {
+    Step {
+        id: String,
+        state: super::task_plan::StepState,
+    },
+}
 impl Report {
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
         match self {
+            Self::Step(StepReport::Step { id, .. }) => super::task_plan::validate_id(id),
             Self::Status(status) => status.validate(),
             Self::Output(output) => output.validate(),
             Self::Workflow(WorkflowReport::SetWorkflow(plan)) => plan.validate(),
@@ -126,4 +136,22 @@ pub(crate) fn read_record(line: &str, execution_id: &str) -> Option<Report> {
     }
     envelope.report.validate().ok()?;
     Some(envelope.report)
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+    #[test]
+    fn step_reports_round_trip_and_share_plan_id_limits() {
+        let wire = serde_json::json!({"kind":"step","id":"compile","state":"started"});
+        let report: Report = serde_json::from_value(wire.clone()).unwrap();
+        assert!(report.validate().is_ok());
+        assert_eq!(serde_json::to_value(report).unwrap(), wire);
+        for id in ["".to_owned(), "id\n".to_owned(), "a".repeat(65)] {
+            let report: Report =
+                serde_json::from_value(serde_json::json!({"kind":"step","id":id,"state":"failed"}))
+                    .unwrap();
+            assert!(report.validate().is_err());
+        }
+    }
 }

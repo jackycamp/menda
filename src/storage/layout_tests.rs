@@ -188,7 +188,7 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
     store
         .connection
         .execute_batch(
-            "DROP INDEX one_execution_slot; DROP VIEW task_session_status; ALTER TABLE executions DROP COLUMN attention_observed_at; DROP INDEX execution_session_order; ALTER TABLE executions DROP COLUMN attention; ALTER TABLE executions DROP COLUMN owner_pid; ALTER TABLE executions DROP COLUMN kind; ALTER TABLE executions DROP COLUMN parent_execution_id; CREATE UNIQUE INDEX one_execution_slot ON executions(active) WHERE active=1; DROP TABLE task_workflows;
+            "DROP INDEX one_execution_slot; DROP VIEW task_session_status; ALTER TABLE executions DROP COLUMN attention_observed_at; DROP INDEX execution_session_order; ALTER TABLE executions DROP COLUMN attention; ALTER TABLE executions DROP COLUMN owner_pid; ALTER TABLE executions DROP COLUMN kind; ALTER TABLE executions DROP COLUMN parent_execution_id; CREATE UNIQUE INDEX one_execution_slot ON executions(active) WHERE active=1; DROP TABLE task_step_events; DROP TABLE task_workflows;
          DROP TABLE task_outputs;
          ALTER TABLE tasks RENAME TO todos;
          ALTER TABLE todos DROP COLUMN task_report;
@@ -763,5 +763,48 @@ fn published_attention_schema_upgrades_without_resetting_saved_sessions_or_obser
                 [],
             )
             .unwrap();
+    }
+}
+
+#[test]
+fn published_schema_twenty_keeps_plan_step_progress_when_session_status_is_added() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("db");
+    let old = published_schema_nineteen(&path, &draft(directory.path()).repo_path);
+    old.execute_batch(include_str!("migrations/020_task_step_events.sql"))
+        .unwrap();
+    old.execute(
+        "INSERT INTO task_workflows(task_id,run_id,reported_at,plan) VALUES('z-task','old-run',3,?1)",
+        [r#"{"steps":[{"id":"build","name":"Build"}]}"#],
+    ).unwrap();
+    old.execute(
+        "INSERT INTO task_step_events(id,task_id,run_id,step_id,state,reported_at)
+         VALUES(44,'z-task','old-run','build','done',4)",
+        [],
+    )
+    .unwrap();
+    drop(old);
+
+    for _ in 0..2 {
+        let mut store = Store::open(&path).unwrap();
+        let ResponseBody::TaskPlan { graph: Some(graph) } = store
+            .handle(&request(
+                "get-plan",
+                Operation::GetTaskPlan {
+                    id: "z-task".into(),
+                },
+            ))
+            .unwrap()
+        else {
+            panic!("expected the published plan");
+        };
+        assert_eq!(graph.workflow.run_id, "old-run");
+        assert_eq!(
+            graph.states["build"],
+            crate::core::task_plan::StepState::Done
+        );
+        let task = todo(&store.connection, "z-task").unwrap();
+        assert_eq!(task.latest_step_event_id, Some(44));
+        assert_eq!(task.sessions[0].id, "old-run");
     }
 }

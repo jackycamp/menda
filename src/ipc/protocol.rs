@@ -58,7 +58,7 @@ pub(crate) enum Operation {
         #[serde(default)]
         observed_at: Option<i64>,
         execution_id: String,
-        state: crate::core::execution::Attention,
+        state: Option<crate::core::execution::Attention>,
     },
     InteractiveStarted {
         execution_id: String,
@@ -133,6 +133,9 @@ pub(crate) enum Operation {
     GetTaskOutput {
         id: String,
         output_id: i64,
+    },
+    GetTaskPlan {
+        id: String,
     },
     GetTaskWorkflows {
         id: String,
@@ -267,6 +270,7 @@ impl Response {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
+    SessionEventIgnored,
     InteractiveLaunch {
         provider: crate::core::settings::Provider,
         execution_id: String,
@@ -290,6 +294,9 @@ pub(crate) enum ResponseBody {
     },
     TaskOutput {
         output: crate::core::task_output::SavedOutput,
+    },
+    TaskPlan {
+        graph: Option<crate::core::task_plan::Graph>,
     },
     TaskWorkflows {
         workflows: Vec<crate::core::task_plan::SavedPlan>,

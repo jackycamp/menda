@@ -60,7 +60,19 @@ pub(super) fn layout(steps: &[Step]) -> Vec<Vec<usize>> {
     }
     layers
 }
-pub(super) fn graph(ui: &mut Ui, plan: &Plan, layers: &[Vec<usize>], node: Vec2, salt: &str) {
+use crate::core::task_plan::StepState;
+const GOLD: Color32 = Color32::from_rgb(240, 187, 107);
+const GREEN: Color32 = Color32::from_rgb(46, 132, 75);
+const YELLOW: Color32 = Color32::from_rgb(214, 165, 52);
+const RED: Color32 = Color32::from_rgb(165, 61, 70);
+pub(super) fn graph(
+    ui: &mut Ui,
+    plan: &Plan,
+    states: &std::collections::BTreeMap<String, StepState>,
+    layers: &[Vec<usize>],
+    node: Vec2,
+    salt: &str,
+) {
     let gap = vec2(10.0, 22.0);
     let widest = layers.iter().map(Vec::len).max().unwrap_or(1) as f32;
     let rows = layers.len() as f32;
@@ -94,7 +106,11 @@ pub(super) fn graph(ui: &mut Ui, plan: &Plan, layers: &[Vec<usize>], node: Vec2,
             let from = rects[j].center_bottom();
             let to = rects[i].center_top() - vec2(0.0, 2.0);
             let bend = (to.y - from.y) * 0.5;
-            let color = Color32::from_gray(70);
+            let color = if states.get(&plan.steps[j].id) == Some(&StepState::Done) {
+                GREEN.gamma_multiply(0.8)
+            } else {
+                Color32::from_gray(70)
+            };
             painter.add(CubicBezierShape::from_points_stroke(
                 [from, from + vec2(0.0, bend), to - vec2(0.0, bend), to],
                 false,
@@ -113,17 +129,43 @@ pub(super) fn graph(ui: &mut Ui, plan: &Plan, layers: &[Vec<usize>], node: Vec2,
         }
     }
 
+    let time = ui.input(|i| i.time);
+    if states.values().any(|s| *s == StepState::Started) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
+    }
+    let pulse = (0.6 + 0.4 * (time * 4.0).sin()) as f32;
     let font = FontId::proportional(if node.y > 34.0 { 13.0 } else { 11.0 });
     for (i, step) in plan.steps.iter().enumerate() {
         let r = rects[i];
-        let accent = Color32::from_gray(110);
-        let fill = Color32::from_gray(16);
-        let stroke = Stroke::new(1.0, accent.gamma_multiply(0.7));
+        let state = states.get(&step.id).copied();
+        let accent = match state {
+            Some(StepState::Done) => GREEN,
+            Some(StepState::Blocked) => YELLOW,
+            Some(StepState::Started) => GOLD,
+            Some(StepState::Failed) => RED,
+            None => Color32::from_gray(110),
+        };
+        let fill = match state {
+            Some(StepState::Done) => GREEN.gamma_multiply(0.3),
+            Some(StepState::Blocked) => YELLOW.gamma_multiply(0.25),
+            Some(StepState::Started) => GOLD.gamma_multiply(0.12),
+            _ => Color32::from_gray(16),
+        };
+        let stroke = match state {
+            Some(StepState::Started) => Stroke::new(1.5, accent.gamma_multiply(pulse)),
+            Some(StepState::Blocked) => Stroke::new(1.5, accent),
+            _ => Stroke::new(1.0, accent.gamma_multiply(0.7)),
+        };
         painter.rect_filled(r, CornerRadius::same(4), fill);
         painter.rect_stroke(r, CornerRadius::same(4), stroke, StrokeKind::Inside);
         let dot = pos2(r.left() + 9.0, r.center().y);
         painter.circle_filled(dot, 3.5, accent);
-        let text_color = Color32::from_gray(150);
+        let text_color = if state.is_none() {
+            Color32::from_gray(150)
+        } else {
+            Color32::from_rgb(235, 235, 228)
+        };
         let galley = fit(&painter, &step.name, &font, text_color, r.width() - 22.0);
         let text_pos = pos2(r.left() + 17.0, r.center().y - galley.size().y / 2.0);
         painter.galley(text_pos, galley, text_color);
@@ -131,7 +173,17 @@ pub(super) fn graph(ui: &mut Ui, plan: &Plan, layers: &[Vec<usize>], node: Vec2,
         ui.interact(r, ui.id().with((salt, i)), Sense::hover())
             .on_hover_ui(|ui| {
                 ui.label(RichText::new(&step.name).strong());
-                ui.label(format!("{} · Pending", step.id));
+                ui.label(format!(
+                    "{} · {}",
+                    step.id,
+                    match state {
+                        Some(StepState::Started) => "Running",
+                        Some(StepState::Done) => "Done",
+                        Some(StepState::Failed) => "Failed",
+                        Some(StepState::Blocked) => "Waiting on you",
+                        None => "Pending",
+                    }
+                ));
                 if !step.depends_on.is_empty() {
                     ui.label(format!("After: {}", step.depends_on.join(", ")));
                 }

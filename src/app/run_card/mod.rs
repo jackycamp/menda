@@ -20,6 +20,7 @@ use super::terminal::Sessions;
 pub(super) struct State {
     pub revision: i64,
     pub latest: Option<Summary>,
+    pub latest_step_event_id: Option<i64>,
     pub latest_workflow_id: Option<i64>,
     pub sessions: Vec<crate::core::execution::SessionStatus>,
     pub latest_output_id: Option<i64>,
@@ -29,6 +30,7 @@ impl State {
     pub fn saved(task: &Todo) -> Self {
         Self {
             revision: task.revision,
+            latest_step_event_id: task.latest_step_event_id,
             latest_workflow_id: task.latest_workflow_id,
             sessions: task.sessions.clone(),
             latest_output_id: task.latest_output_id,
@@ -139,6 +141,13 @@ impl Card {
             .filter(|(selected, _)| selected == id)
             .map(|(_, state)| state);
         let latest = state.and_then(|state| state.latest.as_ref());
+        let command_for_task = self
+            .command
+            .as_ref()
+            .is_some_and(|command| command.task_id == id);
+        if state.is_some() && !command_for_task && latest.is_none_or(|run| !run.phase.active()) {
+            terminals.manual_buttons(ui, id, paths, title);
+        }
         let draft = self.drafts.entry(id.to_owned()).or_default();
         let pending = self.command.is_some();
         let ready = connected && !pending && latest.is_none_or(|run| run.phase.stopped());
@@ -239,7 +248,7 @@ impl Card {
         self.plan.show(
             ui,
             id,
-            state.and_then(|state| state.latest_workflow_id),
+            state.and_then(|s| s.latest_workflow_id.map(|id| (id, s.latest_step_event_id))),
             paths,
         );
         if let Some(run) = latest {

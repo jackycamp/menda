@@ -245,6 +245,8 @@ fn wait_card_matching(ctx: &UiContext, app: &mut App, label: &str, matches: impl
 }
 
 fn submit(ctx: &UiContext, app: &mut App, prompt: &str) {
+    wait_card(ctx, app, "Open Codex");
+    frame(ctx, app, Vec::new());
     click(ctx, app, "Enter a prompt for Codex");
     frame(ctx, app, vec![Event::Text(prompt.into())]);
     click(ctx, app, "Run");
@@ -319,6 +321,17 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     ));
     click(&ctx, &mut app, "Close terminal");
     assert_eq!(test_kill_process(codex), Err(rustix::io::Errno::SRCH));
+    wait_for(
+        &ctx,
+        &mut app,
+        "closed Codex session leaves the card",
+        |app| {
+            app.saved.feed.run_state(&task.id).is_some_and(|state| {
+            matches!(state.sessions.as_slice(), [session] if session.provider == Provider::Claude && session.active)
+        })
+        },
+    );
+    frame(&ctx, &mut app, Vec::new());
 
     click(&ctx, &mut app, "Open Claude Code");
     assert!(app.terminals.shown());
@@ -341,7 +354,7 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
 }
 
 #[test]
-fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
+fn autonomous_run_hides_manual_launchers_until_the_run_ends() {
     let fixture = Fixture::new();
     let task = fixture.task(fixture.project(), "Run check");
     fs::write(fixture.repo.join(".hold-run"), "").expect("hold the fixture provider");
@@ -366,30 +379,15 @@ fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
         );
         std::thread::sleep(Duration::from_millis(15));
     };
-    wait_card(&ctx, &mut app, "$ fixture waiting\n");
+    wait_card_matching(&ctx, &mut app, "fixture command in live output", |text| {
+        text.lines().any(|line| line == "$ fixture waiting")
+    });
     let run = fixture.execution(&task.id);
     assert_ne!(running, idle);
     assert!(!card_text(&ctx, &mut app, "Open agent session"));
 
-    click(&ctx, &mut app, "Open Codex");
-    wait_for(
-        &ctx,
-        &mut app,
-        "manual terminal during a background run",
-        |app| {
-            app.terminals.shown()
-                && manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
-        },
-    );
-    let manual = fixture.pid("codex-manual");
-    assert!(!manual_contains(
-        &app,
-        &task.id,
-        Provider::Codex,
-        "Background exchange only"
-    ));
-    assert_eq!(fixture.execution(&task.id), run);
-    click(&ctx, &mut app, "Hide");
+    assert!(!card_text(&ctx, &mut app, "Open Codex"));
+    assert!(!card_text(&ctx, &mut app, "Open Claude Code"));
 
     fs::remove_file(fixture.repo.join(".hold-run")).expect("finish the provider");
     wait_card(&ctx, &mut app, "Open agent session");
@@ -397,6 +395,13 @@ fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
     assert_ne!(finished, idle, "a finished run is not an unstarted task");
     assert_ne!(finished, running, "a finished run is no longer running");
     assert_eq!(fixture.saved(&task.id).status, TodoStatus::Todo);
+    assert!(card_text(&ctx, &mut app, "Open Claude Code"));
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(&ctx, &mut app, "manual terminal after a run", |app| {
+        manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
+    });
+    let manual = fixture.pid("codex-manual");
+    click(&ctx, &mut app, "Hide");
     click(&ctx, &mut app, "Open agent session");
     wait_for(&ctx, &mut app, "exact background exchange", |app| {
         contains(app, &task.id, &run.id, "Background exchange only")
@@ -409,13 +414,9 @@ fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
         .session_id
         .expect("session ID");
     let resumed = fixture.pid(&session);
-    assert_ne!(manual, resumed);
-    assert!(
-        test_kill_process(manual).is_ok(),
-        "exact resume leaves the manual terminal open"
-    );
     click(&ctx, &mut app, "Close terminal");
     assert_eq!(test_kill_process(resumed), Err(rustix::io::Errno::SRCH));
+    assert!(test_kill_process(manual).is_ok());
     click(&ctx, &mut app, "Open Codex");
     assert_eq!(fixture.pid("codex-manual"), manual);
     click(&ctx, &mut app, "Close terminal");
@@ -433,7 +434,9 @@ fn task_card_reconnects_to_live_output_then_resumes_the_exact_exchange() {
     wait_card(&ctx, &mut app, "Run");
     submit(&ctx, &mut app, MARKER);
     wait_card(&ctx, &mut app, "Codex · Running");
-    wait_card(&ctx, &mut app, "$ fixture waiting\n");
+    wait_card_matching(&ctx, &mut app, "fixture command in live output", |text| {
+        text.lines().any(|line| line == "$ fixture waiting")
+    });
     assert!(card_text(&ctx, &mut app, "Stop"));
     assert!(!card_text(&ctx, &mut app, "Open agent session"));
 
@@ -662,7 +665,9 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Find the file");
     submit(&ctx, &mut app, "Find the report");
-    wait_card(&ctx, &mut app, "$ fixture waiting\n");
+    wait_card_matching(&ctx, &mut app, "fixture command in live output", |text| {
+        text.lines().any(|line| line == "$ fixture waiting")
+    });
     let run = fixture.execution(&task.id);
     let mut report = Vec::new();
     crate::core::task_report::write_record(

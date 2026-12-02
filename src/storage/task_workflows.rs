@@ -29,11 +29,9 @@ pub(super) fn page(
     before: Option<i64>,
 ) -> Result<ResponseBody, Fault> {
     let _ = todo(connection, task_id)?;
-    let mut statement = connection.prepare(
-        "SELECT id,run_id,reported_at,plan, (SELECT count(*) FROM task_workflows prior WHERE prior.task_id=?1 AND prior.id<=task_workflows.id) FROM task_workflows
-         WHERE task_id=?1 AND (?2 IS NULL OR id<?2)
-         ORDER BY id DESC LIMIT ?3",
-    )?;
+    let mut statement = connection.prepare(&format!(
+        "{SELECT_WORKFLOW} AND (?2 IS NULL OR id<?2) ORDER BY id DESC LIMIT ?3"
+    ))?;
     let mut workflows = statement
         .query_map(params![task_id, before, PAGE_SIZE + 1], read)?
         .collect::<Result<Vec<_>, _>>()?;
@@ -55,5 +53,43 @@ fn read(row: &Row<'_>) -> rusqlite::Result<SavedPlan> {
         plan: super::read_json(row, 3)?.ok_or_else(|| {
             rusqlite::Error::InvalidColumnType(3, "plan".into(), rusqlite::types::Type::Null)
         })?,
+    })
+}
+
+const SELECT_WORKFLOW: &str = "SELECT id,run_id,reported_at,plan,
+    (SELECT count(*) FROM task_workflows prior WHERE prior.task_id=?1 AND prior.id<=task_workflows.id)
+    FROM task_workflows WHERE task_id=?1";
+
+pub(super) fn graph(connection: &Connection, id: &str) -> Result<ResponseBody, Fault> {
+    use crate::core::task_plan::Graph;
+    use rusqlite::OptionalExtension;
+    let _ = todo(connection, id)?;
+    let Some(workflow) = connection
+        .query_row(
+            &format!("{SELECT_WORKFLOW} ORDER BY id DESC LIMIT 1"),
+            [id],
+            read,
+        )
+        .optional()?
+    else {
+        return Ok(ResponseBody::TaskPlan { graph: None });
+    };
+    let mut query=connection.prepare(
+        "SELECT state FROM task_step_events WHERE task_id=?1 AND step_id=?2 ORDER BY id DESC LIMIT 1",
+    )?;
+    let mut states = std::collections::BTreeMap::new();
+    for step in &workflow.plan.steps {
+        if let Some(state) = query
+            .query_row(params![id, step.id], |row| row.get::<_, String>(0))
+            .optional()?
+        {
+            states.insert(
+                step.id.clone(),
+                serde_json::from_value(serde_json::Value::String(state))?,
+            );
+        }
+    }
+    Ok(ResponseBody::TaskPlan {
+        graph: Some(Graph { workflow, states }),
     })
 }

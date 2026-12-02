@@ -25,7 +25,7 @@ use std::process::ExitCode;
 
 use core::models::ExecutionMode;
 
-const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate]\n       menda --fixture-execution --data-dir ABSOLUTE_PATH ipc\n       menda task [update | blocked] MESSAGE\n       menda task output branch NAME | pr URL | file PATH [LINE]\n       menda task set-workflow < PLAN.json\n       menda session event working|waiting|idle";
+const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate]\n       menda --fixture-execution --data-dir ABSOLUTE_PATH ipc\n       menda task [update | blocked] MESSAGE\n       menda task output branch NAME | pr URL | file PATH [LINE]\n       menda task set-workflow < PLAN.json\n       menda task step ID started|done|failed|blocked\n       menda session event working|waiting|idle";
 
 /// Open the saved desktop map or handle a headless command.
 pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {

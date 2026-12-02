@@ -39,12 +39,7 @@ impl Plan {
         );
         let mut indices = HashMap::with_capacity(self.steps.len());
         for (index, step) in self.steps.iter().enumerate() {
-            ensure!(
-                !step.id.trim().is_empty()
-                    && step.id.len() <= MAX_ID_BYTES
-                    && !step.id.chars().any(char::is_control),
-                "step IDs must be nonblank single lines of at most {MAX_ID_BYTES} bytes"
-            );
+            validate_id(&step.id)?;
             ensure!(
                 !step.name.trim().is_empty()
                     && step.name.len() <= MAX_NAME_BYTES
@@ -107,4 +102,25 @@ pub(crate) struct SavedPlan {
     pub(crate) run_id: String,
     pub(crate) reported_at: i64,
     pub(crate) plan: Plan,
+}
+
+pub(crate) fn validate_id(id: &str) -> Result<()> {
+    ensure!(
+        !id.trim().is_empty() && id.len() <= MAX_ID_BYTES && !id.chars().any(char::is_control),
+        "step IDs must be nonblank single lines of at most {MAX_ID_BYTES} bytes"
+    );
+    Ok(())
+}
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StepState {
+    Started,
+    Done,
+    Failed,
+    Blocked,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Graph {
+    pub(crate) workflow: SavedPlan,
+    pub(crate) states: std::collections::BTreeMap<String, StepState>,
 }
