@@ -10,6 +10,7 @@ use super::selection::SelectionInput;
 use super::{files, keys};
 use alacritty_terminal::event::{self, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{self, Term, TermMode, cell::Flags};
 use alacritty_terminal::tty;
@@ -54,6 +55,18 @@ struct Size {
     rows: u16,
     width: u16,
     height: u16,
+}
+
+impl Size {
+    fn point_at(self, pointer: egui::Pos2, rect: Rect, step: egui::Vec2) -> Point {
+        let column = ((pointer.x - rect.left()) / step.x)
+            .floor()
+            .clamp(0.0, f32::from(self.cols - 1)) as usize;
+        let row = ((pointer.y - rect.top()) / step.y)
+            .floor()
+            .clamp(0.0, f32::from(self.rows - 1)) as i32;
+        Point::new(Line(row), Column(column))
+    }
 }
 
 impl Dimensions for Size {
@@ -338,46 +351,38 @@ impl Terminal {
     }
 
     fn scroll_input(&mut self, ui: &Ui, area: &egui::Response, rect: Rect, step: egui::Vec2) {
-        if area.hovered() {
-            let scroll = ui.input(|input| input.raw_scroll_delta.y);
-            let lines = self.scroll.lines(scroll, step.y);
-            if lines != 0 {
-                let mode = *self.grid.lock().mode();
-                let modifiers = ui.input(|input| input.modifiers);
-                if mode.intersects(TermMode::MOUSE_MODE) && !modifiers.shift && !self.ended {
-                    if let Some(pointer) = area.hover_pos() {
-                        let column = ((pointer.x - rect.left()) / step.x)
-                            .floor()
-                            .clamp(0.0, f32::from(self.size.cols - 1))
-                            as usize;
-                        let row = ((pointer.y - rect.top()) / step.y)
-                            .floor()
-                            .clamp(0.0, f32::from(self.size.rows - 1))
-                            as i32;
-                        let point = alacritty_terminal::index::Point::new(
-                            alacritty_terminal::index::Line(row),
-                            alacritty_terminal::index::Column(column),
-                        );
-                        self.write(scroll::mouse_wheel(lines, point, modifiers, mode));
-                    }
-                } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
-                    && !modifiers.shift
-                    && !self.ended
-                {
-                    let key = if lines > 0 {
-                        egui::Key::ArrowUp
-                    } else {
-                        egui::Key::ArrowDown
-                    };
-                    if let Some(bytes) = keys::key_bytes(key, egui::Modifiers::NONE, mode) {
-                        self.write(bytes.repeat(lines.unsigned_abs().min(64) as usize));
-                    }
-                } else {
-                    self.grid.lock().scroll_display(Scroll::Delta(lines));
-                }
+        if !area.hovered() {
+            self.scroll = ScrollAccumulator::default();
+            return;
+        }
+        let delta = ui.input(|input| input.raw_scroll_delta.y);
+        let lines = self.scroll.lines(delta, step.y);
+        if lines == 0 {
+            return;
+        }
+        let modifiers = ui.input(|input| input.modifiers);
+        if modifiers.shift || self.ended {
+            self.grid.lock().scroll_display(Scroll::Delta(lines));
+            return;
+        }
+        let mode = *self.grid.lock().mode();
+        if mode.intersects(TermMode::MOUSE_MODE) {
+            let Some(pointer) = area.hover_pos() else {
+                return;
+            };
+            let point = self.size.point_at(pointer, rect, step);
+            self.write(scroll::mouse_wheel(lines, point, modifiers, mode));
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            let key = if lines > 0 {
+                egui::Key::ArrowUp
+            } else {
+                egui::Key::ArrowDown
+            };
+            if let Some(bytes) = keys::key_bytes(key, egui::Modifiers::NONE, mode) {
+                self.write(bytes.repeat(lines.unsigned_abs().min(64) as usize));
             }
         } else {
-            self.scroll = ScrollAccumulator::default();
+            self.grid.lock().scroll_display(Scroll::Delta(lines));
         }
     }
 
@@ -518,6 +523,33 @@ mod tests {
     use rustix::process::{Pid, getpgid, test_kill_process};
 
     use super::*;
+
+    #[test]
+    fn mouse_points_use_logical_cells_and_stay_inside_the_grid() {
+        let size = Size {
+            cols: 4,
+            rows: 3,
+            width: 16,
+            height: 32,
+        };
+        let rect = Rect::from_min_size(egui::Pos2::new(10.0, 20.0), vec2(32.0, 48.0));
+        let step = vec2(8.0, 16.0);
+        for (pointer, expected) in [
+            ((10.0, 20.0), Point::new(Line(0), Column(0))),
+            ((17.9, 35.9), Point::new(Line(0), Column(0))),
+            ((18.0, 36.0), Point::new(Line(1), Column(1))),
+            ((41.9, 67.9), Point::new(Line(2), Column(3))),
+            ((-4.0, -2.0), Point::new(Line(0), Column(0))),
+            ((1000.0, 1000.0), Point::new(Line(2), Column(3))),
+        ] {
+            let pointer = egui::Pos2::from(pointer);
+            assert_eq!(
+                size.point_at(pointer, rect, step),
+                expected,
+                "pointer {pointer:?}"
+            );
+        }
+    }
 
     fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Terminal {
         Terminal::start(

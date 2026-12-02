@@ -145,6 +145,65 @@ fn small_trackpad_movements_scroll_history_in_both_directions() {
 }
 
 #[test]
+fn leaving_the_terminal_discards_partial_trackpad_movement() {
+    let directory = tempfile::tempdir().expect("private terminal workspace");
+    let ctx = egui::Context::default();
+    let mut terminal = start(
+        &ctx,
+        directory.path(),
+        "n=0; while [ $n -lt 100 ]; do printf 'history row %s\\n' $n; n=$((n+1)); done; printf READY; read -r line",
+    );
+    wait_for(&mut terminal, |terminal| {
+        terminal.test_text().contains("READY")
+    });
+    frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
+    let line_height = ctx.fonts(|fonts| fonts.row_height(&FontId::monospace(13.0)).ceil());
+    frame(
+        &ctx,
+        &mut terminal,
+        wheel(line_height * 0.75, Modifiers::NONE),
+    );
+    assert_eq!(terminal.grid.lock().grid().display_offset(), 0);
+    frame(
+        &ctx,
+        &mut terminal,
+        RawInput {
+            events: vec![Event::PointerMoved(Pos2::new(700.0, 500.0))],
+            ..Default::default()
+        },
+    );
+    frame(
+        &ctx,
+        &mut terminal,
+        wheel(line_height * 0.75, Modifiers::NONE),
+    );
+    assert_eq!(terminal.grid.lock().grid().display_offset(), 0);
+    frame(
+        &ctx,
+        &mut terminal,
+        wheel(line_height * 0.25, Modifiers::NONE),
+    );
+    assert_eq!(terminal.grid.lock().grid().display_offset(), 1);
+}
+
+#[test]
+fn finished_mouse_aware_sessions_keep_scrolling_local() {
+    let directory = tempfile::tempdir().expect("private terminal workspace");
+    let ctx = egui::Context::default();
+    let mut terminal = start(
+        &ctx,
+        directory.path(),
+        "n=0; while [ $n -lt 100 ]; do printf 'history row %s\\n' $n; n=$((n+1)); done; printf '\\033[?1000h\\033[?1006hREADY'",
+    );
+    wait_for(&mut terminal, Terminal::ended);
+    assert!(terminal.test_text().contains("READY"));
+    assert!(terminal.grid.lock().mode().intersects(TermMode::MOUSE_MODE));
+    frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
+    frame(&ctx, &mut terminal, wheel(64.0, Modifiers::NONE));
+    assert!(terminal.grid.lock().grid().display_offset() > 0);
+}
+
+#[test]
 fn a_mouse_aware_child_receives_wheel_reports_instead_of_history_keys() {
     let directory = tempfile::tempdir().expect("private terminal workspace");
     let ctx = egui::Context::default();
@@ -208,6 +267,36 @@ fn alternate_screen_scroll_uses_the_childs_cursor_key_mode() {
         });
         let bytes = fs::read(input).expect("alternate scroll keys");
         assert!(bytes.chunks_exact(3).all(|bytes| bytes == arrow));
+    }
+}
+
+#[test]
+fn alternate_scroll_can_be_disabled_or_overridden_with_shift() {
+    for (escape, modifiers) in [(r"\033[?1007l", Modifiers::NONE), ("", Modifiers::SHIFT)] {
+        let directory = tempfile::tempdir().expect("private terminal workspace");
+        let ctx = egui::Context::default();
+        let mut terminal = start(
+            &ctx,
+            directory.path(),
+            &format!(
+                "stty raw -echo; printf '\\033[?1049h{escape}READY'; dd bs=1 of=input.bin 2>/dev/null"
+            ),
+        );
+        wait_for(&mut terminal, |terminal| {
+            terminal.test_text().contains("READY")
+        });
+        frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
+        frame(&ctx, &mut terminal, wheel(64.0, modifiers));
+        terminal.write(b"MARKER".to_vec());
+        let input = directory.path().join("input.bin");
+        wait_for(&mut terminal, |_| {
+            fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"MARKER"))
+        });
+        assert_eq!(
+            fs::read(input).expect("local alternate scroll"),
+            b"MARKER",
+            "local scrolling must not forward input to the child"
+        );
     }
 }
 
