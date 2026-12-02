@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 9;
+pub(crate) const VERSION: u32 = 10;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
@@ -52,7 +52,18 @@ pub(crate) enum Operation {
         execution_id: String,
         report: crate::core::task_report::Report,
     },
-    GetManualLaunch {
+    InteractiveStarted {
+        execution_id: String,
+        pid: u32,
+    },
+    InteractiveExited {
+        execution_id: String,
+        exit_code: Option<i32>,
+    },
+    StartInteractive {
+        #[serde(default)]
+        parent_execution_id: Option<String>,
+        owner_pid: u32,
         id: String,
         provider: crate::core::settings::Provider,
     },
@@ -175,7 +186,10 @@ impl Operation {
     pub(crate) fn is_mutation(&self) -> bool {
         matches!(
             self,
-            Self::ReportTask { .. }
+            Self::StartInteractive { .. }
+                | Self::InteractiveStarted { .. }
+                | Self::InteractiveExited { .. }
+                | Self::ReportTask { .. }
                 | Self::MoveLayout { .. }
                 | Self::StartFixture { .. }
                 | Self::Cancel { .. }
@@ -244,7 +258,10 @@ impl Response {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
-    ManualLaunch {
+    InteractiveLaunch {
+        provider: crate::core::settings::Provider,
+        execution_id: String,
+        session_id: Option<String>,
         directory: std::path::PathBuf,
         command: std::path::PathBuf,
     },

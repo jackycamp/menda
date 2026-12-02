@@ -126,6 +126,8 @@ fn execution(task: &Todo, id: &str, phase: Phase, root: PathBuf) -> Execution {
         workstream_id: task.id.clone(),
         launch_token: format!("token-{id}"),
         fixture: true,
+        kind: Default::default(),
+        parent_execution_id: None,
         scenario: None,
         lead: None,
         spec: Spec {

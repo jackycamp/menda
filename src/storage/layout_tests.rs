@@ -188,7 +188,7 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
     store
         .connection
         .execute_batch(
-            "DROP TABLE task_workflows;
+            "DROP INDEX one_execution_slot; ALTER TABLE executions DROP COLUMN owner_pid; ALTER TABLE executions DROP COLUMN kind; ALTER TABLE executions DROP COLUMN parent_execution_id; CREATE UNIQUE INDEX one_execution_slot ON executions(active) WHERE active=1; DROP TABLE task_workflows;
          DROP TABLE task_outputs;
          ALTER TABLE tasks RENAME TO todos;
          ALTER TABLE todos DROP COLUMN task_report;
@@ -449,6 +449,8 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
                 workstream_id: "z-task".into(),
                 launch_token: format!("{id}-token"),
                 fixture: true,
+                kind: Default::default(),
+                parent_execution_id: None,
                 scenario: None,
                 lead: None,
                 spec: Spec {

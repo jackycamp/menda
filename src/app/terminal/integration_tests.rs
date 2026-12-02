@@ -131,8 +131,15 @@ fn program(directory: &Path, name: &str) -> PathBuf {
     fs::write(
         &file,
         r#"#!/bin/sh
-if [ "$#" -eq 0 ]; then
+if [ "$2" != exec ] && [ "$2" != resume ]; then
     agent="${0##*/}"
+    if [ -f .sandbox-probe ]; then
+        frontend=$(cat .sandbox-probe)
+        codex sandbox -c 'sandbox_mode="workspace-write"' -- /bin/sh -c '
+            /usr/bin/python3 -c "import os,socket;socket.socket(socket.AF_UNIX).connect(os.environ[\"MENDA_SOCKET\"])" && exit 12
+            exec "$1" task blocked "Sandbox report delivered"
+        ' sh "$frontend" || exit 13
+    fi
     stty -echo
     printf '%s\n' "$$" >> "$agent-manual.pid"
     printf '%s\n' "$PWD" > "$agent-manual.cwd"
@@ -302,10 +309,18 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     assert_eq!(fixture.pid("claude-manual"), claude);
     click(&ctx, &mut app, "Close terminal");
     assert_eq!(test_kill_process(claude), Err(rustix::io::Errno::SRCH));
-    assert_eq!(
-        fixture.saved(&task.id),
-        task,
-        "manual launches do not change task data"
+    assert!(fixture.saved(&task.id).revision > task.revision);
+    let ResponseBody::Executions { executions, .. } = fixture.request(Operation::GetExecutions {
+        id: task.id,
+        after: None,
+    }) else {
+        panic!("expected executions")
+    };
+    assert_eq!(executions.len(), 2);
+    assert!(
+        executions
+            .iter()
+            .all(|run| run.interactive() && run.phase.stopped() && run.process.is_some())
     );
 }
 
@@ -467,6 +482,20 @@ fn task_card_reconnects_to_live_output_then_resumes_the_exact_exchange() {
         .expect("saved provider")
         .session_id
         .expect("saved session ID");
+    let ResponseBody::Executions { executions, .. } = fixture.request(Operation::GetExecutions {
+        id: task.id.clone(),
+        after: None,
+    }) else {
+        panic!("expected executions")
+    };
+    let resumed = executions
+        .iter()
+        .find(|child| child.parent_execution_id.as_ref() == Some(&run.id))
+        .expect("linked resume");
+    assert_eq!(
+        resumed.lead.as_ref().unwrap().session_id.as_ref(),
+        Some(&session_id)
+    );
     let terminal_pid = fixture.pid(&session_id);
     assert!(test_kill_process(terminal_pid).is_ok());
     assert_eq!(fixture.saved(&task.id).status, TodoStatus::Todo);
@@ -685,4 +714,33 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
         "the stale path did not start an editor"
     );
     fs::remove_file(fixture.repo.join(".hold-run")).expect("release the fixture provider");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires codex sandbox and a built menda binary"]
+fn real_workspace_sandbox_delivers_an_interactive_report() {
+    let fixture = Fixture::new();
+    let exe = std::env::current_exe().unwrap();
+    let frontend = exe.parent().unwrap().parent().unwrap().join("menda");
+    fs::write(
+        fixture.repo.join(".sandbox-probe"),
+        frontend.to_str().unwrap(),
+    )
+    .unwrap();
+    let task = fixture.task(fixture.project(), "Probe status");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Probe status");
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(
+        &ctx,
+        &mut app,
+        "sandboxed provider reported through CLI",
+        |app| manual_contains(app, &task.id, Provider::Codex, "manual codex READY"),
+    );
+    assert_eq!(
+        fixture.saved(&task.id).task_report.unwrap().status,
+        crate::core::task_report::Status::Blocked("Sandbox report delivered".into())
+    );
 }

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 
 use crate::adapters::codex;
 use crate::core::settings::Provider;
@@ -13,62 +13,91 @@ use crate::paths::AppPaths;
 pub(super) struct Launch {
     pub(super) program: String,
     pub(super) args: Vec<String>,
+    pub(super) session: Option<InteractiveSession>,
     pub(super) cwd: PathBuf,
 }
 
 impl Launch {
     pub(super) fn manual(id: String, provider: Provider, paths: AppPaths) -> Result<Self> {
-        let ResponseBody::ManualLaunch { directory, command } = crate::app::runtime()?.block_on(
-            client::request_existing(&paths, Operation::GetManualLaunch { id, provider }),
-        )?
+        Self::interactive(id, provider, None, paths)
+    }
+    pub(super) fn prepare(id: String, execution_id: String, paths: AppPaths) -> Result<Self> {
+        Self::interactive(id, Provider::Codex, Some(execution_id), paths)
+    }
+    fn interactive(
+        id: String,
+        provider: Provider,
+        parent_execution_id: Option<String>,
+        paths: AppPaths,
+    ) -> Result<Self> {
+        let reports = super::reporting::Reporter::start(paths.clone())?;
+        let resume = parent_execution_id.is_some();
+        let ResponseBody::InteractiveLaunch {
+            provider,
+            execution_id,
+            session_id,
+            directory,
+            command,
+        } = crate::app::runtime()?.block_on(client::request_existing(
+            &paths,
+            Operation::StartInteractive {
+                id,
+                provider,
+                parent_execution_id,
+                owner_pid: std::process::id(),
+            },
+        ))?
         else {
-            bail!("Expected the manual agent launch context.");
+            bail!("Expected the interactive launch context.")
         };
+        let mut session = InteractiveSession {
+            reports,
+            mailbox: None,
+            provider,
+            paths,
+            id: execution_id,
+            exit_code: None,
+        };
+        session.mailbox = Some(crate::ipc::mailbox::Mailbox::start(
+            session.paths.socket(),
+            session.id.clone(),
+        )?);
         let program = crate::paths::find_executable(&command).with_context(|| {
             format!(
                 "Could not find {}. Install the provider or set its command in menda.conf.",
                 command.display()
             )
         })?;
-        Ok(Self {
-            program: program
-                .into_os_string()
-                .into_string()
-                .ok()
-                .context("Agent executable path is not UTF-8.")?,
-            // Let the native CLI handle trust and interactive defaults. Never resume a run here.
-            args: Vec::new(),
-            cwd: directory,
-        })
-    }
-
-    pub(super) fn prepare(id: String, execution_id: String, paths: AppPaths) -> Result<Self> {
-        let ResponseBody::RunSession {
-            provider,
-            session_id,
-            directory,
-            executable,
-        } = crate::app::runtime()?.block_on(client::request_existing(
-            &paths,
-            Operation::GetRunSession { id, execution_id },
-        ))?
-        else {
-            bail!("Expected the saved agent session.");
+        let instructions = crate::adapters::report_instructions();
+        let args = match provider {
+            Provider::Codex => {
+                let mut args = session_id
+                    .map(codex::resume_arguments)
+                    .unwrap_or_else(|| vec!["--no-daemon".into()]);
+                args.extend([
+                    "-c".into(),
+                    format!(
+                        "developer_instructions={}",
+                        serde_json::Value::String(instructions)
+                    ),
+                ]);
+                args
+            }
+            Provider::Claude => vec![
+                if resume { "--resume" } else { "--session-id" }.into(),
+                session_id.context("Claude session ID missing.")?,
+                "--append-system-prompt".into(),
+                instructions,
+            ],
         };
-        ensure!(
-            provider == Provider::Codex,
-            "This provider does not support interactive resume."
-        );
-        let program =
-            codex::executable(&executable).map_err(|fault| anyhow::anyhow!("{}", fault.message))?;
         Ok(Self {
             program: program
-                .into_os_string()
-                .into_string()
-                .ok()
-                .context("Codex executable path is not UTF-8.")?,
-            args: codex::resume_arguments(session_id),
+                .to_str()
+                .context("Agent executable path is not UTF-8.")?
+                .into(),
+            args,
             cwd: directory,
+            session: Some(session),
         })
     }
 
@@ -104,7 +133,119 @@ impl Launch {
                 .ok()
                 .context("Neovim executable path is not UTF-8.")?,
             args,
+            session: None,
             cwd: file.worktree.path,
         })
+    }
+}
+
+pub(super) struct InteractiveSession {
+    pub(super) paths: AppPaths,
+    pub(super) id: String,
+    pub(super) provider: Provider,
+    pub(super) mailbox: Option<crate::ipc::mailbox::Mailbox>,
+    reports: super::reporting::Reporter,
+    pub(super) exit_code: Option<i32>,
+}
+impl InteractiveSession {
+    pub(super) fn started(&self, pid: u32) {
+        self.reports.send(Operation::InteractiveStarted {
+            execution_id: self.id.clone(),
+            pid,
+        });
+    }
+}
+impl Drop for InteractiveSession {
+    fn drop(&mut self) {
+        self.reports.send(Operation::InteractiveExited {
+            execution_id: self.id.clone(),
+            exit_code: self.exit_code,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::pty::Terminal;
+    use super::*;
+    use crate::ipc::{Request, Response};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    #[test]
+    fn terminal_runs_and_closes_while_daemon_withholds_registration_reply() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let paths = AppPaths::prepare(&root.path().join("data")).unwrap();
+        let listener = UnixListener::bind(paths.socket()).unwrap();
+        let (observed, first) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for index in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut stream = BufReader::new(stream);
+                for handshake in [true, false] {
+                    let mut line = String::new();
+                    stream.read_line(&mut line).unwrap();
+                    let request: Request = serde_json::from_str(&line).unwrap();
+                    let reply = if handshake {
+                        ResponseBody::Pong {
+                            pid: 1,
+                            mode: crate::core::models::ExecutionMode::Preparation,
+                        }
+                    } else {
+                        if index == 0 {
+                            assert!(matches!(
+                                request.operation,
+                                Operation::InteractiveStarted { .. }
+                            ));
+                            observed.send(()).unwrap();
+                            held.recv_timeout(Duration::from_secs(4))
+                                .expect("PTY must close before registration is acknowledged");
+                        } else {
+                            assert!(matches!(
+                                request.operation,
+                                Operation::InteractiveExited { .. }
+                            ));
+                        }
+                        ResponseBody::Stopping
+                    };
+                    writeln!(
+                        stream.get_mut(),
+                        "{}",
+                        serde_json::to_string(&Response::new(request.request_id, reply)).unwrap()
+                    )
+                    .unwrap();
+                }
+            }
+        });
+        let reports = super::super::reporting::Reporter::start(paths.clone()).unwrap();
+        let session = InteractiveSession {
+            paths,
+            id: "fixture".into(),
+            mailbox: None,
+            reports,
+            provider: Provider::Codex,
+            exit_code: None,
+        };
+        let term = Terminal::start_tracked(
+            &eframe::egui::Context::default(),
+            "/bin/sh".into(),
+            vec!["-c".into(), "echo ready > ready; exec /bin/sleep 30".into()],
+            root.path(),
+            Some(session),
+        )
+        .unwrap();
+        first.recv_timeout(Duration::from_secs(2)).unwrap();
+        for _ in 0..100 {
+            if root.path().join("ready").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(root.path().join("ready").exists());
+        drop(term);
+        release.send(()).unwrap();
+        server.join().unwrap();
     }
 }

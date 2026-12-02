@@ -226,11 +226,16 @@ pub(crate) async fn request_existing(
     paths: &AppPaths,
     operation: Operation,
 ) -> Result<ResponseBody> {
-    let stream = handshake(UnixStream::connect(paths.socket()).await?, paths.mode).await?;
-    match exchange_on(stream, &new_request(operation)).await?.body {
+    match exchange_existing(paths, &new_request(operation)).await? {
         ResponseBody::Error { message, .. } => bail!("{message}"),
         body => Ok(body),
     }
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) async fn exchange_existing(paths: &AppPaths, request: &Request) -> Result<ResponseBody> {
+    let stream = handshake(UnixStream::connect(paths.socket()).await?, paths.mode).await?;
+    Ok(exchange_on(stream, request).await?.body)
 }
 
 /// Read a daemon snapshot followed by its ordered event stream.
@@ -320,24 +325,33 @@ pub(super) enum Delivery {
 /// A connect failure is safe to retry through another transport. After connect,
 /// any failure can mean that the daemon committed the request and lost its reply.
 pub(super) async fn deliver(socket: &Path, request: &Request) -> Result<Delivery> {
-    let stream = match UnixStream::connect(socket).await {
-        Ok(stream) => stream,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            return Ok(Delivery::Offline);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let stream = match UnixStream::connect(socket).await {
+            Ok(stream) => stream,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return Ok(Delivery::Offline);
+            }
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                return Ok(Delivery::Denied);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        match exchange_on(stream, request).await?.body {
+            ResponseBody::Error { code, .. }
+                if code == "registration_pending" && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                continue;
+            }
+            ResponseBody::Error { message, .. } => bail!("{message}"),
+            ResponseBody::Mutation { .. } => return Ok(Delivery::Saved),
+            _ => bail!("unexpected report response"),
         }
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            return Ok(Delivery::Denied);
-        }
-        Err(error) => return Err(error.into()),
-    };
-    match exchange_on(stream, request).await?.body {
-        ResponseBody::Error { message, .. } => bail!("{message}"),
-        ResponseBody::Mutation { .. } => Ok(Delivery::Saved),
-        _ => bail!("unexpected report response"),
     }
 }

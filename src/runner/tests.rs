@@ -22,6 +22,8 @@ printf '{"fixture":true,"execution_id":"%s","launch_token":"%s","summary":"verif
         workstream_id: "task".into(),
         launch_token: "token".into(),
         fixture: true,
+        kind: Default::default(),
+        parent_execution_id: None,
         scenario: Some(FixtureScenario::Happy),
         lead: None,
         spec: Spec {
