@@ -260,7 +260,7 @@ pub(in crate::app) fn task_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) 
     let height = fit
         .content
         .unwrap_or(TASK_MENU_FALLBACK_HEIGHT)
-        .min(max.y - 2.0 * PANEL_GAP);
+        .min((max.y - 2.0 * PANEL_GAP).max(0.0));
     let size = egui::vec2(TASK_MENU_WIDTH, height);
     let mut window = egui::Window::new("Task menu")
         .id(id)
@@ -283,7 +283,11 @@ pub(in crate::app) fn task_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) 
         if let Some(last) = ctx.memory(|memory| memory.area_rect(id))
             && (last.height() - outer).abs() > 0.5
         {
-            let top = (last.bottom() - outer).clamp(screen.top(), screen.bottom() - outer);
+            // The height cap above keeps `outer` inside screens taller than the frame.
+            // `min` then `max` keeps the top edge on a smaller screen, where `clamp` panics.
+            let top = (last.bottom() - outer)
+                .min(screen.bottom() - outer)
+                .max(screen.top());
             // `Area::begin` constrains the new position with the size of the last frame.
             // Extend the constraint by that size so that a shrinking menu keeps its bottom edge.
             let mut constraint = screen;
@@ -295,7 +299,8 @@ pub(in crate::app) fn task_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) 
     }
     window.show(ctx, |ui| {
         let content = ui.vertical(contents).response.rect.height();
-        if fit.content != Some(content) {
+        // Ignore sub-pixel changes so that a steady menu does not repaint each frame.
+        if fit.content.is_none_or(|last| (last - content).abs() > 0.5) {
             fit.content = Some(content);
             ui.ctx().request_repaint();
         }

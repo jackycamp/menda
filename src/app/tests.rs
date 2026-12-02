@@ -233,6 +233,14 @@ fn task_menu_starts_in_the_bottom_right_corner_and_fits_its_content() {
             && taller.height() > menu.height() + 100.0,
         "the menu grows upward with its content: {menu:?} to {taller:?}"
     );
+
+    app.map.world.tasks[0].objective.clear();
+    let shorter = settle(&ctx, &mut app);
+    assert!(
+        shorter.right_bottom().distance(MENU_CORNER) < 1.0
+            && (shorter.height() - menu.height()).abs() < 1.0,
+        "the menu shrinks back to its first size: {menu:?} to {shorter:?}"
+    );
 }
 
 #[test]
@@ -310,7 +318,20 @@ fn dragging_the_task_menu_background_moves_only_the_menu() {
         neighbor,
         "the map camera does not pan"
     );
+}
 
+#[test]
+fn terminal_panel_stays_in_the_corner_after_the_menu_moves() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    let start = open_task_menu(&ctx, &mut app);
+    let grip = Pos2::new(start.left() + 9.0, start.center().y);
+    drag(&ctx, &mut app, grip, grip - vec2(300.0, 100.0));
+    assert!(
+        task_menu_rect(&ctx).right_bottom().distance(MENU_CORNER) > 100.0,
+        "the menu moved away from the corner"
+    );
     // The first frame of a new area only measures its size.
     for _ in 0..2 {
         let _ = ctx.run(
