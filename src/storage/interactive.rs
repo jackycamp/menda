@@ -212,7 +212,7 @@ pub(in crate::storage::store) fn attention(
     tx: &Transaction,
     db: &str,
     id: &str,
-    state: crate::core::execution::Attention,
+    state: Option<crate::core::execution::Attention>,
     provider_session_id: Option<&str>,
     observed_at: Option<i64>,
 ) -> Result<ResponseBody, Fault> {
@@ -231,11 +231,27 @@ pub(in crate::storage::store) fn attention(
             .lead
             .as_mut()
             .ok_or_else(|| Fault::new("session", "Missing interactive provider."))?;
+        // Background Codex threads inherit the lead's notify command.
+        if state.is_some() && lead.session_id.as_deref() != Some(id) {
+            return Ok(ResponseBody::SessionEventIgnored);
+        }
         if lead.session_id.as_deref().is_some_and(|saved| saved != id) {
             return Err(Fault::new("session", "Provider session ID changed."));
         }
         lead.session_id = Some(id.into());
     }
+    let Some(state) = state else {
+        if provider_session_id.is_none() {
+            return Err(Fault::new("validation", "Session identity is required."));
+        }
+        return persist(
+            tx,
+            db,
+            &run,
+            todo(tx, &run.workstream_id)?.status,
+            "SessionIdentified",
+        );
+    };
     if matches!(state, Attention::Failed | Attention::Finished) {
         return Err(Fault::new(
             "validation",

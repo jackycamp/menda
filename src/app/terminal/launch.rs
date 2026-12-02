@@ -156,7 +156,7 @@ impl InteractiveSession {
         self.reports.send(Operation::SessionEvent {
             provider_session_id: None,
             execution_id: self.id.clone(),
-            state: crate::core::execution::Attention::Working,
+            state: Some(crate::core::execution::Attention::Working),
             observed_at: Some(observed_at),
         });
     }

@@ -1161,6 +1161,41 @@ fn provider_hook_command_updates_the_interactive_session() {
         assert!(reply.stdout.is_empty());
         assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], state);
     }
+    let lead = uuid::Uuid::new_v4().to_string();
+    let background = uuid::Uuid::new_v4().to_string();
+    let signal = |args: &[&str], stdin: &str, expected: &str| {
+        use std::io::Write;
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_menda"))
+            .args(["session", "event"])
+            .args(args)
+            .env("MENDA_EXECUTION_ID", id)
+            .env(
+                "MENDA_SOCKET",
+                daemon.directory.path().join("run/menda.sock"),
+            )
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], expected);
+    };
+    let completion =
+        |thread: &str| json!({"type":"agent-turn-complete","thread-id":thread}).to_string();
+    signal(&["working"], "", "working");
+    signal(&["idle", &completion(&background)], "", "working");
+    signal(
+        &["idle", "--bind-session"],
+        &json!({"session_id":lead}).to_string(),
+        "working",
+    );
+    signal(&["idle", &completion(&background)], "", "working");
+    signal(&["idle", &completion(&lead)], "", "idle");
     daemon.stop();
 }
 

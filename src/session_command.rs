@@ -12,16 +12,17 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         bail!("usage: menda session event working|waiting|idle")
     };
     ensure!(event == "event", "expected session event");
-    let state = match state.as_str() {
+    let mut state = Some(match state.as_str() {
         "working" => Attention::Working,
         "waiting" => Attention::Waiting,
         "idle" => Attention::Idle,
         _ => bail!("expected working, waiting, or idle"),
-    };
+    });
     let mut provider_session_id = None;
     match extra {
         [] => {}
         [flag] if flag == "--bind-session" => {
+            state = None;
             let mut bytes = Vec::new();
             std::io::stdin()
                 .lock()
@@ -37,11 +38,17 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             );
         }
         // Codex appends a JSON argument to its notify command.
-        [payload] if state == Attention::Idle => {
+        [payload] if state == Some(Attention::Idle) => {
             let event: serde_json::Value = serde_json::from_str(payload)?;
             if event["type"] != "agent-turn-complete" {
                 return Ok(());
             }
+            provider_session_id = Some(
+                event["thread-id"]
+                    .as_str()
+                    .context("completion omitted thread-id")?
+                    .into(),
+            );
         }
         _ => bail!("unexpected session event arguments"),
     }
