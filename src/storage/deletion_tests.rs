@@ -11,6 +11,20 @@ fn request(id: &str, operation: Operation) -> Request {
         operation,
     }
 }
+fn create_request(repo: &std::path::Path) -> Request {
+    request(
+        "save",
+        Operation::CreateTodo {
+            draft: TodoDraft {
+                repo_path: repo.to_string_lossy().into_owned(),
+                base_branch: None,
+                title: "Delete task".into(),
+                objective: "Keep source".into(),
+                acceptance: "Dirty bytes preserved".into(),
+            },
+        },
+    )
+}
 fn fixture() -> (tempfile::TempDir, Store, Todo) {
     let root = tempfile::tempdir().expect("isolated application and repository");
     let repo = root.path().join("repo");
@@ -41,20 +55,7 @@ fn fixture() -> (tempfile::TempDir, Store, Todo) {
     }
     fs::write(repo.join("user.txt"), b"original dirty bytes").expect("dirty content");
     let mut store = Store::open(&root.path().join("db")).expect("database");
-    let ResponseBody::Mutation { change, .. } = store
-        .handle(&request(
-            "save",
-            Operation::CreateTodo {
-                draft: TodoDraft {
-                    repo_path: repo.to_string_lossy().into_owned(),
-                    base_branch: None,
-                    title: "Delete task".into(),
-                    objective: "Keep source".into(),
-                    acceptance: "Dirty bytes preserved".into(),
-                },
-            },
-        ))
-        .expect("save")
+    let ResponseBody::Mutation { change, .. } = store.handle(&create_request(&repo)).expect("save")
     else {
         panic!("saved task")
     };
@@ -525,6 +526,21 @@ fn purge_removes_task_data_and_preserves_other_tasks_and_subscriptions() {
     ] {
         store.connection.execute(sql, [&task.id]).expect(sql);
     }
+    let move_request = request(
+        "move",
+        Operation::MoveLayout {
+            target: crate::core::layout::Target::Task {
+                id: task.id.clone(),
+            },
+            expected_revision: 1,
+            x: 40,
+            y: 30,
+        },
+    );
+    assert!(matches!(
+        store.handle(&move_request).expect("move task"),
+        ResponseBody::Layout { .. }
+    ));
     let ResponseBody::Mutation {
         change,
         cursor: before,
@@ -571,6 +587,33 @@ fn purge_removes_task_data_and_preserves_other_tasks_and_subscriptions() {
         count(&store, "requests"),
         2,
         "only unrelated request and deletion receipt"
+    );
+    for old_request in [create_request(&root.path().join("repo")), move_request] {
+        assert_eq!(
+            store
+                .handle(&old_request)
+                .expect_err("retired request")
+                .code,
+            "request_retired"
+        );
+    }
+    assert_eq!(
+        store
+            .start_managed(&request(
+                "provision",
+                Operation::PrepareLegacyFixture {
+                    id: task.id.clone(),
+                    expected_revision: task.revision,
+                },
+            ))
+            .expect_err("retired provisioning request")
+            .code,
+        "request_retired"
+    );
+    assert_eq!(
+        count(&store, "tasks"),
+        1,
+        "old create retry never restores the task"
     );
     assert!(todo(&store.connection, &another).is_ok());
     assert!(todo(&store.connection, &task.id).is_err());
@@ -627,4 +670,96 @@ fn purge_with_stale_revision_keeps_data() {
     );
     assert!(todo(&store.connection, &task.id).is_ok());
     assert!(path.exists());
+}
+
+#[test]
+fn failed_artifact_cleanup_keeps_a_committed_removal_and_retries() {
+    for restart in [false, true] {
+        let (root, mut store, task) = fixture();
+        let path = artifacts(root.path(), &task.id);
+        let artifacts = path.parent().expect("artifact root");
+        let staged = root.path().join("staged-artifacts");
+        fs::rename(artifacts, &staged).expect("stage real artifacts");
+        std::os::unix::fs::symlink(&staged, artifacts).expect("obstruct artifact cleanup");
+
+        let command = purge(&task);
+        let error = store.handle(&command).expect_err("cleanup is blocked");
+        assert_eq!(error.code, "delete_artifacts_pending");
+        assert!(error.message.contains("The task was deleted"));
+        assert!(todo(&store.connection, &task.id).is_err());
+        assert_eq!(count(&store, "pending_task_artifact_removals"), 1);
+        assert!(path.join("stdout.log").exists());
+
+        fs::remove_file(artifacts).expect("remove obstruction");
+        fs::rename(&staged, artifacts).expect("restore private artifact directory");
+        if restart {
+            drop(store);
+            store = Store::open(&root.path().join("db")).expect("resume cleanup on startup");
+            assert_eq!(count(&store, "pending_task_artifact_removals"), 0);
+        }
+        assert!(matches!(
+            store.handle(&command).expect("replay purge"),
+            ResponseBody::Deleted { .. }
+        ));
+        assert_eq!(count(&store, "pending_task_artifact_removals"), 0);
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn legacy_hidden_tasks_keep_their_deletion_state_after_migration() {
+    let (root, mut store, task) = fixture();
+    store.handle(&delete(&task)).expect("legacy hide");
+    store
+        .connection
+        .execute_batch(
+            "ALTER TABLE tasks DROP COLUMN is_deleted;
+         DROP TABLE retired_requests;
+         DROP TABLE pending_task_artifact_removals;
+         PRAGMA user_version=17;",
+        )
+        .expect("restore version 17 schema");
+    drop(store);
+
+    let store = Store::open(&root.path().join("db")).expect("upgrade legacy schema");
+    assert!(
+        store
+            .connection
+            .query_row(
+                "SELECT is_deleted FROM tasks WHERE id=?1",
+                [&task.id],
+                |row| row.get::<_, bool>(0),
+            )
+            .expect("retained legacy task")
+    );
+    assert!(todo(&store.connection, &task.id).is_err());
+}
+
+#[test]
+fn failed_purge_transaction_leaves_files_and_request_replay_intact() {
+    let (root, mut store, task) = fixture();
+    let path = artifacts(root.path(), &task.id);
+    store
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER fail_purge_receipt BEFORE INSERT ON requests
+         WHEN new.request_id='purge'
+         BEGIN SELECT raise(ABORT, 'test receipt failure'); END;",
+        )
+        .expect("force the purge transaction to fail");
+
+    assert_eq!(
+        store
+            .handle(&purge(&task))
+            .expect_err("purge must fail")
+            .code,
+        "storage_error"
+    );
+    assert!(path.join("stdout.log").exists());
+    assert!(todo(&store.connection, &task.id).is_ok());
+    assert_eq!(count(&store, "pending_task_artifact_removals"), 0);
+    assert!(matches!(
+        store.handle(&create_request(&root.path().join("repo"))).expect("replay original create"),
+        ResponseBody::Mutation { change, .. } if change.todo.id == task.id
+    ));
 }

@@ -2,7 +2,7 @@
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::{Store, cursor, read_project, record_change, timestamp, todo};
+use super::{Store, cursor, deletion, read_project, record_change, timestamp, todo};
 use crate::core::models::TodoStatus;
 use crate::core::settings::WorkspaceMode;
 use crate::core::workspace::{Managed, State};
@@ -14,6 +14,7 @@ impl Store {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        deletion::check_request(&transaction, &request.request_id)?;
         if let Some((saved, response)) = transaction
             .query_row(
                 "SELECT operation,response FROM requests WHERE request_id=?1",

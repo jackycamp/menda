@@ -247,6 +247,7 @@ impl Store {
         store
             .interrupt_executions()
             .map_err(|f| anyhow::anyhow!("{}", f.message))?;
+        deletion::retry_artifact_removals(&store.connection, &store.root)?;
         Ok(store)
     }
 
@@ -270,6 +271,7 @@ impl Store {
                 } else {
                     TransactionBehavior::Deferred
                 })?;
+        deletion::check_request(&transaction, &request.request_id)?;
         let operation_json = serde_json::to_string(&request.operation)?;
         let cached = transaction
             .query_row(
@@ -285,7 +287,10 @@ impl Store {
                     "request_id was already used for a different mutation",
                 ));
             }
-            return Ok(serde_json::from_str(&response)?);
+            let body = serde_json::from_str(&response)?;
+            transaction.commit()?;
+            self.finish_purge(request)?;
+            return Ok(body);
         }
         let pending: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM provisioning_requests WHERE request_id=?1)",
@@ -558,12 +563,16 @@ impl Store {
                 ],
             )?;
         }
-        if let Operation::PurgeTodo { id, .. } = &request.operation {
-            crate::paths::remove_task_artifacts(&self.root, id)
-                .map_err(|error| Fault::new("delete_artifacts", error.to_string()))?;
-        }
         transaction.commit()?;
+        self.finish_purge(request)?;
         Ok(body)
+    }
+
+    fn finish_purge(&self, request: &Request) -> Result<(), Fault> {
+        if let Operation::PurgeTodo { id, .. } = &request.operation {
+            deletion::finish_artifact_removal(&self.connection, &self.root, id)?;
+        }
+        Ok(())
     }
 }
 

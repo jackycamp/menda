@@ -2,7 +2,23 @@
 use super::{cursor, timestamp, todo};
 use crate::core::execution::{Execution, Phase};
 use crate::ipc::{Fault, ResponseBody, Todo};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::path::Path;
+
+pub(super) fn check_request(connection: &Connection, request_id: &str) -> Result<(), Fault> {
+    let retired: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM retired_requests WHERE request_id=?1)",
+        [request_id],
+        |row| row.get(0),
+    )?;
+    if retired {
+        return Err(Fault::new(
+            "request_retired",
+            "The original request belongs to a permanently deleted task.",
+        ));
+    }
+    Ok(())
+}
 
 fn uncertain(message: &str) -> Fault {
     Fault::new("delete_uncertain", message)
@@ -180,7 +196,11 @@ pub(super) fn purge(
     check_removal(transaction, id, expected_revision)?;
     // These rows do not all have foreign keys. Match their structured task references
     // before removing execution/provisioning IDs needed to identify cached requests.
-    transaction.execute(include_str!("purge_task_requests.sql"), [id])?;
+    transaction.execute(include_str!("retire_task_requests.sql"), [id])?;
+    transaction.execute(
+        "DELETE FROM requests WHERE request_id IN (SELECT request_id FROM retired_requests)",
+        [],
+    )?;
     for sql in [
         "DELETE FROM task_outputs WHERE task_id=?1",
         "DELETE FROM task_workflows WHERE task_id=?1",
@@ -198,8 +218,60 @@ pub(super) fn purge(
     ] {
         transaction.execute(sql, [id])?;
     }
+    transaction.execute(
+        "INSERT INTO pending_task_artifact_removals(task_id) VALUES(?1)",
+        [id],
+    )?;
     // A minimal event removes the hex from open maps and keeps the cursor increasing.
     record_removal(transaction, database_id, id, None, timestamp()?)
+}
+
+pub(super) fn finish_artifact_removal(
+    connection: &Connection,
+    root: &Path,
+    id: &str,
+) -> Result<(), Fault> {
+    let cleanup = || -> anyhow::Result<()> {
+        let pending: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_task_artifact_removals WHERE task_id=?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if !pending {
+            return Ok(());
+        }
+        crate::paths::remove_task_artifacts(root, id)?;
+        connection.execute(
+            "DELETE FROM pending_task_artifact_removals WHERE task_id=?1",
+            [id],
+        )?;
+        Ok(())
+    };
+    cleanup().map_err(|error| {
+        Fault::new(
+            "delete_artifacts_pending",
+            format!("The task was deleted, but its saved files could not be cleaned up. Retry Delete task and data. {error:#}"),
+        )
+    })
+}
+
+pub(super) fn retry_artifact_removals(
+    connection: &Connection,
+    root: &Path,
+) -> rusqlite::Result<()> {
+    let ids = {
+        let mut query = connection.prepare("SELECT task_id FROM pending_task_artifact_removals")?;
+        query
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for id in ids {
+        // Keep the durable cleanup entry for later retries if the path is still unavailable.
+        if let Err(error) = finish_artifact_removal(connection, root, &id) {
+            eprintln!("mendad: {}", error.message);
+        }
+    }
+    Ok(())
 }
 
 fn record_removal(
