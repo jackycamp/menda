@@ -839,6 +839,7 @@ fn a_lost_run_shows_retries_and_reset_gives_a_clean_slate() {
     assert!(!card_text(&ctx, &mut app, "Confirm reset"));
 
     click(&ctx, &mut app, "Reset");
+    wait_card(&ctx, &mut app, "Confirm reset");
     click(&ctx, &mut app, "Confirm reset");
     wait_card_matching(&ctx, &mut app, "refusal", |text| {
         text.starts_with("Menda could not check the agent's processes")
@@ -848,6 +849,7 @@ fn a_lost_run_shows_retries_and_reset_gives_a_clean_slate() {
     fs::remove_file(&marker).expect("restore process observation");
     fs::remove_file(fixture.repo.join(".hold-run")).expect("release later runs");
     click(&ctx, &mut app, "Reset");
+    wait_card(&ctx, &mut app, "Confirm reset");
     click(&ctx, &mut app, "Confirm reset");
     wait_card_matching(&ctx, &mut app, "recovery information", |text| {
         text.starts_with("Run reset. Changes saved in stash \"menda reset ")

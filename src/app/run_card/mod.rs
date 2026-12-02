@@ -319,7 +319,7 @@ fn run_status(ui: &mut Ui, run: &Summary, confirming: bool) {
         );
         if confirming {
             ui.label(format!(
-                "Reset stashes all uncommitted changes in {}, including your own changes. Then it rewinds the checked-out branch to the commit where the run started. Reset does not clean Git worktrees that the agent made.",
+                "Reset stashes all uncommitted changes in {}, including your own changes. Then it returns to the branch where the run started and rewinds that branch to the start commit. Reset does not clean Git worktrees that the agent made.",
                 run.directory.display()
             ));
         } else {
