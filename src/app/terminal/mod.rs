@@ -255,6 +255,7 @@ impl Sessions {
         run: &str,
         paths: &AppPaths,
         title: &str,
+        label: &str,
     ) {
         let key = SlotKey {
             task: task.to_owned(),
@@ -268,7 +269,6 @@ impl Sessions {
             }
             Some(Slot::Open(session)) => {
                 let ended = session.terminal.ended();
-                ui.label(RichText::new(session.status(&key.target)).color(MUTED));
                 if ui.button("Show terminal").clicked() {
                     self.show(ui.ctx(), key);
                     return;
@@ -282,7 +282,7 @@ impl Sessions {
             }
             None => {}
         }
-        if ui.button("Open agent session").clicked() {
+        if ui.button(label).clicked() {
             self.start(ui.ctx(), key, title.to_owned(), paths.clone());
         }
     }
