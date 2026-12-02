@@ -848,12 +848,28 @@ fn a_lost_run_shows_retries_and_reset_gives_a_clean_slate() {
 
     fs::remove_file(&marker).expect("restore process observation");
     fs::remove_file(fixture.repo.join(".hold-run")).expect("release later runs");
+    // Reset also saves the user's own uncommitted changes.
+    fs::write(fixture.repo.join("user-notes.txt"), "mine\n").expect("user change");
     click(&ctx, &mut app, "Reset");
     wait_card(&ctx, &mut app, "Confirm reset");
     click(&ctx, &mut app, "Confirm reset");
-    wait_card_matching(&ctx, &mut app, "recovery information", |text| {
-        text.starts_with("Run reset. Changes saved in stash \"menda reset ")
+    let outcome = std::cell::RefCell::new(None);
+    wait_card_matching(&ctx, &mut app, "Reset result", |text| {
+        let done = text.starts_with("Run reset.")
+            || text.starts_with("Reset could not")
+            || text.starts_with("Processes in the agent's process group")
+            || text.starts_with("Menda could not check");
+        if done {
+            outcome.replace(Some(text.to_owned()));
+        }
+        done
     });
+    let outcome = outcome.into_inner().expect("Reset result text");
+    assert!(
+        outcome.starts_with("Run reset. Changes saved in stash \"menda reset "),
+        "{outcome}"
+    );
+    assert!(!fixture.repo.join("user-notes.txt").exists());
     let saved = fixture.execution(&task.id);
     assert!(saved.phase.stopped());
     assert!(saved.reset.is_some());
