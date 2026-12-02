@@ -335,6 +335,15 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     }
     click(&ctx, &mut app, "Hide");
 
+    // Open sessions keep the task: the daemon refuses, and the menu shows why.
+    click(&ctx, &mut app, "Delete");
+    click(&ctx, &mut app, "Delete all data");
+    wait_card_matching(&ctx, &mut app, "refused deletion", |text| {
+        text.contains("Cancel this task first")
+    });
+    assert_eq!(fixture.saved(&task.id).id, task.id);
+    assert_eq!(app.map.selected_task_id(), Some(task.id.as_str()));
+
     click(&ctx, &mut app, "Open Codex");
     assert!(app.terminals.shown());
     assert_eq!(fixture.pid("codex-manual"), codex);

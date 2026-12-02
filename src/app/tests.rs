@@ -858,5 +858,111 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
         .expect("fixture daemon result");
 }
 
+#[test]
+fn task_menu_deletes_a_task_or_all_of_its_data() {
+    let dir = tempfile::tempdir().expect("private desktop deletion test directory");
+    let repo = dir.path().join("Observatory");
+    fixture_repository(&repo);
+    let paths = AppPaths::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_daemon(paths.clone());
+    let runtime = runtime().expect("client runtime");
+    let request = |operation| {
+        runtime
+            .block_on(client::request(&paths, operation))
+            .expect("fixture daemon response")
+    };
+    let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
+        repo_path: repo.to_string_lossy().into_owned(),
+        name: None,
+        hex: Some((0, 0)),
+    }) else {
+        panic!("expected a saved project");
+    };
+    let create = |title: &str, cell| {
+        let ResponseBody::Mutation { change, .. } = request(Operation::CreateTerritoryTask {
+            project_id: project.id.clone(),
+            title: title.into(),
+            objective: String::new(),
+            hex: Some(cell),
+        }) else {
+            panic!("expected a saved task");
+        };
+        change.todo
+    };
+    let hidden = create("Hide this task", (0, 1));
+    let erased = create("Erase this task", (1, 0));
+    let artifacts = paths.root.join("artifacts").join(&erased.id);
+    fs::create_dir_all(artifacts.join("executions/old")).expect("task artifacts");
+    fs::write(artifacts.join("executions/old/stdout.log"), "old output").expect("artifact log");
+
+    let ctx = UiContext::default();
+    let saved = SavedMap::new(paths.clone(), &ctx).expect("start the status feed");
+    let world = runtime.block_on(load(&paths)).expect("load saved map");
+    let mut app = App::new(Map::from_world(world), saved);
+    let select = |ctx: &UiContext, app: &mut App, cell, id: &str| {
+        app.map.select(ctx, Some(cell));
+        wait_for(ctx, app, "task menu", |app| {
+            app.saved.feed.run_state(id).is_some()
+        });
+    };
+    let database = rusqlite::Connection::open(paths.root.join("menda.db")).expect("read store");
+    let rows = |id: &str| -> (i64, i64) {
+        database
+            .query_row(
+                "SELECT count(*),count(deleted_at) FROM tasks WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("count saved task")
+    };
+
+    select(&ctx, &mut app, (0, 1), &hidden.id);
+    click(&ctx, &mut app, "Delete");
+    let choices = frame(&ctx, &mut app, Vec::new());
+    for label in [
+        "Delete this task?",
+        "Delete task",
+        "Delete all data",
+        "Cancel",
+    ] {
+        assert!(find_text(&choices, label).is_some(), "shows {label:?}");
+    }
+    click(&ctx, &mut app, "Cancel");
+    let menu = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        find_text(&menu, "Delete all data").is_none(),
+        "Cancel closes the choices"
+    );
+    assert!(find_text(&menu, "Delete").is_some());
+
+    click(&ctx, &mut app, "Delete");
+    click(&ctx, &mut app, "Delete task");
+    wait_for(&ctx, &mut app, "hidden task leaves the map", |app| {
+        app.map.selected.is_none() && app.map.world.tasks.len() == 1
+    });
+    assert_eq!(
+        rows(&hidden.id),
+        (1, 1),
+        "the task record stays, marked deleted"
+    );
+
+    select(&ctx, &mut app, (1, 0), &erased.id);
+    click(&ctx, &mut app, "Delete");
+    click(&ctx, &mut app, "Delete all data");
+    wait_for(&ctx, &mut app, "erased task leaves the map", |app| {
+        app.map.selected.is_none() && app.map.world.tasks.is_empty()
+    });
+    assert_eq!(rows(&erased.id), (0, 0), "the task record is gone");
+    assert!(!artifacts.exists(), "task artifacts are gone");
+    assert!(repo.join(".git").exists(), "the repository stays");
+
+    drop(app);
+    request(Operation::Shutdown);
+    daemon
+        .join()
+        .expect("join fixture daemon")
+        .expect("fixture daemon result");
+}
+
 #[path = "terminal/integration_tests.rs"]
 mod terminal_tests;
