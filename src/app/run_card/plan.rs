@@ -158,6 +158,8 @@ impl Section {
         egui::Window::new(header)
             .id(egui::Id::new(("expanded-plan", id)))
             .open(&mut self.expanded)
+            // The task menu is a foreground window. Keep this window above it.
+            .order(egui::Order::Foreground)
             .default_size(vec2(720.0, 480.0))
             .show(ui.ctx(), |ui| {
                 egui::ScrollArea::both().show(ui, |ui| {
@@ -288,10 +290,10 @@ mod tests {
             .expect("the plan graph has a height handle")
     }
 
-    #[test]
-    fn the_inline_graph_keeps_a_dragged_height_for_other_tasks() {
-        let directory = tempfile::tempdir().expect("private plan data");
-        let paths = AppPaths::prepare(&directory.path().join("data")).expect("plan paths");
+    const LATEST: Markers = (1, None);
+
+    /// A plan section for `task` with a loaded 12-step chain.
+    fn loaded_section(task: &str) -> Section {
         let steps: Vec<Step> = (0..12)
             .map(|n| Step {
                 id: format!("s{n}"),
@@ -310,48 +312,81 @@ mod tests {
             },
             states: Default::default(),
         };
-        let latest = (1, None);
-        let mut section = Section {
-            task: "task".into(),
-            requested: Some(latest),
+        Section {
+            task: task.into(),
+            requested: Some(LATEST),
             result: Some(Ok(Some(View { graph, layers }))),
             ..Section::default()
-        };
+        }
+    }
+
+    /// Run one frame with the section for `task` in a 400 by 800 screen.
+    fn section_frame(
+        ctx: &Context,
+        section: &mut Section,
+        task: &str,
+        paths: &AppPaths,
+        events: Vec<Event>,
+    ) -> FullOutput {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 800.0))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    section.show(ui, task, Some(LATEST), paths);
+                });
+            },
+        )
+    }
+
+    #[test]
+    fn the_inline_graph_keeps_a_dragged_height_for_other_tasks() {
+        let directory = tempfile::tempdir().expect("private plan data");
+        let paths = AppPaths::prepare(&directory.path().join("data")).expect("plan paths");
+        let mut section = loaded_section("task");
         let ctx = Context::default();
-        let frame = |section: &mut Section, task: &str, events| {
-            ctx.run(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 800.0))),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        section.show(ui, task, Some(latest), &paths);
-                    });
-                },
-            )
-        };
-        frame(&mut section, "task", Vec::new());
-        let start = handle_center(&frame(&mut section, "task", Vec::new()));
+        let mut frame = |events| section_frame(&ctx, &mut section, "task", &paths, events);
+        frame(Vec::new());
+        let start = handle_center(&frame(Vec::new()));
         let end = start - vec2(0.0, 100.0);
-        frame(&mut section, "task", vec![Event::PointerMoved(start)]);
-        frame(&mut section, "task", vec![press(start, true)]);
-        frame(&mut section, "task", vec![Event::PointerMoved(end)]);
-        frame(&mut section, "task", vec![press(end, false)]);
-        let resized = handle_center(&frame(&mut section, "task", Vec::new()));
-        assert_eq!(section.graph_height, GRAPH_HEIGHT - 100.0);
+        frame(vec![Event::PointerMoved(start)]);
+        frame(vec![press(start, true)]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![press(end, false)]);
+        let resized = handle_center(&frame(Vec::new()));
         assert!(
             (resized.y - end.y).abs() < 1.0,
             "the graph shrinks with the handle: {start:?} to {resized:?}"
         );
+        assert_eq!(section.graph_height, GRAPH_HEIGHT - 100.0);
 
-        frame(&mut section, "other task", Vec::new());
+        section_frame(&ctx, &mut section, "other task", &paths, Vec::new());
         assert_eq!(section.task, "other task");
         assert_eq!(
             section.graph_height,
             GRAPH_HEIGHT - 100.0,
             "another task keeps the height"
+        );
+    }
+
+    #[test]
+    fn the_expanded_graph_opens_in_the_foreground_order() {
+        let directory = tempfile::tempdir().expect("private plan data");
+        let paths = AppPaths::prepare(&directory.path().join("data")).expect("plan paths");
+        let mut section = loaded_section("task");
+        section.expanded = true;
+        let ctx = Context::default();
+        section_frame(&ctx, &mut section, "task", &paths, Vec::new());
+        let expanded = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new(("expanded-plan", "task")),
+        );
+        assert!(
+            ctx.memory(|memory| memory.areas().visible_last_frame(&expanded)),
+            "the expanded plan is not hidden below the task menu"
         );
     }
 }
