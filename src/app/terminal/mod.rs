@@ -193,6 +193,7 @@ impl Sessions {
         task: &str,
         paths: &AppPaths,
         title: &str,
+        can_launch: bool,
     ) {
         let choices = [
             (Provider::Codex, "Open Codex", "Codex"),
@@ -200,6 +201,7 @@ impl Sessions {
         ];
         let mut error = [None, None];
         let mut launch = None;
+        let mut show = None;
         ui.horizontal(|ui| {
             for (index, (provider, button, name)) in choices.into_iter().enumerate() {
                 let key = SlotKey {
@@ -207,6 +209,14 @@ impl Sessions {
                     target: Target::Manual(provider),
                 };
                 let slot = self.slots.get(&key);
+                if !can_launch {
+                    if matches!(slot, Some(Slot::Open(session)) if !session.terminal.ended())
+                        && ui.button(format!("Show {name} terminal")).clicked()
+                    {
+                        show = Some(key);
+                    }
+                    continue;
+                }
                 let opening = matches!(slot, Some(Slot::Opening(_)));
                 if let Some(Slot::Failed { message, .. }) = slot {
                     error[index] = Some(message);
@@ -229,6 +239,9 @@ impl Sessions {
             if let Some(message) = message {
                 ui.colored_label(Color32::LIGHT_RED, format!("{name}: {message}"));
             }
+        }
+        if let Some(key) = show {
+            self.show(ui.ctx(), key);
         }
         if let Some((key, name)) = launch {
             self.open(ui.ctx(), key, format!("{title} · {name}"), paths);

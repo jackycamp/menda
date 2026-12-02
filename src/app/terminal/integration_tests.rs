@@ -245,7 +245,7 @@ fn wait_card_matching(ctx: &UiContext, app: &mut App, label: &str, matches: impl
 }
 
 fn submit(ctx: &UiContext, app: &mut App, prompt: &str) {
-    wait_card(ctx, app, "Open Codex");
+    wait_card(ctx, app, "Enter a prompt for Codex");
     frame(ctx, app, Vec::new());
     click(ctx, app, "Enter a prompt for Codex");
     frame(ctx, app, vec![Event::Text(prompt.into())]);
@@ -354,7 +354,7 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
 }
 
 #[test]
-fn autonomous_run_hides_manual_launchers_until_the_run_ends() {
+fn autonomous_run_hides_manual_launchers_and_keeps_its_session_accessible() {
     let fixture = Fixture::new();
     let task = fixture.task(fixture.project(), "Run check");
     fs::write(fixture.repo.join(".hold-run"), "").expect("hold the fixture provider");
@@ -395,13 +395,8 @@ fn autonomous_run_hides_manual_launchers_until_the_run_ends() {
     assert_ne!(finished, idle, "a finished run is not an unstarted task");
     assert_ne!(finished, running, "a finished run is no longer running");
     assert_eq!(fixture.saved(&task.id).status, TodoStatus::Todo);
-    assert!(card_text(&ctx, &mut app, "Open Claude Code"));
-    click(&ctx, &mut app, "Open Codex");
-    wait_for(&ctx, &mut app, "manual terminal after a run", |app| {
-        manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
-    });
-    let manual = fixture.pid("codex-manual");
-    click(&ctx, &mut app, "Hide");
+    assert!(!card_text(&ctx, &mut app, "Open Codex"));
+    assert!(!card_text(&ctx, &mut app, "Open Claude Code"));
     click(&ctx, &mut app, "Open agent session");
     wait_for(&ctx, &mut app, "exact background exchange", |app| {
         contains(app, &task.id, &run.id, "Background exchange only")
@@ -416,11 +411,31 @@ fn autonomous_run_hides_manual_launchers_until_the_run_ends() {
     let resumed = fixture.pid(&session);
     click(&ctx, &mut app, "Close terminal");
     assert_eq!(test_kill_process(resumed), Err(rustix::io::Errno::SRCH));
-    assert!(test_kill_process(manual).is_ok());
+}
+
+#[test]
+fn an_existing_manual_terminal_can_be_shown_after_an_autonomous_run() {
+    let fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Existing terminal");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Existing terminal");
+    wait_card(&ctx, &mut app, "Open Codex");
     click(&ctx, &mut app, "Open Codex");
-    assert_eq!(fixture.pid("codex-manual"), manual);
+    wait_for(&ctx, &mut app, "manual Codex ready", |app| {
+        manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
+    });
+    let pid = fixture.pid("codex-manual");
+    click(&ctx, &mut app, "Hide");
+    submit(&ctx, &mut app, "Background exchange");
+    wait_card(&ctx, &mut app, "Open agent session");
+    assert!(!card_text(&ctx, &mut app, "Open Codex"));
+    click(&ctx, &mut app, "Show Codex terminal");
+    assert_eq!(fixture.pid("codex-manual"), pid);
     click(&ctx, &mut app, "Close terminal");
-    assert_eq!(test_kill_process(manual), Err(rustix::io::Errno::SRCH));
+    assert_eq!(test_kill_process(pid), Err(rustix::io::Errno::SRCH));
+    assert!(!card_text(&ctx, &mut app, "Show Codex terminal"));
+    assert!(!card_text(&ctx, &mut app, "Open Codex"));
 }
 
 #[test]

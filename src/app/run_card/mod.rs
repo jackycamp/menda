@@ -145,8 +145,8 @@ impl Card {
             .command
             .as_ref()
             .is_some_and(|command| command.task_id == id);
-        if state.is_some() && !command_for_task && latest.is_none_or(|run| !run.phase.active()) {
-            terminals.manual_buttons(ui, id, paths, title);
+        if state.is_some() && !command_for_task {
+            terminals.manual_buttons(ui, id, paths, title, latest.is_none());
         }
         let draft = self.drafts.entry(id.to_owned()).or_default();
         let pending = self.command.is_some();
