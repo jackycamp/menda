@@ -85,3 +85,14 @@ fn stalled_reader_probe() {
     assert!(failure.message.contains("timed out"), "{}", failure.message);
     assert!(started.elapsed() < TIME_LIMIT + Duration::from_secs(3));
 }
+
+#[test]
+fn git_runs_with_the_c_locale() {
+    let root = tempfile::tempdir().expect("isolated directory");
+    let locale = text(
+        root.path(),
+        &["-c", "alias.menda-locale=!printenv LC_ALL", "menda-locale"],
+    )
+    .expect("Git alias reports its locale");
+    assert_eq!(locale, "C");
+}
