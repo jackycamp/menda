@@ -60,7 +60,7 @@ pub(in crate::storage::store) fn run(
         scenario: None,
         spec: Spec {
             executable: crate::adapters::codex::executable(&agent.command)?,
-            arguments: crate::adapters::codex::run_arguments(&agent),
+            arguments: crate::adapters::codex::run_arguments(&agent, &config.codex_run),
             directory: workspace.path.clone(),
             prompt: prompt.to_owned(),
             timeout_seconds: config.step_timeout_seconds,
@@ -70,7 +70,7 @@ pub(in crate::storage::store) fn run(
                 .join(&task.id)
                 .join("executions")
                 .join(&run_id),
-            permission: "Codex workspace-write sandbox with no interactive approvals".into(),
+            permission: config.codex_run.description(),
         },
         lead: Some(Lead {
             provider: Provider::Codex,
