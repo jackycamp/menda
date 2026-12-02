@@ -202,7 +202,7 @@ impl Sessions {
         let mut error = [None, None];
         let mut launch = None;
         let mut show = None;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (index, (provider, button, name)) in choices.into_iter().enumerate() {
                 let key = SlotKey {
                     task: task.to_owned(),

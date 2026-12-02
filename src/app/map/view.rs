@@ -95,10 +95,7 @@ impl Map {
     /// Show the current selection in the standard map details panel.
     pub fn show_details(&self, ctx: &Context) {
         if let Some(cell) = self.selected {
-            selection_panel(ctx, |ui| {
-                ui.set_width(322.0);
-                self.selection(cell).show(ui);
-            });
+            task_panel(ctx, |ui| self.selection(cell).show(ui));
         }
     }
 
@@ -193,23 +190,73 @@ impl Selection<'_> {
     }
 }
 
-pub(in crate::app) fn selection_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
+/// Inner width of the task menu before the user resizes it.
+const TASK_MENU_WIDTH: f32 = 322.0;
+/// Widest inner width of the task menu.
+const TASK_MENU_MAX_WIDTH: f32 = 760.0;
+/// Smallest inner size of the task menu. All button rows fit at this width.
+const TASK_MENU_MIN_SIZE: [f32; 2] = [300.0, 160.0];
+/// Gap between a default floating panel and the bottom-right screen corner.
+const PANEL_GAP: f32 = 18.0;
+/// Inner margin of the black floating panels.
+const PANEL_MARGIN: i8 = 14;
+/// Border width of the black floating panels.
+const PANEL_STROKE: f32 = 1.0;
+
+fn panel_frame() -> Frame {
+    Frame::new()
+        .fill(Color32::BLACK)
+        .corner_radius(4)
+        .inner_margin(PANEL_MARGIN)
+        .stroke((PANEL_STROKE, Color32::from_gray(52)))
+        .shadow(egui::Shadow {
+            offset: [0, 5],
+            blur: 20,
+            spread: 2,
+            color: Color32::from_black_alpha(130),
+        })
+}
+
+/// Show the terminal pane in a fixed panel at the bottom-right corner.
+pub(in crate::app) fn terminal_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
     egui::Area::new(egui::Id::new("task-command"))
-        .anchor(Align2::RIGHT_BOTTOM, [-18.0, -18.0])
+        .anchor(Align2::RIGHT_BOTTOM, [-PANEL_GAP, -PANEL_GAP])
         .order(egui::Order::Foreground)
         .movable(false)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(Color32::BLACK)
-                .corner_radius(4)
-                .inner_margin(14)
-                .stroke((1.0, Color32::from_gray(52)))
-                .shadow(egui::Shadow {
-                    offset: [0, 5],
-                    blur: 20,
-                    spread: 2,
-                    color: Color32::from_black_alpha(130),
-                })
-                .show(ui, contents);
+            panel_frame().show(ui, contents);
         });
+}
+
+/// Show the task menu in a panel that the user can move and resize.
+///
+/// The panel starts at the bottom-right corner. Egui memory keeps its
+/// position and size for the session. The panel stays on the screen.
+pub(in crate::app) fn task_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
+    let screen = ctx.screen_rect();
+    // The window sizes refer to the area inside the margin and the border.
+    let chrome = egui::Vec2::splat(2.0 * (f32::from(PANEL_MARGIN) + PANEL_STROKE));
+    let size = egui::vec2(TASK_MENU_WIDTH, (screen.height() * 0.7).clamp(240.0, 620.0));
+    let max = (screen.size() - chrome).min(egui::vec2(TASK_MENU_MAX_WIDTH, f32::INFINITY));
+    egui::Window::new("Task menu")
+        .id(task_menu_id())
+        .title_bar(false)
+        .collapsible(false)
+        .order(egui::Order::Foreground)
+        .frame(panel_frame())
+        .movable(true)
+        .resizable(true)
+        .constrain(true)
+        .min_size(TASK_MENU_MIN_SIZE)
+        .max_size(max)
+        .default_size(size)
+        .default_pos(screen.max - size - chrome - egui::Vec2::splat(PANEL_GAP))
+        .vscroll(true)
+        .drag_to_scroll(false)
+        .show(ctx, contents);
+}
+
+/// The egui ID of the task menu window and its area.
+pub(in crate::app) fn task_menu_id() -> egui::Id {
+    egui::Id::new("task-menu")
 }
