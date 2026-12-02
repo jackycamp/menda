@@ -58,6 +58,7 @@ pub(in crate::storage::store) fn start(
             provider,
             workspace: workspace.clone(),
             session_id: session_id.clone(),
+            start: None,
         }),
         spec: Spec {
             executable: command.clone(),
@@ -74,6 +75,8 @@ pub(in crate::storage::store) fn start(
         cancellation_requested: false,
         intended_at: timestamp()?,
         finished_at: None,
+        observation_failures: 0,
+        reset: None,
     };
     tx.execute("INSERT INTO executions(id,workstream_id,record,active,kind,parent_execution_id,owner_pid,attention) VALUES(?1,?2,?3,1,'interactive',?4,?5,'idle')",params![id,task_id,serde_json::to_string(&execution)?,parent,owner_pid])?;
     persist(tx, database, &execution, task.status, "InteractiveOpening")?;

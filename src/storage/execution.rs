@@ -44,7 +44,7 @@ pub(super) fn prepare(
     let executable = std::env::current_exe().map_err(|e| Fault::new("execution", e.to_string()))?;
     let execution=Execution { id:id.clone(),workstream_id:task.id.clone(),launch_token:token.clone(),fixture:true,kind: Default::default(), parent_execution_id: None, scenario:Some(scenario),lead:None,
         spec:Spec { executable,arguments:vec!["--fixture-child".into(),scenario.name().into(),id.clone(),token.clone(),artifacts.join("fixture-result.json").to_string_lossy().into_owned()],directory:managed.path.clone(),prompt:serde_json::json!({"fixture":true,"execution_id":id,"objective":task.objective,"acceptance":task.acceptance}).to_string(),timeout_seconds:managed.effective.step_timeout_seconds,output_limit:1024*1024,artifacts,permission:"fixed local fixture process; no provider; process-group supervision is not a filesystem sandbox".into() },
-        phase:Phase::LaunchIntended,process:None,cancellation_requested:false,intended_at:timestamp()?,finished_at:None };
+        phase:Phase::LaunchIntended,process:None,cancellation_requested:false,intended_at:timestamp()?,finished_at:None,observation_failures:0,reset:None };
     transaction.execute(
         "INSERT INTO executions(id,workstream_id,record,active) VALUES(?1,?2,?3,1)",
         params![execution.id, task.id, serde_json::to_string(&execution)?],
@@ -143,7 +143,8 @@ fn persist(
         "UPDATE executions SET record=json_set(
              CASE WHEN ?1 IS NULL THEN record ELSE json_set(record,'$.lead',json(?1)) END,
              '$.phase',json(?2), '$.process',json(?3),
-             '$.cancellation_requested',json(?4), '$.finished_at',json(?5)),
+             '$.cancellation_requested',json(?4), '$.finished_at',json(?5),
+             '$.observation_failures',json(?8), '$.reset',json(?9)),
              active=?6 WHERE id=?7",
         params![
             execution
@@ -160,7 +161,9 @@ fn persist(
             } else {
                 !execution.phase.stopped()
             },
-            execution.id
+            execution.id,
+            serde_json::to_string(&execution.observation_failures)?,
+            serde_json::to_string(&execution.reset)?,
         ],
     )?;
     let attention = match execution.phase {
@@ -357,8 +360,20 @@ impl Store {
                     "ExecutionFinished",
                 )
             }
+            Update::Observation { failures } => {
+                execution.observation_failures = failures;
+                (
+                    todo(&transaction, &execution.workstream_id)?.status,
+                    if failures == 0 {
+                        "ExecutionObservationRestored"
+                    } else {
+                        "ExecutionObservationRetrying"
+                    },
+                )
+            }
             Update::Inspect => unreachable!("inspection returned before transaction"),
-            Update::Attention(_)
+            Update::StartPoint(_)
+            | Update::Attention(_)
             | Update::SessionStarted(_)
             | Update::TaskReport(_)
             | Update::Interrupted { .. } => {

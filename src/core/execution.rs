@@ -158,6 +158,95 @@ pub(crate) struct Lead {
     pub(crate) provider: super::settings::Provider,
     pub(crate) workspace: super::workspace::Identity,
     pub(crate) session_id: Option<String>,
+    /// The Git position of the workspace just before the provider started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) start: Option<StartPoint>,
+}
+
+/// Consecutive failed process observations after which Menda stops the run.
+pub(crate) const OBSERVATION_ATTEMPTS: u8 = 5;
+
+/// The workspace commit and branch that Reset rewinds to.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct StartPoint {
+    pub(crate) commit: String,
+    /// The checked-out branch, or `None` for a detached HEAD.
+    pub(crate) branch: Option<String>,
+}
+
+/// Uncommitted changes that Reset saved.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct Stash {
+    pub(crate) commit: String,
+    pub(crate) message: String,
+}
+
+/// What Reset did to the workspace HEAD.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Rewind {
+    /// HEAD moved back to the start point. The old commits stay in the reflog.
+    Rewound {
+        previous_head: String,
+        /// The earlier tip of the start branch, when it differs from `previous_head`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_branch_tip: Option<String>,
+    },
+    AtStart,
+    NoStartRecorded,
+    NotRepository,
+}
+
+/// The recovery record of a run that a user reset.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct Reset {
+    pub(crate) at: i64,
+    pub(crate) stash: Option<Stash>,
+    pub(crate) rewind: Rewind,
+}
+
+impl Reset {
+    /// One line that tells the user where Reset saved their work.
+    pub(crate) fn describe(&self) -> String {
+        let short = |sha: &str| sha.chars().take(8).collect::<String>();
+        let mut text = String::from("Run reset.");
+        match &self.stash {
+            Some(stash) => text.push_str(&format!(
+                " Changes saved in stash \"{}\" ({}).",
+                stash.message,
+                short(&stash.commit)
+            )),
+            None if self.rewind == Rewind::NotRepository => {}
+            None => text.push_str(" There were no uncommitted changes to save."),
+        }
+        match &self.rewind {
+            Rewind::Rewound {
+                previous_head,
+                previous_branch_tip,
+            } => {
+                text.push_str(&format!(" Previous HEAD: {}.", short(previous_head)));
+                if let Some(tip) = previous_branch_tip {
+                    text.push_str(&format!(" Previous branch tip: {}.", short(tip)));
+                }
+            }
+            Rewind::AtStart => text.push_str(" HEAD was already at the start commit."),
+            Rewind::NoStartRecorded => {
+                text.push_str(" Menda did not record a start commit, so it did not rewind.");
+            }
+            Rewind::NotRepository => text
+                .push_str(" The workspace is not a Git repository, so Menda did not change files."),
+        }
+        text
+    }
+}
+
+/// How the supervisor currently observes the run's processes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Connection {
+    Healthy,
+    /// The number of consecutive failed observations, below the limit.
+    Retrying(u8),
+    Lost,
 }
 
 /// The bounded run fields needed by a task card and its status subscription.
@@ -169,6 +258,13 @@ pub(crate) struct Summary {
     pub(crate) provider: super::settings::Provider,
     pub(crate) directory: PathBuf,
     pub(crate) session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) observation_failures: u8,
+    /// The supervisor recorded a process for this run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) process_recorded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reset: Option<Reset>,
 }
 
 impl Summary {
@@ -181,8 +277,31 @@ impl Summary {
             provider: lead.provider,
             directory: lead.workspace.path.clone(),
             session_id: lead.session_id.clone(),
+            observation_failures: execution.observation_failures,
+            process_recorded: execution.process.is_some(),
+            reset: execution.reset.clone(),
         })
     }
+
+    pub(crate) fn connection(&self) -> Connection {
+        match self.observation_failures {
+            0 => Connection::Healthy,
+            n if n < OBSERVATION_ATTEMPTS => Connection::Retrying(n),
+            _ => Connection::Lost,
+        }
+    }
+
+    /// The run ended without proof that its processes stopped, so Reset can apply.
+    pub(crate) fn resettable(&self) -> bool {
+        !self.phase.active()
+            && !self.phase.stopped()
+            && self.reset.is_none()
+            && self.process_recorded
+    }
+}
+
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -204,6 +323,11 @@ pub(crate) struct Execution {
     pub(crate) cancellation_requested: bool,
     pub(crate) intended_at: i64,
     pub(crate) finished_at: Option<i64>,
+    /// Consecutive failed process observations; zero while observation succeeds.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) observation_failures: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reset: Option<Reset>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -231,7 +355,13 @@ impl LogStream {
 #[derive(Clone, Debug)]
 pub(crate) enum Update {
     Inspect,
+    /// The workspace position, recorded before spawn.
+    StartPoint(StartPoint),
     Started(ProcessIdentity),
+    /// The count of consecutive failed process observations changed.
+    Observation {
+        failures: u8,
+    },
     SessionStarted(String),
     Attention(Attention),
     TaskReport(super::task_report::Report),

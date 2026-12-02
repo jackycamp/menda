@@ -223,6 +223,15 @@ async fn connection(
                 };
                 write_response(&mut writer, &Response::new(request.request_id, body)).await?;
             }
+            Operation::ResetRun { .. } => {
+                let body = reset(&database, request.clone()).await;
+                // A failed Reset changes nothing, but replay is harmless.
+                let _ = changes.send(());
+                if matches!(body, ResponseBody::Mutation { .. }) {
+                    wake.notify_one();
+                }
+                write_response(&mut writer, &Response::new(request.request_id, body)).await?;
+            }
             Operation::Subscribe { .. } => {
                 // Subscribe before taking a snapshot, so changes committed while
                 // sending it cannot fall between the snapshot and event stream.
@@ -277,5 +286,31 @@ async fn connection(
                 write_response(&mut writer, &response).await?;
             }
         }
+    }
+}
+
+/// Allows one Reset at a time, so two Git cleanups never share a workspace.
+static RESETS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Reads the plan, checks the process group, cleans Git, then saves. Only the last step
+/// changes the database, so any earlier failure keeps the run fenced.
+async fn reset(database: &Database, request: Request) -> ResponseBody {
+    let _one_at_a_time = RESETS.lock().await;
+    let plan = match database.reset_plan(request.clone()).await {
+        Ok(crate::recovery::Step::Replay(body)) => return body,
+        Ok(crate::recovery::Step::Check(plan)) => plan,
+        Err(fault) => return fault.into(),
+    };
+    let checked = tokio::task::spawn_blocking(move || {
+        crate::recovery::check_and_clean(&plan).map(|cleanup| (plan, cleanup))
+    })
+    .await;
+    match checked {
+        Ok(Ok((plan, cleanup))) => database
+            .reset_commit(request, plan, cleanup)
+            .await
+            .unwrap_or_else(Into::into),
+        Ok(Err(fault)) => fault.into(),
+        Err(error) => Fault::new("internal_error", error.to_string()).into(),
     }
 }

@@ -145,6 +145,8 @@ fn execution(task: &Todo, id: &str, phase: Phase, root: PathBuf) -> Execution {
         cancellation_requested: false,
         intended_at: 1,
         finished_at: Some(2),
+        observation_failures: 0,
+        reset: None,
     }
 }
 fn insert_execution(store: &Store, execution: &Execution, active: bool) {

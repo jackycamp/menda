@@ -4,6 +4,8 @@ use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::core::execution::OBSERVATION_ATTEMPTS;
+
 pub(super) fn observe_exit(child: &Child) -> Result<Option<WaitIdStatus>, String> {
     let pid = Pid::from_raw(child.id() as i32).ok_or("invalid child ID")?;
     process::waitid(
@@ -29,13 +31,13 @@ pub(super) fn nonblocking(fd: &impl std::os::fd::AsFd) -> Result<(), String> {
     let flags = rustix::fs::fcntl_getfl(fd).map_err(|e| e.to_string())?;
     rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK).map_err(|e| e.to_string())
 }
-/// This bounded OS observation is proof of stopped ordinary group members only.
-pub(super) fn live_members(group: u32) -> Result<Vec<u32>, String> {
-    Ok(table()?
-        .into_iter()
-        .filter(|record| record.group == group && !record.zombie)
-        .map(|record| record.pid)
-        .collect())
+/// Reads the live members of one process group without signalling any process.
+///
+/// # Errors
+///
+/// Returns an error when the bounded process observation fails.
+pub(crate) fn group_members(group: u32) -> Result<Vec<u32>, String> {
+    Ok(table()?.live_members(group))
 }
 #[derive(Debug)]
 struct Record {
@@ -44,7 +46,29 @@ struct Record {
     group: u32,
     zombie: bool,
 }
-fn table() -> Result<Vec<Record>, String> {
+/// One bounded snapshot of the OS process table.
+#[derive(Debug, Default)]
+pub(super) struct Table(Vec<Record>);
+impl Table {
+    /// This snapshot is proof of stopped ordinary group members only.
+    pub(super) fn live_members(&self, group: u32) -> Vec<u32> {
+        self.0
+            .iter()
+            .filter(|record| record.group == group && !record.zombie)
+            .map(|record| record.pid)
+            .collect()
+    }
+    #[cfg(test)]
+    pub(super) fn with_member(pid: u32, parent: u32, group: u32) -> Self {
+        Self(vec![Record {
+            pid,
+            parent,
+            group,
+            zombie: false,
+        }])
+    }
+}
+pub(super) fn table() -> Result<Table, String> {
     let mut command = Command::new("/bin/ps");
     command
         .args(["-axo", "pid=,ppid=,pgid=,stat="])
@@ -97,7 +121,7 @@ fn table() -> Result<Vec<Record>, String> {
                 zombie: fields[3].starts_with('Z'),
             });
         }
-        Ok(members)
+        Ok(Table(members))
     })();
     if result.is_err() {
         let _ = child.kill();
@@ -110,7 +134,6 @@ fn table() -> Result<Vec<Record>, String> {
 #[derive(Default)]
 pub(super) struct Descendants {
     seen: std::collections::BTreeSet<u32>,
-    uncertain: bool,
 }
 impl Descendants {
     pub(super) fn remember_group_members(&mut self, members: Vec<u32>) {
@@ -118,19 +141,16 @@ impl Descendants {
         self.seen.extend(members);
     }
 
-    pub(super) fn observe(&mut self, leader: &Child) -> Result<bool, String> {
-        let records = match table() {
-            Ok(records) => records,
-            Err(error) => {
-                self.uncertain = true;
-                return Err(error);
-            }
-        };
+    /// Records new descendants of `leader` and reports whether all known descendants stopped.
+    ///
+    /// Each successful snapshot is a complete observation, so one earlier failure does not
+    /// make later proof impossible.
+    pub(super) fn observe_table(&mut self, table: &Table, leader: u32) -> bool {
         let mut parents = self.seen.clone();
-        parents.insert(leader.id());
+        parents.insert(leader);
         loop {
             let previous = parents.len();
-            for record in &records {
+            for record in &table.0 {
                 if parents.contains(&record.parent) {
                     parents.insert(record.pid);
                 }
@@ -139,12 +159,64 @@ impl Descendants {
                 break;
             }
         }
-        parents.remove(&leader.id());
+        parents.remove(&leader);
         self.seen.extend(parents);
-        Ok(!self.uncertain
-            && !records
-                .iter()
-                .any(|record| self.seen.contains(&record.pid) && !record.zombie))
+        !table
+            .0
+            .iter()
+            .any(|record| self.seen.contains(&record.pid) && !record.zombie)
+    }
+}
+
+/// The result of one failed observation attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Failure {
+    /// Consecutive failed attempts, including this one.
+    pub(super) count: u8,
+    /// Menda gave up: no more attempts follow.
+    pub(super) lost: bool,
+}
+
+/// Exponential retry schedule for process observation.
+///
+/// After failure `n` (1 to 4) the next attempt waits `base * 2^(n-1)`. Failure number
+/// [`OBSERVATION_ATTEMPTS`] ends the schedule. A success resets the count.
+#[derive(Debug, Default)]
+pub(super) struct Backoff {
+    failures: u8,
+    retry_at: Option<Instant>,
+}
+impl Backoff {
+    /// An attempt is allowed now. Always false after Menda gave up.
+    pub(super) fn ready(&self, now: Instant) -> bool {
+        !self.lost() && self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    pub(super) fn lost(&self) -> bool {
+        self.failures >= OBSERVATION_ATTEMPTS
+    }
+
+    /// A retry is scheduled and Menda has not given up.
+    pub(super) fn retry_pending(&self) -> bool {
+        self.failures > 0 && !self.lost()
+    }
+
+    pub(super) fn fail(&mut self, now: Instant, base: Duration) -> Failure {
+        self.failures = self.failures.saturating_add(1).min(OBSERVATION_ATTEMPTS);
+        let lost = self.lost();
+        self.retry_at = (!lost).then(|| now + base * (1 << (self.failures - 1)));
+        Failure {
+            count: self.failures,
+            lost,
+        }
+    }
+
+    /// Returns true when this success ends a series of failures.
+    pub(super) fn succeed(&mut self) -> bool {
+        let changed = self.failures > 0;
+        self.failures = 0;
+        self.retry_at = None;
+        changed
     }
 }
 

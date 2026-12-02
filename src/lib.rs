@@ -14,6 +14,7 @@ mod git;
 mod git_command;
 mod ipc;
 mod paths;
+mod recovery;
 mod runner;
 mod session_command;
 mod storage;

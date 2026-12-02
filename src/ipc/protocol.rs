@@ -125,6 +125,12 @@ pub(crate) enum Operation {
         id: String,
         execution_id: String,
     },
+    /// Clears a run whose stop Menda could not prove. The daemon checks the recorded
+    /// process group and cleans the workspace before it saves the change.
+    ResetRun {
+        id: String,
+        execution_id: String,
+    },
     GetTaskOutputs {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,6 +219,7 @@ impl Operation {
                 | Self::RegisterProject { .. }
                 | Self::Run { .. }
                 | Self::Stop { .. }
+                | Self::ResetRun { .. }
         )
     }
 }

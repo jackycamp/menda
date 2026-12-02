@@ -2,10 +2,12 @@
 pub(crate) mod artifacts;
 pub(crate) mod preview;
 mod process;
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) mod test_hooks;
 pub(crate) use artifacts::log;
 
 use crate::adapters::codex::{Event, Events};
-use crate::core::execution::{Execution, ProcessIdentity, Update};
+use crate::core::execution::{Execution, OBSERVATION_ATTEMPTS, ProcessIdentity, Update};
 use crate::core::task_report::EXECUTION_ID_ENV;
 use rustix::process::Signal;
 use std::fs::File;
@@ -21,6 +23,62 @@ pub(crate) const SHUTDOWN: u8 = 2;
 const GRACE: Duration = Duration::from_millis(300);
 const STOP_LIMIT: Duration = Duration::from_secs(3);
 const NATIVE_EXIT_SETTLE: Duration = Duration::from_secs(1);
+/// The first retry delay after a failed process observation. Each later delay doubles.
+const OBSERVATION_BASE_DELAY: Duration = Duration::from_secs(1);
+/// The interval between routine descendant observations of a native run.
+const OBSERVATION_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Process-table access for the supervision loop.
+trait Observe {
+    /// Takes one bounded snapshot of the process table.
+    fn table(&mut self) -> Result<process::Table, String>;
+
+    /// The first retry delay after a failed snapshot.
+    fn base_delay(&self) -> Duration {
+        OBSERVATION_BASE_DELAY
+    }
+}
+
+/// The production observer. Test builds can make it fail with a marker file.
+struct System<'a> {
+    #[cfg_attr(
+        not(any(test, feature = "test-hooks")),
+        expect(dead_code, reason = "only the test hook reads the run directory")
+    )]
+    directory: &'a std::path::Path,
+}
+impl Observe for System<'_> {
+    fn table(&mut self) -> Result<process::Table, String> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if test_hooks::observation_disabled(self.directory).is_some() {
+            return Err(test_hooks::FAILURE.into());
+        }
+        process::table()
+    }
+
+    fn base_delay(&self) -> Duration {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(Some(delay)) = test_hooks::observation_disabled(self.directory) {
+            return delay;
+        }
+        OBSERVATION_BASE_DELAY
+    }
+}
+
+/// Reads the live members of a recorded process group. This never signals a process.
+///
+/// # Errors
+///
+/// Returns an error when the process table cannot be read.
+pub(crate) fn group_members(group: u32, directory: &std::path::Path) -> Result<Vec<u32>, String> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if test_hooks::observation_disabled(directory).is_some() {
+        return Err(test_hooks::FAILURE.into());
+    }
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let _ = directory;
+    process::group_members(group)
+}
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct Outcome {
     pub(crate) success: bool,
@@ -45,9 +103,27 @@ pub(crate) fn run(
     execution: Execution,
     socket: &std::path::Path,
     stop: Arc<AtomicU8>,
-    mut update: impl FnMut(Update) -> Result<Execution, String>,
+    update: impl FnMut(Update) -> Result<Execution, String>,
 ) -> Outcome {
-    let result = execute(&execution, socket, &stop, &mut update);
+    let directory = execution.spec.directory.clone();
+    run_observed(
+        execution,
+        socket,
+        stop,
+        update,
+        &mut System {
+            directory: &directory,
+        },
+    )
+}
+fn run_observed(
+    execution: Execution,
+    socket: &std::path::Path,
+    stop: Arc<AtomicU8>,
+    mut update: impl FnMut(Update) -> Result<Execution, String>,
+    observer: &mut impl Observe,
+) -> Outcome {
+    let result = execute(&execution, socket, &stop, &mut update, observer);
     let mut outcome = match result {
         Ok(outcome) => outcome,
         Err(reason) => Outcome::failure(reason, true),
@@ -66,6 +142,7 @@ fn execute(
     socket: &std::path::Path,
     stop: &AtomicU8,
     update: &mut impl FnMut(Update) -> Result<Execution, String>,
+    observer: &mut impl Observe,
 ) -> Result<Outcome, String> {
     let current = update(Update::Inspect)?;
     if current.cancellation_requested || stop.load(Ordering::SeqCst) != 0 {
@@ -78,6 +155,12 @@ fn execute(
         return Err("launch intent no longer permits spawn".into());
     }
     let (mut stdout_log, mut stderr_log) = artifacts::prepare(execution)?;
+    if execution.lead.is_some()
+        && let Some(start) = crate::recovery::start_point(&execution.spec.directory)
+    {
+        // Record the position before spawn, so Reset never rewinds past the user's work.
+        update(Update::StartPoint(start))?;
+    }
     let mailbox = if execution.lead.is_some() {
         Some(
             crate::ipc::mailbox::Mailbox::start(socket.into(), execution.id.clone())
@@ -169,23 +252,12 @@ fn execute(
     let mut stopped = false;
     let mut interrupted = false;
     let mut descendants = process::Descendants::default();
+    let mut backoff = process::Backoff::default();
+    // Later signal failures can replace `reason`; the final outcome still names the loss.
+    let mut connection_lost = None;
     let mut next_observation = Instant::now();
     let mut exit_observed = None;
     loop {
-        if native
-            && (Instant::now() >= next_observation
-                || stop.load(Ordering::SeqCst) != 0
-                || stop_started.is_some())
-        {
-            match descendants.observe(&child) {
-                Ok(_) => {}
-                Err(error) => {
-                    reason
-                        .get_or_insert(format!("native descendant observation uncertain: {error}"));
-                }
-            }
-            next_observation = Instant::now() + Duration::from_millis(100);
-        }
         let stop_request = stop.load(Ordering::SeqCst);
         if stop_request != 0 && reason.is_none() {
             interrupted = stop_request == SHUTDOWN;
@@ -258,6 +330,40 @@ fn execute(
                 None
             }
         };
+        // Take at most one process-table snapshot per iteration, and only when a
+        // conclusion needs it. A failed snapshot waits for its retry and proves nothing.
+        let now = Instant::now();
+        let wanted = exit.is_some()
+            || (native && (now >= next_observation || stop_request != 0 || stop_started.is_some()));
+        let mut snapshot = None;
+        if wanted && backoff.ready(now) {
+            next_observation = now + OBSERVATION_INTERVAL;
+            match observer.table() {
+                Ok(table) => {
+                    if backoff.succeed() {
+                        let _ = update(Update::Observation { failures: 0 });
+                    }
+                    snapshot = Some(table);
+                }
+                Err(error) => {
+                    let failure = backoff.fail(now, observer.base_delay());
+                    // Delivery is best effort. The final outcome carries the result.
+                    let _ = update(Update::Observation {
+                        failures: failure.count,
+                    });
+                    if failure.lost {
+                        let lost = format!(
+                            "Connection to the agent was lost: Menda could not check its processes after {OBSERVATION_ATTEMPTS} attempts (last error: {error})."
+                        );
+                        reason = Some(match reason.take() {
+                            Some(prior) => format!("{prior} {lost}"),
+                            None => lost.clone(),
+                        });
+                        connection_lost = Some(lost);
+                    }
+                }
+            }
+        }
         let mut clean_up_completed_turn = false;
         if let Some(exit_status) = &exit {
             let normal_native_exit =
@@ -265,45 +371,41 @@ fn execute(
             // Keep the leader unreaped while native helpers close their pipes and exit.
             let settling = normal_native_exit
                 && exit_observed.get_or_insert_with(Instant::now).elapsed() < NATIVE_EXIT_SETTLE;
-            match process::live_members(child.id()) {
-                Ok(members) => {
-                    let group_is_live = !members.is_empty();
-                    if native && group_is_live {
-                        descendants.remember_group_members(members);
-                    }
-                    // Reap only after the group's lifetime and both output streams are settled.
-                    if !group_is_live
-                        && stdout.is_none()
-                        && stderr.is_none()
-                        && (!native || descendants.observe(&child).unwrap_or(false))
-                    {
-                        stopped = true;
-                        status = child.wait().ok();
-                        break;
-                    }
-                    if !settling {
-                        // The result and cleanup are separate. Successful cleanup still requires
-                        // closed pipes and proof that all observed descendants have stopped.
-                        if normal_native_exit
-                            && (group_is_live || stop_started.is_some())
-                            && events.finish().is_ok()
-                        {
-                            clean_up_completed_turn = true;
-                        } else {
-                            reason.get_or_insert_with(|| {
-                                if group_is_live {
-                                    "leader exited while descendants remained; owned group terminated".into()
-                                } else {
-                                    "pipes or native descendants remain after group exit; descendant ownership uncertain".into()
-                                }
-                            });
-                        }
-                    }
+            if let Some(table) = &snapshot {
+                let members = table.live_members(child.id());
+                let group_is_live = !members.is_empty();
+                if native && group_is_live {
+                    descendants.remember_group_members(members);
                 }
-                Err(error) => {
-                    reason.get_or_insert(format!("group termination uncertain: {error}"));
+                let descendants_stopped = !native || descendants.observe_table(table, child.id());
+                // Reap only after the group's lifetime and both output streams are settled.
+                if !group_is_live && stdout.is_none() && stderr.is_none() && descendants_stopped {
+                    stopped = true;
+                    status = child.wait().ok();
+                    break;
+                }
+                if !settling {
+                    // The result and cleanup are separate. Successful cleanup still requires
+                    // closed pipes and proof that all observed descendants have stopped.
+                    if normal_native_exit
+                        && (group_is_live || stop_started.is_some())
+                        && events.finish().is_ok()
+                    {
+                        clean_up_completed_turn = true;
+                    } else {
+                        reason.get_or_insert_with(|| {
+                            if group_is_live {
+                                "leader exited while descendants remained; owned group terminated"
+                                    .into()
+                            } else {
+                                "pipes or native descendants remain after group exit; descendant ownership uncertain".into()
+                            }
+                        });
+                    }
                 }
             }
+        } else if native && let Some(table) = &snapshot {
+            descendants.observe_table(table, child.id());
         }
         if (reason.is_some() || clean_up_completed_turn) && stop_started.is_none() {
             stop_started = Some(Instant::now());
@@ -325,7 +427,8 @@ fn execute(
                     reason = Some(format!("group KILL failed: {error}"));
                 }
             }
-            if stopping.elapsed() >= stop_limit {
+            // A scheduled retry can still prove the stop. Backoff ends after a bounded total.
+            if stopping.elapsed() >= stop_limit && !backoff.retry_pending() {
                 if exit.is_some() {
                     status = child.wait().ok();
                 }
@@ -342,11 +445,14 @@ fn execute(
         reason = Some("required log retention failed".into());
     }
     if !stopped {
+        let mut reason = reason.unwrap_or_else(|| "Owned process cleanup did not complete.".into());
+        if let Some(lost) = connection_lost
+            && !reason.contains(&lost)
+        {
+            reason = format!("{lost} {reason}");
+        }
         let mut outcome = Outcome::failure(
-            format!(
-                "{} Termination is unproven. Menda kept ownership.",
-                reason.unwrap_or_else(|| "Owned process cleanup did not complete.".into())
-            ),
+            format!("{reason} Termination is unproven. Menda kept ownership."),
             false,
         );
         outcome.interrupted = interrupted;

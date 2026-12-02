@@ -10,6 +10,8 @@ default-run = "menda"
 [features]
 default = ["desktop"]
 desktop = ["dep:alacritty_terminal", "dep:eframe"]
+# Compiles the process-observation fault marker for manual and integration checks.
+test-hooks = []
 
 [[example]]
 name = "simple_map"

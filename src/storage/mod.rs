@@ -8,7 +8,8 @@ use anyhow::{Context, Result};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::ipc::{Request, Response};
+use crate::ipc::{Fault, Request, Response, ResponseBody};
+use crate::recovery::{Cleanup, Plan, Step};
 use store::Store;
 
 /// Bounds queued database work even when many clients connect together.
@@ -19,12 +20,26 @@ enum Job {
     Dispatch(oneshot::Sender<Result<crate::core::execution::Dispatch, crate::ipc::Fault>>),
     Request(Request, oneshot::Sender<Response>),
     InterruptQueuedRun(oneshot::Sender<Result<(), crate::ipc::Fault>>),
+    ResetPlan(Request, oneshot::Sender<Result<Step, Fault>>),
+    ResetCommit {
+        request: Request,
+        plan: Box<Plan>,
+        cleanup: Cleanup,
+        response: oneshot::Sender<Result<ResponseBody, Fault>>,
+    },
     Execution {
         id: Option<String>,
         update: crate::core::execution::Update,
         response:
             oneshot::Sender<Result<Option<crate::core::execution::Execution>, crate::ipc::Fault>>,
     },
+}
+
+fn unavailable(error: impl std::fmt::Display) -> Fault {
+    Fault::new(
+        "internal_error",
+        format!("database worker is unavailable: {error}"),
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -64,6 +79,17 @@ impl Database {
                     }
                     Job::InterruptQueuedRun(response) => {
                         let _ = response.send(store.interrupt_queued_run());
+                    }
+                    Job::ResetPlan(request, response) => {
+                        let _ = response.send(store.reset_plan(&request));
+                    }
+                    Job::ResetCommit {
+                        request,
+                        plan,
+                        cleanup,
+                        response,
+                    } => {
+                        let _ = response.send(store.reset_commit(&request, &plan, cleanup));
                     }
                     Job::Execution {
                         id,
@@ -127,6 +153,35 @@ impl Database {
         receiver
             .await?
             .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))
+    }
+
+    /// Reads the checks for a Reset, or the saved response of a repeated request.
+    pub(crate) async fn reset_plan(&self, request: Request) -> Result<Step, Fault> {
+        let (sender, receiver) = oneshot::channel();
+        self.send(Job::ResetPlan(request, sender)).await?;
+        receiver.await.map_err(unavailable)?
+    }
+
+    /// Saves a Reset after the process check and workspace cleanup succeeded.
+    pub(crate) async fn reset_commit(
+        &self,
+        request: Request,
+        plan: Box<Plan>,
+        cleanup: Cleanup,
+    ) -> Result<ResponseBody, Fault> {
+        let (response, receiver) = oneshot::channel();
+        self.send(Job::ResetCommit {
+            request,
+            plan,
+            cleanup,
+            response,
+        })
+        .await?;
+        receiver.await.map_err(unavailable)?
+    }
+
+    async fn send(&self, job: Job) -> Result<(), Fault> {
+        self.sender.send(job).await.map_err(unavailable)
     }
 
     pub(crate) async fn request(&self, request: Request) -> Result<Response> {

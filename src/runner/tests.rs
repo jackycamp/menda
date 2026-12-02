@@ -48,6 +48,8 @@ printf '{"fixture":true,"execution_id":"%s","launch_token":"%s","summary":"verif
         cancellation_requested: false,
         intended_at: 1,
         finished_at: None,
+        observation_failures: 0,
+        reset: None,
     }
 }
 fn apply(execution: &mut Execution, update: Update) -> Result<Execution, String> {
@@ -136,6 +138,7 @@ while True: time.sleep(.1)
         provider: crate::core::settings::Provider::Codex,
         workspace,
         session_id: None,
+        start: None,
     });
     execution.fixture = false;
     execution.scenario = None;
@@ -191,6 +194,7 @@ fn native_exit_with_helper(
         provider: crate::core::settings::Provider::Codex,
         workspace: crate::worktrees::identity(&execution.spec.directory).expect("fixture identity"),
         session_id: None,
+        start: None,
     });
     execution.fixture = false;
     execution.scenario = None;
@@ -254,4 +258,210 @@ fn helper_cleanup_does_not_make_a_failed_native_turn_successful() {
     assert!(!outcome.success, "{outcome:?}");
     assert!(outcome.stopped, "{outcome:?}");
     assert_eq!(outcome.exit_code, Some(0));
+}
+
+/// Answers process observations from a shared script, then succeeds.
+struct Scripted {
+    failures: Arc<std::sync::Mutex<std::collections::VecDeque<bool>>>,
+    delay: std::time::Duration,
+}
+impl Scripted {
+    fn new(script: &[bool], delay_ms: u64) -> Self {
+        Self {
+            failures: Arc::new(std::sync::Mutex::new(script.iter().copied().collect())),
+            delay: std::time::Duration::from_millis(delay_ms),
+        }
+    }
+}
+impl Observe for Scripted {
+    fn table(&mut self) -> Result<process::Table, String> {
+        let succeed = self
+            .failures
+            .lock()
+            .expect("script lock")
+            .pop_front()
+            .unwrap_or(true);
+        if succeed {
+            process::table()
+        } else {
+            Err("scripted observation failure".into())
+        }
+    }
+
+    fn base_delay(&self) -> std::time::Duration {
+        self.delay
+    }
+}
+
+fn observed_run(
+    execution: Execution,
+    observer: &mut Scripted,
+    stop: Arc<AtomicU8>,
+) -> (Outcome, Vec<u8>) {
+    let mut record = execution.clone();
+    let mut failures = Vec::new();
+    let outcome = run_observed(
+        execution,
+        std::path::Path::new("/unused"),
+        stop,
+        |update| {
+            if let Update::Observation { failures: count } = update {
+                failures.push(count);
+            }
+            apply(&mut record, update)
+        },
+        observer,
+    );
+    (outcome, failures)
+}
+
+fn native(root: &std::path::Path, script: &str) -> Execution {
+    let mut execution = specification(root);
+    execution.lead = Some(crate::core::execution::Lead {
+        provider: crate::core::settings::Provider::Codex,
+        workspace: crate::worktrees::identity(&execution.spec.directory).expect("fixture identity"),
+        session_id: None,
+        start: None,
+    });
+    execution.fixture = false;
+    execution.scenario = None;
+    execution.spec.arguments = vec!["-c".into(), script.into()];
+    execution
+}
+
+#[test]
+fn backoff_doubles_each_delay_and_gives_up_on_the_fifth_failure() {
+    let base = std::time::Duration::from_secs(1);
+    let start = std::time::Instant::now();
+    let mut backoff = process::Backoff::default();
+    assert!(backoff.ready(start));
+    assert!(!backoff.succeed(), "a first success changes nothing");
+    let mut now = start;
+    for (count, wait) in [(1, 1), (2, 2), (3, 4), (4, 8)] {
+        let failure = backoff.fail(now, base);
+        assert_eq!(failure, process::Failure { count, lost: false });
+        assert!(backoff.retry_pending());
+        let retry = now + std::time::Duration::from_secs(wait);
+        assert!(!backoff.ready(retry - std::time::Duration::from_millis(1)));
+        assert!(backoff.ready(retry));
+        now = retry;
+    }
+    assert_eq!(
+        backoff.fail(now, base),
+        process::Failure {
+            count: 5,
+            lost: true
+        }
+    );
+    assert!(!backoff.retry_pending());
+    assert!(!backoff.ready(now + std::time::Duration::from_secs(60)));
+
+    let mut recovered = process::Backoff::default();
+    recovered.fail(start, base);
+    assert!(recovered.succeed(), "a success after a failure is a change");
+    assert!(recovered.ready(start));
+    assert_eq!(
+        recovered.fail(start, base).count,
+        1,
+        "success resets the count"
+    );
+}
+
+#[test]
+fn descendants_are_proven_stopped_after_an_earlier_failed_observation() {
+    let mut descendants = process::Descendants::default();
+    // A failed observation leaves no state. The next complete snapshot decides.
+    assert!(!descendants.observe_table(&process::Table::with_member(20, 10, 20), 10));
+    assert!(descendants.observe_table(&process::Table::default(), 10));
+}
+
+#[test]
+fn failed_observations_retry_and_a_success_proves_the_stop() {
+    let root = tempfile::tempdir().expect("isolated application");
+    let mut observer = Scripted::new(&[false, false], 20);
+    let (outcome, failures) = observed_run(
+        specification(root.path()),
+        &mut observer,
+        Arc::new(AtomicU8::new(0)),
+    );
+    assert!(outcome.success, "{outcome:?}");
+    assert!(outcome.stopped, "{outcome:?}");
+    assert_eq!(failures, [1, 2, 0]);
+}
+
+#[test]
+fn intermittent_failures_below_the_limit_never_lose_the_connection() {
+    let root = tempfile::tempdir().expect("isolated application");
+    let execution = native(root.path(), "cat >/dev/null; /bin/sleep 1.5; exit 0");
+    let mut observer = Scripted::new(&[false, false, true, false, false, false, false], 10);
+    let (outcome, failures) = observed_run(execution, &mut observer, Arc::new(AtomicU8::new(0)));
+    assert!(outcome.stopped, "{outcome:?}");
+    assert!(!outcome.reason.contains("Connection to the agent was lost"));
+    assert_eq!(failures, [1, 2, 0, 1, 2, 3, 4, 0]);
+}
+
+#[test]
+fn five_consecutive_failures_lose_the_connection_and_keep_ownership() {
+    let root = tempfile::tempdir().expect("isolated application");
+    let mut observer = Scripted::new(&[false; 64], 10);
+    let (outcome, failures) = observed_run(
+        specification(root.path()),
+        &mut observer,
+        Arc::new(AtomicU8::new(0)),
+    );
+    assert!(!outcome.stopped, "{outcome:?}");
+    assert!(!outcome.success);
+    assert!(
+        outcome.reason.contains(
+            "Connection to the agent was lost: Menda could not check its processes after 5 attempts (last error: scripted observation failure)."
+        ),
+        "{outcome:?}"
+    );
+    assert!(
+        outcome
+            .reason
+            .ends_with("Termination is unproven. Menda kept ownership.")
+    );
+    assert_eq!(failures, [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn a_stop_during_backoff_waits_for_the_retry_and_proves_the_stop() {
+    let root = tempfile::tempdir().expect("isolated application");
+    let execution = native(root.path(), "cat >/dev/null; exec /bin/sleep 60");
+    let mut observer = Scripted::new(&[], 200);
+    let script = observer.failures.clone();
+    let stop = Arc::new(AtomicU8::new(0));
+    let runner_stop = stop.clone();
+    let worker = std::thread::spawn(move || observed_run(execution, &mut observer, runner_stop));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    script.lock().expect("script lock").extend([false, false]);
+    stop.store(CANCEL, std::sync::atomic::Ordering::SeqCst);
+    let (outcome, failures) = worker.join().expect("runner completion");
+    assert!(outcome.stopped, "{outcome:?}");
+    assert_eq!(failures, [1, 2, 0]);
+}
+
+#[test]
+fn group_members_reads_a_live_group_and_nothing_after_it_stops() {
+    let root = tempfile::tempdir().expect("isolated directory");
+    let mut child = Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .expect("test-owned process");
+    let group = child.id();
+    let members = group_members(group, root.path()).expect("process check");
+    fs::write(root.path().join(test_hooks::FAIL_OBSERVATION), "").expect("test hook marker");
+    let hooked = group_members(group, root.path());
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(members, [group]);
+    assert!(hooked.is_err(), "the marker makes the check fail");
+    fs::remove_file(root.path().join(test_hooks::FAIL_OBSERVATION)).expect("remove marker");
+    assert!(
+        group_members(group, root.path())
+            .expect("process check")
+            .is_empty()
+    );
 }

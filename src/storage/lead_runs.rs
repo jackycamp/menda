@@ -2,16 +2,17 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::super::task_workspace;
 use super::{Store, persist, read_project, record_change, timestamp, todo};
-use crate::core::execution::{Execution, Lead, Phase, Spec, Update};
+use crate::core::execution::{Execution, Lead, Phase, Reset, Spec, Update};
 use crate::core::settings::Provider;
 use crate::core::task_report::{Report, SavedStatus, WorkflowReport};
 use crate::core::workspace::Identity;
-use crate::ipc::{Change, Fault, ResponseBody};
+use crate::ipc::{Change, Fault, Operation, Request, ResponseBody};
+use crate::recovery::{Cleanup, Plan, Step};
 
 /// Record a user-authorized run before the supervisor launches the provider.
 pub(in crate::storage::store) fn run(
@@ -76,12 +77,15 @@ pub(in crate::storage::store) fn run(
             provider: Provider::Codex,
             workspace,
             session_id: None,
+            start: None,
         }),
         phase: Phase::LaunchIntended,
         process: None,
         cancellation_requested: false,
         intended_at: timestamp()?,
         finished_at: None,
+        observation_failures: 0,
+        reset: None,
         id: run_id,
     };
     transaction.execute(
@@ -93,20 +97,27 @@ pub(in crate::storage::store) fn run(
 
 fn ensure_workspace_not_fenced(connection: &Connection, workspace: &Identity) -> Result<(), Fault> {
     let mut statement = connection.prepare(
-        "SELECT json_extract(record,'$.lead.workspace') FROM executions
-         WHERE json_type(record,'$.lead')='object'
-           AND json_extract(record,'$.phase.phase') IN ('interrupted','finished')
-           AND coalesce(json_extract(record,'$.phase.stopped'),0)=0",
+        "SELECT json_extract(e.record,'$.lead.workspace'), t.title FROM executions e
+         JOIN tasks t ON t.id=e.workstream_id
+         WHERE json_type(e.record,'$.lead')='object'
+           AND json_extract(e.record,'$.phase.phase') IN ('interrupted','finished')
+           AND coalesce(json_extract(e.record,'$.phase.stopped'),0)=0",
     )?;
-    for row in statement.query_map([], |row| row.get::<_, String>(0))? {
-        let prior: Identity = serde_json::from_str(&row?)?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (prior, title) = row?;
+        let prior: Identity = serde_json::from_str(&prior)?;
         let same_directory = prior.device == workspace.device && prior.inode == workspace.inode;
         let overlapping_path =
             prior.path.starts_with(&workspace.path) || workspace.path.starts_with(&prior.path);
         if same_directory || overlapping_path {
             return Err(Fault::new(
                 "workspace_fenced",
-                "Menda cannot confirm that an earlier run in this workspace stopped.",
+                format!(
+                    "Menda cannot confirm that an earlier run in this workspace stopped. Reset the run in task \"{title}\" to start again."
+                ),
             ));
         }
     }
@@ -177,6 +188,22 @@ impl Store {
         update: Update,
     ) -> Result<Option<Execution>, Fault> {
         let kind = match update {
+            Update::StartPoint(start) => {
+                let lead = run
+                    .lead
+                    .as_mut()
+                    .ok_or_else(|| Fault::new("execution", "Lead metadata missing."))?;
+                lead.start = Some(start);
+                "RunStartPointRecorded"
+            }
+            Update::Observation { failures } => {
+                run.observation_failures = failures;
+                if failures == 0 {
+                    "RunConnectionRestored"
+                } else {
+                    "RunConnectionRetrying"
+                }
+            }
             Update::Started(process) => {
                 run.process = Some(process);
                 if !run.cancellation_requested {
@@ -336,4 +363,152 @@ pub(in crate::storage::store) fn record_task_report(
         },
         now,
     )
+}
+
+fn ensure_resettable(run: &Execution) -> Result<(), Fault> {
+    if run.interactive() {
+        return Err(Fault::new(
+            "invalid_state",
+            "Reset applies only to background agent runs.",
+        ));
+    }
+    if run.phase.active() {
+        return Err(Fault::new(
+            "invalid_state",
+            "This agent run is still active. Stop it first.",
+        ));
+    }
+    if run.reset.is_some() {
+        return Err(Fault::new("invalid_state", "This run was already reset."));
+    }
+    if run.phase.stopped() {
+        return Err(Fault::new(
+            "invalid_state",
+            "This run stopped normally. Reset is not necessary.",
+        ));
+    }
+    if run.process.is_none() {
+        return Err(Fault::new(
+            "reset_unavailable",
+            "Menda did not record a process for this run, so it cannot check that the run stopped.",
+        ));
+    }
+    Ok(())
+}
+
+/// Returns the saved response when this request ID already completed a Reset.
+fn replayed(
+    connection: &Connection,
+    request: &Request,
+    operation: &str,
+) -> Result<Option<ResponseBody>, Fault> {
+    let cached = connection
+        .query_row(
+            "SELECT operation,response FROM requests WHERE request_id=?1",
+            [&request.request_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    let Some((saved, response)) = cached else {
+        return Ok(None);
+    };
+    if saved != operation {
+        return Err(Fault::new(
+            "request_id_conflict",
+            "request_id was already used for a different mutation",
+        ));
+    }
+    Ok(Some(serde_json::from_str(&response)?))
+}
+
+fn reset_target(request: &Request) -> Result<(&str, &str), Fault> {
+    match &request.operation {
+        Operation::ResetRun { id, execution_id } => Ok((id, execution_id)),
+        _ => Err(Fault::new(
+            "internal_error",
+            "Reset received a different operation.",
+        )),
+    }
+}
+
+impl Store {
+    /// Reads the facts that a Reset must check. This changes nothing.
+    pub(crate) fn reset_plan(&mut self, request: &Request) -> Result<Step, Fault> {
+        request.validate()?;
+        let (id, run_id) = reset_target(request)?;
+        let operation = serde_json::to_string(&request.operation)?;
+        if let Some(response) = replayed(&self.connection, request, &operation)? {
+            return Ok(Step::Replay(response));
+        }
+        let run = owned(&self.connection, id, run_id)?;
+        ensure_resettable(&run)?;
+        let (Some(lead), Some(process)) = (&run.lead, &run.process) else {
+            return Err(Fault::new("execution", "Lead metadata missing."));
+        };
+        task_workspace::verify(&lead.workspace)?;
+        Ok(Step::Check(Box::new(Plan {
+            execution_id: run.id.clone(),
+            group: process.group,
+            workspace: lead.workspace.path.clone(),
+            start: lead.start.clone(),
+            phase: run.phase.clone(),
+            finished_at: run.finished_at,
+        })))
+    }
+
+    /// Saves a checked Reset: the run counts as stopped and no longer fences its workspace.
+    pub(crate) fn reset_commit(
+        &mut self,
+        request: &Request,
+        plan: &Plan,
+        cleanup: Cleanup,
+    ) -> Result<ResponseBody, Fault> {
+        let (id, run_id) = reset_target(request)?;
+        let operation = serde_json::to_string(&request.operation)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(response) = replayed(&transaction, request, &operation)? {
+            return Ok(response);
+        }
+        let mut run = owned(&transaction, id, run_id)?;
+        ensure_resettable(&run)?;
+        if run.phase != plan.phase || run.finished_at != plan.finished_at {
+            return Err(Fault::new(
+                "stale_run",
+                "The run changed during Reset. Check the latest run state.",
+            ));
+        }
+        let reset = Reset {
+            at: timestamp()?,
+            stash: cleanup.stash,
+            rewind: cleanup.rewind,
+        };
+        let summary = reset.describe();
+        match &mut run.phase {
+            Phase::Finished {
+                stopped, reason, ..
+            }
+            | Phase::Interrupted { stopped, reason } => {
+                *stopped = true;
+                reason.push(' ');
+                reason.push_str(&summary);
+            }
+            _ => return Err(Fault::new("invalid_state", "This run is still active.")),
+        }
+        run.reset = Some(reset);
+        transaction.execute(
+            "UPDATE tasks SET task_report=NULL
+             WHERE id=?1 AND json_extract(task_report,'$.run_id')=?2",
+            params![id, run_id],
+        )?;
+        let status = todo(&transaction, id)?.status;
+        let body = persist(&transaction, &self.database_id, &run, status, "RunReset")?;
+        transaction.execute(
+            "INSERT INTO requests(request_id,operation,response) VALUES(?1,?2,?3)",
+            params![request.request_id, operation, serde_json::to_string(&body)?],
+        )?;
+        transaction.commit()?;
+        Ok(body)
+    }
 }

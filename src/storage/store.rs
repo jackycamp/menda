@@ -440,6 +440,12 @@ impl Store {
             Operation::Stop { id, execution_id } => {
                 execution::stop(&transaction, &self.database_id, id, execution_id)?
             }
+            Operation::ResetRun { .. } => {
+                return Err(Fault::new(
+                    "internal_error",
+                    "Reset requires the daemon process check.",
+                ));
+            }
             Operation::GetTaskOutputs { id, before } => {
                 task_outputs::page(&transaction, id, *before)?
             }
@@ -1093,3 +1099,7 @@ mod execution_tests;
 #[cfg(test)]
 #[path = "layout_tests.rs"]
 mod layout_tests;
+
+#[cfg(test)]
+#[path = "reset_tests.rs"]
+mod reset_tests;

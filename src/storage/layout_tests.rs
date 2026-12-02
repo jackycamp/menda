@@ -473,6 +473,8 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
                 cancellation_requested: false,
                 intended_at: started,
                 finished_at: Some(started + 1),
+                observation_failures: 0,
+                reset: None,
             }
         });
     for record in &history {
