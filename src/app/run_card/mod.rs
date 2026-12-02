@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use anyhow::{Result, bail};
 use eframe::egui::{self, Ui};
 
-use crate::core::execution::{Kind, Summary};
+use crate::core::execution::{Connection, Kind, OBSERVATION_ATTEMPTS, Summary};
 use crate::ipc::{Operation, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
@@ -60,7 +60,12 @@ pub(super) struct Card {
     command: Option<Command>,
     reported: Option<reported::Results>,
     plan: plan::Section,
+    /// The run whose Reset waits for a second confirmation.
+    confirm_reset: Option<String>,
 }
+
+/// The colour of connection and Reset warnings.
+const WARNING: egui::Color32 = egui::Color32::from_rgb(230, 170, 60);
 
 impl Card {
     pub fn sync(&mut self) {
@@ -123,7 +128,9 @@ impl Card {
             .as_ref()
             .is_some_and(|command| command.task_id == id);
         if state.is_some() && !command_for_task {
-            terminals.manual_buttons(ui, id, paths, title, latest.is_none());
+            // A reset run gives the task a clean slate, like a task without a run.
+            let clean_slate = latest.is_none_or(|run| run.reset.is_some());
+            terminals.manual_buttons(ui, id, paths, title, clean_slate);
         }
         let draft = self.drafts.entry(id.to_owned()).or_default();
         let pending = self.command.is_some();
@@ -138,6 +145,15 @@ impl Card {
                 .hint_text("Enter a prompt for Codex"),
         );
         let mut operation = None;
+        let resettable = latest.filter(|run| run.resettable());
+        if self
+            .confirm_reset
+            .as_ref()
+            .is_some_and(|run_id| resettable.is_none_or(|run| &run.id != run_id))
+        {
+            self.confirm_reset = None;
+        }
+        let confirming = resettable.is_some() && self.confirm_reset.is_some();
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
@@ -166,6 +182,31 @@ impl Card {
                     execution_id: run.id.clone(),
                 });
             }
+            if let Some(run) = resettable {
+                let enabled = connected && !pending;
+                if !confirming {
+                    if ui
+                        .add_enabled(enabled, egui::Button::new("Reset"))
+                        .clicked()
+                    {
+                        self.confirm_reset = Some(run.id.clone());
+                    }
+                } else {
+                    if ui
+                        .add_enabled(enabled, egui::Button::new("Confirm reset"))
+                        .clicked()
+                    {
+                        self.confirm_reset = None;
+                        operation = Some(Operation::ResetRun {
+                            id: id.to_owned(),
+                            execution_id: run.id.clone(),
+                        });
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_reset = None;
+                    }
+                }
+            }
             if pending {
                 ui.spinner();
             }
@@ -178,6 +219,9 @@ impl Card {
             } else {
                 ui.label("Waiting for the daemon.");
             }
+        }
+        if let Some(run) = latest {
+            run_status(ui, run, confirming);
         }
         if let Some(error) = &draft.error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
@@ -208,6 +252,7 @@ impl Card {
         if connected
             && let Some(run) = latest
             && run.phase.stopped()
+            && run.reset.is_none()
             && run.session_id.is_some()
         {
             terminals.task_button(ui, id, &run.id, paths, title, "Open agent session");
@@ -235,6 +280,56 @@ impl Card {
                 Err(error) => draft.error = Some(error.to_string()),
             }
         }
+    }
+}
+
+/// Connection, Reset, and recovery lines for the latest run.
+fn run_status(ui: &mut Ui, run: &Summary, confirming: bool) {
+    let lost = run.connection() == Connection::Lost;
+    if run.phase.active() {
+        match run.connection() {
+            Connection::Healthy => {}
+            Connection::Retrying(count) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.colored_label(
+                        WARNING,
+                        format!(
+                            "Connection to the agent was lost. Retrying ({count}/{OBSERVATION_ATTEMPTS})…"
+                        ),
+                    );
+                });
+            }
+            Connection::Lost => {
+                ui.colored_label(
+                    WARNING,
+                    "Connection to the agent was lost. Stopping the agent…",
+                );
+            }
+        }
+    }
+    if run.resettable() {
+        ui.colored_label(
+            WARNING,
+            if lost {
+                "Connection to the agent was lost. Menda could not confirm that the agent stopped."
+            } else {
+                "Menda could not confirm that this run stopped."
+            },
+        );
+        if confirming {
+            ui.label(format!(
+                "Reset stashes all uncommitted changes in {}, including your own changes. Then it rewinds the checked-out branch to the commit where the run started. Reset does not clean Git worktrees that the agent made.",
+                run.directory.display()
+            ));
+        } else {
+            ui.label(
+                "Reset checks only the agent's process group. It never stops a process. If no process in the group runs, Reset stashes the workspace changes and rewinds to the start commit.",
+            );
+        }
+    }
+    if let Some(reset) = &run.reset {
+        ui.label(reset.describe());
     }
 }
 

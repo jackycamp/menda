@@ -793,3 +793,80 @@ fn real_workspace_sandbox_delivers_an_interactive_report() {
         crate::core::task_report::Status::Blocked("Sandbox report delivered".into())
     );
 }
+
+#[test]
+fn a_lost_run_shows_retries_and_reset_gives_a_clean_slate() {
+    let fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Lost run");
+    let marker = fixture
+        .repo
+        .join(crate::runner::test_hooks::FAIL_OBSERVATION);
+    fs::write(fixture.repo.join(".hold-run"), "").expect("hold the fixture provider");
+    // A 200 ms base delay gives up after about 3 seconds.
+    fs::write(&marker, "200").expect("fail process observation");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Lost run");
+    submit(&ctx, &mut app, "Work until the connection fails");
+    wait_card_matching(&ctx, &mut app, "retrying", |text| {
+        text.starts_with("Connection to the agent was lost. Retrying (") && text.ends_with("/5)…")
+    });
+    wait_card(
+        &ctx,
+        &mut app,
+        "Connection to the agent was lost. Stopping the agent…",
+    );
+    wait_card(
+        &ctx,
+        &mut app,
+        "Connection to the agent was lost. Menda could not confirm that the agent stopped.",
+    );
+    let run = fixture.execution(&task.id);
+    assert_eq!(run.observation_failures, 5);
+    assert!(!run.phase.stopped());
+    assert!(!card_text(&ctx, &mut app, "Open agent session"));
+    assert!(!card_text(&ctx, &mut app, "Open Codex"));
+
+    click(&ctx, &mut app, "Reset");
+    let workspace = fixture.repo.display().to_string();
+    wait_card_matching(&ctx, &mut app, "confirmation", |text| {
+        text.starts_with("Reset stashes all uncommitted changes in ")
+            && text.contains(&workspace)
+            && text.contains("does not clean Git worktrees")
+    });
+    click(&ctx, &mut app, "Cancel");
+    wait_card(&ctx, &mut app, "Reset");
+    assert!(!card_text(&ctx, &mut app, "Confirm reset"));
+
+    click(&ctx, &mut app, "Reset");
+    click(&ctx, &mut app, "Confirm reset");
+    wait_card_matching(&ctx, &mut app, "refusal", |text| {
+        text.starts_with("Menda could not check the agent's processes")
+    });
+    assert!(!fixture.execution(&task.id).phase.stopped());
+
+    fs::remove_file(&marker).expect("restore process observation");
+    fs::remove_file(fixture.repo.join(".hold-run")).expect("release later runs");
+    click(&ctx, &mut app, "Reset");
+    click(&ctx, &mut app, "Confirm reset");
+    wait_card_matching(&ctx, &mut app, "recovery information", |text| {
+        text.starts_with("Run reset. Changes saved in stash \"menda reset ")
+    });
+    let saved = fixture.execution(&task.id);
+    assert!(saved.phase.stopped());
+    assert!(saved.reset.is_some());
+    assert!(!card_text(&ctx, &mut app, "Reset"));
+    assert!(!card_text(&ctx, &mut app, "Open agent session"));
+    assert!(card_text(&ctx, &mut app, "Open Codex"));
+    let stashes = std::process::Command::new("git")
+        .current_dir(&fixture.repo)
+        .args(["stash", "list"])
+        .output()
+        .expect("list stashes");
+    assert!(String::from_utf8_lossy(&stashes.stdout).contains(&format!("menda reset {}", run.id)));
+
+    submit(&ctx, &mut app, "Start again");
+    wait_for(&ctx, &mut app, "a new run", |_| {
+        fixture.execution(&task.id).id != run.id
+    });
+}
