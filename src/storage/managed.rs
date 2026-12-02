@@ -192,7 +192,7 @@ impl Store {
         let ids = {
             let mut statement = self
                 .connection
-                .prepare("SELECT id FROM tasks WHERE managed IS NOT NULL AND deleted_at IS NULL")?;
+                .prepare("SELECT id FROM tasks WHERE managed IS NOT NULL AND NOT is_deleted")?;
             statement
                 .query_map([], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?

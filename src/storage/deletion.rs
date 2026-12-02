@@ -1,4 +1,4 @@
-//! Task removal retains files and audit records and releases only proven stopped ownership.
+//! Hide or purge a task after verifying that its execution has stopped.
 use super::{cursor, timestamp, todo};
 use crate::core::execution::{Execution, Phase};
 use crate::ipc::{Fault, ResponseBody, Todo};
@@ -140,12 +140,11 @@ fn release(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
     Ok(())
 }
 
-pub(super) fn delete(
+fn check_removal(
     transaction: &Transaction<'_>,
-    database_id: &str,
     id: &str,
     expected_revision: i64,
-) -> Result<ResponseBody, Fault> {
+) -> Result<(), Fault> {
     let task = todo(transaction, id)?;
     if task.revision != expected_revision {
         return Err(Fault::new(
@@ -154,16 +153,66 @@ pub(super) fn delete(
         ));
     }
     stopped(transaction, &task)?;
-    release(transaction, &task)?;
+    release(transaction, &task)
+}
+
+pub(super) fn delete(
+    transaction: &Transaction<'_>,
+    database_id: &str,
+    id: &str,
+    expected_revision: i64,
+) -> Result<ResponseBody, Fault> {
+    check_removal(transaction, id, expected_revision)?;
     let now = timestamp()?;
     transaction.execute(
         "UPDATE tasks SET deleted_at=?1 WHERE id=?2",
         params![now, id],
     )?;
+    record_removal(transaction, database_id, id, Some(id), now)
+}
+
+pub(super) fn purge(
+    transaction: &Transaction<'_>,
+    database_id: &str,
+    id: &str,
+    expected_revision: i64,
+) -> Result<ResponseBody, Fault> {
+    check_removal(transaction, id, expected_revision)?;
+    // These rows do not all have foreign keys. Match their structured task references
+    // before removing execution/provisioning IDs needed to identify cached requests.
+    transaction.execute(include_str!("purge_task_requests.sql"), [id])?;
+    for sql in [
+        "DELETE FROM task_outputs WHERE task_id=?1",
+        "DELETE FROM task_workflows WHERE task_id=?1",
+        "DELETE FROM approval_decisions WHERE workstream_id=?1",
+        "DELETE FROM review_snapshots WHERE workstream_id=?1",
+        "DELETE FROM executions WHERE workstream_id=?1",
+        "DELETE FROM attempts WHERE workstream_id=?1",
+        "DELETE FROM provisioning_requests WHERE workstream_id=?1",
+        "DELETE FROM map_positions WHERE kind='task' AND entity_id=?1",
+        "DELETE FROM events WHERE workstream_id=?1 OR
+           (event_type='MapPositionChanged' AND json_extract(payload,'$.placement.target.kind')='task'
+             AND json_extract(payload,'$.placement.target.id')=?1)",
+        // main_sessions cascades and reservations were released by check_removal.
+        "DELETE FROM tasks WHERE id=?1",
+    ] {
+        transaction.execute(sql, [id])?;
+    }
+    // A minimal event removes the hex from open maps and keeps the cursor increasing.
+    record_removal(transaction, database_id, id, None, timestamp()?)
+}
+
+fn record_removal(
+    transaction: &Transaction<'_>,
+    database_id: &str,
+    id: &str,
+    workstream_id: Option<&str>,
+    now: i64,
+) -> Result<ResponseBody, Fault> {
     let payload = crate::ipc::protocol::EventPayload::Deleted {
         deleted_todo_id: id.into(),
     };
-    transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,'WorkstreamDeleted',?3,?4)", params![uuid::Uuid::new_v4().to_string(), id, now, serde_json::to_string(&payload)?])?;
+    transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,'WorkstreamDeleted',?3,?4)", params![uuid::Uuid::new_v4().to_string(), workstream_id, now, serde_json::to_string(&payload)?])?;
     Ok(ResponseBody::Deleted {
         deleted_todo_id: id.into(),
         cursor: cursor(transaction, database_id)?,

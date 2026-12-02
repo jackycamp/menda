@@ -35,7 +35,7 @@ use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
 };
 
-const SCHEMA_VERSION: u32 = 17;
+const SCHEMA_VERSION: u32 = 18;
 
 pub(super) struct Store {
     config: crate::config::Config,
@@ -209,6 +209,11 @@ impl Store {
         if version < 17 {
             let transaction = connection.transaction()?;
             transaction.execute_batch(include_str!("migrations/017_task_workflows.sql"))?;
+            transaction.commit()?;
+        }
+        if version < 18 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migrations/018_task_deletion_state.sql"))?;
             transaction.commit()?;
         }
         connection.execute(
@@ -485,6 +490,10 @@ impl Store {
                 id,
                 expected_revision,
             } => deletion::delete(&transaction, &self.database_id, id, *expected_revision)?,
+            Operation::PurgeTodo {
+                id,
+                expected_revision,
+            } => deletion::purge(&transaction, &self.database_id, id, *expected_revision)?,
             Operation::UpdateTodo {
                 id,
                 expected_revision,
@@ -548,6 +557,10 @@ impl Store {
                     serde_json::to_string(&body)?
                 ],
             )?;
+        }
+        if let Operation::PurgeTodo { id, .. } = &request.operation {
+            crate::paths::remove_task_artifacts(&self.root, id)
+                .map_err(|error| Fault::new("delete_artifacts", error.to_string()))?;
         }
         transaction.commit()?;
         Ok(body)
@@ -833,7 +846,7 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
     connection
         .query_row(
-            &format!("SELECT {TASK_FIELDS} FROM tasks WHERE id=?1 AND deleted_at IS NULL"),
+            &format!("SELECT {TASK_FIELDS} FROM tasks WHERE id=?1 AND NOT is_deleted"),
             [id],
             read_todo,
         )
@@ -922,7 +935,7 @@ fn bounded_rows<T: Serialize>(
 
 fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
     let mut statement = connection.prepare(&format!(
-        "SELECT {TASK_FIELDS} FROM tasks WHERE deleted_at IS NULL ORDER BY rowid"
+        "SELECT {TASK_FIELDS} FROM tasks WHERE NOT is_deleted ORDER BY rowid"
     ))?;
     bounded_rows(statement.query_map([], |row| {
         let mut task = read_todo(row)?;

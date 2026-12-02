@@ -42,7 +42,7 @@ fn persist(
 impl Store {
     pub(super) fn reconcile_checkouts(&mut self) -> Result<(), Fault> {
         let ids = {
-            let mut statement=self.connection.prepare("SELECT id FROM tasks WHERE checkout IS NOT NULL AND deleted_at IS NULL AND status NOT IN ('cancelled','completed') AND (production IS NULL OR production='null')")?;
+            let mut statement=self.connection.prepare("SELECT id FROM tasks WHERE checkout IS NOT NULL AND NOT is_deleted AND status NOT IN ('cancelled','completed') AND (production IS NULL OR production='null')")?;
             statement
                 .query_map([], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?

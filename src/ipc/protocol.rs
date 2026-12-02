@@ -145,6 +145,10 @@ pub(crate) enum Operation {
         id: String,
         expected_revision: i64,
     },
+    PurgeTodo {
+        id: String,
+        expected_revision: i64,
+    },
     UpdateTodo {
         id: String,
         expected_revision: i64,
@@ -179,6 +183,7 @@ impl Operation {
                 | Self::UpdateTodo { .. }
                 | Self::RenameTodo { .. }
                 | Self::DeleteTodo { .. }
+                | Self::PurgeTodo { .. }
                 | Self::RegisterProject { .. }
                 | Self::Run { .. }
                 | Self::Stop { .. }

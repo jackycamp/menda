@@ -128,6 +128,25 @@ fn private_metadata(path: &Path, directory: bool) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn remove_task_artifacts(root: &Path, id: &str) -> Result<()> {
+    // Accept only task IDs that cannot refer to another directory.
+    if uuid::Uuid::parse_str(id).is_err() {
+        bail!("Cannot remove artifacts for an invalid task ID");
+    }
+    let artifacts = root.join("artifacts");
+    match fs::symlink_metadata(&artifacts) {
+        Ok(_) => private_metadata(&artifacts, true)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    let path = artifacts.join(id);
+    match fs::remove_dir_all(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("Could not remove {}", path.display())),
+    }
+}
+
 pub(crate) fn private_file(path: &Path) -> Result<File> {
     if fs::symlink_metadata(path).is_ok() {
         private_metadata(path, false)?;

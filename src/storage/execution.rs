@@ -68,7 +68,7 @@ pub(super) fn owned(
     let record: Option<String> = connection
         .query_row(
             "SELECT e.record FROM executions e JOIN tasks t ON t.id=e.workstream_id
-             WHERE e.id=?1 AND t.id=?2 AND t.deleted_at IS NULL",
+             WHERE e.id=?1 AND t.id=?2 AND NOT t.is_deleted",
             params![execution_id, id],
             |row| row.get(0),
         )

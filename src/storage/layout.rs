@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 pub(super) fn list(connection: &Connection) -> Result<Vec<Placement>, Fault> {
-    let mut query = connection.prepare("SELECT kind,entity_id,x,y,revision,q,r FROM map_positions WHERE kind='project' OR EXISTS(SELECT 1 FROM tasks WHERE tasks.id=entity_id AND deleted_at IS NULL) ORDER BY kind,entity_id")?;
+    let mut query = connection.prepare("SELECT kind,entity_id,x,y,revision,q,r FROM map_positions WHERE kind='project' OR EXISTS(SELECT 1 FROM tasks WHERE tasks.id=entity_id AND NOT is_deleted) ORDER BY kind,entity_id")?;
     super::bounded_rows(query.query_map([], |row| {
         let id = row.get(1)?;
         Ok(Placement {
@@ -36,7 +36,7 @@ pub(super) fn initialize_project(tx: &Transaction<'_>, id: &str) -> Result<(), F
     Ok(())
 }
 pub(super) fn initialize_task(tx: &Transaction<'_>, id: &str, project: &str) -> Result<(), Fault> {
-    let mut query=tx.prepare("SELECT p.x,p.y FROM map_positions p JOIN tasks t ON p.entity_id=t.id WHERE p.kind='task' AND t.project_id=?1 AND t.deleted_at IS NULL")?;
+    let mut query=tx.prepare("SELECT p.x,p.y FROM map_positions p JOIN tasks t ON p.entity_id=t.id WHERE p.kind='task' AND t.project_id=?1 AND NOT t.is_deleted")?;
     let occupied = query
         .query_map([project], |r| {
             Ok((r.get::<_, i32>(0)?, r.get::<_, i32>(1)?))

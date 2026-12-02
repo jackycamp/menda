@@ -449,3 +449,182 @@ fn an_opaque_retired_workflow_cannot_release_a_task_or_checkout_reservation() {
         assert_eq!(count(&store, "events"), events);
     }
 }
+
+fn purge(task: &Todo) -> Request {
+    request(
+        "purge",
+        Operation::PurgeTodo {
+            id: task.id.clone(),
+            expected_revision: task.revision,
+        },
+    )
+}
+
+fn artifacts(root: &std::path::Path, id: &str) -> PathBuf {
+    let files = root.join("artifacts");
+    if !files.exists() {
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
+            .create(&files)
+            .expect("private artifacts");
+    }
+    let path = files.join(id);
+    fs::create_dir_all(&path).expect("task artifact directory");
+    fs::write(path.join("stdout.log"), "task log").expect("task artifact");
+    path
+}
+
+#[test]
+fn hide_sets_is_deleted_and_keeps_history_and_artifacts_after_reopen() {
+    let (root, mut store, task) = fixture();
+    let path = artifacts(root.path(), &task.id);
+    let history = count(&store, "events");
+
+    store.handle(&delete(&task)).expect("hide task");
+    drop(store);
+
+    let mut store = Store::open(&root.path().join("db")).expect("reopen");
+    let is_deleted: bool = store
+        .connection
+        .query_row(
+            "SELECT is_deleted FROM tasks WHERE id=?1",
+            [&task.id],
+            |r| r.get(0),
+        )
+        .expect("hidden task record");
+    assert!(is_deleted);
+    assert_eq!(count(&store, "events"), history + 1);
+    assert!(path.join("stdout.log").is_file());
+    let ResponseBody::Snapshot {
+        todos, placements, ..
+    } = store
+        .handle(&request("snapshot", Operation::Snapshot))
+        .expect("visible map")
+    else {
+        panic!("map snapshot");
+    };
+    assert!(todos.is_empty());
+    assert!(placements.iter().all(|item| item.target.id() != task.id));
+}
+
+#[test]
+fn purge_removes_task_data_and_preserves_other_tasks_and_subscriptions() {
+    let (root, mut store, task) = fixture();
+    let task = prepare(&mut store, &task);
+    let path = artifacts(root.path(), &task.id);
+    let unrelated = artifacts(root.path(), "other");
+    let run = execution(&task, "finished-run", finished(), root.path().into());
+    insert_execution(&store, &run, false);
+    for sql in [
+        "INSERT INTO attempts VALUES('attempt',?1,'step',0,1,'session',1,2,'done',NULL)",
+        "INSERT INTO provisioning_requests VALUES('provision','{}',?1)",
+        "INSERT INTO review_snapshots VALUES('snapshot',?1,'{}','approved',1)",
+        "INSERT INTO approval_decisions VALUES('approval',?1,'snapshot','approved',1)",
+        "INSERT INTO main_sessions VALUES(?1,'manual-session','workspace')",
+        "INSERT INTO task_outputs VALUES(1,?1,'finished-run',1,'{}')",
+        "INSERT INTO task_workflows VALUES(1,?1,'finished-run',1,'{}')",
+    ] {
+        store.connection.execute(sql, [&task.id]).expect(sql);
+    }
+    let ResponseBody::Mutation {
+        change,
+        cursor: before,
+    } = store
+        .handle(&request(
+            "save-other",
+            Operation::CreateTodo {
+                draft: TodoDraft {
+                    repo_path: root.path().join("repo").to_string_lossy().into(),
+                    base_branch: None,
+                    title: "Other task".into(),
+                    // An exact UUID in free text must not identify the task.
+                    objective: task.id.clone(),
+                    acceptance: String::new(),
+                },
+            },
+        ))
+        .expect("save another task")
+    else {
+        panic!("another task");
+    };
+    let another = change.todo.id;
+
+    let command = purge(&task);
+    let response = store.handle(&command).expect("purge");
+    drop(store);
+
+    let mut store = Store::open(&root.path().join("db")).expect("reopen");
+    for table in [
+        "attempts",
+        "executions",
+        "provisioning_requests",
+        "review_snapshots",
+        "approval_decisions",
+        "main_sessions",
+        "task_outputs",
+        "task_workflows",
+        "workspace_reservations",
+    ] {
+        assert_eq!(count(&store, table), 0, "{table}");
+    }
+    assert_eq!(count(&store, "tasks"), 1);
+    assert_eq!(
+        count(&store, "requests"),
+        2,
+        "only unrelated request and deletion receipt"
+    );
+    assert!(todo(&store.connection, &another).is_ok());
+    assert!(todo(&store.connection, &task.id).is_err());
+    let residue: bool = store
+        .connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM map_positions WHERE kind='task' AND entity_id=?1)
+             OR EXISTS(SELECT 1 FROM events WHERE workstream_id=?1
+                 OR json_extract(payload,'$.placement.target.id')=?1)",
+            [&task.id],
+            |r| r.get(0),
+        )
+        .expect("no relational history");
+    assert!(!residue);
+    assert!(!path.exists());
+    assert!(unrelated.exists());
+    assert_eq!(
+        fs::read(root.path().join("repo/user.txt")).expect("source"),
+        b"original dirty bytes"
+    );
+    assert_eq!(store.handle(&command).expect("purge receipt"), response);
+    let ResponseBody::Events {
+        events,
+        cursor: after,
+        more,
+    } = store
+        .handle(&request(
+            "subscribe",
+            Operation::Subscribe {
+                after: Some(before.clone()),
+            },
+        ))
+        .expect("event replay")
+    else {
+        panic!("events after purge");
+    };
+    assert!(after.sequence > before.sequence);
+    assert!(!more);
+    assert_eq!(events.len(), 1);
+    assert!(
+        matches!(&events[0].payload, crate::ipc::protocol::EventPayload::Deleted { deleted_todo_id } if deleted_todo_id == &task.id)
+    );
+}
+
+#[test]
+fn purge_with_stale_revision_keeps_data() {
+    let (root, mut store, task) = fixture();
+    let path = artifacts(root.path(), &task.id);
+    let mut stale = task.clone();
+    stale.revision -= 1;
+    assert_eq!(
+        store.handle(&purge(&stale)).expect_err("stale purge").code,
+        "stale_revision"
+    );
+    assert!(todo(&store.connection, &task.id).is_ok());
+    assert!(path.exists());
+}
