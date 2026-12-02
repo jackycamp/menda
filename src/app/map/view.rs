@@ -195,7 +195,11 @@ const TASK_MENU_WIDTH: f32 = 322.0;
 /// Widest inner width of the task menu.
 const TASK_MENU_MAX_WIDTH: f32 = 760.0;
 /// Smallest inner size of the task menu. All button rows fit at this width.
-const TASK_MENU_MIN_SIZE: [f32; 2] = [300.0, 160.0];
+/// The height matches the default smallest viewport of an egui scroll area.
+/// It fits about one heading and one button, like a fitted empty-hex menu.
+const TASK_MENU_MIN_SIZE: [f32; 2] = [300.0, 64.0];
+/// Inner height of the task menu before the first frame measures its content.
+const TASK_MENU_FALLBACK_HEIGHT: f32 = 240.0;
 /// Gap between a default floating panel and the bottom-right screen corner.
 const PANEL_GAP: f32 = 18.0;
 /// Inner margin of the black floating panels.
@@ -228,18 +232,38 @@ pub(in crate::app) fn terminal_panel(ctx: &Context, contents: impl FnOnce(&mut U
         });
 }
 
+/// How the task menu height follows its content.
+#[derive(Clone, Copy, Debug, Default)]
+struct TaskMenuFit {
+    /// The natural content height from the last frame.
+    content: Option<f32>,
+    /// The user changed the height, so the menu keeps that height.
+    user_height: bool,
+}
+
 /// Show the task menu in a panel that the user can move and resize.
 ///
-/// The panel starts at the bottom-right corner. Egui memory keeps its
-/// position and size for the session. The panel stays on the screen.
+/// The panel starts at the bottom-right corner and fits its content until the
+/// user changes its height. A fitted panel keeps its bottom edge in place when
+/// the content height changes. Egui memory keeps the position and size for the
+/// session. The panel stays on the screen.
 pub(in crate::app) fn task_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
+    let id = task_menu_id();
+    let fit_id = id.with("fit");
     let screen = ctx.screen_rect();
     // The window sizes refer to the area inside the margin and the border.
     let chrome = egui::Vec2::splat(2.0 * (f32::from(PANEL_MARGIN) + PANEL_STROKE));
-    let size = egui::vec2(TASK_MENU_WIDTH, (screen.height() * 0.7).clamp(240.0, 620.0));
     let max = (screen.size() - chrome).min(egui::vec2(TASK_MENU_MAX_WIDTH, f32::INFINITY));
-    egui::Window::new("Task menu")
-        .id(task_menu_id())
+    let mut fit: TaskMenuFit = ctx.data(|data| data.get_temp(fit_id)).unwrap_or_default();
+    fit.user_height |= height_edge_dragged(ctx, egui::LayerId::new(egui::Order::Foreground, id));
+    // A fitted menu leaves the default gap above and below it.
+    let height = fit
+        .content
+        .unwrap_or(TASK_MENU_FALLBACK_HEIGHT)
+        .min(max.y - 2.0 * PANEL_GAP);
+    let size = egui::vec2(TASK_MENU_WIDTH, height);
+    let mut window = egui::Window::new("Task menu")
+        .id(id)
         .title_bar(false)
         .collapsible(false)
         .order(egui::Order::Foreground)
@@ -252,8 +276,49 @@ pub(in crate::app) fn task_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) 
         .default_size(size)
         .default_pos(screen.max - size - chrome - egui::Vec2::splat(PANEL_GAP))
         .vscroll(true)
-        .drag_to_scroll(false)
-        .show(ctx, contents);
+        .drag_to_scroll(false);
+    if !fit.user_height {
+        window = window.min_height(height).max_height(height);
+        let outer = height + chrome.y;
+        if let Some(last) = ctx.memory(|memory| memory.area_rect(id))
+            && (last.height() - outer).abs() > 0.5
+        {
+            let top = (last.bottom() - outer).clamp(screen.top(), screen.bottom() - outer);
+            // `Area::begin` constrains the new position with the size of the last frame.
+            // Extend the constraint by that size so that a shrinking menu keeps its bottom edge.
+            let mut constraint = screen;
+            constraint.max.y += last.height();
+            window = window
+                .current_pos([last.left(), top])
+                .constrain_to(constraint);
+        }
+    }
+    window.show(ctx, |ui| {
+        let content = ui.vertical(contents).response.rect.height();
+        if fit.content != Some(content) {
+            fit.content = Some(content);
+            ui.ctx().request_repaint();
+        }
+    });
+    ctx.data_mut(|data| data.insert_temp(fit_id, fit));
+}
+
+/// Return whether the pointer drags a window edge or corner that changes the height.
+///
+/// The IDs copy the private edge IDs of `resize_interaction` in egui 0.31
+/// `containers/window.rs`. The resize tests fail if egui changes them.
+fn height_edge_dragged(ctx: &Context, layer: egui::LayerId) -> bool {
+    let edge = egui::Id::new(layer).with("edge_drag");
+    [
+        "top",
+        "bottom",
+        "left_top",
+        "right_top",
+        "left_bottom",
+        "right_bottom",
+    ]
+    .into_iter()
+    .any(|side| ctx.is_being_dragged(edge.with(side)))
 }
 
 /// The egui ID of the task menu window and its area.
