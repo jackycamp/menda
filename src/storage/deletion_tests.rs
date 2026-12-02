@@ -451,3 +451,228 @@ fn an_opaque_retired_workflow_cannot_release_a_task_or_checkout_reservation() {
         assert_eq!(count(&store, "events"), events);
     }
 }
+
+fn purge(task: &Todo) -> Request {
+    request(
+        "purge",
+        Operation::PurgeTodo {
+            id: task.id.clone(),
+            expected_revision: task.revision,
+        },
+    )
+}
+fn task_rows(store: &Store, id: &str) -> Vec<(&'static str, i64)> {
+    [
+        ("tasks", "id"),
+        ("executions", "workstream_id"),
+        ("attempts", "workstream_id"),
+        ("events", "workstream_id"),
+        ("task_outputs", "task_id"),
+        ("task_workflows", "task_id"),
+        ("task_step_events", "task_id"),
+        ("main_sessions", "task_id"),
+        ("review_snapshots", "workstream_id"),
+        ("approval_decisions", "workstream_id"),
+        ("workspace_reservations", "workstream_id"),
+        ("provisioning_requests", "workstream_id"),
+        ("map_positions", "entity_id"),
+    ]
+    .into_iter()
+    .map(|(table, column)| {
+        let rows = store
+            .connection
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE {column}=?1"),
+                [id],
+                |r| r.get(0),
+            )
+            .expect("count task rows");
+        (table, rows)
+    })
+    .filter(|(_, rows)| *rows != 0)
+    .collect()
+}
+/// Saves one stopped run with every kind of record that refers to a task.
+fn record_history(store: &Store, task: &Todo) -> PathBuf {
+    let artifacts = store.root.join("artifacts").join(&task.id);
+    let mut run = execution(task, "purged-run", finished(), store.root.clone());
+    run.spec.artifacts = artifacts.join("executions/purged-run");
+    fs::create_dir_all(&run.spec.artifacts).expect("artifacts");
+    fs::write(run.spec.artifacts.join("stdout.log"), "private output").expect("log");
+    insert_execution(store, &run, false);
+    let id = &task.id;
+    for (sql, label) in [
+        (
+            "INSERT INTO task_outputs(task_id,run_id,reported_at,output) VALUES(?1,'purged-run',1,'{}')",
+            "output",
+        ),
+        (
+            "INSERT INTO task_workflows(task_id,run_id,reported_at,plan) VALUES(?1,'purged-run',1,'{}')",
+            "workflow",
+        ),
+        (
+            "INSERT INTO task_step_events(task_id,run_id,step_id,state,reported_at) VALUES(?1,'purged-run','plan','done',1)",
+            "step",
+        ),
+        (
+            "INSERT INTO attempts(id,workstream_id,step,pass,attempt_number,session_id,started_at,finished_at,result) VALUES('done-attempt',?1,'\"plan\"',1,1,'lead',1,2,'{}')",
+            "attempt",
+        ),
+        (
+            "INSERT INTO main_sessions(task_id,session_id,workspace) VALUES(?1,'main-session','/workspace')",
+            "main session",
+        ),
+        (
+            "INSERT INTO review_snapshots(id,workstream_id,record,state,created_at) VALUES('snapshot',?1,'{}','approved',1)",
+            "snapshot",
+        ),
+        (
+            "INSERT INTO approval_decisions(id,workstream_id,snapshot_id,decision,created_at) VALUES('decision',?1,'snapshot','approved',1)",
+            "decision",
+        ),
+        (
+            "INSERT INTO provisioning_requests(request_id,operation,workstream_id) VALUES('old-provision','{}',?1)",
+            "provisioning",
+        ),
+        (
+            "INSERT OR REPLACE INTO map_positions(kind,entity_id,x,y,revision) VALUES('task',?1,4,5,1)",
+            "position",
+        ),
+        (
+            "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES('moved',NULL,'MapPositionChanged',1,json_object('placement',json_object('target',json_object('kind','task','id',?1),'x',4,'y',5,'revision',1)))",
+            "layout event",
+        ),
+    ] {
+        store
+            .connection
+            .execute(sql, [id])
+            .unwrap_or_else(|error| panic!("save {label}: {error}"));
+    }
+    artifacts
+}
+
+#[test]
+fn purge_removes_every_task_record_and_artifact_but_keeps_source_and_other_tasks() {
+    let (root, mut store, task) = fixture();
+    let ResponseBody::Mutation { change, .. } = store
+        .handle(&request(
+            "save-other",
+            Operation::CreateTodo {
+                draft: TodoDraft {
+                    repo_path: root.path().join("repo").to_string_lossy().into_owned(),
+                    base_branch: None,
+                    title: "Keep task".into(),
+                    objective: "Stay on the map".into(),
+                    acceptance: "Still readable".into(),
+                },
+            },
+        ))
+        .expect("save another task")
+    else {
+        panic!("saved task")
+    };
+    let other = change.todo;
+    let task = prepare(&mut store, &task);
+    let checkout = task.checkout.clone().expect("checkout");
+    let artifacts = record_history(&store, &task);
+
+    let command = purge(&task);
+    let purged = store.handle(&command).expect("purge stopped task");
+    assert!(
+        matches!(&purged, ResponseBody::Deleted { deleted_todo_id, .. } if deleted_todo_id == &task.id)
+    );
+    assert_eq!(task_rows(&store, &task.id), vec![]);
+    assert!(!artifacts.exists(), "task artifacts are removed");
+    let mentions: i64 = store
+        .connection
+        .query_row(
+            "SELECT count(*) FROM events WHERE instr(payload,?1)>0 AND event_type<>'WorkstreamPurged'",
+            [&task.id],
+            |r| r.get(0),
+        )
+        .expect("count mentions");
+    assert_eq!(mentions, 0, "no saved event keeps the task");
+    let saved_requests: Vec<String> = store
+        .connection
+        .prepare(
+            "SELECT request_id FROM requests WHERE instr(operation,?1)>0 OR instr(response,?1)>0",
+        )
+        .expect("requests")
+        .query_map([&task.id], |r| r.get(0))
+        .expect("query requests")
+        .collect::<Result<_, _>>()
+        .expect("request IDs");
+    assert_eq!(
+        saved_requests,
+        vec!["purge"],
+        "only the purge receipt remains"
+    );
+    let (workstream, payload): (Option<String>, String) = store
+        .connection
+        .query_row(
+            "SELECT workstream_id,payload FROM events WHERE event_type='WorkstreamPurged'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("purge event");
+    assert_eq!(workstream, None);
+    assert_eq!(
+        serde_json::from_str::<crate::ipc::protocol::EventPayload>(&payload).expect("payload"),
+        crate::ipc::protocol::EventPayload::Deleted {
+            deleted_todo_id: task.id.clone()
+        }
+    );
+
+    assert_eq!(
+        fs::read(root.path().join("repo/user.txt")).expect("source retained"),
+        b"original dirty bytes"
+    );
+    assert!(checkout.workspace.path.exists(), "the worktree stays");
+    assert!(todo(&store.connection, &other.id).is_ok());
+    assert_eq!(count(&store, "projects"), 1);
+
+    assert_eq!(store.handle(&command).expect("dedup"), purged);
+    drop(store);
+    let mut store = Store::open(&root.path().join("db")).expect("reopen");
+    assert_eq!(store.handle(&command).expect("durable dedup"), purged);
+    assert_eq!(
+        store
+            .handle(&request("purge-again", command.operation))
+            .expect_err("purged task is gone")
+            .code,
+        "not_found"
+    );
+}
+
+#[test]
+fn purge_refuses_a_running_task_and_keeps_its_records_and_artifacts() {
+    let (_root, mut store, task) = fixture();
+    let task = prepare(&mut store, &task);
+    let artifacts = record_history(&store, &task);
+    let mut running = execution(&task, "running", Phase::Running, store.root.clone());
+    running.finished_at = None;
+    insert_execution(&store, &running, true);
+    let before = task_rows(&store, &task.id);
+    assert_eq!(
+        store.handle(&purge(&task)).expect_err("running task").code,
+        "delete_active"
+    );
+    assert_eq!(task_rows(&store, &task.id), before);
+    assert!(artifacts.join("executions/purged-run/stdout.log").exists());
+}
+
+#[test]
+fn purge_reports_artifacts_it_cannot_remove_after_records_are_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_root, mut store, task) = fixture();
+    let task = prepare(&mut store, &task);
+    let artifacts = record_history(&store, &task);
+    let locked = artifacts.join("executions");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).expect("lock artifacts");
+    let fault = store.handle(&purge(&task)).expect_err("artifacts stay");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("unlock artifacts");
+    assert_eq!(fault.code, "purge_files");
+    assert!(fault.message.contains(&artifacts.display().to_string()));
+    assert_eq!(task_rows(&store, &task.id), vec![]);
+    assert!(artifacts.exists());
+}

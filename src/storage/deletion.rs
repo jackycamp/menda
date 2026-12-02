@@ -1,8 +1,9 @@
-//! Task removal retains files and audit records and releases only proven stopped ownership.
+//! Task removal hides a task or purges its records, and releases only proven stopped ownership.
 use super::{cursor, timestamp, todo};
 use crate::core::execution::{Execution, Phase};
 use crate::ipc::{Fault, ResponseBody, Todo};
 use rusqlite::{OptionalExtension, Transaction, params};
+use std::path::Path;
 
 fn uncertain(message: &str) -> Fault {
     Fault::new("delete_uncertain", message)
@@ -140,12 +141,12 @@ fn release(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
     Ok(())
 }
 
-pub(super) fn delete(
+/// Confirms that a task can leave the map and releases its proven reservation.
+fn removable(
     transaction: &Transaction<'_>,
-    database_id: &str,
     id: &str,
     expected_revision: i64,
-) -> Result<ResponseBody, Fault> {
+) -> Result<Todo, Fault> {
     let task = todo(transaction, id)?;
     if task.revision != expected_revision {
         return Err(Fault::new(
@@ -155,19 +156,115 @@ pub(super) fn delete(
     }
     stopped(transaction, &task)?;
     release(transaction, &task)?;
+    Ok(task)
+}
+
+fn record_deletion(
+    transaction: &Transaction<'_>,
+    workstream_id: Option<&str>,
+    event_type: &str,
+    id: &str,
+    now: i64,
+) -> Result<(), Fault> {
+    let payload = crate::ipc::protocol::EventPayload::Deleted {
+        deleted_todo_id: id.into(),
+    };
+    transaction.execute(
+        "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,?3,?4,?5)",
+        params![
+            uuid::Uuid::new_v4().to_string(),
+            workstream_id,
+            event_type,
+            now,
+            serde_json::to_string(&payload)?
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn delete(
+    transaction: &Transaction<'_>,
+    database_id: &str,
+    id: &str,
+    expected_revision: i64,
+) -> Result<ResponseBody, Fault> {
+    removable(transaction, id, expected_revision)?;
     let now = timestamp()?;
     transaction.execute(
         "UPDATE tasks SET deleted_at=?1 WHERE id=?2",
         params![now, id],
     )?;
-    let payload = crate::ipc::protocol::EventPayload::Deleted {
-        deleted_todo_id: id.into(),
-    };
-    transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,'WorkstreamDeleted',?3,?4)", params![uuid::Uuid::new_v4().to_string(), id, now, serde_json::to_string(&payload)?])?;
+    record_deletion(transaction, Some(id), "WorkstreamDeleted", id, now)?;
     Ok(ResponseBody::Deleted {
         deleted_todo_id: id.into(),
         cursor: cursor(transaction, database_id)?,
     })
+}
+
+/// Rows that refer to a task, in an order that satisfies foreign keys.
+const PURGED_ROWS: &[&str] = &[
+    "DELETE FROM approval_decisions WHERE workstream_id=?1",
+    "DELETE FROM review_snapshots WHERE workstream_id=?1",
+    "DELETE FROM task_outputs WHERE task_id=?1",
+    "DELETE FROM task_workflows WHERE task_id=?1",
+    "DELETE FROM task_step_events WHERE task_id=?1",
+    "DELETE FROM attempts WHERE workstream_id=?1",
+    "DELETE FROM main_sessions WHERE task_id=?1",
+    "DELETE FROM provisioning_requests WHERE workstream_id=?1",
+    "DELETE FROM workspace_reservations WHERE workstream_id=?1",
+    "DELETE FROM executions WHERE workstream_id=?1",
+    "DELETE FROM events WHERE workstream_id=?1",
+    "DELETE FROM events WHERE workstream_id IS NULL
+        AND json_extract(payload,'$.placement.target.kind')='task'
+        AND json_extract(payload,'$.placement.target.id')=?1",
+    "DELETE FROM map_positions WHERE kind='task' AND entity_id=?1",
+    // Idempotency records keep task names and objectives in their saved responses.
+    "DELETE FROM requests WHERE instr(operation,json_quote(?1))>0 OR instr(response,json_quote(?1))>0",
+    "DELETE FROM tasks WHERE id=?1",
+];
+
+/// Removes every saved record of a stopped task. Git worktrees and branches stay on disk.
+///
+/// The deletion event has no task reference, so it outlives the purge and tells
+/// subscribers to remove the task. The caller removes artifact files after commit.
+pub(super) fn purge(
+    transaction: &Transaction<'_>,
+    database_id: &str,
+    id: &str,
+    expected_revision: i64,
+) -> Result<ResponseBody, Fault> {
+    removable(transaction, id, expected_revision)?;
+    for statement in PURGED_ROWS {
+        transaction.execute(statement, [id])?;
+    }
+    record_deletion(transaction, None, "WorkstreamPurged", id, timestamp()?)?;
+    Ok(ResponseBody::Deleted {
+        deleted_todo_id: id.into(),
+        cursor: cursor(transaction, database_id)?,
+    })
+}
+
+/// Removes the task's run artifacts from the application directory.
+pub(super) fn remove_artifacts(root: &Path, id: &str) -> Result<(), Fault> {
+    let mut parts = Path::new(id).components();
+    if !matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
+        return Err(Fault::new("invalid_task_id", "Task ID is not a file name."));
+    }
+    let path = root.join("artifacts").join(id);
+    match std::fs::remove_dir_all(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Fault::new(
+            "purge_files",
+            format!(
+                "Deleted the task records, but could not remove {}: {error}",
+                path.display()
+            ),
+        )),
+    }
 }
 
 #[cfg(test)]

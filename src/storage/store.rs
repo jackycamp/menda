@@ -572,6 +572,10 @@ impl Store {
                 id,
                 expected_revision,
             } => deletion::delete(&transaction, &self.database_id, id, *expected_revision)?,
+            Operation::PurgeTodo {
+                id,
+                expected_revision,
+            } => deletion::purge(&transaction, &self.database_id, id, *expected_revision)?,
             Operation::UpdateTodo {
                 id,
                 expected_revision,
@@ -637,6 +641,9 @@ impl Store {
             )?;
         }
         transaction.commit()?;
+        if let Operation::PurgeTodo { id, .. } = &request.operation {
+            deletion::remove_artifacts(&self.root, id)?;
+        }
         Ok(body)
     }
 }
