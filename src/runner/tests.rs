@@ -298,6 +298,16 @@ fn observed_run(
     observer: &mut Scripted,
     stop: Arc<AtomicU8>,
 ) -> (Outcome, Vec<u8>) {
+    observed_run_notifying(execution, observer, stop, None)
+}
+
+/// Runs with a scripted observer and sends a message once the process started.
+fn observed_run_notifying(
+    execution: Execution,
+    observer: &mut Scripted,
+    stop: Arc<AtomicU8>,
+    started: Option<std::sync::mpsc::Sender<()>>,
+) -> (Outcome, Vec<u8>) {
     let mut record = execution.clone();
     let mut failures = Vec::new();
     let outcome = run_observed(
@@ -305,14 +315,36 @@ fn observed_run(
         std::path::Path::new("/unused"),
         stop,
         |update| {
-            if let Update::Observation { failures: count } = update {
-                failures.push(count);
+            match &update {
+                Update::Observation { failures: count } => failures.push(*count),
+                Update::Started(_) => {
+                    if let Some(started) = &started {
+                        let _ = started.send(());
+                    }
+                }
+                _ => {}
             }
             apply(&mut record, update)
         },
         observer,
     );
     (outcome, failures)
+}
+
+/// Starts a scripted run on a worker thread and returns once its process started.
+fn started_run(
+    execution: Execution,
+    mut observer: Scripted,
+    stop: Arc<AtomicU8>,
+) -> std::thread::JoinHandle<(Outcome, Vec<u8>)> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        observed_run_notifying(execution, &mut observer, stop, Some(sender))
+    });
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the run reports its process");
+    worker
 }
 
 fn native(root: &std::path::Path, script: &str) -> Execution {
@@ -368,7 +400,7 @@ fn backoff_doubles_each_delay_and_gives_up_on_the_fifth_failure() {
 }
 
 #[test]
-fn descendants_are_proven_stopped_after_an_earlier_failed_observation() {
+fn a_snapshot_without_a_known_descendant_proves_that_it_stopped() {
     let mut descendants = process::Descendants::default();
     // A failed observation leaves no state. The next complete snapshot decides.
     assert!(!descendants.observe_table(&process::Table::with_member(20, 10, 20), 10));
@@ -429,15 +461,33 @@ fn five_consecutive_failures_lose_the_connection_and_keep_ownership() {
 fn a_stop_during_backoff_waits_for_the_retry_and_proves_the_stop() {
     let root = tempfile::tempdir().expect("isolated application");
     let execution = native(root.path(), "cat >/dev/null; exec /bin/sleep 60");
-    let mut observer = Scripted::new(&[], 200);
+    let observer = Scripted::new(&[], 200);
     let script = observer.failures.clone();
     let stop = Arc::new(AtomicU8::new(0));
-    let runner_stop = stop.clone();
-    let worker = std::thread::spawn(move || observed_run(execution, &mut observer, runner_stop));
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    let worker = started_run(execution, observer, stop.clone());
     script.lock().expect("script lock").extend([false, false]);
     stop.store(CANCEL, std::sync::atomic::Ordering::SeqCst);
     let (outcome, failures) = worker.join().expect("runner completion");
+    assert!(outcome.stopped, "{outcome:?}");
+    assert_eq!(failures, [1, 2, 0]);
+}
+
+#[test]
+fn a_retry_after_the_stop_limit_still_proves_the_stop() {
+    let root = tempfile::tempdir().expect("isolated application");
+    let mut execution = specification(root.path());
+    execution.spec.arguments = vec!["-c".into(), "exec /bin/sleep 60".into()];
+    // Retries at about 2 s and 6 s fall after the 3 s stop limit of a fixture run.
+    let observer = Scripted::new(&[false, false], 2000);
+    let stop = Arc::new(AtomicU8::new(0));
+    let worker = started_run(execution, observer, stop.clone());
+    stop.store(CANCEL, std::sync::atomic::Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    let (outcome, failures) = worker.join().expect("runner completion");
+    assert!(
+        started.elapsed() > STOP_LIMIT,
+        "the proof arrived after the stop limit"
+    );
     assert!(outcome.stopped, "{outcome:?}");
     assert_eq!(failures, [1, 2, 0]);
 }

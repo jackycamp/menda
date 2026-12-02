@@ -4,6 +4,17 @@ pub(crate) mod preview;
 mod process;
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) mod test_hooks;
+/// Default builds have no fault injection.
+#[cfg(not(any(test, feature = "test-hooks")))]
+mod test_hooks {
+    pub(super) fn check(_directory: &std::path::Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub(super) fn base_delay(_directory: &std::path::Path) -> Option<std::time::Duration> {
+        None
+    }
+}
 pub(crate) use artifacts::log;
 
 use crate::adapters::codex::{Event, Events};
@@ -41,27 +52,16 @@ trait Observe {
 
 /// The production observer. Test builds can make it fail with a marker file.
 struct System<'a> {
-    #[cfg_attr(
-        not(any(test, feature = "test-hooks")),
-        expect(dead_code, reason = "only the test hook reads the run directory")
-    )]
     directory: &'a std::path::Path,
 }
 impl Observe for System<'_> {
     fn table(&mut self) -> Result<process::Table, String> {
-        #[cfg(any(test, feature = "test-hooks"))]
-        if test_hooks::observation_disabled(self.directory).is_some() {
-            return Err(test_hooks::FAILURE.into());
-        }
+        test_hooks::check(self.directory)?;
         process::table()
     }
 
     fn base_delay(&self) -> Duration {
-        #[cfg(any(test, feature = "test-hooks"))]
-        if let Some(Some(delay)) = test_hooks::observation_disabled(self.directory) {
-            return delay;
-        }
-        OBSERVATION_BASE_DELAY
+        test_hooks::base_delay(self.directory).unwrap_or(OBSERVATION_BASE_DELAY)
     }
 }
 
@@ -71,12 +71,7 @@ impl Observe for System<'_> {
 ///
 /// Returns an error when the process table cannot be read.
 pub(crate) fn group_members(group: u32, directory: &std::path::Path) -> Result<Vec<u32>, String> {
-    #[cfg(any(test, feature = "test-hooks"))]
-    if test_hooks::observation_disabled(directory).is_some() {
-        return Err(test_hooks::FAILURE.into());
-    }
-    #[cfg(not(any(test, feature = "test-hooks")))]
-    let _ = directory;
+    test_hooks::check(directory)?;
     process::group_members(group)
 }
 #[derive(Debug, serde::Serialize)]
@@ -253,8 +248,8 @@ fn execute(
     let mut interrupted = false;
     let mut descendants = process::Descendants::default();
     let mut backoff = process::Backoff::default();
-    // Later signal failures can replace `reason`; the final outcome still names the loss.
-    let mut connection_lost = None;
+    // The only record of a lost connection. Later signal failures can replace `reason`.
+    let mut connection_lost: Option<String> = None;
     let mut next_observation = Instant::now();
     let mut exit_observed = None;
     loop {
@@ -303,7 +298,7 @@ fn execute(
         ) {
             reason.get_or_insert(error);
         }
-        if reason.is_some() {
+        if reason.is_some() || connection_lost.is_some() {
             stdin = None;
         }
         if let Some(input) = stdin.as_mut() {
@@ -352,22 +347,19 @@ fn execute(
                         failures: failure.count,
                     });
                     if failure.lost {
-                        let lost = format!(
+                        connection_lost = Some(format!(
                             "Connection to the agent was lost: Menda could not check its processes after {OBSERVATION_ATTEMPTS} attempts (last error: {error})."
-                        );
-                        reason = Some(match reason.take() {
-                            Some(prior) => format!("{prior} {lost}"),
-                            None => lost.clone(),
-                        });
-                        connection_lost = Some(lost);
+                        ));
                     }
                 }
             }
         }
         let mut clean_up_completed_turn = false;
         if let Some(exit_status) = &exit {
-            let normal_native_exit =
-                native && reason.is_none() && exit_status.exit_status() == Some(0);
+            let normal_native_exit = native
+                && reason.is_none()
+                && connection_lost.is_none()
+                && exit_status.exit_status() == Some(0);
             // Keep the leader unreaped while native helpers close their pipes and exit.
             let settling = normal_native_exit
                 && exit_observed.get_or_insert_with(Instant::now).elapsed() < NATIVE_EXIT_SETTLE;
@@ -407,7 +399,9 @@ fn execute(
         } else if native && let Some(table) = &snapshot {
             descendants.observe_table(table, child.id());
         }
-        if (reason.is_some() || clean_up_completed_turn) && stop_started.is_none() {
+        if (reason.is_some() || connection_lost.is_some() || clean_up_completed_turn)
+            && stop_started.is_none()
+        {
             stop_started = Some(Instant::now());
             if let Err(error) = process::signal(&child, first_signal) {
                 reason = Some(format!("group initial stop signal failed: {error}"));
@@ -444,15 +438,16 @@ fn execute(
     {
         reason = Some("required log retention failed".into());
     }
+    let mut reason = match (connection_lost, reason) {
+        (Some(lost), Some(other)) => Some(format!("{lost} {other}")),
+        (lost, other) => lost.or(other),
+    };
     if !stopped {
-        let mut reason = reason.unwrap_or_else(|| "Owned process cleanup did not complete.".into());
-        if let Some(lost) = connection_lost
-            && !reason.contains(&lost)
-        {
-            reason = format!("{lost} {reason}");
-        }
         let mut outcome = Outcome::failure(
-            format!("{reason} Termination is unproven. Menda kept ownership."),
+            format!(
+                "{} Termination is unproven. Menda kept ownership.",
+                reason.unwrap_or_else(|| "Owned process cleanup did not complete.".into())
+            ),
             false,
         );
         outcome.interrupted = interrupted;

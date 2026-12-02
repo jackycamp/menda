@@ -204,7 +204,7 @@ impl Backoff {
     pub(super) fn fail(&mut self, now: Instant, base: Duration) -> Failure {
         self.failures = self.failures.saturating_add(1).min(OBSERVATION_ATTEMPTS);
         let lost = self.lost();
-        self.retry_at = (!lost).then(|| now + base * (1 << (self.failures - 1)));
+        self.retry_at = (!lost).then(|| now + base.saturating_mul(1 << (self.failures - 1)));
         Failure {
             count: self.failures,
             lost,
