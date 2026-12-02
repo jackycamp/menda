@@ -188,7 +188,7 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
     store
         .connection
         .execute_batch(
-            "DROP INDEX one_execution_slot; ALTER TABLE executions DROP COLUMN owner_pid; ALTER TABLE executions DROP COLUMN kind; ALTER TABLE executions DROP COLUMN parent_execution_id; CREATE UNIQUE INDEX one_execution_slot ON executions(active) WHERE active=1; DROP TABLE task_workflows;
+            "DROP INDEX one_execution_slot; DROP VIEW task_session_status; ALTER TABLE executions DROP COLUMN attention_observed_at; DROP INDEX execution_session_order; ALTER TABLE executions DROP COLUMN attention; ALTER TABLE executions DROP COLUMN owner_pid; ALTER TABLE executions DROP COLUMN kind; ALTER TABLE executions DROP COLUMN parent_execution_id; CREATE UNIQUE INDEX one_execution_slot ON executions(active) WHERE active=1; DROP TABLE task_workflows;
          DROP TABLE task_outputs;
          ALTER TABLE tasks RENAME TO todos;
          ALTER TABLE todos DROP COLUMN task_report;
@@ -685,4 +685,83 @@ fn registration_uses_the_requested_hex_and_rejects_occupied_hexes_atomically() {
     assert!(saved.contains(&original[0]));
     assert!(saved.iter().any(|placement| placement.hex == Some((0, -1))));
     assert!(saved.iter().any(|placement| placement.hex == Some((2, 0))));
+}
+
+fn published_schema_nineteen(path: &Path, repo_path: &str) -> Connection {
+    let (connection, workspace) = populated_schema_twelve(path, repo_path);
+    connection
+        .pragma_update(None, "foreign_keys", "OFF")
+        .unwrap();
+    for migration in [
+        include_str!("migrations/013_allow_blank_task_objectives.sql"),
+        include_str!("migrations/014_rename_todos_to_tasks.sql"),
+        include_str!("migrations/015_task_status_report.sql"),
+        include_str!("migrations/016_task_outputs.sql"),
+        include_str!("migrations/017_task_workflows.sql"),
+        include_str!("migrations/018_interactive_sessions.sql"),
+        include_str!("migrations/019_session_attention.sql"),
+    ] {
+        connection.execute_batch(migration).unwrap();
+    }
+    connection
+        .pragma_update(None, "foreign_keys", "ON")
+        .unwrap();
+    let run = serde_json::json!({
+        "id":"old-run", "workstream_id":"z-task", "launch_token":"old-token",
+        "fixture":false, "kind":"interactive", "lead":{
+            "provider":"codex","workspace":workspace,"session_id":LEGACY_SESSION
+        },
+        "spec":{"executable":"codex","arguments":[],"directory":repo_path,"prompt":"",
+                "timeout_seconds":10,"output_limit":1024,"artifacts":repo_path,"permission":"read-only"},
+        "phase":{"phase":"finished","success":true,"stopped":false,"reason":"complete","exit_code":0},
+        "cancellation_requested":false,"intended_at":1,"finished_at":2
+    });
+    connection
+        .execute(
+            "INSERT INTO executions(id,workstream_id,record,active,kind,attention)
+         VALUES('old-run','z-task',?1,0,'interactive','finished')",
+            [run.to_string()],
+        )
+        .unwrap();
+    connection
+}
+
+#[test]
+fn published_attention_schema_upgrades_without_resetting_saved_sessions_or_observation_times() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("db");
+    let old = published_schema_nineteen(&path, &draft(directory.path()).repo_path);
+    assert!(
+        old.prepare("SELECT attention_observed_at FROM executions")
+            .is_err()
+    );
+    drop(old);
+
+    for expected_time in [0, 921] {
+        let mut store =
+            Store::open(&path).expect("open the published or already upgraded database");
+        let ResponseBody::Snapshot { todos, .. } =
+            store.handle(&request("read", Operation::Snapshot)).unwrap()
+        else {
+            panic!("expected snapshot");
+        };
+        let task = todos.iter().find(|task| task.id == "z-task").unwrap();
+        assert_eq!(task.sessions.first().unwrap().id, "old-run");
+        let saved: (String, i64) = store
+            .connection
+            .query_row(
+                "SELECT attention,attention_observed_at FROM executions WHERE id='old-run'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(saved, ("finished".into(), expected_time));
+        store
+            .connection
+            .execute(
+                "UPDATE executions SET attention_observed_at=921 WHERE id='old-run'",
+                [],
+            )
+            .unwrap();
+    }
 }

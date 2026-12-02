@@ -148,6 +148,13 @@ pub(super) struct InteractiveSession {
     pub(super) exit_code: Option<i32>,
 }
 impl InteractiveSession {
+    pub(super) fn submitted(&self, observed_at: i64) {
+        self.reports.send(Operation::SessionEvent {
+            execution_id: self.id.clone(),
+            state: crate::core::execution::Attention::Working,
+            observed_at: Some(observed_at),
+        });
+    }
     pub(super) fn started(&self, pid: u32) {
         self.reports.send(Operation::InteractiveStarted {
             execution_id: self.id.clone(),

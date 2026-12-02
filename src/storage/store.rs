@@ -35,7 +35,7 @@ use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
 };
 
-const SCHEMA_VERSION: u32 = 18;
+const SCHEMA_VERSION: u32 = 19;
 
 pub(super) struct Store {
     config: crate::config::Config,
@@ -216,6 +216,28 @@ impl Store {
             transaction.execute_batch(include_str!("migrations/018_interactive_sessions.sql"))?;
             transaction.commit()?;
         }
+        if version < 19 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migrations/019_session_attention.sql"))?;
+            transaction.commit()?;
+        }
+        // Published schemas 19 and 20 can have the original attention table.
+        // Install its additive fields without re-running the attention backfill.
+        {
+            let transaction = connection.transaction()?;
+            let has_clock: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('executions') WHERE name='attention_observed_at')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_clock {
+                transaction.execute_batch(
+                    "ALTER TABLE executions ADD COLUMN attention_observed_at INTEGER NOT NULL DEFAULT 0",
+                )?;
+            }
+            transaction.execute_batch(include_str!("migrations/task_session_status.sql"))?;
+            transaction.commit()?;
+        }
         connection.execute(
             "INSERT INTO metadata(key,value) VALUES('execution_mode',?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
@@ -339,6 +361,17 @@ impl Store {
                     *owner_pid,
                 )?
             }
+            Operation::SessionEvent {
+                observed_at,
+                execution_id,
+                state,
+            } => execution::interactive::attention(
+                &transaction,
+                &self.database_id,
+                execution_id,
+                *state,
+                *observed_at,
+            )?,
             Operation::InteractiveStarted { execution_id, pid } => execution::interactive::started(
                 &transaction,
                 &self.database_id,
@@ -735,6 +768,7 @@ fn create(
         checkout: None,
         execution: None,
         latest_run: None,
+        sessions: Vec::new(),
         has_started_run: false,
         task_report: None,
         latest_output_id: None,
@@ -874,7 +908,13 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     checkout,task_report,
     (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id),
     (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id),
-    EXISTS(SELECT 1 FROM executions WHERE workstream_id=tasks.id AND json_type(record,'$.process')='object')";
+    EXISTS(SELECT 1 FROM executions WHERE workstream_id=tasks.id AND json_type(record,'$.process')='object'),
+    (SELECT json_group_array(json(summary)) FROM (
+        SELECT summary FROM task_session_status
+        WHERE workstream_id=tasks.id AND (active=1 OR ordinal=(
+            SELECT ordinal FROM task_session_status WHERE workstream_id=tasks.id
+            ORDER BY active DESC,ordinal DESC LIMIT 1))
+        ORDER BY active DESC,ordinal DESC))";
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
     connection
@@ -892,6 +932,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
         managed: read_json(row, 10)?,
         execution: read_json(row, 11)?,
         latest_run: None,
+        sessions: read_json(row, 17)?.unwrap_or_default(),
         has_started_run: row.get(16)?,
         task_report: read_json(row, 13)?,
         latest_output_id: row.get(14)?,

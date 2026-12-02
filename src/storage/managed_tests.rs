@@ -785,6 +785,12 @@ fn manual_launch_uses_the_saved_workspace_and_creates_an_interactive_execution()
     );
     let interrupted:i64=store.connection.query_row("SELECT count(*) FROM executions WHERE kind='interactive' AND active=0 AND json_extract(record,'$.phase.phase')='interrupted'",[],|row|row.get(0)).unwrap();
     assert_eq!(interrupted, 2);
+    let session = todo(&store.connection, &saved.id)
+        .unwrap()
+        .sessions
+        .remove(0);
+    assert_eq!(session.attention, crate::core::execution::Attention::Failed);
+    assert!(!session.active);
     let bindings: u32 = store
         .connection
         .query_row("SELECT count(*) FROM main_sessions", [], |row| row.get(0))

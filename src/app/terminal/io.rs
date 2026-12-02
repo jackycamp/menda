@@ -24,6 +24,7 @@ const KILL_DRAIN_GRACE: Duration = Duration::from_millis(200);
 
 pub(super) enum Message {
     Input(Vec<u8>),
+    Submit(Vec<u8>, i64),
     Resize(WindowSize),
     Stop,
 }
@@ -57,7 +58,14 @@ impl Io {
         let thread = thread::Builder::new()
             .name("menda-terminal-io".into())
             .spawn(move || {
-                let outcome = drive(&mut pty, wake_reader, receive, &grid, &listener);
+                let outcome = drive(
+                    &mut pty,
+                    wake_reader,
+                    receive,
+                    &grid,
+                    &listener,
+                    session.as_ref(),
+                );
                 drop(pty);
                 if let Some(mut session) = session.take() {
                     session.exit_code = outcome.as_ref().ok().copied().flatten();
@@ -166,6 +174,7 @@ fn drive<L: EventListener>(
     receive: mpsc::Receiver<Message>,
     grid: &FairMutex<Term<L>>,
     listener: &L,
+    session: Option<&super::launch::InteractiveSession>,
 ) -> io::Result<Option<i32>> {
     let mut parser = ansi::Processor::new();
     let mut pending_input = VecDeque::new();
@@ -173,6 +182,12 @@ fn drive<L: EventListener>(
     loop {
         loop {
             match receive.try_recv() {
+                Ok(Message::Submit(bytes, observed_at)) => {
+                    if let Some(session) = session {
+                        session.submitted(observed_at);
+                    }
+                    pending_input.extend(bytes);
+                }
                 Ok(Message::Input(bytes)) => pending_input.extend(bytes),
                 Ok(Message::Resize(size)) => pty.0.on_resize(size),
                 Ok(Message::Stop) | Err(mpsc::TryRecvError::Disconnected) => return Ok(None),

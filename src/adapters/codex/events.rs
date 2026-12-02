@@ -10,6 +10,7 @@ const MAX_EVENT: usize = 256 * 1024;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     SessionStarted(String),
+    Attention(crate::core::execution::Attention),
     TaskReport(Report),
 }
 
@@ -61,14 +62,19 @@ impl Events {
                             }
                         }
                         Some("turn.started") => {
+                            observe(Event::Attention(crate::core::execution::Attention::Working))?;
                             self.turn_active =
                                 self.session.is_some() && !self.completed && !self.failed;
                         }
                         Some("turn.completed") => {
+                            observe(Event::Attention(
+                                crate::core::execution::Attention::Finished,
+                            ))?;
                             self.completed = true;
                             self.turn_active = false;
                         }
                         Some("turn.failed") => {
+                            observe(Event::Attention(crate::core::execution::Attention::Failed))?;
                             self.failed = true;
                             self.turn_active = false;
                         }
@@ -135,7 +141,13 @@ mod tests {
         events.push(event.as_bytes(), RUN, &mut observe).unwrap();
         assert_eq!(observed, [Event::SessionStarted(id.into())]);
         events
-            .push(b"{\"type\":\"turn.completed\"}\n", RUN, |_| unreachable!())
+            .push(b"{\"type\":\"turn.completed\"}\n", RUN, |event| {
+                assert_eq!(
+                    event,
+                    Event::Attention(crate::core::execution::Attention::Finished)
+                );
+                Ok(())
+            })
             .unwrap();
         assert!(events.finish().is_ok());
     }

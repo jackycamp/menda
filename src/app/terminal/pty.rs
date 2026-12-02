@@ -305,7 +305,7 @@ impl Terminal {
             if let Some(text) = files::paths(&dropped) {
                 area.request_focus();
                 let mode = *self.grid.lock().mode();
-                self.input(keys::paste(&text, mode));
+                self.input(keys::paste(&text, mode), false);
             }
         }
         self.scroll_input(ui, &area, rect, step);
@@ -338,7 +338,15 @@ impl Terminal {
                 } else if !self.ended
                     && let Some(bytes) = keys::encode(event, mode, modifiers)
                 {
-                    self.input(bytes);
+                    let submit = bytes == b"\r"
+                        && matches!(
+                            event,
+                            egui::Event::Key {
+                                key: egui::Key::Enter,
+                                ..
+                            }
+                        );
+                    self.input(bytes, submit);
                 }
             }
         }
@@ -488,7 +496,7 @@ impl Terminal {
         text
     }
 
-    fn input(&self, bytes: Vec<u8>) {
+    fn input(&self, bytes: Vec<u8>, submit: bool) {
         if bytes.is_empty() {
             return;
         }
@@ -497,7 +505,13 @@ impl Terminal {
             term.selection = None;
             term.scroll_display(Scroll::Bottom);
         }
-        self.write(bytes);
+        if let Some(io) = &self.io {
+            io.send(if submit {
+                Message::Submit(bytes, crate::core::execution::attention_time())
+            } else {
+                Message::Input(bytes)
+            });
+        }
     }
 
     fn write(&self, bytes: Vec<u8>) {

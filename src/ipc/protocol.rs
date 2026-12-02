@@ -52,6 +52,12 @@ pub(crate) enum Operation {
         execution_id: String,
         report: crate::core::task_report::Report,
     },
+    SessionEvent {
+        #[serde(default)]
+        observed_at: Option<i64>,
+        execution_id: String,
+        state: crate::core::execution::Attention,
+    },
     InteractiveStarted {
         execution_id: String,
         pid: u32,
@@ -186,7 +192,8 @@ impl Operation {
     pub(crate) fn is_mutation(&self) -> bool {
         matches!(
             self,
-            Self::StartInteractive { .. }
+            Self::SessionEvent { .. }
+                | Self::StartInteractive { .. }
                 | Self::InteractiveStarted { .. }
                 | Self::InteractiveExited { .. }
                 | Self::ReportTask { .. }

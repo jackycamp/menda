@@ -47,6 +47,9 @@ reporting = False
 outputs_reported = False
 workflows_reported = False
 while not (root / "release").exists():
+    if (root / "turn-signal").exists() and not (root / "turn-observed").exists():
+        emit(type=(root / "turn-signal").read_text())
+        (root / "turn-observed").touch()
     if not reporting and (root / "report").exists():
         reporting = True
         update = report("update", "The existing checks pass.")
@@ -1053,5 +1056,69 @@ fn early_interactive_report_waits_for_process_registration() {
         status(&daemon, &task)["task_report"]["status"]["message"],
         "Ready"
     );
+    daemon.stop();
+}
+
+#[test]
+fn turn_signals_update_attention_before_process_exit() {
+    let mut daemon = harness();
+    for (expected, event) in [("finished", "turn.completed"), ("failed", "turn.failed")] {
+        let task = create(
+            &daemon,
+            expected,
+            if expected == "finished" {
+                [0, 0]
+            } else {
+                [0, 1]
+            },
+        );
+        run(&daemon, &task, &format!("run-{expected}"));
+        let execution = running(&daemon, &task);
+        assert_eq!(
+            status(&daemon, &task)["sessions"][0]["attention"],
+            "working"
+        );
+        fs::write(
+            daemon
+                .directory
+                .path()
+                .join(execution["id"].as_str().unwrap())
+                .join("turn-signal"),
+            event,
+        )
+        .unwrap();
+        let start = Instant::now();
+        loop {
+            let current = status(&daemon, &task);
+            if current["sessions"][0]["attention"] == expected {
+                assert_eq!(current["execution"]["phase"]["phase"], "running");
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(8), "missing {event}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        release(&daemon, &execution);
+        wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
+        assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], expected);
+    }
+    daemon.stop();
+}
+#[test]
+fn interactive_state_keeps_newer_signals_and_final_exit_status() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Session status", [0, 0]);
+    for (code, state) in [(0, "finished"), (3, "failed")] {
+        let launch=daemon.client().call(&json!({"version":10,"kind":"start_interactive","request_id":format!("launch-{code}"),"id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
+        let id = &launch["execution_id"];
+        daemon.client().call(&json!({"version":10,"kind":"interactive_started","request_id":format!("started-{code}"),"execution_id":id,"pid":std::process::id()}));
+        daemon.client().call(&json!({"version":10,"kind":"session_event","request_id":format!("wait-{code}"),"execution_id":id,"state":"waiting"}));
+        daemon.client().call(&json!({"version":10,"kind":"session_event","request_id":format!("late-enter-{code}"),"execution_id":id,"state":"working","observed_at":1}));
+        assert_eq!(
+            status(&daemon, &task)["sessions"][0]["attention"],
+            "waiting"
+        );
+        daemon.client().call(&json!({"version":10,"kind":"interactive_exited","request_id":format!("exit-{code}"),"execution_id":id,"exit_code":code}));
+        assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], state);
+    }
     daemon.stop();
 }

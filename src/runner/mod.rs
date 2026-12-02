@@ -210,6 +210,7 @@ fn execute(
                 if native {
                     events.push(bytes, &execution.id, |event| {
                         update(match event {
+                            Event::Attention(state) => Update::Attention(state),
                             Event::SessionStarted(id) => Update::SessionStarted(id),
                             Event::TaskReport(report) => Update::TaskReport(report),
                         })
