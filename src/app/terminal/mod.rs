@@ -1,9 +1,12 @@
 //! The desktop owns each interactive session, even when its pane is hidden.
 
+mod files;
 mod io;
 mod keys;
 mod launch;
 mod pty;
+mod scroll;
+mod selection;
 
 use std::collections::HashMap;
 use std::sync::mpsc;

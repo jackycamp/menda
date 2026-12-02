@@ -3,6 +3,20 @@
 use alacritty_terminal::term::TermMode;
 use eframe::egui::{Event, Key, Modifiers};
 
+pub(super) fn is_copy(event: &Event, modifiers: Modifiers) -> bool {
+    match event {
+        // Keep plain Ctrl+C available for interruption, including with a selection.
+        Event::Copy => !(modifiers.ctrl && !modifiers.shift && !modifiers.mac_cmd),
+        Event::Key {
+            key: Key::C,
+            pressed: true,
+            modifiers,
+            ..
+        } => !modifiers.alt && (modifiers.mac_cmd || (modifiers.ctrl && modifiers.shift)),
+        _ => false,
+    }
+}
+
 pub(super) fn encode(event: &Event, mode: TermMode, modifiers: Modifiers) -> Option<Vec<u8>> {
     // egui-winit translates Linux Ctrl+C and Ctrl+X into clipboard events
     // without their own modifiers. Do not interrupt for an ordinary copy key.
@@ -28,7 +42,7 @@ pub(super) fn encode(event: &Event, mode: TermMode, modifiers: Modifiers) -> Opt
     }
 }
 
-fn paste(text: &str, mode: TermMode) -> Vec<u8> {
+pub(super) fn paste(text: &str, mode: TermMode) -> Vec<u8> {
     if mode.contains(TermMode::BRACKETED_PASTE) {
         // Embedded ESC could terminate the paste or turn clipboard text into a command.
         let safe = text.replace(['\x1b', '\0'], "");
@@ -38,7 +52,7 @@ fn paste(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
-fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
+pub(super) fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
     if mods.mac_cmd {
         return None;
     }
@@ -63,6 +77,8 @@ fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
         return Some(sequence.into_bytes());
     }
     let sequence = match key {
+        // Native agent composers use Ctrl+J (LF) to insert a newline.
+        Key::Enter if (mods.ctrl || mods.shift) && !mods.alt => "\n",
         Key::Enter => "\r",
         Key::Tab if mods.shift => "\x1b[Z",
         Key::Tab => "\t",
@@ -97,6 +113,33 @@ fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_shortcuts_do_not_claim_plain_control_c() {
+        let command = Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        for modifiers in [Modifiers::NONE, command, Modifiers::CTRL | Modifiers::SHIFT] {
+            assert!(is_copy(&Event::Copy, modifiers));
+        }
+        assert!(!is_copy(&Event::Copy, Modifiers::CTRL));
+        for (modifiers, copy) in [
+            (Modifiers::CTRL, false),
+            (command, true),
+            (Modifiers::CTRL | Modifiers::SHIFT, true),
+        ] {
+            let event = Event::Key {
+                key: Key::C,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            assert_eq!(is_copy(&event, modifiers), copy);
+        }
+    }
 
     #[test]
     fn only_unmodified_linux_ctrl_clipboard_events_send_control_bytes() {
@@ -147,6 +190,28 @@ mod tests {
         assert_eq!(
             key_bytes(Key::C, Modifiers::CTRL, TermMode::empty()).as_deref(),
             Some(b"\x03".as_slice())
+        );
+    }
+
+    #[test]
+    fn modified_enter_inserts_a_newline_and_plain_enter_submits() {
+        for modifiers in [
+            Modifiers::CTRL,
+            Modifiers::SHIFT,
+            Modifiers::CTRL | Modifiers::SHIFT,
+        ] {
+            assert_eq!(
+                key_bytes(Key::Enter, modifiers, TermMode::empty()).as_deref(),
+                Some(b"\n".as_slice())
+            );
+        }
+        assert_eq!(
+            key_bytes(Key::Enter, Modifiers::NONE, TermMode::empty()).as_deref(),
+            Some(b"\r".as_slice())
+        );
+        assert_eq!(
+            key_bytes(Key::Enter, Modifiers::ALT, TermMode::empty()).as_deref(),
+            Some(b"\x1b\r".as_slice())
         );
     }
 }

@@ -5,9 +5,12 @@ use std::path::Path;
 use std::sync::{Arc, mpsc};
 
 use super::io::{Io, Message};
-use super::keys;
+use super::scroll::{self, ScrollAccumulator};
+use super::selection::SelectionInput;
+use super::{files, keys};
 use alacritty_terminal::event::{self, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{self, Term, TermMode, cell::Flags};
 use alacritty_terminal::tty;
@@ -17,10 +20,19 @@ use eframe::egui::{self, Color32, FontId, Rect, Ui, vec2};
 
 const TEXT: Color32 = Color32::from_rgb(223, 227, 221);
 const BG: Color32 = Color32::BLACK;
+const SELECTION_BG: Color32 = Color32::from_rgb(49, 73, 98);
 const ANSI: [u32; 16] = [
     0x182121, 0xf27875, 0x95c58b, 0xeac784, 0x83a8df, 0xc19bd8, 0x8bc9c3, 0xdfe3dd, 0x617174,
     0xff9a96, 0xb9dea9, 0xffdda3, 0xa2c8fd, 0xe2b6f3, 0xaef1ec, 0xf7faf3,
 ];
+
+#[cfg(test)]
+#[path = "interaction_tests.rs"]
+mod interaction_tests;
+
+#[cfg(test)]
+#[path = "selection_tests.rs"]
+mod selection_tests;
 
 #[derive(Clone)]
 struct Listener {
@@ -43,6 +55,18 @@ struct Size {
     rows: u16,
     width: u16,
     height: u16,
+}
+
+impl Size {
+    fn point_at(self, pointer: egui::Pos2, rect: Rect, step: egui::Vec2) -> Point {
+        let column = ((pointer.x - rect.left()) / step.x)
+            .floor()
+            .clamp(0.0, f32::from(self.cols - 1)) as usize;
+        let row = ((pointer.y - rect.top()) / step.y)
+            .floor()
+            .clamp(0.0, f32::from(self.rows - 1)) as i32;
+        Point::new(Line(row), Column(column))
+    }
 }
 
 impl Dimensions for Size {
@@ -76,6 +100,8 @@ pub(super) struct Terminal {
     exit_code: Option<i32>,
     ended: bool,
     input_id: Option<egui::Id>,
+    scroll: ScrollAccumulator,
+    selection_input: SelectionInput,
 }
 
 impl Terminal {
@@ -136,6 +162,8 @@ impl Terminal {
             exit_code: None,
             ended: false,
             input_id: None,
+            scroll: ScrollAccumulator::default(),
+            selection_input: SelectionInput::default(),
         })
     }
 
@@ -208,7 +236,8 @@ impl Terminal {
                 fonts.row_height(&font).ceil(),
             )
         });
-        let (area, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click());
+        let (area, painter) =
+            ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         self.input_id = Some(area.id);
         let rect = area.rect.shrink(6.0);
         let pixels = ui.ctx().pixels_per_point();
@@ -228,7 +257,23 @@ impl Terminal {
         if take_focus || area.clicked() {
             area.request_focus();
         }
-        if area.has_focus() && !self.ended {
+        // Finder can drop into an inactive window without a pointer position.
+        // Response::has_focus also requires an active window, so use saved focus.
+        let drop_target = area.contains_pointer()
+            || (ui.memory(|memory| memory.has_focus(area.id))
+                && ui.input(|input| input.pointer.hover_pos().is_none()));
+        if drop_target && !self.ended {
+            let dropped = ui.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
+            if let Some(text) = files::paths(&dropped) {
+                area.request_focus();
+                let mode = *self.grid.lock().mode();
+                self.input(keys::paste(&text, mode));
+            }
+        }
+        self.scroll_input(ui, &area, rect, step);
+        self.selection_input
+            .update(ui, &area, rect, step, &mut self.grid.lock());
+        if area.has_focus() {
             ui.memory_mut(|memory| {
                 memory.set_focus_lock_filter(
                     area.id,
@@ -243,25 +288,39 @@ impl Terminal {
             let mode = *self.grid.lock().mode();
             let (events, modifiers) = ui.input(|input| (input.events.clone(), input.modifiers));
             for event in &events {
-                if let Some(bytes) = keys::encode(event, mode, modifiers) {
-                    self.grid.lock().scroll_display(Scroll::Bottom);
-                    self.write(bytes);
+                if keys::is_copy(event, modifiers) {
+                    if let Some(text) = self
+                        .grid
+                        .lock()
+                        .selection_to_string()
+                        .filter(|text| !text.is_empty())
+                    {
+                        ui.ctx().copy_text(text);
+                    }
+                } else if !self.ended
+                    && let Some(bytes) = keys::encode(event, mode, modifiers)
+                {
+                    self.input(bytes);
                 }
             }
         }
-        if area.hovered() {
-            let scroll = ui.input(|input| input.raw_scroll_delta.y);
-            if scroll.abs() >= 1.0 {
-                let lines = (scroll / step.y).round() as i32;
-                let mode = *self.grid.lock().mode();
-                if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && !self.ended {
-                    let arrow = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
-                    self.write(arrow.repeat(lines.unsigned_abs().min(12) as usize));
-                } else {
-                    self.grid.lock().scroll_display(Scroll::Delta(lines));
+        area.context_menu(|ui| {
+            let text = self
+                .grid
+                .lock()
+                .selection_to_string()
+                .filter(|text| !text.is_empty());
+            if ui
+                .add_enabled(text.is_some(), egui::Button::new("Copy"))
+                .clicked()
+            {
+                if let Some(text) = text {
+                    ui.ctx().copy_text(text);
                 }
+                ui.close_menu();
+                area.request_focus();
             }
-        }
+        });
         painter.rect_filled(area.rect, 6.0, BG);
         let painter = painter.with_clip_rect(rect);
         let (cells, cursor) = self.visible_cells();
@@ -291,14 +350,50 @@ impl Terminal {
         }
     }
 
+    fn scroll_input(&mut self, ui: &Ui, area: &egui::Response, rect: Rect, step: egui::Vec2) {
+        if !area.hovered() {
+            self.scroll = ScrollAccumulator::default();
+            return;
+        }
+        let delta = ui.input(|input| input.raw_scroll_delta.y);
+        let lines = self.scroll.lines(delta, step.y);
+        if lines == 0 {
+            return;
+        }
+        let modifiers = ui.input(|input| input.modifiers);
+        if modifiers.shift || self.ended {
+            self.grid.lock().scroll_display(Scroll::Delta(lines));
+            return;
+        }
+        let mode = *self.grid.lock().mode();
+        if mode.intersects(TermMode::MOUSE_MODE) {
+            let Some(pointer) = area.hover_pos() else {
+                return;
+            };
+            let point = self.size.point_at(pointer, rect, step);
+            self.write(scroll::mouse_wheel(lines, point, modifiers, mode));
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            let key = if lines > 0 {
+                egui::Key::ArrowUp
+            } else {
+                egui::Key::ArrowDown
+            };
+            if let Some(bytes) = keys::key_bytes(key, egui::Modifiers::NONE, mode) {
+                self.write(bytes.repeat(lines.unsigned_abs().min(64) as usize));
+            }
+        } else {
+            self.grid.lock().scroll_display(Scroll::Delta(lines));
+        }
+    }
+
     fn visible_cells(&self) -> (Vec<Cell>, Option<(usize, i32)>) {
         let term = self.grid.lock();
         let content = term.renderable_content();
         let offset = content.display_offset as i32;
-        let cursor = content.cursor;
-        let cursor = (cursor.shape != alacritty_terminal::vte::ansi::CursorShape::Hidden
+        let render_cursor = content.cursor;
+        let cursor = (render_cursor.shape != alacritty_terminal::vte::ansi::CursorShape::Hidden
             && offset == 0)
-            .then_some((cursor.point.column.0, cursor.point.line.0));
+            .then_some((render_cursor.point.column.0, render_cursor.point.line.0));
         let cells = content
             .display_iter
             .filter_map(|item| {
@@ -310,6 +405,13 @@ impl Terminal {
                 let mut bg = resolve(item.bg, content.colors);
                 if flags.contains(Flags::INVERSE) {
                     std::mem::swap(&mut fg, &mut bg);
+                }
+                let selected = content.selection.is_some_and(|selection| {
+                    selection.contains_cell(&item, render_cursor.point, render_cursor.shape)
+                });
+                if selected {
+                    fg = TEXT;
+                    bg = SELECTION_BG;
                 }
                 let text = (!flags.contains(Flags::HIDDEN) && item.c != ' ').then(|| {
                     let mut text = item.c.to_string();
@@ -328,7 +430,7 @@ impl Terminal {
                     bg,
                     underline,
                     wide: flags.contains(Flags::WIDE_CHAR),
-                    dim: flags.contains(Flags::DIM),
+                    dim: !selected && flags.contains(Flags::DIM),
                 })
             })
             .collect();
@@ -346,6 +448,18 @@ impl Terminal {
             text.push(data.c);
         }
         text
+    }
+
+    fn input(&self, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        {
+            let mut term = self.grid.lock();
+            term.selection = None;
+            term.scroll_display(Scroll::Bottom);
+        }
+        self.write(bytes);
     }
 
     fn write(&self, bytes: Vec<u8>) {
@@ -409,6 +523,33 @@ mod tests {
     use rustix::process::{Pid, getpgid, test_kill_process};
 
     use super::*;
+
+    #[test]
+    fn mouse_points_use_logical_cells_and_stay_inside_the_grid() {
+        let size = Size {
+            cols: 4,
+            rows: 3,
+            width: 16,
+            height: 32,
+        };
+        let rect = Rect::from_min_size(egui::Pos2::new(10.0, 20.0), vec2(32.0, 48.0));
+        let step = vec2(8.0, 16.0);
+        for (pointer, expected) in [
+            ((10.0, 20.0), Point::new(Line(0), Column(0))),
+            ((17.9, 35.9), Point::new(Line(0), Column(0))),
+            ((18.0, 36.0), Point::new(Line(1), Column(1))),
+            ((41.9, 67.9), Point::new(Line(2), Column(3))),
+            ((-4.0, -2.0), Point::new(Line(0), Column(0))),
+            ((1000.0, 1000.0), Point::new(Line(2), Column(3))),
+        ] {
+            let pointer = egui::Pos2::from(pointer);
+            assert_eq!(
+                size.point_at(pointer, rect, step),
+                expected,
+                "pointer {pointer:?}"
+            );
+        }
+    }
 
     fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Terminal {
         Terminal::start(
