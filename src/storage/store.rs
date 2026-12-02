@@ -20,7 +20,7 @@ mod task_titles;
 mod task_workflows;
 #[path = "task_workspace.rs"]
 mod task_workspace;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
@@ -42,7 +42,7 @@ pub(super) struct Store {
     connection: Connection,
     database_id: String,
     mode: crate::core::models::ExecutionMode,
-    root: std::path::PathBuf,
+    root: PathBuf,
 }
 
 impl Store {
@@ -277,7 +277,7 @@ impl Store {
         store
             .reconcile_interactive()
             .map_err(|e| anyhow::anyhow!("{}", e.message))?;
-        deletion::sweep_purged(&store.root);
+        deletion::sweep_purged(&store.connection, &store.root);
         Ok(store)
     }
 
@@ -664,10 +664,12 @@ impl Store {
 /// Returns the directory that holds a task's run artifacts.
 ///
 /// The task ID must be one plain file name, so the path stays inside `artifacts`.
-fn task_artifacts(root: &Path, id: &str) -> Result<std::path::PathBuf, Fault> {
+/// The ID must not start with '.', so a task directory never has the name of a
+/// purge tombstone (`.purged-*`).
+pub(crate) fn task_artifacts(root: &Path, id: &str) -> Result<PathBuf, Fault> {
     let mut parts = Path::new(id).components();
     match (parts.next(), parts.next()) {
-        (Some(std::path::Component::Normal(_)), None) if !id.starts_with('.') => {
+        (Some(Component::Normal(_)), None) if !id.starts_with('.') => {
             Ok(root.join("artifacts").join(id))
         }
         _ => Err(Fault::new("invalid_task_id", "Task ID is not a file name.")),

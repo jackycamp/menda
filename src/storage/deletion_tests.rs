@@ -749,6 +749,17 @@ fn purge_removes_every_task_record_and_artifact_but_keeps_source_and_other_tasks
         checkout.branch,
         "the worktree and branch stay"
     );
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&checkout.workspace.path)
+            .args(["rev-parse", "--verify", "--quiet"])
+            .arg(format!("refs/heads/{}", checkout.branch))
+            .status()
+            .expect("run Git")
+            .success(),
+        "the branch ref stays"
+    );
     assert_eq!(task_rows(&store, &other.id), other_rows);
     assert!(
         other_artifacts
@@ -864,4 +875,32 @@ fn purge_succeeds_when_removal_fails_and_startup_removes_the_tombstone() {
     drop(store);
     Store::open(&root.path().join("db")).expect("reopen");
     assert_eq!(tombstones(root.path()), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn startup_restores_the_tombstone_of_a_task_that_still_exists() {
+    let (root, mut store, task) = fixture();
+    let task = prepare(&mut store, &task);
+    let artifacts = record_history(&store, &task);
+    let log = format!("executions/{}-run/stdout.log", task.id);
+    // A crash between the rename and the commit leaves this state.
+    let tombstone =
+        root.path()
+            .join("artifacts")
+            .join(format!(".purged-{}-{}", task.id, uuid::Uuid::new_v4()));
+    fs::rename(&artifacts, &tombstone).expect("tombstone");
+    drop(store);
+
+    let store = Store::open(&root.path().join("db")).expect("reopen");
+    assert!(!tombstone.exists());
+    assert_eq!(
+        fs::read_to_string(artifacts.join(&log)).expect("restored log"),
+        "private output"
+    );
+
+    // When both copies exist, the sweep keeps the tombstone for inspection.
+    fs::create_dir(&tombstone).expect("second copy");
+    drop(store);
+    Store::open(&root.path().join("db")).expect("reopen again");
+    assert!(tombstone.exists() && artifacts.join(&log).exists());
 }

@@ -310,18 +310,59 @@ fn remove_tombstone(path: &Path) {
     }
 }
 
-/// Removes tombstones that an earlier purge could not discard.
-pub(super) fn sweep_purged(root: &Path) {
+/// Returns the task ID in a tombstone name `.purged-<id>-<uuid>`.
+fn tombstone_task(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix(TOMBSTONE_PREFIX)?;
+    let (id, suffix) = rest.split_at_checked(rest.len().checked_sub(37)?)?;
+    let suffix = suffix.strip_prefix('-')?;
+    (!id.is_empty() && uuid::Uuid::try_parse(suffix).is_ok()).then_some(id)
+}
+
+/// Resolves tombstones that an earlier purge left behind.
+///
+/// A purge can stop between its rename and its commit. Then the task still exists,
+/// so the sweep asks the database before it removes anything:
+/// - No task row: the purge committed, so the sweep removes the tombstone.
+/// - A task row and no artifacts directory: the sweep puts the tombstone back.
+/// - Otherwise the sweep logs the case and keeps the tombstone.
+pub(super) fn sweep_purged(connection: &rusqlite::Connection, root: &Path) {
     let Ok(entries) = std::fs::read_dir(root.join("artifacts")) else {
         return;
     };
     for entry in entries.flatten() {
-        if entry
-            .file_name()
+        let name = entry.file_name();
+        let Some(name) = name
             .to_str()
-            .is_some_and(|name| name.starts_with(TOMBSTONE_PREFIX))
-        {
-            remove_tombstone(&entry.path());
+            .filter(|name| name.starts_with(TOMBSTONE_PREFIX))
+        else {
+            continue;
+        };
+        let path = entry.path();
+        let Some(id) = tombstone_task(name) else {
+            eprintln!("mendad: kept unrecognized tombstone {}", path.display());
+            continue;
+        };
+        let task = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        );
+        let original = task_artifacts(root, id);
+        match (task, original) {
+            (Ok(false), _) => remove_tombstone(&path),
+            (Ok(true), Ok(original)) if !original.exists() => {
+                if let Err(error) = std::fs::rename(&path, &original) {
+                    eprintln!(
+                        "mendad: could not restore {} to {}: {error}",
+                        path.display(),
+                        original.display()
+                    );
+                }
+            }
+            _ => eprintln!(
+                "mendad: kept tombstone {} because its task state is uncertain",
+                path.display()
+            ),
         }
     }
 }

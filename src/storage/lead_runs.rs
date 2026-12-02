@@ -12,6 +12,7 @@ use crate::core::settings::Provider;
 use crate::core::task_report::{Report, SavedStatus, WorkflowReport};
 use crate::core::workspace::Identity;
 use crate::ipc::{Change, Fault, ResponseBody};
+use crate::storage::store::task_artifacts;
 
 /// Record a user-authorized run before the supervisor launches the provider.
 pub(in crate::storage::store) fn run(
@@ -65,7 +66,7 @@ pub(in crate::storage::store) fn run(
             prompt: prompt.to_owned(),
             timeout_seconds: config.step_timeout_seconds,
             output_limit: 8 * 1024 * 1024,
-            artifacts: super::super::task_artifacts(root, &task.id)?
+            artifacts: task_artifacts(root, &task.id)?
                 .join("executions")
                 .join(&run_id),
             permission: config.codex_run.description(),
