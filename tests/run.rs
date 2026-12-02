@@ -685,6 +685,70 @@ fn shutdown_marks_interruption_and_crash_fences_an_unconfirmed_writer() {
                 rustix::process::test_kill_process(group).is_ok(),
                 "Menda did not signal the unknown writer."
             );
+            let fenced = daemon.client().call(&run_request(
+                &status(&daemon, &task),
+                "fenced-again",
+                PROMPT,
+            ));
+            assert!(
+                fenced["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Reset the run in task \"Interrupt\"")),
+                "{fenced}"
+            );
+            let reset = |key: &str| {
+                daemon.client().call(&json!({
+                    "version":10,"request_id":key,"kind":"reset_run",
+                    "id":task["id"],"execution_id":interrupted["id"],
+                }))
+            };
+            let refused = reset("reset-live");
+            assert_eq!(refused["code"], "reset_refused", "{refused}");
+            assert!(
+                rustix::process::test_kill_process(group).is_ok(),
+                "Reset never signals the writer."
+            );
+            fs::write(
+                std::path::Path::new(&daemon.repo_path()).join("left-behind.txt"),
+                "partial\n",
+            )
+            .expect("uncommitted change");
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while rustix::process::test_kill_process_group(group).is_ok() {
+                assert!(Instant::now() < deadline, "test-owned group did not stop");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let accepted = reset("reset-stopped");
+            assert_eq!(accepted["kind"], "mutation", "{accepted}");
+            let summary = &accepted["change"]["todo"]["latest_run"];
+            assert_eq!(summary["phase"]["stopped"], true);
+            assert_eq!(
+                summary["reset"]["stash"]["message"],
+                format!(
+                    "menda reset {}",
+                    interrupted["id"].as_str().expect("run id")
+                )
+            );
+            assert!(
+                !std::path::Path::new(&daemon.repo_path())
+                    .join("left-behind.txt")
+                    .exists()
+            );
+
+            run(&daemon, &status(&daemon, &task), "after-reset");
+            let again = running(&daemon, &task);
+            assert_ne!(again["id"], interrupted["id"]);
+            release(&daemon, &again);
+            wait(&daemon, &task, |value| {
+                value["phase"]["phase"] == "finished"
+            });
+            run(&daemon, &status(&daemon, &sibling), "sibling-after-reset");
+            let sibling_run = running(&daemon, &sibling);
+            release(&daemon, &sibling_run);
+            wait(&daemon, &sibling, |value| {
+                value["phase"]["phase"] == "finished"
+            });
         } else {
             assert_eq!(interrupted["phase"]["stopped"], true);
             assert_eq!(reply["session_id"], execution["lead"]["session_id"]);
