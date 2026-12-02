@@ -95,6 +95,7 @@ impl Results {
                     .id_salt(("task-outputs", &self.task_id, key.before()))
                     .max_height(OUTPUTS_HEIGHT)
                     .min_scrolled_height(OUTPUTS_HEIGHT)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for output in &page.outputs {
                             show_output(ui, &self.task_id, output, paths, terminals);
