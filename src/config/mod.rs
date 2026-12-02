@@ -23,6 +23,41 @@ pub(crate) enum Cleanup {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct CodexRunPermissions {
+    pub(crate) sandbox: String,
+    pub(crate) approval: String,
+    pub(crate) network: Option<bool>,
+}
+
+impl CodexRunPermissions {
+    pub(crate) fn workspace_network(&self) -> Option<bool> {
+        self.network.filter(|_| self.sandbox == "workspace-write")
+    }
+
+    pub(crate) fn description(&self) -> String {
+        let network = match self.workspace_network() {
+            Some(true) => ", workspace network enabled",
+            Some(false) => ", workspace network disabled",
+            None => "",
+        };
+        format!(
+            "Codex sandbox {}, approval policy {}{network}",
+            self.sandbox, self.approval
+        )
+    }
+}
+
+impl Default for CodexRunPermissions {
+    fn default() -> Self {
+        Self {
+            sandbox: "workspace-write".into(),
+            approval: "never".into(),
+            network: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Config {
     pub(crate) default_agent: Provider,
     #[serde(default)]
@@ -31,6 +66,8 @@ pub(crate) struct Config {
     pub(crate) default_effort: Option<Effort>,
     pub(crate) review_agent: Provider,
     pub(crate) lead_agent: Provider,
+    #[serde(default)]
+    pub(crate) codex_run: CodexRunPermissions,
     pub(crate) codex: Agent,
     pub(crate) claude: Agent,
     pub(crate) max_concurrent_agents: u32,
@@ -58,6 +95,7 @@ impl Config {
             default_effort: None,
             review_agent: Provider::Codex,
             lead_agent: Provider::Codex,
+            codex_run: CodexRunPermissions::default(),
             codex: Agent {
                 command: "codex".into(),
                 model: None,

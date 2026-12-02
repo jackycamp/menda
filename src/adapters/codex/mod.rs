@@ -5,6 +5,7 @@ pub(crate) use events::{Event, Events};
 
 use std::path::{Path, PathBuf};
 
+use crate::config::CodexRunPermissions;
 use crate::core::settings::{Agent, Effort};
 use crate::ipc::Fault;
 
@@ -20,20 +21,26 @@ pub(crate) fn executable(path: &Path) -> Result<PathBuf, Fault> {
     })
 }
 
-pub(crate) fn run_arguments(agent: &Agent) -> Vec<String> {
+pub(crate) fn run_arguments(agent: &Agent, permissions: &CodexRunPermissions) -> Vec<String> {
     let mut args = [
         "--no-daemon",
         "exec",
         "--sandbox",
-        "workspace-write",
+        permissions.sandbox.as_str(),
         "-c",
-        "approval_policy=\"never\"",
+        &format!("approval_policy={:?}", permissions.approval),
         "--json",
         "--color",
         "never",
     ]
     .map(str::to_owned)
     .to_vec();
+    if let Some(network) = permissions.workspace_network() {
+        args.extend([
+            "-c".into(),
+            format!("sandbox_workspace_write.network_access={network}"),
+        ]);
+    }
     if let Some(model) = &agent.model {
         args.extend(["--model".into(), model.clone()]);
     }

@@ -14,6 +14,10 @@ use support::{Daemon, request};
 const PROMPT: &str = "  Use $asd-ste.\nKeep \"quoted\" text, $HOME, and Unicode Ω intact.\n\n";
 
 fn harness() -> Daemon {
+    harness_with_config("")
+}
+
+fn harness_with_config(config: &str) -> Daemon {
     let mut daemon = Daemon::new();
     let provider = daemon.directory.path().join("local codex");
     fs::write(
@@ -120,7 +124,7 @@ if reporting:
     .expect("report CLI path");
     fs::write(
         daemon.directory.path().join("menda.conf"),
-        format!("agent codex command \"{}\"\n", provider.display()),
+        format!("agent codex command \"{}\"\n{config}", provider.display()),
     )
     .expect("isolated provider config");
     daemon.start();
@@ -295,6 +299,36 @@ fn renaming_a_running_task_keeps_its_active_execution_and_placement() {
     release(&daemon, &execution);
     wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
     assert_eq!(status(&daemon, &task)["title"], "New title");
+    daemon.stop();
+}
+
+#[test]
+fn autonomous_run_records_and_launches_configured_permissions() {
+    let mut daemon = harness_with_config(
+        "codex_run_sandbox workspace-write\ncodex_run_workspace_network yes\ncodex_run_approval on-request\n",
+    );
+    let task = create(&daemon, "Network access", [0, 0]);
+    run(&daemon, &task, "network");
+    let execution = running(&daemon, &task);
+    let observed = daemon
+        .directory
+        .path()
+        .join(execution["id"].as_str().unwrap())
+        .join("arguments");
+    let args: Vec<String> = serde_json::from_slice(&fs::read(observed).unwrap()).unwrap();
+    for pair in [
+        ["--sandbox", "workspace-write"],
+        ["-c", "approval_policy=\"on-request\""],
+        ["-c", "sandbox_workspace_write.network_access=true"],
+    ] {
+        assert!(args.windows(2).any(|args| args == pair));
+    }
+    assert_eq!(
+        execution["spec"]["permission"],
+        "Codex sandbox workspace-write, approval policy on-request, workspace network enabled"
+    );
+    release(&daemon, &execution);
+    wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
     daemon.stop();
 }
 

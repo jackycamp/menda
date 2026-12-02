@@ -43,6 +43,9 @@ map ctrl+n open_details
 #[test]
 fn malformed_lines_report_path_and_line_without_ignoring_unsupported_directives() {
     for invalid in [
+        "codex_run_sandbox all",
+        "codex_run_approval always",
+        "codex_run_workspace_network true",
         "include other.conf",
         "unknown yes",
         "agent other command tool",
