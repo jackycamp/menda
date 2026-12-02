@@ -2,6 +2,7 @@
 
 pub(crate) mod client;
 pub(crate) mod framing;
+pub(crate) mod mailbox;
 pub(crate) mod protocol;
 
 pub(crate) use client::{command, data_directory};

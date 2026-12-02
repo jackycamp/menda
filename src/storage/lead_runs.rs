@@ -191,7 +191,9 @@ impl Store {
                 "RunSessionStarted"
             }
             Update::TaskReport(report) => {
-                self.record_task_report(&run, report)?;
+                let transaction = self.connection.transaction()?;
+                record_task_report(&transaction, &self.database_id, &run, report)?;
+                transaction.commit()?;
                 return Ok(Some(run));
             }
             Update::Finished {
@@ -226,78 +228,82 @@ impl Store {
         transaction.commit()?;
         Ok(Some(run))
     }
-
-    fn record_task_report(&mut self, run: &Execution, report: Report) -> Result<(), Fault> {
-        if !matches!(run.phase, Phase::Running | Phase::Cancelling)
-            || run
-                .lead
-                .as_ref()
-                .and_then(|lead| lead.session_id.as_ref())
-                .is_none()
-        {
-            return Err(Fault::new(
-                "invalid_state",
-                "Only an active lead can submit task reports.",
-            ));
-        }
-        let transaction = self.connection.transaction()?;
-        let mut task = todo(&transaction, &run.workstream_id)?;
-        let now = timestamp()?;
-        let kind = match report {
-            Report::Status(status) => {
-                let report = SavedStatus {
-                    run_id: run.id.clone(),
-                    reported_at: now,
-                    status,
-                };
-                transaction.execute(
-                    "UPDATE tasks SET task_report=?1 WHERE id=?2",
-                    params![serde_json::to_string(&report)?, task.id],
-                )?;
-                task.task_report = Some(report);
-                "TaskStatusReported"
-            }
-            Report::Output(output) => {
-                task.latest_output_id = Some(super::super::task_outputs::append(
-                    &transaction,
-                    run,
-                    &output,
-                    now,
-                )?);
-                "TaskOutputReported"
-            }
-            Report::Workflow(WorkflowReport::SetWorkflow(plan)) => {
-                task.latest_workflow_id = Some(super::super::task_workflows::append(
-                    &transaction,
-                    run,
-                    &plan,
-                    now,
-                )?);
-                "TaskWorkflowReported"
-            }
-        };
-        task.revision += 1;
-        task.updated_at = now;
-        transaction.execute(
-            "UPDATE tasks SET revision=?1,updated_at=?2 WHERE id=?3",
-            params![task.revision, now, task.id],
-        )?;
-        let project = transaction.query_row(
-            "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-            [&task.project_id],
-            read_project,
-        )?;
-        record_change(
-            &transaction,
-            &self.database_id,
-            kind,
-            Change {
-                project,
-                todo: task,
-            },
-            now,
-        )?;
-        transaction.commit()?;
-        Ok(())
+}
+pub(in crate::storage::store) fn record_task_report(
+    transaction: &Transaction,
+    database: &str,
+    run: &Execution,
+    report: Report,
+) -> Result<ResponseBody, Fault> {
+    if !matches!(run.phase, Phase::Running | Phase::Cancelling)
+        || run
+            .lead
+            .as_ref()
+            .and_then(|lead| lead.session_id.as_ref())
+            .is_none()
+    {
+        return Err(Fault::new(
+            "invalid_state",
+            "Only an active lead can submit task reports.",
+        ));
     }
+    report
+        .validate()
+        .map_err(|error| Fault::new("validation", error.to_string()))?;
+    let mut task = todo(transaction, &run.workstream_id)?;
+    let now = timestamp()?;
+    let kind = match report {
+        Report::Status(status) => {
+            let report = SavedStatus {
+                run_id: run.id.clone(),
+                reported_at: now,
+                status,
+            };
+            transaction.execute(
+                "UPDATE tasks SET task_report=?1 WHERE id=?2",
+                params![serde_json::to_string(&report)?, task.id],
+            )?;
+            task.task_report = Some(report);
+            "TaskStatusReported"
+        }
+        Report::Output(output) => {
+            task.latest_output_id = Some(super::super::task_outputs::append(
+                transaction,
+                run,
+                &output,
+                now,
+            )?);
+            "TaskOutputReported"
+        }
+        Report::Workflow(WorkflowReport::SetWorkflow(plan)) => {
+            task.latest_workflow_id = Some(super::super::task_workflows::append(
+                transaction,
+                run,
+                &plan,
+                now,
+            )?);
+            "TaskWorkflowReported"
+        }
+    };
+    task.revision += 1;
+    task.updated_at = now;
+    transaction.execute(
+        "UPDATE tasks SET revision=?1,updated_at=?2 WHERE id=?3",
+        params![task.revision, now, task.id],
+    )?;
+    let project = transaction.query_row(
+        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
+        [&task.project_id],
+        read_project,
+    )?;
+    record_change(
+        transaction,
+        database,
+        kind,
+        Change {
+            project,
+            todo: task,
+        },
+        now,
+    )
 }

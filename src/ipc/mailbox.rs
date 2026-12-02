@@ -1,0 +1,269 @@
+//! A per-execution report channel for shells that cannot connect to Unix sockets.
+//!
+//! The execution owner holds an open directory descriptor. It accepts only complete
+//! UUID-named report files and publishes replies relative to that descriptor.
+use std::ffi::{CStr, OsStr};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, ensure};
+use rustix::fs::{AtFlags, Dir, Mode, OFlags, openat, renameat, unlinkat};
+use serde::{Deserialize, Serialize};
+
+use super::protocol::MAX_REQUEST;
+use super::{Operation, Request, client};
+
+pub(crate) const MAILBOX_ENV: &str = "MENDA_REPORT_MAILBOX";
+pub(crate) const KEY_ENV: &str = "MENDA_REPORT_KEY";
+const POLL: Duration = Duration::from_millis(60);
+#[derive(Serialize, Deserialize)]
+enum Reply {
+    Saved,
+    Offline,
+    Error(String),
+}
+
+/// Dropping the handle stops the receiver after its current request.
+pub(crate) struct Mailbox {
+    path: PathBuf,
+    pub(crate) key: String,
+    _owner: mpsc::Sender<()>,
+}
+impl Mailbox {
+    pub(crate) fn start(socket: PathBuf, execution_id: String) -> Result<Self> {
+        let root = tempfile::Builder::new().prefix("menda-report-").tempdir()?;
+        std::fs::set_permissions(
+            root.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )?;
+        let path = root.path().to_owned();
+        let directory = File::open(&path)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let key = uuid::Uuid::new_v4().simple().to_string();
+        let receiver_key = key.clone();
+        let (owner, stop) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("menda-report-mailbox".into())
+            .spawn(move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(POLL) {
+                    if let Err(error) =
+                        drain(&directory, &socket, &execution_id, &receiver_key, &runtime)
+                    {
+                        eprintln!("menda: report mailbox: {error:#}");
+                        break;
+                    }
+                }
+                drop(root);
+            })?;
+        Ok(Self {
+            path,
+            key,
+            _owner: owner,
+        })
+    }
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn request_id(name: &CStr) -> Option<uuid::Uuid> {
+    let stem = name.to_str().ok()?.strip_suffix(".request")?;
+    let id = uuid::Uuid::parse_str(stem).ok()?;
+    (id.to_string() == stem).then_some(id)
+}
+fn drain(
+    dir: &File,
+    socket: &Path,
+    execution_id: &str,
+    key: &str,
+    runtime: &tokio::runtime::Runtime,
+) -> Result<()> {
+    for entry in Dir::read_from(dir)? {
+        let entry = entry?;
+        let file = entry.file_name();
+        let Some(id) = request_id(file) else { continue };
+        let result = (|| -> Result<Reply> {
+            let request: Request = read_signed(dir, file.to_str()?, key)?;
+            ensure!(
+                request.request_id == id.to_string(),
+                "report request ID mismatch"
+            );
+            ensure!(
+                matches!(&request.operation,Operation::ReportTask{execution_id:id,..} if id==execution_id),
+                "request is outside this execution"
+            );
+            Ok(match runtime.block_on(client::deliver(socket, &request))? {
+                client::Delivery::Saved => Reply::Saved,
+                client::Delivery::Denied | client::Delivery::Offline => Reply::Offline,
+            })
+        })();
+        let reply = result.unwrap_or_else(|error| Reply::Error(format!("{error:#}")));
+        let _ = publish_signed(dir, &format!("{id}.reply"), &reply, key);
+        let _ = unlinkat(dir, file, AtFlags::empty());
+    }
+    Ok(())
+}
+
+// The directory can be discovered by another process with the same OS user.
+// Authenticate both directions without writing the per-launch key to disk.
+#[derive(Serialize, Deserialize)]
+struct Signed<T> {
+    body: T,
+    tag: Vec<u8>,
+}
+
+fn signature(name: &str, body: &impl Serialize, key: &str) -> Result<hmac::Hmac<sha2::Sha256>> {
+    use hmac::Mac;
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes())
+        .expect("HMAC accepts arbitrary key lengths");
+    mac.update(name.as_bytes());
+    mac.update(&serde_json::to_vec(body)?);
+    Ok(mac)
+}
+fn publish_signed(dir: &File, name: &str, body: &impl Serialize, key: &str) -> Result<()> {
+    use hmac::Mac;
+    let tag = signature(name, body, key)?.finalize().into_bytes().to_vec();
+    publish(dir, name, &Signed { body, tag })
+}
+fn read_signed<T: serde::de::DeserializeOwned + Serialize>(
+    dir: &File,
+    name: &str,
+    key: &str,
+) -> Result<T> {
+    use hmac::Mac;
+    let envelope: Signed<T> = read(dir, name, MAX_REQUEST)?;
+    signature(name, &envelope.body, key)?
+        .verify_slice(&envelope.tag)
+        .map_err(|_| anyhow::anyhow!("report mailbox authentication failed"))?;
+    Ok(envelope.body)
+}
+
+fn read<T: serde::de::DeserializeOwned>(dir: &File, name: &str, limit: usize) -> Result<T> {
+    let fd = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?;
+    let file = File::from(fd);
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.uid() == rustix::process::geteuid().as_raw()
+            && meta.len() <= limit as u64,
+        "invalid report file"
+    );
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= limit, "report exceeds size limit");
+    Ok(serde_json::from_slice(&bytes)?)
+}
+fn publish(dir: &File, name: &str, value: &impl Serialize) -> Result<()> {
+    let tmp = format!("{}.tmp", uuid::Uuid::new_v4());
+    let fd = openat(
+        dir,
+        tmp.as_str(),
+        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let result = (|| -> Result<()> {
+        File::from(fd).write_all(&serde_json::to_vec(value)?)?;
+        renameat(dir, tmp.as_str(), dir, name)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = unlinkat(dir, tmp.as_str(), AtFlags::empty());
+    }
+    result
+}
+pub(super) async fn send(path: &OsStr, key: &str, request: &Request) -> Result<bool> {
+    let dir = File::open(path).context("opening execution report mailbox")?;
+    let name = format!("{}.request", request.request_id);
+    let reply = format!("{}.reply", request.request_id);
+    publish_signed(&dir, &name, request, key)?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        match read_signed::<Reply>(&dir, &reply, key) {
+            Ok(response) => {
+                let _ = unlinkat(&dir, reply.as_str(), AtFlags::empty());
+                return match response {
+                    Reply::Saved => Ok(true),
+                    Reply::Offline => Ok(false),
+                    Reply::Error(message) => anyhow::bail!("{message}"),
+                };
+            }
+            Err(error)
+                if error.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT) => {
+            }
+            Err(error) => return Err(error),
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "report acknowledgement timed out; delivery is uncertain"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn relay_only_forwards_its_own_reports() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("offline.sock");
+        let id = uuid::Uuid::new_v4().to_string();
+        let mailbox = Mailbox::start(socket, id.clone()).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let report = |id: String| Operation::ReportTask {
+            execution_id: id,
+            report: crate::core::task_report::Status::Update("Result".into()).into(),
+        };
+        let forged = runtime.block_on(send(
+            mailbox.path().as_os_str(),
+            "different launch",
+            &client::new_request(report(id.clone())),
+        ));
+        assert!(
+            forged
+                .unwrap_err()
+                .to_string()
+                .contains("authentication failed")
+        );
+        for op in [
+            report(uuid::Uuid::new_v4().to_string()),
+            Operation::Shutdown,
+        ] {
+            let result = runtime.block_on(send(
+                mailbox.path().as_os_str(),
+                &mailbox.key,
+                &client::new_request(op),
+            ));
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("outside this execution")
+            );
+        }
+        assert!(
+            !runtime
+                .block_on(send(
+                    mailbox.path().as_os_str(),
+                    &mailbox.key,
+                    &client::new_request(report(id))
+                ))
+                .unwrap()
+        );
+    }
+}

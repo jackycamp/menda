@@ -1,4 +1,4 @@
-//! Agent-facing report commands. These commands only write to stdout.
+//! Agent-facing report commands. Send to the run’s daemon, with stdout fallback for offline runs.
 
 use std::io::Read;
 use std::num::NonZeroU32;
@@ -32,6 +32,23 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         .ok()
         .and_then(|id| uuid::Uuid::parse_str(&id).ok())
         .context("run this command from a Menda agent run")?;
+    if let Some(socket) = std::env::var_os(task_report::SOCKET_ENV) {
+        report.validate()?;
+        let operation = crate::ipc::Operation::ReportTask {
+            execution_id: execution_id.to_string(),
+            report: report.clone(),
+        };
+        if tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(crate::ipc::client::send_agent_operation(
+                Path::new(&socket),
+                operation,
+            ))?
+        {
+            return Ok(());
+        }
+    }
     task_report::write_record(std::io::stdout().lock(), execution_id, report)
 }
 

@@ -43,10 +43,11 @@ impl Outcome {
 
 pub(crate) fn run(
     execution: Execution,
+    socket: &std::path::Path,
     stop: Arc<AtomicU8>,
     mut update: impl FnMut(Update) -> Result<Execution, String>,
 ) -> Outcome {
-    let result = execute(&execution, &stop, &mut update);
+    let result = execute(&execution, socket, &stop, &mut update);
     let mut outcome = match result {
         Ok(outcome) => outcome,
         Err(reason) => Outcome::failure(reason, true),
@@ -62,6 +63,7 @@ pub(crate) fn run(
 }
 fn execute(
     execution: &Execution,
+    socket: &std::path::Path,
     stop: &AtomicU8,
     update: &mut impl FnMut(Update) -> Result<Execution, String>,
 ) -> Result<Outcome, String> {
@@ -76,9 +78,27 @@ fn execute(
         return Err("launch intent no longer permits spawn".into());
     }
     let (mut stdout_log, mut stderr_log) = artifacts::prepare(execution)?;
-    let mut child = Command::new(&execution.spec.executable)
+    let mailbox = if execution.lead.is_some() {
+        Some(
+            crate::ipc::mailbox::Mailbox::start(socket.into(), execution.id.clone())
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
+    let mut command = Command::new(&execution.spec.executable);
+    command
+        .env_remove(crate::ipc::mailbox::MAILBOX_ENV)
+        .env_remove(crate::ipc::mailbox::KEY_ENV);
+    if let Some(mailbox) = &mailbox {
+        command
+            .env(crate::ipc::mailbox::MAILBOX_ENV, mailbox.path())
+            .env(crate::ipc::mailbox::KEY_ENV, &mailbox.key);
+    }
+    let mut child = command
         .args(&execution.spec.arguments)
         .current_dir(&execution.spec.directory)
+        .env(crate::core::task_report::SOCKET_ENV, socket)
         .env(EXECUTION_ID_ENV, &execution.id)
         .env("MENDA_LAUNCH_TOKEN", &execution.launch_token)
         .process_group(0)

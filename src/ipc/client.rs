@@ -182,7 +182,6 @@ async fn exchange(paths: &AppPaths, request: &Request) -> Result<Response> {
     exchange_on(connect_or_start(paths).await?, request).await
 }
 
-#[cfg(feature = "desktop")]
 async fn exchange_on(mut stream: UnixStream, request: &Request) -> Result<Response> {
     send(&mut stream, request).await?;
     let frame = timeout(
@@ -200,7 +199,6 @@ async fn exchange_on(mut stream: UnixStream, request: &Request) -> Result<Respon
 }
 
 /// Make a request with a unique ID. Keep that ID when a mutation is retried.
-#[cfg(feature = "desktop")]
 pub(crate) fn new_request(operation: Operation) -> Request {
     Request {
         version: VERSION,
@@ -271,7 +269,6 @@ impl Subscription {
     }
 }
 
-#[cfg(feature = "desktop")]
 async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
     let mut bytes = serde_json::to_vec(request)?;
     bytes.push(b'\n');
@@ -294,5 +291,53 @@ pub(crate) fn mode_args(
         ))
     } else {
         Ok((crate::core::models::ExecutionMode::Preparation, args))
+    }
+}
+
+/// Return false only when the daemon socket is unavailable before delivery.
+pub(crate) async fn send_agent_operation(socket: &Path, operation: Operation) -> Result<bool> {
+    let request = new_request(operation);
+    match deliver(socket, &request).await? {
+        Delivery::Denied => match std::env::var_os(super::mailbox::MAILBOX_ENV) {
+            Some(path) => {
+                let key =
+                    std::env::var(super::mailbox::KEY_ENV).context("missing report mailbox key")?;
+                super::mailbox::send(&path, &key, &request).await
+            }
+            None => Ok(false),
+        },
+        Delivery::Offline => Ok(false),
+        Delivery::Saved => Ok(true),
+    }
+}
+
+pub(super) enum Delivery {
+    Saved,
+    Offline,
+    Denied,
+}
+
+/// A connect failure is safe to retry through another transport. After connect,
+/// any failure can mean that the daemon committed the request and lost its reply.
+pub(super) async fn deliver(socket: &Path, request: &Request) -> Result<Delivery> {
+    let stream = match UnixStream::connect(socket).await {
+        Ok(stream) => stream,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(Delivery::Offline);
+        }
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            return Ok(Delivery::Denied);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    match exchange_on(stream, request).await?.body {
+        ResponseBody::Error { message, .. } => bail!("{message}"),
+        ResponseBody::Mutation { .. } => Ok(Delivery::Saved),
+        _ => bail!("unexpected report response"),
     }
 }

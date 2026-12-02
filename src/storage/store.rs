@@ -294,6 +294,18 @@ impl Store {
             ));
         }
         let body = match &request.operation {
+            Operation::ReportTask {
+                execution_id,
+                report,
+            } => {
+                let run = execution::load(&transaction, execution_id)?;
+                execution::record_task_report(
+                    &transaction,
+                    &self.database_id,
+                    &run,
+                    report.clone(),
+                )?
+            }
             Operation::GetManualLaunch { id, provider } => {
                 if self.mode != ExecutionMode::Preparation {
                     return Err(Fault::new(
