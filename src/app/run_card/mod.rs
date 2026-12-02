@@ -317,15 +317,20 @@ fn run_status(ui: &mut Ui, run: &Summary, confirming: bool) {
                 "Menda could not confirm that this run stopped."
             },
         );
+        let rewind = if run.start_recorded {
+            "Then it returns to the branch where the run started and rewinds that branch to the start commit."
+        } else {
+            "Menda did not record a start commit for this run, so Reset does not rewind."
+        };
         if confirming {
             ui.label(format!(
-                "Reset stashes all uncommitted changes in {}, including your own changes. Then it returns to the branch where the run started and rewinds that branch to the start commit. Reset does not clean Git worktrees that the agent made.",
+                "Reset stashes all uncommitted changes in {}, including your own changes. {rewind} Reset does not clean Git worktrees that the agent made.",
                 run.directory.display()
             ));
         } else {
-            ui.label(
-                "Reset checks only the agent's process group. It never stops a process. If no process in the group runs, Reset stashes the workspace changes and rewinds to the start commit.",
-            );
+            ui.label(format!(
+                "Reset checks only the agent's process group. It never stops a process. If no process in the group runs, Reset stashes the workspace changes. {rewind}"
+            ));
         }
     }
     if let Some(reset) = &run.reset {

@@ -60,7 +60,7 @@ pub(crate) fn check_and_clean(plan: &Plan) -> Result<Cleanup, Fault> {
         return Err(Fault::new(
             "reset_refused",
             format!(
-                "Processes in the agent's process group still run (PIDs {}). Menda does not stop them. Stop them, then try Reset again.",
+                "Processes with the recorded process group ID still run (PIDs {}). They can be the agent's processes, or an unrelated program that got the same group ID later. Check each PID before you stop it. Menda does not stop processes. Then try Reset again.",
                 pids.join(", ")
             ),
         ));
@@ -93,7 +93,8 @@ pub(crate) fn stash_message(execution_id: &str) -> String {
 
 /// Saves all uncommitted changes and rewinds HEAD to `start`.
 ///
-/// Ignored files stay in place. Without a recorded start point, Reset only saves changes.
+/// Ignored files and the contents of submodules stay in place. Without a recorded start
+/// point, Reset only saves changes.
 ///
 /// # Errors
 ///
@@ -104,12 +105,15 @@ pub(crate) fn clean(
     start: Option<&StartPoint>,
     execution_id: &str,
 ) -> Result<(Option<Stash>, Rewind), Fault> {
-    let repository = text(directory, &["rev-parse", "--is-inside-work-tree"]);
-    match (repository.as_deref(), start) {
-        (Ok("true"), _) => {}
-        (_, None) => return Ok((None, Rewind::NotRepository)),
-        (Ok(_), Some(_)) => return Err(failure("The workspace is no longer a Git work tree.")),
-        (Err(error), Some(_)) => return Err(failure(&error.message)),
+    match text(directory, &["rev-parse", "--is-inside-work-tree"]) {
+        Ok(inside) if inside == "true" => {}
+        Ok(_) => return Err(failure("The workspace is not a Git work tree.")),
+        // Only a definite answer allows Reset without cleanup. Any other Git failure,
+        // such as a missing Git program or a safe.directory refusal, stops the Reset.
+        Err(error) if start.is_none() && error.message.contains("not a git repository") => {
+            return Ok((None, Rewind::NotRepository));
+        }
+        Err(error) => return Err(failure(&error.message)),
     }
     let message = stash_message(execution_id);
     let stash = save(directory, &message)?;
@@ -121,9 +125,15 @@ pub(crate) fn clean(
 }
 
 fn save(directory: &Path, message: &str) -> Result<Option<Stash>, Fault> {
+    // An earlier attempt can have saved changes before a later step failed.
+    let earlier = earlier_stash(directory, message)?;
     if !dirty(directory)? {
-        // An earlier attempt can have saved the changes before a later step failed.
-        return earlier_stash(directory, message);
+        return Ok(earlier);
+    }
+    if head(directory).is_err() {
+        return Err(failure(
+            "The repository has no commit yet, so Git cannot stash the changes. Commit or move the changes yourself, then try Reset again.",
+        ));
     }
     let mut arguments: Vec<&str> = Vec::new();
     if text(directory, &["var", "GIT_COMMITTER_IDENT"]).is_err() {
@@ -147,10 +157,15 @@ fn save(directory: &Path, message: &str) -> Result<Option<Stash>, Fault> {
     Ok(Some(Stash {
         commit,
         message: message.to_owned(),
+        earlier: earlier.map(|stash| stash.commit),
     }))
 }
 
 fn earlier_stash(directory: &Path, message: &str) -> Result<Option<Stash>, Fault> {
+    if head(directory).is_err() {
+        // A repository without commits has no stash.
+        return Ok(None);
+    }
     let list = git(directory, &["stash", "list", "--format=%H%x09%s"])?;
     let suffix = format!(": {message}");
     Ok(list.lines().find_map(|line| {
@@ -158,6 +173,7 @@ fn earlier_stash(directory: &Path, message: &str) -> Result<Option<Stash>, Fault
         subject.ends_with(&suffix).then(|| Stash {
             commit: commit.to_owned(),
             message: message.to_owned(),
+            earlier: None,
         })
     }))
 }
@@ -224,7 +240,15 @@ fn branch(directory: &Path) -> Option<String> {
 fn dirty(directory: &Path) -> Result<bool, Fault> {
     Ok(!git(
         directory,
-        &["status", "--porcelain", "-z", "--untracked-files=all"],
+        // Submodule contents are outside the scope of Reset. Git cannot stash them, so
+        // counting them would make every Reset attempt fail.
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ],
     )?
     .is_empty())
 }

@@ -2,7 +2,9 @@
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::{Store, cursor, read_project, record_change, timestamp, todo};
+use super::{
+    Store, cache_response, cached_response, cursor, read_project, record_change, timestamp, todo,
+};
 use crate::core::models::TodoStatus;
 use crate::core::settings::WorkspaceMode;
 use crate::core::workspace::{Managed, State};
@@ -14,16 +16,8 @@ impl Store {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some((saved, response)) = transaction
-            .query_row(
-                "SELECT operation,response FROM requests WHERE request_id=?1",
-                [&request.request_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?
-        {
-            same_operation(&saved, &operation)?;
-            return Ok(serde_json::from_str(&response)?);
+        if let Some(response) = cached_response(&transaction, request, &operation)? {
+            return Ok(response);
         }
         if let Some((saved, id)) = transaction
             .query_row(
@@ -36,7 +30,7 @@ impl Store {
             same_operation(&saved, &operation)?;
             // A durable receipt fences the uncertain operation. Replays never execute Git.
             let response = current(&transaction, &self.database_id, todo(&transaction, &id)?)?;
-            cache(&transaction, request, &operation, &response)?;
+            cache_response(&transaction, request, &operation, &response)?;
             transaction.commit()?;
             return Ok(response);
         }
@@ -183,7 +177,7 @@ impl Store {
             "WorkspaceProvisioningFinished"
         };
         let response = persist(&transaction, &self.database_id, task, kind)?;
-        cache(&transaction, request, &operation, &response)?;
+        cache_response(&transaction, request, &operation, &response)?;
         transaction.commit()?;
         Ok(response)
     }
@@ -237,22 +231,6 @@ fn same_operation(saved: &str, operation: &str) -> Result<(), Fault> {
             "request_id already used for a different mutation",
         ));
     }
-    Ok(())
-}
-fn cache(
-    transaction: &Transaction<'_>,
-    request: &Request,
-    operation: &str,
-    response: &ResponseBody,
-) -> Result<(), Fault> {
-    transaction.execute(
-        "INSERT INTO requests(request_id,operation,response) VALUES(?1,?2,?3)",
-        params![
-            request.request_id,
-            operation,
-            serde_json::to_string(response)?
-        ],
-    )?;
     Ok(())
 }
 fn current(

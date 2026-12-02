@@ -197,6 +197,7 @@ fn observation_failures_persist_and_reach_the_task_summary() {
     let task = fixture.task("Observed");
     let run = fixture.started(&task, "run", stopped_group());
     assert_eq!(fixture.summary(&task).connection(), Connection::Healthy);
+    assert!(fixture.summary(&task).start_recorded);
     fixture.update(&run, Update::Observation { failures: 3 });
     let summary = fixture.summary(&task);
     assert_eq!(summary.observation_failures, 3);
@@ -235,6 +236,7 @@ fn records_without_the_new_fields_still_load() {
     .expect("old summary");
     assert_eq!(summary.connection(), Connection::Healthy);
     assert!(!summary.resettable());
+    assert!(!summary.start_recorded);
 }
 
 #[test]

@@ -179,6 +179,9 @@ pub(crate) struct StartPoint {
 pub(crate) struct Stash {
     pub(crate) commit: String,
     pub(crate) message: String,
+    /// An earlier Reset attempt of the same run saved changes in this stash commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) earlier: Option<String>,
 }
 
 /// What Reset did to the workspace HEAD.
@@ -208,39 +211,104 @@ pub(crate) struct Reset {
 impl Reset {
     /// One line that tells the user where Reset saved their work.
     pub(crate) fn describe(&self) -> String {
-        let short = |sha: &str| sha.chars().take(8).collect::<String>();
-        let mut text = String::from("Run reset.");
-        match &self.stash {
-            Some(stash) => text.push_str(&format!(
+        format!(
+            "Run reset.{}",
+            describe_cleanup(self.stash.as_ref(), &self.rewind)
+        )
+    }
+}
+
+/// Tells the user where Reset saved changes and where HEAD was. Each sentence starts with
+/// a space.
+pub(crate) fn describe_cleanup(stash: Option<&Stash>, rewind: &Rewind) -> String {
+    let short = |sha: &str| sha.chars().take(8).collect::<String>();
+    let mut text = String::new();
+    match stash {
+        Some(stash) => {
+            text.push_str(&format!(
                 " Changes saved in stash \"{}\" ({}).",
                 stash.message,
                 short(&stash.commit)
-            )),
-            None if self.rewind == Rewind::NotRepository => {}
-            None => text.push_str(" There were no uncommitted changes to save."),
-        }
-        match &self.rewind {
-            Rewind::Rewound {
-                previous_head,
-                previous_branch_tip,
-            } => {
-                text.push_str(&format!(" Previous HEAD: {}.", short(previous_head)));
-                if let Some(tip) = previous_branch_tip {
-                    text.push_str(&format!(" Previous branch tip: {}.", short(tip)));
-                }
+            ));
+            if let Some(earlier) = &stash.earlier {
+                text.push_str(&format!(
+                    " An earlier attempt saved changes in stash {} with the same message.",
+                    short(earlier)
+                ));
             }
-            Rewind::AtStart => text.push_str(" HEAD was already at the start commit."),
-            Rewind::NoStartRecorded => {
-                text.push_str(" Menda did not record a start commit, so it did not rewind.");
-            }
-            Rewind::NotRepository => text
-                .push_str(" The workspace is not a Git repository, so Menda did not change files."),
         }
-        text
+        None if *rewind == Rewind::NotRepository => {}
+        None => text.push_str(" There were no uncommitted changes to save."),
+    }
+    match rewind {
+        Rewind::Rewound {
+            previous_head,
+            previous_branch_tip,
+        } => {
+            text.push_str(&format!(" Previous HEAD: {}.", short(previous_head)));
+            if let Some(tip) = previous_branch_tip {
+                text.push_str(&format!(" Previous branch tip: {}.", short(tip)));
+            }
+        }
+        Rewind::AtStart => text.push_str(" HEAD was already at the start commit."),
+        Rewind::NoStartRecorded => {
+            text.push_str(" Menda did not record a start commit, so it did not rewind.");
+        }
+        Rewind::NotRepository => {
+            text.push_str(" The workspace is not a Git repository, so Menda did not change files.")
+        }
+    }
+    text
+}
+
+/// Why Reset does not apply to a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResetBlocker {
+    Interactive,
+    Active,
+    AlreadyReset,
+    /// The run stopped with proof, so it fences nothing.
+    Stopped,
+    /// No process was recorded, so no process check is possible.
+    NoProcess,
+}
+
+/// The single Reset eligibility rule for saved runs and their summaries.
+fn reset_blocker(
+    kind: Kind,
+    phase: &Phase,
+    reset: Option<&Reset>,
+    process_recorded: bool,
+) -> Option<ResetBlocker> {
+    if kind == Kind::Interactive {
+        Some(ResetBlocker::Interactive)
+    } else if phase.active() {
+        Some(ResetBlocker::Active)
+    } else if reset.is_some() {
+        Some(ResetBlocker::AlreadyReset)
+    } else if phase.stopped() {
+        Some(ResetBlocker::Stopped)
+    } else if !process_recorded {
+        Some(ResetBlocker::NoProcess)
+    } else {
+        None
+    }
+}
+
+impl Execution {
+    /// Returns why Reset does not apply, or `None` when it applies.
+    pub(crate) fn reset_blocker(&self) -> Option<ResetBlocker> {
+        reset_blocker(
+            self.kind,
+            &self.phase,
+            self.reset.as_ref(),
+            self.process.is_some(),
+        )
     }
 }
 
 /// How the supervisor currently observes the run's processes.
+#[cfg(feature = "desktop")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Connection {
     Healthy,
@@ -265,6 +333,9 @@ pub(crate) struct Summary {
     pub(crate) process_recorded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reset: Option<Reset>,
+    /// Menda recorded the start commit, so Reset can rewind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) start_recorded: bool,
 }
 
 impl Summary {
@@ -280,9 +351,11 @@ impl Summary {
             observation_failures: execution.observation_failures,
             process_recorded: execution.process.is_some(),
             reset: execution.reset.clone(),
+            start_recorded: lead.start.is_some(),
         })
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn connection(&self) -> Connection {
         match self.observation_failures {
             0 => Connection::Healthy,
@@ -292,11 +365,18 @@ impl Summary {
     }
 
     /// The run ended without proof that its processes stopped, so Reset can apply.
+    ///
+    /// Summaries exist only for autonomous runs (the task query selects them), so the
+    /// interactive check happens in [`Execution::reset_blocker`] on the server side.
+    #[cfg(feature = "desktop")]
     pub(crate) fn resettable(&self) -> bool {
-        !self.phase.active()
-            && !self.phase.stopped()
-            && self.reset.is_none()
-            && self.process_recorded
+        reset_blocker(
+            Kind::Autonomous,
+            &self.phase,
+            self.reset.as_ref(),
+            self.process_recorded,
+        )
+        .is_none()
     }
 }
 

@@ -2,12 +2,13 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::super::task_workspace;
+use super::super::{cache_response, cached_response, ensure_not_provisioning};
 use super::{Store, persist, read_project, record_change, timestamp, todo};
-use crate::core::execution::{Execution, Lead, Phase, Reset, Spec, Update};
+use crate::core::execution::{Execution, Lead, Phase, Reset, ResetBlocker, Spec, Update};
 use crate::core::settings::Provider;
 use crate::core::task_report::{Report, SavedStatus, WorkflowReport};
 use crate::core::workspace::Identity;
@@ -366,59 +367,28 @@ pub(in crate::storage::store) fn record_task_report(
 }
 
 fn ensure_resettable(run: &Execution) -> Result<(), Fault> {
-    if run.interactive() {
-        return Err(Fault::new(
+    let Some(blocker) = run.reset_blocker() else {
+        return Ok(());
+    };
+    Err(match blocker {
+        ResetBlocker::Interactive => Fault::new(
             "invalid_state",
             "Reset applies only to background agent runs.",
-        ));
-    }
-    if run.phase.active() {
-        return Err(Fault::new(
+        ),
+        ResetBlocker::Active => Fault::new(
             "invalid_state",
             "This agent run is still active. Stop it first.",
-        ));
-    }
-    if run.reset.is_some() {
-        return Err(Fault::new("invalid_state", "This run was already reset."));
-    }
-    if run.phase.stopped() {
-        return Err(Fault::new(
+        ),
+        ResetBlocker::AlreadyReset => Fault::new("invalid_state", "This run was already reset."),
+        ResetBlocker::Stopped => Fault::new(
             "invalid_state",
             "This run stopped normally. Reset is not necessary.",
-        ));
-    }
-    if run.process.is_none() {
-        return Err(Fault::new(
+        ),
+        ResetBlocker::NoProcess => Fault::new(
             "reset_unavailable",
             "Menda did not record a process for this run, so it cannot check that the run stopped.",
-        ));
-    }
-    Ok(())
-}
-
-/// Returns the saved response when this request ID already completed a Reset.
-fn replayed(
-    connection: &Connection,
-    request: &Request,
-    operation: &str,
-) -> Result<Option<ResponseBody>, Fault> {
-    let cached = connection
-        .query_row(
-            "SELECT operation,response FROM requests WHERE request_id=?1",
-            [&request.request_id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional()?;
-    let Some((saved, response)) = cached else {
-        return Ok(None);
-    };
-    if saved != operation {
-        return Err(Fault::new(
-            "request_id_conflict",
-            "request_id was already used for a different mutation",
-        ));
-    }
-    Ok(Some(serde_json::from_str(&response)?))
+        ),
+    })
 }
 
 fn reset_target(request: &Request) -> Result<(&str, &str), Fault> {
@@ -437,9 +407,10 @@ impl Store {
         request.validate()?;
         let (id, run_id) = reset_target(request)?;
         let operation = serde_json::to_string(&request.operation)?;
-        if let Some(response) = replayed(&self.connection, request, &operation)? {
+        if let Some(response) = cached_response(&self.connection, request, &operation)? {
             return Ok(Step::Replay(response));
         }
+        ensure_not_provisioning(&self.connection, request)?;
         let run = owned(&self.connection, id, run_id)?;
         ensure_resettable(&run)?;
         let (Some(lead), Some(process)) = (&run.lead, &run.process) else {
@@ -468,9 +439,10 @@ impl Store {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(response) = replayed(&transaction, request, &operation)? {
+        if let Some(response) = cached_response(&transaction, request, &operation)? {
             return Ok(response);
         }
+        ensure_not_provisioning(&transaction, request)?;
         let mut run = owned(&transaction, id, run_id)?;
         ensure_resettable(&run)?;
         if run.phase != plan.phase || run.finished_at != plan.finished_at {
@@ -504,10 +476,7 @@ impl Store {
         )?;
         let status = todo(&transaction, id)?.status;
         let body = persist(&transaction, &self.database_id, &run, status, "RunReset")?;
-        transaction.execute(
-            "INSERT INTO requests(request_id,operation,response) VALUES(?1,?2,?3)",
-            params![request.request_id, operation, serde_json::to_string(&body)?],
-        )?;
+        cache_response(&transaction, request, &operation, &body)?;
         transaction.commit()?;
         Ok(body)
     }

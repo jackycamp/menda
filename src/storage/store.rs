@@ -304,33 +304,10 @@ impl Store {
                     TransactionBehavior::Deferred
                 })?;
         let operation_json = serde_json::to_string(&request.operation)?;
-        let cached = transaction
-            .query_row(
-                "SELECT operation,response FROM requests WHERE request_id=?1",
-                [&request.request_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?;
-        if let Some((operation, response)) = cached {
-            if operation != operation_json {
-                return Err(Fault::new(
-                    "request_id_conflict",
-                    "request_id was already used for a different mutation",
-                ));
-            }
-            return Ok(serde_json::from_str(&response)?);
+        if let Some(response) = cached_response(&transaction, request, &operation_json)? {
+            return Ok(response);
         }
-        let pending: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM provisioning_requests WHERE request_id=?1)",
-            [&request.request_id],
-            |row| row.get(0),
-        )?;
-        if pending {
-            return Err(Fault::new(
-                "request_id_conflict",
-                "request_id belongs to a recorded provisioning intent",
-            ));
-        }
+        ensure_not_provisioning(&transaction, request)?;
         let body = match &request.operation {
             Operation::ReportTask {
                 execution_id,
@@ -633,18 +610,74 @@ impl Store {
             }
         };
         if request.operation.is_mutation() {
-            transaction.execute(
-                "INSERT INTO requests(request_id,operation,response) VALUES(?1,?2,?3)",
-                params![
-                    request.request_id,
-                    operation_json,
-                    serde_json::to_string(&body)?
-                ],
-            )?;
+            cache_response(&transaction, request, &operation_json, &body)?;
         }
         transaction.commit()?;
         Ok(body)
     }
+}
+
+/// Returns the saved response of a completed mutation with this request ID.
+///
+/// # Errors
+///
+/// Returns `request_id_conflict` when the ID belongs to a different operation.
+fn cached_response(
+    connection: &Connection,
+    request: &Request,
+    operation: &str,
+) -> Result<Option<ResponseBody>, Fault> {
+    let cached = connection
+        .query_row(
+            "SELECT operation,response FROM requests WHERE request_id=?1",
+            [&request.request_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    let Some((saved, response)) = cached else {
+        return Ok(None);
+    };
+    if saved != operation {
+        return Err(Fault::new(
+            "request_id_conflict",
+            "request_id was already used for a different mutation",
+        ));
+    }
+    Ok(Some(serde_json::from_str(&response)?))
+}
+
+/// Refuses a request ID that a recorded provisioning intent owns.
+fn ensure_not_provisioning(connection: &Connection, request: &Request) -> Result<(), Fault> {
+    let pending: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM provisioning_requests WHERE request_id=?1)",
+        [&request.request_id],
+        |row| row.get(0),
+    )?;
+    if pending {
+        return Err(Fault::new(
+            "request_id_conflict",
+            "request_id belongs to a recorded provisioning intent",
+        ));
+    }
+    Ok(())
+}
+
+/// Saves the response of a mutation, so a repeated request ID returns it.
+fn cache_response(
+    connection: &Connection,
+    request: &Request,
+    operation: &str,
+    response: &ResponseBody,
+) -> Result<(), Fault> {
+    connection.execute(
+        "INSERT INTO requests(request_id,operation,response) VALUES(?1,?2,?3)",
+        params![
+            request.request_id,
+            operation,
+            serde_json::to_string(response)?
+        ],
+    )?;
+    Ok(())
 }
 
 fn timestamp() -> Result<i64, Fault> {

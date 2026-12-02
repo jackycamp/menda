@@ -193,3 +193,135 @@ fn a_missing_start_commit_fails_before_any_rewind() {
     assert_eq!(error.code, "reset_git_failed");
     assert_eq!(repo.head(), head);
 }
+
+#[test]
+fn a_moved_start_branch_and_a_new_branch_report_both_tips() {
+    let repo = Repo::new();
+    let start = start_point(&repo.path).expect("start point");
+    let branch_tip = repo.commit("Agent commit on main");
+    repo.git(&["switch", "-q", "-c", "agent-side"]);
+    let agent_head = repo.commit("Agent commit on a new branch");
+
+    let (_, rewind) = clean(&repo.path, Some(&start), "run-4").expect("reset cleanup");
+
+    assert_eq!(
+        rewind,
+        Rewind::Rewound {
+            previous_head: agent_head.clone(),
+            previous_branch_tip: Some(branch_tip.clone()),
+        }
+    );
+    assert_eq!(repo.head(), start.commit);
+    assert_eq!(repo.branch(), "main");
+    let text = crate::core::execution::describe_cleanup(None, &rewind);
+    assert!(
+        text.contains(&format!("Previous HEAD: {}.", &agent_head[..8])),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("Previous branch tip: {}.", &branch_tip[..8])),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_second_attempt_with_new_changes_names_the_earlier_stash() {
+    let repo = Repo::new();
+    fs::write(repo.path.join("first.txt"), "first\n").expect("first change");
+    let (first, _) = clean(&repo.path, None, "run-5").expect("first attempt");
+    let first = first.expect("first stash");
+    fs::write(repo.path.join("second.txt"), "second\n").expect("second change");
+
+    let (second, _) = clean(&repo.path, None, "run-5").expect("second attempt");
+
+    let second = second.expect("second stash");
+    assert_ne!(second.commit, first.commit);
+    assert_eq!(second.earlier.as_deref(), Some(first.commit.as_str()));
+    let text = crate::core::execution::describe_cleanup(Some(&second), &Rewind::NoStartRecorded);
+    assert!(
+        text.contains(&format!(
+            "An earlier attempt saved changes in stash {}",
+            &first.commit[..8]
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_repository_without_commits_needs_the_user_to_save_changes() {
+    let directory = tempfile::tempdir().expect("isolated repository");
+    let path = directory.path().join("empty");
+    fs::create_dir(&path).expect("repository directory");
+    assert!(
+        Command::new("git")
+            .current_dir(&path)
+            .args(["init", "-q"])
+            .status()
+            .expect("init")
+            .success()
+    );
+    assert_eq!(start_point(&path), None);
+    assert_eq!(
+        clean(&path, None, "run").expect("clean empty repository"),
+        (None, Rewind::NoStartRecorded)
+    );
+    fs::write(path.join("new.txt"), "new\n").expect("untracked file");
+    let error = clean(&path, None, "run").expect_err("no commit to stash on");
+    assert_eq!(error.code, "reset_git_failed");
+    assert!(
+        error.message.contains("has no commit yet"),
+        "{}",
+        error.message
+    );
+    assert!(path.join("new.txt").exists());
+}
+
+#[test]
+fn changes_inside_a_submodule_do_not_block_reset() {
+    let module = Repo::new();
+    let repo = Repo::new();
+    repo.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        module.path.to_str().expect("module path"),
+        "module",
+    ]);
+    repo.commit("Add submodule");
+    let start = start_point(&repo.path).expect("start point");
+    fs::write(repo.path.join("module/tracked.txt"), "inside\n").expect("submodule change");
+    fs::write(repo.path.join("top.txt"), "top\n").expect("superproject change");
+
+    let (stash, rewind) = clean(&repo.path, Some(&start), "run-6").expect("reset cleanup");
+
+    assert!(stash.is_some(), "the superproject change is saved");
+    assert_eq!(rewind, Rewind::AtStart);
+    assert!(!repo.path.join("top.txt").exists());
+    assert_eq!(
+        fs::read_to_string(repo.path.join("module/tracked.txt")).expect("submodule file"),
+        "inside\n",
+        "submodule contents are outside Reset"
+    );
+}
+
+#[test]
+fn only_a_definite_non_repository_skips_cleanup() {
+    let bare = tempfile::tempdir().expect("bare repository");
+    assert!(
+        Command::new("git")
+            .current_dir(bare.path())
+            .args(["init", "-q", "--bare"])
+            .status()
+            .expect("init bare")
+            .success()
+    );
+    let error = clean(bare.path(), None, "run").expect_err("not a work tree");
+    assert_eq!(error.code, "reset_git_failed");
+
+    let broken = tempfile::tempdir().expect("broken repository link");
+    fs::write(broken.path().join(".git"), "not a gitdir line\n").expect("broken .git file");
+    let error = clean(broken.path(), None, "run").expect_err("Git refused the directory");
+    assert_eq!(error.code, "reset_git_failed", "{}", error.message);
+}

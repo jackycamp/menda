@@ -225,7 +225,7 @@ async fn connection(
             }
             Operation::ResetRun { .. } => {
                 let body = reset(&database, request.clone()).await;
-                // A failed Reset changes nothing, but replay is harmless.
+                // Replay after a failed Reset is harmless: the cursor does not change.
                 let _ = changes.send(());
                 if matches!(body, ResponseBody::Mutation { .. }) {
                     wake.notify_one();
@@ -293,7 +293,8 @@ async fn connection(
 static RESETS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Reads the plan, checks the process group, cleans Git, then saves. Only the last step
-/// changes the database, so any earlier failure keeps the run fenced.
+/// changes the database, so any failure keeps the run fenced. When the save fails after
+/// the Git cleanup, the fault says where the changes are.
 async fn reset(database: &Database, request: Request) -> ResponseBody {
     let _one_at_a_time = RESETS.lock().await;
     let plan = match database.reset_plan(request.clone()).await {
@@ -306,10 +307,20 @@ async fn reset(database: &Database, request: Request) -> ResponseBody {
     })
     .await;
     match checked {
-        Ok(Ok((plan, cleanup))) => database
-            .reset_commit(request, plan, cleanup)
-            .await
-            .unwrap_or_else(Into::into),
+        Ok(Ok((plan, cleanup))) => {
+            let cleaned =
+                crate::core::execution::describe_cleanup(cleanup.stash.as_ref(), &cleanup.rewind);
+            database
+                .reset_commit(request, plan, cleanup)
+                .await
+                .unwrap_or_else(|mut fault| {
+                    fault.message = format!(
+                        "{} Menda already cleaned the workspace:{cleaned} Try Reset again.",
+                        fault.message
+                    );
+                    fault.into()
+                })
+        }
         Ok(Err(fault)) => fault.into(),
         Err(error) => Fault::new("internal_error", error.to_string()).into(),
     }
