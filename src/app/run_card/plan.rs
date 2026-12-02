@@ -4,7 +4,8 @@ use crate::core::task_plan::{Graph, StepState};
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::paths::AppPaths;
 use anyhow::{Result, bail};
-use eframe::egui::{self, Ui, vec2};
+use eframe::egui::{self, Color32, CursorIcon, Response, Sense, Stroke, Ui, vec2};
+use std::ops::RangeInclusive;
 use std::sync::mpsc;
 
 struct View {
@@ -13,13 +14,32 @@ struct View {
 }
 type Load = Result<Option<View>>;
 type Markers = (i64, Option<i64>);
-#[derive(Default)]
+/// Height of the inline plan graph before the user resizes it.
+const GRAPH_HEIGHT: f32 = 240.0;
+/// Smallest height of the inline plan graph.
+const MIN_GRAPH_HEIGHT: f32 = 80.0;
+/// Height of the strip that resizes the inline plan graph.
+const HANDLE_HEIGHT: f32 = 8.0;
 pub(super) struct Section {
     task: String,
     requested: Option<Markers>,
     loading: Option<mpsc::Receiver<Load>>,
     result: Option<Load>,
     expanded: bool,
+    /// The user keeps this height for all tasks in the session.
+    graph_height: f32,
+}
+impl Default for Section {
+    fn default() -> Self {
+        Self {
+            task: String::new(),
+            requested: None,
+            loading: None,
+            result: None,
+            expanded: false,
+            graph_height: GRAPH_HEIGHT,
+        }
+    }
 }
 impl Section {
     pub(super) fn show(
@@ -30,12 +50,16 @@ impl Section {
         paths: &AppPaths,
     ) {
         let Some(latest) = latest else {
-            *self = Self::default();
+            *self = Self {
+                graph_height: self.graph_height,
+                ..Self::default()
+            };
             return;
         };
         if self.task != id {
             *self = Self {
                 task: id.to_owned(),
+                graph_height: self.graph_height,
                 ..Self::default()
             };
         }
@@ -109,9 +133,9 @@ impl Section {
                         format!("Waiting on you · {}", step.name),
                     );
                 }
-                egui::ScrollArea::both()
+                let shown = egui::ScrollArea::both()
                     .id_salt(("graph", id))
-                    .max_height(240.0)
+                    .max_height(self.graph_height)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         graph(
@@ -122,7 +146,14 @@ impl Section {
                             vec2(96.0, 30.0),
                             "panel",
                         )
-                    });
+                    })
+                    .inner_rect;
+                // Start from the visible height so that a short graph responds at once.
+                let mut height = shown.height();
+                let tallest = (ui.ctx().screen_rect().height() * 0.8).max(MIN_GRAPH_HEIGHT);
+                if height_handle(ui, &mut height, MIN_GRAPH_HEIGHT..=tallest).dragged() {
+                    self.graph_height = height;
+                }
             });
         egui::Window::new(header)
             .id(egui::Id::new(("expanded-plan", id)))
@@ -141,6 +172,27 @@ impl Section {
                 });
             });
     }
+}
+/// Draw a full-width strip that changes `height` when the user drags it.
+fn height_handle(ui: &mut Ui, height: &mut f32, range: RangeInclusive<f32>) -> Response {
+    let size = vec2(ui.available_width(), HANDLE_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::drag());
+    let response = response.on_hover_cursor(CursorIcon::ResizeVertical);
+    if response.dragged() {
+        *height = (*height + response.drag_delta().y).clamp(*range.start(), *range.end());
+    }
+    let gray = if response.hovered() || response.dragged() {
+        120
+    } else {
+        70
+    };
+    let line = egui::Rect::from_center_size(rect.center(), vec2(32.0, 0.0));
+    ui.painter().hline(
+        line.x_range(),
+        rect.center().y,
+        Stroke::new(2.0, Color32::from_gray(gray)),
+    );
+    response
 }
 fn load(ctx: egui::Context, id: String, paths: AppPaths) -> Result<mpsc::Receiver<Load>> {
     let (tx, rx) = mpsc::channel();
@@ -167,4 +219,139 @@ fn load(ctx: egui::Context, id: String, paths: AppPaths) -> Result<mpsc::Receive
             ctx.request_repaint();
         })?;
     Ok(rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::task_plan::{Plan, SavedPlan, Step};
+    use eframe::egui::{
+        Context, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape,
+    };
+
+    fn press(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// Run one frame with the handle in a 400 by 400 screen and return the handle rect.
+    fn frame(ctx: &Context, height: &mut f32, events: Vec<Event>) -> Rect {
+        let mut handle = Rect::NOTHING;
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    handle = height_handle(ui, height, 80.0..=300.0).rect;
+                });
+            },
+        );
+        handle
+    }
+
+    #[test]
+    fn dragging_the_height_handle_changes_the_height_within_its_range() {
+        let ctx = Context::default();
+        let mut height = 100.0;
+        let start = frame(&ctx, &mut height, Vec::new()).center();
+        frame(&ctx, &mut height, vec![Event::PointerMoved(start)]);
+        frame(&ctx, &mut height, vec![press(start, true)]);
+        let moved = |offset: f32| vec![Event::PointerMoved(start + vec2(0.0, offset))];
+        frame(&ctx, &mut height, moved(50.0));
+        assert_eq!(height, 150.0, "the height follows the pointer");
+        frame(&ctx, &mut height, moved(400.0));
+        assert_eq!(height, 300.0, "the height stops at the maximum");
+        frame(&ctx, &mut height, moved(-400.0));
+        assert_eq!(height, 80.0, "the height stops at the minimum");
+    }
+
+    /// Find the center of the plan graph height handle in a frame.
+    fn handle_center(output: &FullOutput) -> Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::LineSegment { points, stroke }
+                    if stroke.width == 2.0 && (points[1].x - points[0].x - 32.0).abs() < 0.5 =>
+                {
+                    Some(points[0].lerp(points[1], 0.5))
+                }
+                _ => None,
+            })
+            .expect("the plan graph has a height handle")
+    }
+
+    #[test]
+    fn the_inline_graph_keeps_a_dragged_height_for_other_tasks() {
+        let directory = tempfile::tempdir().expect("private plan data");
+        let paths = AppPaths::prepare(&directory.path().join("data")).expect("plan paths");
+        let steps: Vec<Step> = (0..12)
+            .map(|n| Step {
+                id: format!("s{n}"),
+                name: format!("Step {n}"),
+                depends_on: (n > 0).then(|| format!("s{}", n - 1)).into_iter().collect(),
+            })
+            .collect();
+        let layers = layout(&steps);
+        let graph = Graph {
+            workflow: SavedPlan {
+                revision: 1,
+                id: 1,
+                run_id: "run".into(),
+                reported_at: 0,
+                plan: Plan { steps },
+            },
+            states: Default::default(),
+        };
+        let latest = (1, None);
+        let mut section = Section {
+            task: "task".into(),
+            requested: Some(latest),
+            result: Some(Ok(Some(View { graph, layers }))),
+            ..Section::default()
+        };
+        let ctx = Context::default();
+        let frame = |section: &mut Section, task: &str, events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        section.show(ui, task, Some(latest), &paths);
+                    });
+                },
+            )
+        };
+        frame(&mut section, "task", Vec::new());
+        let start = handle_center(&frame(&mut section, "task", Vec::new()));
+        let end = start - vec2(0.0, 100.0);
+        frame(&mut section, "task", vec![Event::PointerMoved(start)]);
+        frame(&mut section, "task", vec![press(start, true)]);
+        frame(&mut section, "task", vec![Event::PointerMoved(end)]);
+        frame(&mut section, "task", vec![press(end, false)]);
+        let resized = handle_center(&frame(&mut section, "task", Vec::new()));
+        assert_eq!(section.graph_height, GRAPH_HEIGHT - 100.0);
+        assert!(
+            (resized.y - end.y).abs() < 1.0,
+            "the graph shrinks with the handle: {start:?} to {resized:?}"
+        );
+
+        frame(&mut section, "other task", Vec::new());
+        assert_eq!(section.task, "other task");
+        assert_eq!(
+            section.graph_height,
+            GRAPH_HEIGHT - 100.0,
+            "another task keeps the height"
+        );
+    }
 }
