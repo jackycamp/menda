@@ -229,6 +229,31 @@ fn card_text(ctx: &UiContext, app: &mut App, label: &str) -> bool {
     find_text(&frame(ctx, app, Vec::new()), label).is_some()
 }
 
+fn wait_for_run_session(ctx: &UiContext, app: &mut App, fixture: &Fixture, task_id: &str) {
+    wait_card(ctx, app, "Stop");
+    wait_for(ctx, app, "provider session recorded", |_| {
+        fixture
+            .execution(task_id)
+            .lead
+            .is_some_and(|lead| lead.session_id.is_some())
+    });
+}
+
+fn assert_compact_task_card(ctx: &UiContext, app: &mut App) {
+    let output = frame(ctx, app, Vec::new());
+    assert!(
+        find_text_matching(&output, |text| text.starts_with("Codex · ")
+            || text.starts_with("Claude Code · ")
+            || matches!(
+                text,
+                "Waiting for output…" | "No output recorded." | "Codex turn finished."
+            )
+            || text.contains("fixture waiting")
+            || text.contains("Prior fixture reply."))
+        .is_none()
+    );
+}
+
 fn wait_card(ctx: &UiContext, app: &mut App, label: &str) {
     wait_card_matching(ctx, app, label, |text| text == label);
 }
@@ -379,9 +404,7 @@ fn autonomous_run_hides_manual_launchers_and_keeps_its_session_accessible() {
         );
         std::thread::sleep(Duration::from_millis(15));
     };
-    wait_card_matching(&ctx, &mut app, "fixture command in live output", |text| {
-        text.lines().any(|line| line == "$ fixture waiting")
-    });
+    wait_for_run_session(&ctx, &mut app, &fixture, &task.id);
     let run = fixture.execution(&task.id);
     assert_ne!(running, idle);
     assert!(!card_text(&ctx, &mut app, "Open agent session"));
@@ -439,7 +462,7 @@ fn an_existing_manual_terminal_can_be_shown_after_an_autonomous_run() {
 }
 
 #[test]
-fn task_card_reconnects_to_live_output_then_resumes_the_exact_exchange() {
+fn task_card_reconnects_and_resumes_without_showing_transcript_or_session_status() {
     let fixture = Fixture::new();
     let task = fixture.task(fixture.project(), "Check a patch");
     fs::write(fixture.repo.join(".hold-run"), "").expect("hold the fixture provider");
@@ -448,10 +471,7 @@ fn task_card_reconnects_to_live_output_then_resumes_the_exact_exchange() {
     click(&ctx, &mut app, "Check a patch");
     wait_card(&ctx, &mut app, "Run");
     submit(&ctx, &mut app, MARKER);
-    wait_card(&ctx, &mut app, "Codex · Running");
-    wait_card_matching(&ctx, &mut app, "fixture command in live output", |text| {
-        text.lines().any(|line| line == "$ fixture waiting")
-    });
+    wait_for_run_session(&ctx, &mut app, &fixture, &task.id);
     assert!(card_text(&ctx, &mut app, "Stop"));
     assert!(!card_text(&ctx, &mut app, "Open agent session"));
 
@@ -474,7 +494,7 @@ fn task_card_reconnects_to_live_output_then_resumes_the_exact_exchange() {
         .expect("publish fixture tool output");
     wait_card(&ctx, &mut app, "Task status · Waiting on you");
     wait_card(&ctx, &mut app, "Which output format do you want?");
-    assert!(card_text(&ctx, &mut app, "Codex · Running"));
+    assert_compact_task_card(&ctx, &mut app);
     let process = run.process.as_ref().expect("running provider PID");
     let pid = Pid::from_raw(process.pid as i32).expect("test process ID");
     drop(app);
@@ -486,25 +506,20 @@ fn task_card_reconnects_to_live_output_then_resumes_the_exact_exchange() {
     let ctx = UiContext::default();
     let mut reopened = fixture.app(&ctx);
     click(&ctx, &mut reopened, "Check a patch");
-    wait_card(&ctx, &mut reopened, "Codex · Running");
-    wait_card_matching(
-        &ctx,
-        &mut reopened,
-        "fixture command in live output",
-        |text| text.starts_with("$ fixture waiting\n"),
-    );
+    wait_card(&ctx, &mut reopened, "Stop");
+    assert_compact_task_card(&ctx, &mut reopened);
     assert!(!card_text(&ctx, &mut reopened, "Open agent session"));
     assert_eq!(fixture.execution(&task.id).process.as_ref(), Some(process));
 
     fs::remove_file(fixture.repo.join(".hold-run")).expect("finish the provider");
-    wait_card(&ctx, &mut reopened, "Codex · Finished");
+    wait_card(&ctx, &mut reopened, "Open agent session");
+    assert_compact_task_card(&ctx, &mut reopened);
     assert!(card_text(&ctx, &mut reopened, "Task status · Blocked"));
     assert!(card_text(
         &ctx,
         &mut reopened,
         "Which output format do you want?"
     ));
-    wait_card(&ctx, &mut reopened, "Open agent session");
     click(&ctx, &mut reopened, "Open agent session");
     wait_for(&ctx, &mut reopened, "resumed exchange", |app| {
         contains(app, &task.id, &run.id, MARKER)
@@ -680,9 +695,7 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Find the file");
     submit(&ctx, &mut app, "Find the report");
-    wait_card_matching(&ctx, &mut app, "fixture command in live output", |text| {
-        text.lines().any(|line| line == "$ fixture waiting")
-    });
+    wait_for_run_session(&ctx, &mut app, &fixture, &task.id);
     let run = fixture.execution(&task.id);
     let mut report = Vec::new();
     crate::core::task_report::write_record(

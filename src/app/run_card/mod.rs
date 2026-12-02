@@ -1,6 +1,5 @@
-//! Prompt, run controls, and live output for the selected task.
+//! Prompt, run controls, plan, and reported results for the selected task.
 
-mod output;
 mod plan;
 mod reported;
 
@@ -10,7 +9,7 @@ use std::sync::mpsc;
 use anyhow::{Result, bail};
 use eframe::egui::{self, Ui};
 
-use crate::core::execution::{Phase, Summary};
+use crate::core::execution::{Kind, Summary};
 use crate::ipc::{Operation, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
@@ -42,26 +41,6 @@ impl State {
     }
 }
 
-fn run_label(run: &Summary) -> &'static str {
-    match run.phase {
-        Phase::LaunchIntended => "Starting",
-        Phase::Running => "Running",
-        Phase::Cancelling => "Stopping",
-        Phase::Finished { stopped: false, .. } => "Termination unconfirmed",
-        Phase::Finished { success: true, .. } => "Finished",
-        Phase::Finished { .. } if run.cancellation_requested => "Stopped",
-        Phase::Finished { .. } => "Failed",
-        Phase::Interrupted { .. } => "Interrupted",
-    }
-}
-
-fn run_detail(run: &Summary) -> Option<&str> {
-    match &run.phase {
-        Phase::Finished { reason, .. } | Phase::Interrupted { reason, .. } => Some(reason),
-        _ => None,
-    }
-}
-
 #[derive(Default)]
 struct Draft {
     prompt: String,
@@ -79,7 +58,6 @@ pub(super) struct Card {
     drafts: HashMap<String, Draft>,
     state: Option<(String, State)>,
     command: Option<Command>,
-    output: Option<output::Output>,
     reported: Option<reported::Results>,
     plan: plan::Section,
 }
@@ -113,7 +91,6 @@ impl Card {
     }
 
     pub fn deselect(&mut self) {
-        self.output = None;
         self.reported = None;
     }
 
@@ -208,41 +185,18 @@ impl Card {
 
         let sessions = state.map_or(&[][..], |state| state.sessions.as_slice());
         for session in sessions {
-            use crate::core::execution::Kind;
-            use crate::core::settings::Provider;
-            let provider = match session.provider {
-                Provider::Codex => "Codex",
-                Provider::Claude => "Claude Code",
-            };
-            let kind = match session.kind {
-                Kind::Interactive => "Interactive",
-                Kind::Autonomous => "Autonomous",
-            };
-            let mut label = format!("{provider} · {kind} · {}", session.attention.label());
-            if sessions.iter().any(|other| {
-                other.id != session.id
-                    && other.kind == session.kind
-                    && other.provider == session.provider
-            }) {
-                label.push_str(&format!(
-                    " · {}",
-                    session.id.chars().take(8).collect::<String>()
-                ));
-            }
-            ui.label(label).on_hover_text(&session.id);
             if connected
                 && session.kind == Kind::Interactive
                 && !session.active
                 && session.resumable
             {
-                terminals.task_button(ui, id, &session.id, paths, title);
-            }
-        }
-        if let Some(run) = latest {
-            ui.label(egui::RichText::new(format!("Codex · {}", run_label(run))).strong())
-                .on_hover_text(format!("Run workspace: {}", run.directory.display()));
-            if let Some(detail) = run_detail(run) {
-                ui.label(detail);
+                let provider = match session.provider {
+                    crate::core::settings::Provider::Codex => "Codex",
+                    crate::core::settings::Provider::Claude => "Claude Code",
+                };
+                let short_id: String = session.id.chars().take(8).collect();
+                let label = format!("Resume {provider} session {short_id}");
+                terminals.task_button(ui, id, &session.id, paths, title, &label);
             }
         }
         self.plan.show(
@@ -251,26 +205,12 @@ impl Card {
             state.and_then(|s| s.latest_workflow_id.map(|id| (id, s.latest_step_event_id))),
             paths,
         );
-        if let Some(run) = latest {
-            if self
-                .output
-                .as_ref()
-                .is_none_or(|output| output.run_id != run.id)
-            {
-                self.output = Some(output::Output::start(
-                    run.id.clone(),
-                    paths.clone(),
-                    ui.ctx().clone(),
-                ));
-            }
-            if let Some(output) = &mut self.output {
-                output.show(ui, run.phase.active(), connected);
-            }
-            if connected && run.phase.stopped() && run.session_id.is_some() {
-                terminals.task_button(ui, id, &run.id, paths, title);
-            }
-        } else {
-            self.output = None;
+        if connected
+            && let Some(run) = latest
+            && run.phase.stopped()
+            && run.session_id.is_some()
+        {
+            terminals.task_button(ui, id, &run.id, paths, title, "Open agent session");
         }
         terminals.earlier_buttons(ui, id, latest.map(|run| run.id.as_str()));
         terminals.editor_buttons(ui, id);

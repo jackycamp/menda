@@ -136,16 +136,6 @@ impl Attention {
             Self::Failed => "failed",
         }
     }
-    #[cfg(feature = "desktop")]
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Working => "Working",
-            Self::Waiting => "Waiting on you",
-            Self::Idle => "Idle",
-            Self::Finished => "Finished",
-            Self::Failed => "Failed",
-        }
-    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SessionStatus {
