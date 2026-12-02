@@ -341,7 +341,7 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
 }
 
 #[test]
-fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
+fn autonomous_run_hides_manual_launchers_until_the_run_ends() {
     let fixture = Fixture::new();
     let task = fixture.task(fixture.project(), "Run check");
     fs::write(fixture.repo.join(".hold-run"), "").expect("hold the fixture provider");
@@ -371,25 +371,8 @@ fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
     assert_ne!(running, idle);
     assert!(!card_text(&ctx, &mut app, "Open agent session"));
 
-    click(&ctx, &mut app, "Open Codex");
-    wait_for(
-        &ctx,
-        &mut app,
-        "manual terminal during a background run",
-        |app| {
-            app.terminals.shown()
-                && manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
-        },
-    );
-    let manual = fixture.pid("codex-manual");
-    assert!(!manual_contains(
-        &app,
-        &task.id,
-        Provider::Codex,
-        "Background exchange only"
-    ));
-    assert_eq!(fixture.execution(&task.id), run);
-    click(&ctx, &mut app, "Hide");
+    assert!(!card_text(&ctx, &mut app, "Open Codex"));
+    assert!(!card_text(&ctx, &mut app, "Open Claude Code"));
 
     fs::remove_file(fixture.repo.join(".hold-run")).expect("finish the provider");
     wait_card(&ctx, &mut app, "Open agent session");
@@ -397,6 +380,13 @@ fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
     assert_ne!(finished, idle, "a finished run is not an unstarted task");
     assert_ne!(finished, running, "a finished run is no longer running");
     assert_eq!(fixture.saved(&task.id).status, TodoStatus::Todo);
+    assert!(card_text(&ctx, &mut app, "Open Claude Code"));
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(&ctx, &mut app, "manual terminal after a run", |app| {
+        manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
+    });
+    let manual = fixture.pid("codex-manual");
+    click(&ctx, &mut app, "Hide");
     click(&ctx, &mut app, "Open agent session");
     wait_for(&ctx, &mut app, "exact background exchange", |app| {
         contains(app, &task.id, &run.id, "Background exchange only")
@@ -409,13 +399,9 @@ fn manual_session_stays_separate_from_an_active_run_and_exact_resume() {
         .session_id
         .expect("session ID");
     let resumed = fixture.pid(&session);
-    assert_ne!(manual, resumed);
-    assert!(
-        test_kill_process(manual).is_ok(),
-        "exact resume leaves the manual terminal open"
-    );
     click(&ctx, &mut app, "Close terminal");
     assert_eq!(test_kill_process(resumed), Err(rustix::io::Errno::SRCH));
+    assert!(test_kill_process(manual).is_ok());
     click(&ctx, &mut app, "Open Codex");
     assert_eq!(fixture.pid("codex-manual"), manual);
     click(&ctx, &mut app, "Close terminal");

@@ -128,8 +128,6 @@ impl App {
                 }
                 if let Some(id) = &task.id {
                     ui.add_enabled_ui(!editing && rename.is_none(), |ui| {
-                        self.terminals
-                            .manual_buttons(ui, id, &self.saved.paths, &task.title);
                         self.runs.show(
                             ui,
                             (id, &task.title),
