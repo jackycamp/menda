@@ -3,6 +3,7 @@
 mod activity;
 mod creation;
 pub mod map;
+mod plan_graph;
 mod run_card;
 mod terminal;
 

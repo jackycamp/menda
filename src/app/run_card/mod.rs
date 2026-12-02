@@ -1,6 +1,7 @@
 //! Prompt, run controls, and live output for the selected task.
 
 mod output;
+mod plan;
 mod reported;
 
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ use super::terminal::Sessions;
 pub(super) struct State {
     pub revision: i64,
     pub latest: Option<Summary>,
+    pub latest_workflow_id: Option<i64>,
     pub sessions: Vec<crate::core::execution::SessionStatus>,
     pub latest_output_id: Option<i64>,
 }
@@ -27,6 +29,7 @@ impl State {
     pub fn saved(task: &Todo) -> Self {
         Self {
             revision: task.revision,
+            latest_workflow_id: task.latest_workflow_id,
             sessions: task.sessions.clone(),
             latest_output_id: task.latest_output_id,
             latest: task
@@ -76,6 +79,7 @@ pub(super) struct Card {
     command: Option<Command>,
     output: Option<output::Output>,
     reported: Option<reported::Results>,
+    plan: plan::Section,
 }
 
 impl Card {
@@ -231,6 +235,14 @@ impl Card {
             if let Some(detail) = run_detail(run) {
                 ui.label(detail);
             }
+        }
+        self.plan.show(
+            ui,
+            id,
+            state.and_then(|state| state.latest_workflow_id),
+            paths,
+        );
+        if let Some(run) = latest {
             if self
                 .output
                 .as_ref()
