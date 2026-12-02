@@ -2,6 +2,7 @@
 
 mod activity;
 mod creation;
+mod deletion;
 pub mod map;
 mod run_card;
 mod terminal;
@@ -68,6 +69,7 @@ struct App {
     saved: SavedMap,
     terminals: Sessions,
     runs: run_card::Card,
+    removal: Option<deletion::Prompt>,
 }
 
 impl App {
@@ -77,6 +79,7 @@ impl App {
             saved,
             terminals: Sessions::default(),
             runs: run_card::Card::default(),
+            removal: None,
         }
     }
 
@@ -127,6 +130,15 @@ impl App {
                 }
                 if let Some(id) = &task.id {
                     ui.add_enabled_ui(!editing && rename.is_none(), |ui| {
+                        if let Some(state) = &state
+                            && ui.button("Delete").clicked()
+                        {
+                            self.removal = Some(deletion::Prompt::new(
+                                id.clone(),
+                                task.title.clone(),
+                                state.revision,
+                            ));
+                        }
                         self.terminals
                             .manual_buttons(ui, id, &self.saved.paths, &task.title);
                         self.runs.show(
@@ -158,6 +170,14 @@ impl App {
             }
             self.saved.form = None;
         }
+        if let Some(prompt) = &mut self.removal
+            && prompt.removed()
+        {
+            if self.map.selected_task_id() == Some(prompt.task_id()) {
+                self.map.select(ctx, None);
+            }
+            self.removal = None;
+        }
         let confirmed = self.saved.feed.sync(&mut self.map.world);
         self.runs.sync();
         if self
@@ -171,7 +191,8 @@ impl App {
         }
         let form_open = self.saved.form.is_some();
         let saving = self.saved.form.as_ref().is_some_and(Form::is_saving);
-        if self.terminals.escape(ctx)
+        if self.removal.is_none()
+            && self.terminals.escape(ctx)
             && !saving
             && !self
                 .saved
@@ -188,6 +209,7 @@ impl App {
         let animation_time = confirmed.then(|| ctx.input(|input| input.time));
         if let Some(cell) = self.map.draw(ctx, animation_time)
             && !form_open
+            && self.removal.is_none()
         {
             self.map.select(ctx, Some(cell));
         }
@@ -203,9 +225,17 @@ impl App {
                 .any(|task| task.id.as_deref() == Some(id))
         });
 
-        if self.map.selected.is_none() && !self.terminals.shown() {
-            return;
+        if self.map.selected.is_some() || self.terminals.shown() {
+            self.draw_selection_panel(ctx);
         }
+        if let Some(prompt) = &mut self.removal
+            && prompt.show(ctx, &self.saved.paths)
+        {
+            self.removal = None;
+        }
+    }
+
+    fn draw_selection_panel(&mut self, ctx: &UiContext) {
         selection_panel(ctx, |ui| {
             if self.terminals.shown() {
                 self.terminals.pane(ui, self.terminals.panel_size(ctx));

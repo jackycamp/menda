@@ -127,8 +127,13 @@ pub(super) struct Feed {
 impl Feed {
     #[cfg(test)]
     pub(super) fn confirmed_for_test() -> Self {
+        Self::confirmed_tasks_for_test(Vec::new())
+    }
+
+    #[cfg(test)]
+    pub(super) fn confirmed_tasks_for_test(tasks: Vec<Todo>) -> Self {
         let (_, updates) = watch::channel(Some(Statuses {
-            by_task: HashMap::new(),
+            by_task: tasks.into_iter().map(project_status).collect(),
             cursor: Cursor {
                 database_id: "fixture".into(),
                 sequence: 0,

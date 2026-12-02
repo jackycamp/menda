@@ -613,13 +613,10 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     wait_for_link(&mut app, true);
     assert_eq!(app.map.world.reserves.get(&(0, 2)), Some(&0));
     assert_eq!(task_at(&app, (0, 1)).as_deref(), Some(live.id.as_str()));
-    assert!(matches!(
-        request(Operation::DeleteTodo {
-            id: live.id,
-            expected_revision: live.revision,
-        }),
-        ResponseBody::Deleted { .. }
-    ));
+    app.map.select(&ctx, Some((0, 1)));
+    frame(&ctx, &mut app, Vec::new());
+    click(&ctx, &mut app, "Delete");
+    click(&ctx, &mut app, "Delete task and data");
     wait_for(&ctx, &mut app, "connected deletion", |app| {
         !app.map.world.tiles.contains_key(&(0, 1))
     });
@@ -667,12 +664,101 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     assert_eq!(app.map.world.tiles[&(0, 0)].project, 0);
     assert_eq!(task_at(&app, (1, 0)).as_deref(), Some(survivor.id.as_str()));
 
+    app.map.select(&ctx, Some((1, 0)));
+    frame(&ctx, &mut app, Vec::new());
+    click(&ctx, &mut app, "Delete");
+    click(&ctx, &mut app, "Hide task");
+    wait_for(&ctx, &mut app, "task hidden from the map", |app| {
+        app.removal.is_none() && app.map.world.tasks.is_empty()
+    });
+    assert!(
+        runtime
+            .block_on(load(&paths))
+            .expect("reload map")
+            .tasks
+            .is_empty()
+    );
+
     drop(app);
     request(Operation::Shutdown);
     daemon
         .join()
         .expect("join fixture daemon")
         .expect("fixture daemon result");
+}
+
+#[test]
+fn task_delete_menu_opens_both_choices_and_cancel_keeps_selection() {
+    let directory = tempfile::tempdir().expect("isolated map data");
+    let repo = directory.path().join("Observatory");
+    fixture_repository(&repo);
+    let paths = AppPaths::prepare(&directory.path().join("data")).expect("fixture paths");
+    let (world, todos) = runtime().expect("runtime").block_on(async {
+        let (database, worker) =
+            crate::storage::Database::start(paths.root.join("menda.db"), paths.mode)
+                .await
+                .expect("open fixture database");
+        let reply = database
+            .request(client::new_request(Operation::CreateTodo {
+                draft: crate::ipc::TodoDraft {
+                    title: "Fixture deletion task".into(),
+                    objective: "Confirm the two choices".into(),
+                    acceptance: String::new(),
+                    repo_path: repo.to_string_lossy().into_owned(),
+                    base_branch: None,
+                },
+            }))
+            .await
+            .expect("create fixture task");
+        assert!(matches!(reply.body, ResponseBody::Mutation { .. }));
+        let reply = database
+            .request(client::new_request(Operation::Snapshot))
+            .await
+            .expect("snapshot fixture");
+        drop(database);
+        worker.await.expect("close fixture database");
+        let ResponseBody::Snapshot {
+            projects,
+            todos,
+            placements,
+            ..
+        } = reply.body
+        else {
+            panic!("expected fixture snapshot");
+        };
+        (World::saved(projects, todos.clone(), &placements), todos)
+    });
+    let cell = world
+        .tiles
+        .iter()
+        .find_map(|(&cell, tile)| tile.task.map(|_| cell))
+        .expect("task hex");
+    let mut app = App::new(
+        Map::from_world(world),
+        SavedMap {
+            paths,
+            feed: Feed::confirmed_tasks_for_test(todos),
+            form: None,
+        },
+    );
+    let ctx = UiContext::default();
+    app.map.select(&ctx, Some(cell));
+    frame(&ctx, &mut app, Vec::new());
+    click(&ctx, &mut app, "Delete");
+    let opened = frame(&ctx, &mut app, Vec::new());
+    for label in [
+        "Delete task?",
+        "Hide task",
+        "Delete task and data",
+        "Cancel",
+    ] {
+        assert!(find_text(&opened, label).is_some(), "missing {label}");
+    }
+    click(&ctx, &mut app, "Cancel");
+    let closed = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text(&closed, "Delete task?").is_none());
+    assert!(app.map.selected_task_id().is_some());
+    assert_eq!(app.map.world.tasks.len(), 1);
 }
 
 #[path = "terminal/integration_tests.rs"]
