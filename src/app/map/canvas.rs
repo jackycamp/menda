@@ -10,6 +10,9 @@ use super::scene::{Status, World};
 use crate::app::activity::{Activity, RunAppearance};
 use crate::core::layout::{HexCell, neighbors};
 
+#[path = "minimap.rs"]
+mod minimap;
+
 const TILT: f32 = 0.64;
 const ROOT_3: f32 = 1.732_050_8;
 const LIFT: f32 = 0.23;
@@ -311,27 +314,7 @@ impl Camera {
                 );
             }
         }
-        self.paint_zoom_readout(&painter, view.rect);
         clicked
-    }
-
-    fn paint_zoom_readout(&self, painter: &Painter, rect: Rect) {
-        let color = Color32::from_gray(168);
-        let zoom = self.scale / DEFAULT_SCALE * 100.0;
-        let text =
-            painter.layout_no_wrap(format!("Zoom {zoom:.0}%"), FontId::monospace(11.0), color);
-        let padding = vec2(8.0, 5.0);
-        let size = text.size() + 2.0 * padding;
-        let origin = rect.left_bottom() + vec2(18.0, -18.0 - size.y);
-        let card = Rect::from_min_size(origin, size);
-        painter.rect(
-            card,
-            4,
-            Color32::BLACK,
-            Stroke::new(1.0, Color32::from_gray(47)),
-            egui::StrokeKind::Inside,
-        );
-        painter.galley(origin + padding, text, color);
     }
 
     fn paint_reserves(

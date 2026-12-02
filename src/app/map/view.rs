@@ -74,13 +74,14 @@ impl Map {
     ///
     /// Pass the elapsed time in seconds to animate selected and running tasks.
     pub fn draw(&mut self, ctx: &Context, animation_time: Option<f64>) -> Option<HexCell> {
-        egui::CentralPanel::default()
+        let canvas = egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show(ctx, |ui| {
                 self.camera
                     .show(ui, &self.world, self.selected, animation_time)
-            })
-            .inner
+            });
+        self.camera.show_minimap(ctx, &self.world);
+        canvas.inner
     }
 
     /// Change the selected hex and request a redraw.

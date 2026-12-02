@@ -79,6 +79,56 @@ fn text_position(output: &FullOutput, label: &str) -> Pos2 {
         .unwrap_or_else(|| panic!("could not find {label:?} in the displayed frame"))
 }
 
+fn minimap_surface(output: &FullOutput) -> Rect {
+    fn find(shape: &Shape) -> Option<Rect> {
+        match shape {
+            Shape::Rect(shape)
+                if (shape.rect.width() - 250.0).abs() < 1.0
+                    && (170.0..210.0).contains(&shape.rect.height())
+                    && shape.rect.left() < 40.0
+                    && shape.fill != Color32::TRANSPARENT =>
+            {
+                Some(Rect::from_min_size(
+                    shape.rect.min + vec2(10.0, 10.0),
+                    vec2(230.0, 146.0),
+                ))
+            }
+            Shape::Vec(children) => children.iter().find_map(find),
+            _ => None,
+        }
+    }
+
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| find(&shape.shape))
+        .expect("the minimap has a map surface")
+}
+
+fn settings_button_center(output: &FullOutput, map_rect: Rect) -> Pos2 {
+    fn find(shape: &Shape, map_rect: Rect) -> Option<Pos2> {
+        match shape {
+            Shape::Path(path) if path.points.len() == 6 => {
+                let rect = Rect::from_points(&path.points);
+                (rect.width() > 23.0
+                    && rect.width() < 26.0
+                    && rect.height() > 27.0
+                    && rect.height() < 29.0
+                    && rect.bottom() < map_rect.top())
+                .then_some(rect.center())
+            }
+            Shape::Vec(children) => children.iter().find_map(|shape| find(shape, map_rect)),
+            _ => None,
+        }
+    }
+
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| find(&shape.shape, map_rect))
+        .expect("the hex settings button is above the minimap")
+}
+
 fn task_face<'output>(
     output: &'output FullOutput,
     title: &str,
@@ -122,6 +172,138 @@ fn click_at(ctx: &UiContext, app: &mut App, pos: Pos2) {
     frame(ctx, app, Vec::new());
 }
 
+#[test]
+fn minimap_shows_the_world_and_repositions_the_canvas() {
+    fn has_mini_hex(shape: &Shape, map_rect: Rect) -> bool {
+        match shape {
+            Shape::Path(path) if path.points.len() == 6 => {
+                map_rect.contains(Rect::from_points(&path.points).center())
+            }
+            Shape::Vec(children) => children.iter().any(|shape| has_mini_hex(shape, map_rect)),
+            _ => false,
+        }
+    }
+
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    frame(&ctx, &mut app, Vec::new());
+    let first = frame(&ctx, &mut app, Vec::new());
+    let map_rect = minimap_surface(&first);
+    assert!(
+        map_rect.left() < 40.0 && (750.0..795.0).contains(&map_rect.bottom()),
+        "the minimap fits in the bottom left of the window: {map_rect:?}"
+    );
+    assert!(find_text(&first, "WORLD MAP").is_none());
+    assert!(find_text(&first, "⚙ Settings").is_none());
+    let settings = settings_button_center(&first, map_rect);
+    assert!(
+        (settings.x - map_rect.left()).abs() < 10.0 && settings.y + 14.0 < map_rect.top() - 8.0,
+        "the separate settings button sits above the left edge"
+    );
+    assert!(
+        first
+            .shapes
+            .iter()
+            .any(|shape| has_mini_hex(&shape.shape, map_rect)),
+        "occupied hexes are visible in the minimap"
+    );
+
+    let before = text_position(&first, "First task");
+    click_at(&ctx, &mut app, map_rect.center() + vec2(45.0, 0.0));
+    let moved = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        text_position(&moved, "First task").distance(before) > 10.0,
+        "clicking the minimap moves the main camera"
+    );
+    assert_eq!(
+        app.map.selected, None,
+        "the map click does not select a tile"
+    );
+
+    let settings = settings_button_center(&moved, minimap_surface(&moved));
+    let before_settings = text_position(&moved, "First task");
+    click_at(&ctx, &mut app, settings);
+    let after_settings = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        text_position(&after_settings, "First task").distance(before_settings) < 1.0,
+        "the settings button does not change the camera"
+    );
+    assert_eq!(app.map.selected, None, "settings does not select a tile");
+}
+
+#[test]
+fn minimap_shows_two_distant_territories() {
+    fn occupied_hex_centers(shape: &Shape, bounds: Rect, centers: &mut Vec<Pos2>) {
+        match shape {
+            Shape::Path(path) if path.points.len() == 6 && path.stroke.width == 0.5 => {
+                let center = Rect::from_points(&path.points).center();
+                if bounds.contains(center) {
+                    assert_eq!(path.fill.r(), path.fill.g(), "minimap tiles are gray");
+                    assert_eq!(path.fill.g(), path.fill.b(), "minimap tiles are gray");
+                    centers.push(center);
+                }
+            }
+            Shape::Vec(children) => {
+                for shape in children {
+                    occupied_hex_centers(shape, bounds, centers);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let workspace = tempfile::tempdir().expect("private map workspace");
+    let territories = [(-20, 0), (20, 0)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, anchor)| map::SceneTerritory {
+            name: format!("Territory {index}"),
+            anchor,
+            workspace: workspace.path().to_owned(),
+            tasks: Vec::new(),
+        })
+        .collect();
+    let mut map = Map::new(territories).expect("two distant territories");
+    let ctx = UiContext::default();
+    let input = || RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 810.0))),
+        ..Default::default()
+    };
+    let _ = ctx.run(input(), |ctx| {
+        map.draw(ctx, None);
+    });
+    let output = ctx.run(input(), |ctx| {
+        map.draw(ctx, None);
+    });
+    let bounds = minimap_surface(&output);
+    let mut centers = Vec::new();
+    for shape in &output.shapes {
+        occupied_hex_centers(&shape.shape, bounds, &mut centers);
+    }
+    assert_eq!(centers.len(), 2, "both project hexes are drawn");
+    assert!(centers[0].x.min(centers[1].x) < bounds.center().x - 40.0);
+    assert!(centers[0].x.max(centers[1].x) > bounds.center().x + 40.0);
+
+    let small = || RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700.0, 520.0))),
+        ..Default::default()
+    };
+    let _ = ctx.run(small(), |ctx| {
+        map.draw(ctx, None);
+    });
+    let small_output = ctx.run(small(), |ctx| {
+        map.draw(ctx, None);
+    });
+    let small_map = minimap_surface(&small_output);
+    let small_settings = settings_button_center(&small_output, small_map);
+    assert!(small_settings.y > 14.0, "settings fits above the minimap");
+    assert!(
+        small_map.bottom() < 520.0,
+        "the minimap fits the minimum window"
+    );
+}
+
 fn escape(ctx: &UiContext, app: &mut App, modifiers: Modifiers) {
     frame(
         ctx,
@@ -153,6 +335,7 @@ fn a_selected_reserve_stays_filled_after_the_pointer_leaves() {
     let ctx = UiContext::default();
     let reserve = Pos2::new(600.0, 472.0);
     let away = Pos2::new(240.0, 600.0);
+    frame(&ctx, &mut app, Vec::new());
     let first = frame(&ctx, &mut app, vec![Event::PointerMoved(away)]);
     let zoom = text_position(&first, "Zoom 100%");
     assert!(
