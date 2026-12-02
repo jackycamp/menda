@@ -3,7 +3,9 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::core::execution::{Connection, Execution, Phase, ProcessIdentity, Rewind, Update};
+#[cfg(feature = "desktop")]
+use crate::core::execution::Connection;
+use crate::core::execution::{Execution, Phase, ProcessIdentity, Rewind, Update};
 use crate::core::task_report::{Report, Status};
 use crate::recovery::{Step, check_and_clean};
 
@@ -196,15 +198,19 @@ fn observation_failures_persist_and_reach_the_task_summary() {
     let mut fixture = Fixture::new();
     let task = fixture.task("Observed");
     let run = fixture.started(&task, "run", stopped_group());
+    #[cfg(feature = "desktop")]
     assert_eq!(fixture.summary(&task).connection(), Connection::Healthy);
     assert!(fixture.summary(&task).start_recorded);
     fixture.update(&run, Update::Observation { failures: 3 });
     let summary = fixture.summary(&task);
     assert_eq!(summary.observation_failures, 3);
+    #[cfg(feature = "desktop")]
     assert_eq!(summary.connection(), Connection::Retrying(3));
     fixture.update(&run, Update::Observation { failures: 5 });
+    #[cfg(feature = "desktop")]
     assert_eq!(fixture.summary(&task).connection(), Connection::Lost);
     fixture.update(&run, Update::Observation { failures: 0 });
+    #[cfg(feature = "desktop")]
     assert_eq!(fixture.summary(&task).connection(), Connection::Healthy);
     let saved = todo(&fixture.store.connection, &task.id)
         .expect("saved task")
@@ -234,7 +240,9 @@ fn records_without_the_new_fields_still_load() {
         "provider": "codex", "directory": "/tmp", "session_id": null
     }))
     .expect("old summary");
+    #[cfg(feature = "desktop")]
     assert_eq!(summary.connection(), Connection::Healthy);
+    #[cfg(feature = "desktop")]
     assert!(!summary.resettable());
     assert!(!summary.start_recorded);
 }
@@ -257,6 +265,7 @@ fn reset_stashes_rewinds_and_unfences_a_lost_run() {
     let agent_head = git(&fixture.repo, &["rev-parse", "HEAD"]);
     fs::write(fixture.repo.join("agent.txt"), "partial\n").expect("agent change");
     fixture.lost(&run);
+    #[cfg(feature = "desktop")]
     assert!(fixture.summary(&task).resettable());
     assert!(
         todo(&fixture.store.connection, &task.id)
@@ -283,6 +292,7 @@ fn reset_stashes_rewinds_and_unfences_a_lost_run() {
     };
     let summary = change.todo.latest_run.clone().expect("summary");
     assert!(summary.phase.stopped());
+    #[cfg(feature = "desktop")]
     assert!(!summary.resettable());
     let reset = summary.reset.expect("recovery record");
     let stash = reset.stash.clone().expect("saved changes");
@@ -347,6 +357,7 @@ fn reset_applies_to_an_interrupted_run_and_allows_a_new_run() {
             reason: "The daemon restarted.".into(),
         },
     );
+    #[cfg(feature = "desktop")]
     assert!(fixture.summary(&task).resettable());
     let ResponseBody::Mutation { change, .. } = fixture.reset(&task, &run, "reset").expect("reset")
     else {
@@ -513,6 +524,7 @@ fn reset_of_a_normally_stopped_run_is_refused() {
             exit_code: Some(0),
         },
     );
+    #[cfg(feature = "desktop")]
     assert!(!fixture.summary(&task).resettable());
     assert_eq!(
         fixture

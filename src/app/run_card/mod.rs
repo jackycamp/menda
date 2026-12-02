@@ -324,7 +324,7 @@ fn run_status(ui: &mut Ui, run: &Summary, confirming: bool) {
         };
         if confirming {
             ui.label(format!(
-                "Reset stashes all uncommitted changes in {}, including your own changes. {rewind} Reset does not clean Git worktrees that the agent made.",
+                "Reset stashes all uncommitted changes in {}, including your own changes. {rewind} Reset does not clean Git worktrees that the agent made, and it does not change submodule contents.",
                 run.directory.display()
             ));
         } else {
