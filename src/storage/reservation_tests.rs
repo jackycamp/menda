@@ -52,7 +52,30 @@ fn schema_six_migration_backfills_retained_managed_native_proof() {
     drop(store);
     let database = root.path().join("menda.db");
     let connection = rusqlite::Connection::open(&database).expect("legacy DB");
-    connection.execute_batch("DROP TABLE task_workflows; DROP TABLE task_outputs; ALTER TABLE tasks RENAME TO todos; ALTER TABLE todos DROP COLUMN task_report; DROP TABLE main_sessions; DROP TABLE map_positions; ALTER TABLE todos DROP COLUMN production; DROP INDEX one_execution_slot; CREATE UNIQUE INDEX one_fixture_slot ON executions(active) WHERE active=1; DROP TABLE approval_decisions; DROP TABLE review_snapshots; DROP INDEX reserved_checkout_identity; DROP INDEX reserved_git_directory_identity; ALTER TABLE workspace_reservations DROP COLUMN workspace_identity; ALTER TABLE workspace_reservations DROP COLUMN git_directory_identity; ALTER TABLE todos DROP COLUMN checkout; PRAGMA user_version=6;").expect("schema six fixture");
+    connection
+        .execute_batch(
+            "ALTER TABLE tasks DROP COLUMN is_deleted;
+             DROP TABLE retired_requests;
+             DROP TABLE pending_task_artifact_removals;
+             DROP TABLE task_workflows;
+             DROP TABLE task_outputs;
+             ALTER TABLE tasks RENAME TO todos;
+             ALTER TABLE todos DROP COLUMN task_report;
+             DROP TABLE main_sessions;
+             DROP TABLE map_positions;
+             ALTER TABLE todos DROP COLUMN production;
+             DROP INDEX one_execution_slot;
+             CREATE UNIQUE INDEX one_fixture_slot ON executions(active) WHERE active=1;
+             DROP TABLE approval_decisions;
+             DROP TABLE review_snapshots;
+             DROP INDEX reserved_checkout_identity;
+             DROP INDEX reserved_git_directory_identity;
+             ALTER TABLE workspace_reservations DROP COLUMN workspace_identity;
+             ALTER TABLE workspace_reservations DROP COLUMN git_directory_identity;
+             ALTER TABLE todos DROP COLUMN checkout;
+             PRAGMA user_version=6;",
+        )
+        .expect("schema six fixture");
     drop(connection);
     let store = Store::open(&database).expect("migrate and backfill");
     assert_keys(&store, &prepared);

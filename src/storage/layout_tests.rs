@@ -188,7 +188,10 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
     store
         .connection
         .execute_batch(
-            "DROP TABLE task_workflows;
+            "ALTER TABLE tasks DROP COLUMN is_deleted;
+         DROP TABLE retired_requests;
+         DROP TABLE pending_task_artifact_removals;
+         DROP TABLE task_workflows;
          DROP TABLE task_outputs;
          ALTER TABLE tasks RENAME TO todos;
          ALTER TABLE todos DROP COLUMN task_report;
