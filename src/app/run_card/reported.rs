@@ -11,6 +11,9 @@ use crate::paths::AppPaths;
 
 use super::Sessions;
 
+/// Tallest height of the reported output list before it scrolls.
+const OUTPUTS_HEIGHT: f32 = 140.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageKey {
     Newest(i64),
@@ -86,9 +89,12 @@ impl Results {
         };
         match result {
             Ok(page) => {
+                // The minimum keeps the list height when the task menu is short.
+                // The task menu then scrolls. A short list still fits its rows.
                 egui::ScrollArea::vertical()
                     .id_salt(("task-outputs", &self.task_id, key.before()))
-                    .max_height(140.0)
+                    .max_height(OUTPUTS_HEIGHT)
+                    .min_scrolled_height(OUTPUTS_HEIGHT)
                     .show(ui, |ui| {
                         for output in &page.outputs {
                             show_output(ui, &self.task_id, output, paths, terminals);
@@ -180,4 +186,73 @@ fn show_output(
         }
         ui.add_space(4.0);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::map::task_panel;
+    use eframe::egui::{Context, Pos2, RawInput, Rect, vec2};
+
+    /// Return the height of a 20-output list, with 600 points of other content above it in the task menu when `in_menu` is true.
+    fn list_height(in_menu: bool) -> f32 {
+        let directory = tempfile::tempdir().expect("private output data");
+        let paths = AppPaths::prepare(&directory.path().join("data")).expect("output paths");
+        let outputs = (0..20)
+            .map(|id| SavedOutput {
+                id,
+                run_id: "run".into(),
+                reported_at: 0,
+                output: Output::Branch {
+                    name: format!("branch-{id}"),
+                },
+            })
+            .collect();
+        let mut results = Results::new("task".into());
+        results.received = Some((
+            PageKey::Newest(1),
+            Ok(Page {
+                outputs,
+                next: None,
+            }),
+        ));
+        let mut terminals = Sessions::default();
+        let ctx = Context::default();
+        let mut height = 0.0;
+        let mut show = |ui: &mut Ui| {
+            if in_menu {
+                ui.allocate_space(vec2(10.0, 600.0));
+            }
+            let top = ui.cursor().top();
+            results.show(ui, 1, &paths, &mut terminals);
+            height = ui.cursor().top() - top;
+        };
+        // A fitted task menu takes some frames to reach its size.
+        for _ in 0..8 {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 810.0))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    if in_menu {
+                        task_panel(ctx, |ui| show(ui));
+                    } else {
+                        egui::CentralPanel::default().show(ctx, |ui| show(ui));
+                    }
+                },
+            );
+        }
+        height
+    }
+
+    #[test]
+    fn the_output_list_keeps_its_height_low_in_the_task_menu() {
+        let expected = list_height(false);
+        let shown = list_height(true);
+        assert!(
+            (shown - expected).abs() < 1.0,
+            "the list keeps its height in the task menu: {shown} against {expected}"
+        );
+    }
 }
