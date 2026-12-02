@@ -95,7 +95,7 @@ fn drain(
                 "report request ID mismatch"
             );
             ensure!(
-                matches!(&request.operation,Operation::ReportTask{execution_id:id,..} if id==execution_id),
+                matches!(&request.operation,Operation::ReportTask{execution_id:id,..}|Operation::SessionEvent{execution_id:id,..} if id==execution_id),
                 "request is outside this execution"
             );
             Ok(match runtime.block_on(client::deliver(socket, &request))? {

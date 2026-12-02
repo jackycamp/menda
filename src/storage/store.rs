@@ -365,11 +365,13 @@ impl Store {
                 observed_at,
                 execution_id,
                 state,
+                provider_session_id,
             } => execution::interactive::attention(
                 &transaction,
                 &self.database_id,
                 execution_id,
                 *state,
+                provider_session_id.as_deref(),
                 *observed_at,
             )?,
             Operation::InteractiveStarted { execution_id, pid } => execution::interactive::started(

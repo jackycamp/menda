@@ -51,6 +51,7 @@ impl Launch {
             bail!("Expected the interactive launch context.")
         };
         let mut session = InteractiveSession {
+            settings: None,
             reports,
             mailbox: None,
             provider,
@@ -69,7 +70,7 @@ impl Launch {
             )
         })?;
         let instructions = crate::adapters::report_instructions();
-        let args = match provider {
+        let mut args = match provider {
             Provider::Codex => {
                 let mut args = session_id
                     .map(codex::resume_arguments)
@@ -90,6 +91,7 @@ impl Launch {
                 instructions,
             ],
         };
+        session.settings = super::hooks::configure(provider, &mut args, &session.paths)?;
         Ok(Self {
             program: program
                 .to_str()
@@ -140,6 +142,7 @@ impl Launch {
 }
 
 pub(super) struct InteractiveSession {
+    settings: Option<tempfile::NamedTempFile>,
     pub(super) paths: AppPaths,
     pub(super) id: String,
     pub(super) provider: Provider,
@@ -150,6 +153,7 @@ pub(super) struct InteractiveSession {
 impl InteractiveSession {
     pub(super) fn submitted(&self, observed_at: i64) {
         self.reports.send(Operation::SessionEvent {
+            provider_session_id: None,
             execution_id: self.id.clone(),
             state: crate::core::execution::Attention::Working,
             observed_at: Some(observed_at),
@@ -228,6 +232,7 @@ mod tests {
         });
         let reports = super::super::reporting::Reporter::start(paths.clone()).unwrap();
         let session = InteractiveSession {
+            settings: None,
             paths,
             id: "fixture".into(),
             mailbox: None,

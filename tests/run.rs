@@ -1122,3 +1122,29 @@ fn interactive_state_keeps_newer_signals_and_final_exit_status() {
     }
     daemon.stop();
 }
+
+#[test]
+fn provider_hook_command_updates_the_interactive_session() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Review permission", [0, 0]);
+    let launch=daemon.client().call(&json!({"version":10,"kind":"start_interactive","request_id":"start","id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
+    let id = launch["execution_id"]
+        .as_str()
+        .expect("interactive execution");
+    daemon.client().call(&json!({"version":10,"kind":"interactive_started","request_id":"registered","execution_id":id,"pid":std::process::id()}));
+    for state in ["working", "waiting", "idle"] {
+        let reply = std::process::Command::new(env!("CARGO_BIN_EXE_menda"))
+            .args(["session", "event", state])
+            .env("MENDA_EXECUTION_ID", id)
+            .env(
+                "MENDA_SOCKET",
+                daemon.directory.path().join("run/menda.sock"),
+            )
+            .output()
+            .unwrap();
+        assert!(reply.status.success(), "{:?}", reply.stderr);
+        assert!(reply.stdout.is_empty());
+        assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], state);
+    }
+    daemon.stop();
+}
