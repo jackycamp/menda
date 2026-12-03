@@ -235,7 +235,6 @@ fn wait_for_run_session(ctx: &UiContext, app: &mut App, fixture: &Fixture, task_
     });
 }
 
-/// Check every tab for transcript or session status text, then return to Overview.
 fn assert_compact_task_card(ctx: &UiContext, app: &mut App) {
     for tab in [MONITORING, OUTPUTS, SETTINGS, OVERVIEW] {
         click_tab(ctx, app, tab);

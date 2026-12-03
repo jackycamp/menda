@@ -61,7 +61,6 @@ struct Command {
     reply: mpsc::Receiver<Result<Reply>>,
 }
 
-/// The sections of the selected-task card.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tab {
     #[default]
@@ -106,7 +105,7 @@ pub(super) struct Card {
     reported: Option<reported::Results>,
     plan: plan::Section,
     confirm_delete: Option<String>,
-    /// The shown tab and the task it belongs to. Another task starts on Overview.
+    /// Keyed by task ID, so another task starts on Overview.
     tab: Option<(String, Tab)>,
 }
 
@@ -158,9 +157,6 @@ impl Card {
         self.tab = None;
     }
 
-    /// Draw one hexagon button for each tab and return the tab to show for task `id`.
-    ///
-    /// Another task starts on Overview. Leaving Settings cancels a pending deletion.
     fn tab_bar(&mut self, ui: &mut Ui, id: &str) -> Tab {
         let shown = match &self.tab {
             Some((selected, tab)) if selected == id => *tab,
@@ -233,8 +229,6 @@ impl Card {
             self.reported = None;
         }
 
-        // The plan loads only while Monitoring or its expanded window is shown.
-        // The reported results load only while Outputs is shown.
         if chosen == Tab::Monitoring || self.plan.is_expanded_for(id) {
             let markers = state.and_then(|state| {
                 state
@@ -275,7 +269,6 @@ impl Card {
     }
 }
 
-/// The selected task and the facts that each tab reads.
 struct Selected<'card> {
     id: &'card str,
     title: &'card str,
@@ -293,7 +286,6 @@ impl Selected<'_> {
     }
 }
 
-/// Show the manual launchers, the prompt, and the Run and Stop buttons.
 fn overview(
     ui: &mut Ui,
     task: &Selected<'_>,
@@ -347,8 +339,6 @@ fn overview(
     operation
 }
 
-/// Show resumable sessions, the plan, the latest agent session, and earlier terminals.
-/// Show an empty-state label when there is none of these.
 fn monitoring(
     ui: &mut Ui,
     task: &Selected<'_>,
@@ -392,8 +382,6 @@ fn monitoring(
     }
 }
 
-/// Show the open Neovim editors and the reported results.
-/// Show an empty-state label when there is none of these.
 fn outputs(
     ui: &mut Ui,
     task: &Selected<'_>,
@@ -410,7 +398,6 @@ fn outputs(
     }
 }
 
-/// Show the daemon connection, the last command error, and a pending command on every tab.
 fn status_strip(ui: &mut Ui, connected: bool, has_run: bool, pending: bool, draft: &Draft) {
     if !connected {
         if has_run {

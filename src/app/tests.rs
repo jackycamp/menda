@@ -38,7 +38,6 @@ fn map_fixture(directory: &tempfile::TempDir) -> App {
     App::new(map, saved)
 }
 
-/// The map fixture with saved task IDs, so the selected task shows its card.
 fn card_fixture(directory: &tempfile::TempDir) -> App {
     let mut app = map_fixture(directory);
     for (index, task) in app.map.world.tasks.iter_mut().enumerate() {
@@ -228,7 +227,6 @@ const OUTPUTS: &str = egui_phosphor::regular::PACKAGE;
 const SETTINGS: &str = egui_phosphor::regular::GEAR_SIX;
 const TABS: [&str; 4] = [OVERVIEW, MONITORING, OUTPUTS, SETTINGS];
 
-/// Find `label` only where its center is inside `area`.
 fn find_text_in(output: &FullOutput, area: Rect, label: &str) -> Option<Pos2> {
     fn find(shape: &Shape, area: Rect, label: &str) -> Option<Pos2> {
         match shape {
@@ -247,7 +245,7 @@ fn find_text_in(output: &FullOutput, area: Rect, label: &str) -> Option<Pos2> {
         .find_map(|shape| find(&shape.shape, area, label))
 }
 
-/// Click the task card tab with `icon`. The minimap settings button also shows a gear.
+// Search only the card: the minimap settings button also shows a gear.
 fn click_tab(ctx: &UiContext, app: &mut App, icon: &str) {
     let output = frame(ctx, app, Vec::new());
     let tab = find_text_in(&output, task_menu_rect(ctx), icon)
@@ -255,19 +253,7 @@ fn click_tab(ctx: &UiContext, app: &mut App, icon: &str) {
     click_at(ctx, app, tab);
 }
 
-/// Return the task card tab that is drawn as selected.
 fn selected_tab(ctx: &UiContext, app: &mut App) -> &'static str {
-    fn fill_at(shape: &Shape, point: Pos2) -> Option<Color32> {
-        match shape {
-            Shape::Path(path) if path.points.len() == 6 => {
-                (Rect::from_points(&path.points).center().distance(point) < 1.0)
-                    .then_some(path.fill)
-            }
-            Shape::Vec(children) => children.iter().find_map(|shape| fill_at(shape, point)),
-            _ => None,
-        }
-    }
-
     let output = frame(ctx, app, Vec::new());
     let menu = task_menu_rect(ctx);
     let selected: Vec<_> = TABS
@@ -278,7 +264,13 @@ fn selected_tab(ctx: &UiContext, app: &mut App) -> &'static str {
             output
                 .shapes
                 .iter()
-                .find_map(|shape| fill_at(&shape.shape, center))
+                .find_map(|shape| match &shape.shape {
+                    Shape::Path(path) if path.points.len() == 6 => {
+                        (Rect::from_points(&path.points).center().distance(center) < 1.0)
+                            .then_some(path.fill)
+                    }
+                    _ => None,
+                })
                 .is_some_and(|fill| fill == hex_button::SELECTED_FILL)
         })
         .collect();
@@ -327,7 +319,7 @@ fn task_card_starts_on_overview_and_shows_each_section_in_its_tab() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = card_fixture(&directory);
     let ctx = UiContext::default();
-    hex_button::install_fonts(&ctx);
+    install_icon_font(&ctx);
     open_task_menu(&ctx, &mut app);
     assert_eq!(selected_tab(&ctx, &mut app), OVERVIEW);
     let overview = frame(&ctx, &mut app, Vec::new());
@@ -375,7 +367,7 @@ fn each_task_card_tab_names_itself_on_hover_and_to_assistive_technology() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = card_fixture(&directory);
     let ctx = UiContext::default();
-    hex_button::install_fonts(&ctx);
+    install_icon_font(&ctx);
     open_task_menu(&ctx, &mut app);
     let mut time = 10.0;
     for (icon, name) in TABS
@@ -427,7 +419,7 @@ fn task_card_returns_to_overview_for_another_task_and_after_reselection() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = card_fixture(&directory);
     let ctx = UiContext::default();
-    hex_button::install_fonts(&ctx);
+    install_icon_font(&ctx);
     open_task_menu(&ctx, &mut app);
     click_tab(&ctx, &mut app, SETTINGS);
     assert_eq!(selected_tab(&ctx, &mut app), SETTINGS);
@@ -644,7 +636,7 @@ fn settings_button_shows_the_gear_icon_in_its_hexagon() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = map_fixture(&directory);
     let ctx = UiContext::default();
-    hex_button::install_fonts(&ctx);
+    install_icon_font(&ctx);
     frame(&ctx, &mut app, Vec::new());
     let output = frame(&ctx, &mut app, Vec::new());
     let settings = settings_button_center(&output, minimap_surface(&output));

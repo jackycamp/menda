@@ -1,26 +1,14 @@
-//! A small hexagon button with a centered Phosphor icon, and the icon font it needs.
+//! A hexagon button with a centered icon.
 
 use eframe::egui::{
-    self, Align2, Color32, Context, CursorIcon, FontId, Response, Sense, Stroke, Ui, WidgetInfo,
-    WidgetType, vec2,
+    self, Align2, Color32, CursorIcon, FontId, Response, Sense, Stroke, Ui, WidgetInfo, WidgetType,
+    vec2,
 };
 
 const SIZE: f32 = 30.0;
 const RADIUS: f32 = 14.0;
-/// The fill of a selected, enabled button.
 pub(in crate::app) const SELECTED_FILL: Color32 = Color32::from_gray(78);
 
-/// Add the Phosphor icon font after the default text fonts.
-pub(in crate::app) fn install_fonts(ctx: &Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    ctx.set_fonts(fonts);
-}
-
-/// Draw a pointy-top hexagon button that shows `icon` and names itself with `hover`.
-///
-/// A selected button keeps its highlight while the pointer is over it, and a dim
-/// highlight while it is disabled.
 pub(in crate::app) fn hex_button(ui: &mut Ui, icon: &str, hover: &str, selected: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::click());
     let enabled = ui.is_enabled();
@@ -70,7 +58,7 @@ pub(in crate::app) fn hex_button(ui: &mut Ui, icon: &str, hover: &str, selected:
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::{CentralPanel, Shape};
+    use eframe::egui::{CentralPanel, Context, Shape};
 
     use super::*;
 

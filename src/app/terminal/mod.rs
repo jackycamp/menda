@@ -287,7 +287,6 @@ impl Sessions {
         }
     }
 
-    /// Show buttons for the live terminals of earlier runs. Return `true` if any are shown.
     pub(super) fn earlier_buttons(
         &mut self,
         ui: &mut Ui,
@@ -371,7 +370,6 @@ impl Sessions {
         }
     }
 
-    /// Show the Neovim editors that belong to `task`. Return `true` if any are shown.
     pub(super) fn editor_buttons(&mut self, ui: &mut Ui, task: &str) -> bool {
         let mut editors: Vec<_> = self
             .slots

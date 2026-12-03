@@ -38,14 +38,10 @@ impl Default for Section {
     }
 }
 impl Section {
-    /// Return `true` if the expanded plan window of task `id` is open.
     pub(super) fn is_expanded_for(&self, id: &str) -> bool {
         self.plan.expanded && self.plan.task == id
     }
 
-    /// Receive a finished load, and load the plan of task `id` again when its markers change.
-    ///
-    /// Without markers the task has no plan, so this clears the plan and closes its window.
     pub(super) fn sync(
         &mut self,
         ctx: &egui::Context,
@@ -85,8 +81,6 @@ impl Section {
         }
     }
 
-    /// Draw the plan of task `id` in the card. Return `true` if anything is drawn.
-    ///
     /// Call [`Section::sync`] first in the same frame.
     pub(super) fn show(&mut self, ui: &mut Ui, id: &str) -> bool {
         if self.plan.task != id {
@@ -163,7 +157,6 @@ impl Section {
         true
     }
 
-    /// Draw the expanded plan window for task `id`, on every tab, from the last loaded plan.
     pub(super) fn show_expanded(&mut self, ctx: &egui::Context, id: &str) {
         let plan = &mut self.plan;
         let Some(Ok(Some(view))) = &plan.result else {
@@ -307,7 +300,6 @@ mod tests {
         size: egui::Vec2,
         host: Host,
         top: f32,
-        /// The card shows the inline plan, as on the Monitoring tab.
         inline: bool,
     }
 

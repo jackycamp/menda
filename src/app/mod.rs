@@ -30,6 +30,12 @@ pub(super) fn run(root: PathBuf) -> Result<()> {
     }))
 }
 
+fn install_icon_font(ctx: &UiContext) {
+    let mut fonts = eframe::egui::FontDefinitions::default();
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    ctx.set_fonts(fonts);
+}
+
 fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_current_thread()
         .enable_all()
