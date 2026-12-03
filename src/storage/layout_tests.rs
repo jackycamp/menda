@@ -808,3 +808,73 @@ fn published_schema_twenty_keeps_plan_step_progress_when_session_status_is_added
         assert_eq!(task.sessions[0].id, "old-run");
     }
 }
+
+#[test]
+fn published_schema_twenty_projects_upgrade_to_the_whole_repository() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("db");
+    let repo_path = draft(directory.path()).repo_path;
+    let old = published_schema_nineteen(&path, &repo_path);
+    old.execute_batch(include_str!("migrations/020_task_step_events.sql"))
+        .unwrap();
+    let before: i64 = old
+        .query_row("SELECT rowid FROM projects WHERE id='project'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    drop(old);
+
+    for _ in 0..2 {
+        let store = Store::open(&path).expect("open the schema twenty database");
+        assert_current_task_schema(&store.connection);
+        let saved: (i64, String, String, String) = store
+            .connection
+            .query_row(
+                "SELECT rowid,name,repo_path,subdirectory FROM projects WHERE id='project'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            saved,
+            (before, "Repo".into(), repo_path.clone(), String::new())
+        );
+        let linked: Vec<String> = store
+            .connection
+            .prepare("SELECT id FROM tasks WHERE project_id='project' ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(linked, ["z-task", "a-task"]);
+        let position: (i64, i64) = store
+            .connection
+            .query_row(
+                "SELECT q,r FROM map_positions WHERE kind='project' AND entity_id='project'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(position, (7, -3));
+    }
+
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects(id,name,repo_path,created_at,subdirectory)
+             VALUES('web','web',?1,2,'apps/web')",
+            [&repo_path],
+        )
+        .expect("a subdirectory project shares the repository");
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO projects(id,name,repo_path,created_at,subdirectory)
+                 VALUES('copy','copy',?1,3,'')",
+                [&repo_path],
+            )
+            .is_err(),
+        "one repository path and subdirectory hold one project"
+    );
+}

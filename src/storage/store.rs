@@ -35,7 +35,7 @@ use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
 };
 
-const SCHEMA_VERSION: u32 = 20;
+const SCHEMA_VERSION: u32 = 21;
 
 pub(super) struct Store {
     config: crate::config::Config,
@@ -225,6 +225,21 @@ impl Store {
             let transaction = connection.transaction()?;
             transaction.execute_batch(include_str!("migrations/020_task_step_events.sql"))?;
             transaction.commit()?;
+        }
+        if version < 21 {
+            connection.pragma_update(None, "foreign_keys", "OFF")?;
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(include_str!("migrations/021_monorepo_projects.sql"))?;
+            let valid: bool = transaction.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !valid {
+                bail!("database foreign key validation failed after migration");
+            }
+            transaction.commit()?;
+            connection.pragma_update(None, "foreign_keys", "ON")?;
         }
         // Published schemas 19 and 20 can have the original attention table.
         // Install its additive fields without re-running the attention backfill.
