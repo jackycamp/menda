@@ -6,7 +6,7 @@ use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
 use super::super::task_workspace;
-use super::{Store, persist, read_project, record_change, timestamp, todo};
+use super::{Store, persist, project_by_id, record_change, timestamp, todo};
 use crate::core::execution::{Execution, Lead, Phase, Spec, Update};
 use crate::core::settings::Provider;
 use crate::core::task_report::{Report, SavedStatus, WorkflowReport};
@@ -320,11 +320,7 @@ pub(in crate::storage::store) fn record_task_report(
         "UPDATE tasks SET revision=?1,updated_at=?2 WHERE id=?3",
         params![task.revision, now, task.id],
     )?;
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&task.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(transaction, &task.project_id)?;
     record_change(
         transaction,
         database,

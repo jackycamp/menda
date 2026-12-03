@@ -1,5 +1,5 @@
 //! Reconcile legacy checkout records without switching branches or starting a workflow.
-use super::{Store, read_project, record_change, timestamp, todo};
+use super::{Store, project_by_id, record_change, timestamp, todo};
 use crate::core::checkout::State;
 use crate::core::models::TodoStatus;
 use crate::ipc::{Change, Fault, ResponseBody, Todo};
@@ -23,11 +23,7 @@ fn persist(
             task.id,
         ],
     )?;
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&task.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(transaction, &task.project_id)?;
     record_change(
         transaction,
         database,

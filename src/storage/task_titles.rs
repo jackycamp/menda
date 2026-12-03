@@ -2,7 +2,7 @@
 
 use rusqlite::{Transaction, params};
 
-use super::{read_project, record_change, timestamp, todo};
+use super::{project_by_id, record_change, timestamp, todo};
 use crate::ipc::{Change, Fault, ResponseBody};
 
 pub(super) fn rename(
@@ -23,11 +23,7 @@ pub(super) fn rename(
             "The task changed. Reopen Rename task and try again.",
         ));
     }
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&todo.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(transaction, &todo.project_id)?;
     let now = timestamp()?;
     todo.title = title.into();
     todo.revision += 1;

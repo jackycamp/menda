@@ -534,6 +534,7 @@ impl Store {
                 let project = project(
                     &transaction,
                     repo_path,
+                    Scope::Exact,
                     name.as_deref(),
                     *hex,
                     now,
@@ -560,11 +561,11 @@ impl Store {
                 objective,
                 hex,
             } => {
-                let repo_path = transaction
+                let (repo_path, subdirectory): (String, String) = transaction
                     .query_row(
-                        "SELECT repo_path FROM projects WHERE id=?1",
+                        "SELECT repo_path,subdirectory FROM projects WHERE id=?1",
                         [project_id],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .optional()?
                     .ok_or_else(|| {
@@ -581,7 +582,11 @@ impl Store {
                     &transaction,
                     &self.database_id,
                     &draft,
-                    Some((project_id, *hex)),
+                    Some(Territory {
+                        project_id,
+                        subdirectory: &subdirectory,
+                        hex: *hex,
+                    }),
                     &self.config,
                     self.mode,
                 )?
@@ -694,9 +699,28 @@ fn timestamp() -> Result<i64, Fault> {
         .map_err(|error| Fault::new("clock_error", error.to_string()))
 }
 
+/// How a request picks one project among the projects that share a repository.
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    /// Registration selects the project for exactly the given directory.
+    Exact,
+    /// A task path belongs to the deepest project that contains it.
+    Containing,
+    /// A territory task stays in the project with this subdirectory.
+    Territory(&'a str),
+}
+
+/// The project that a territory task starts in.
+struct Territory<'a> {
+    project_id: &'a str,
+    subdirectory: &'a str,
+    hex: Option<crate::core::layout::HexCell>,
+}
+
 fn project(
     transaction: &Transaction<'_>,
     repo_path: &str,
+    scope: Scope<'_>,
     name: Option<&str>,
     hex: Option<crate::core::layout::HexCell>,
     now: i64,
@@ -709,25 +733,33 @@ fn project(
             "Use a project name between 1 and 120 bytes, without control characters.",
         ));
     }
-    let original_path = repo_path.to_owned();
-    let (repo_path, registration) = crate::git::inspect(repo_path, &config.default_base_branch)?;
-    let repo_path = repo_path.as_str();
-    let existing = transaction
-        .query_row(
-            "SELECT id,name,repo_path,created_at,registration FROM projects WHERE repo_path=?1 OR repo_path=?2 ORDER BY (repo_path=?1) DESC LIMIT 1",
-            params![repo_path,original_path],
-            read_project,
-        )
-        .optional()?;
+    let subdirectory = match scope {
+        Scope::Territory(subdirectory) => subdirectory.to_owned(),
+        Scope::Exact | Scope::Containing => crate::git::prefix(repo_path)?,
+    };
+    let (root, registration) = crate::git::inspect(repo_path, &config.default_base_branch)?;
+    let mut existing = match scope {
+        Scope::Containing => deepest_project(transaction, &root, &subdirectory)?,
+        Scope::Exact | Scope::Territory(_) => project_at(transaction, &root, &subdirectory)?,
+    };
+    if existing.is_none() && repo_path != root {
+        // Older databases can hold the path as the user gave it instead of the Git root.
+        existing = project_at(transaction, repo_path, &subdirectory)?;
+    }
     if let Some(mut project) = existing {
         if hex.is_some() || name.is_some_and(|name| name != project.name) {
-            return Err(Fault::new(
-                "project_exists",
-                format!("That repository already belongs to {}.", project.name),
-            ));
+            let message = if project.subdirectory.is_empty() {
+                format!("That repository already belongs to {}.", project.name)
+            } else {
+                format!(
+                    "{} in this repository already belongs to {}.",
+                    project.subdirectory, project.name
+                )
+            };
+            return Err(Fault::new("project_exists", message));
         }
         project.registration = Some(registration);
-        project.repo_path = repo_path.into();
+        project.repo_path = root;
         transaction.execute(
             "UPDATE projects SET registration=?1,repo_path=?3 WHERE id=?2",
             params![
@@ -738,12 +770,17 @@ fn project(
         )?;
         return Ok(project);
     }
+    let default_name = if subdirectory.is_empty() {
+        root.as_str()
+    } else {
+        subdirectory.as_str()
+    };
     let project = Project {
         registration: Some(registration),
         id: Uuid::new_v4().to_string(),
         name: name.map_or_else(
             || {
-                Path::new(repo_path)
+                Path::new(default_name)
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
@@ -751,22 +788,67 @@ fn project(
             },
             str::to_owned,
         ),
-        repo_path: repo_path.into(),
+        repo_path: root,
         created_at: now,
+        subdirectory,
     };
     transaction.execute(
-        "INSERT INTO projects(id,name,repo_path,created_at,registration) VALUES(?1,?2,?3,?4,?5)",
+        "INSERT INTO projects(id,name,repo_path,created_at,registration,subdirectory)
+         VALUES(?1,?2,?3,?4,?5,?6)",
         params![
             project.id,
             project.name,
             project.repo_path,
             project.created_at,
-            serde_json::to_string(&project.registration)?
+            serde_json::to_string(&project.registration)?,
+            project.subdirectory
         ],
     )?;
     layout::initialize_project(transaction, &project.id)?;
     hex_layout::project(transaction, &project.id, hex)?;
     Ok(project)
+}
+
+fn project_at(
+    connection: &Connection,
+    repo_path: &str,
+    subdirectory: &str,
+) -> Result<Option<Project>, Fault> {
+    Ok(connection
+        .query_row(
+            &format!(
+                "SELECT {PROJECT_FIELDS} FROM projects WHERE repo_path=?1 AND subdirectory=?2"
+            ),
+            params![repo_path, subdirectory],
+            read_project,
+        )
+        .optional()?)
+}
+
+/// Returns the project in `root` with the longest subdirectory that contains `prefix`.
+fn deepest_project(
+    connection: &Connection,
+    root: &str,
+    prefix: &str,
+) -> Result<Option<Project>, Fault> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {PROJECT_FIELDS} FROM projects WHERE repo_path=?1"
+    ))?;
+    let projects = statement
+        .query_map([root], read_project)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(projects
+        .into_iter()
+        .filter(|project| contains(&project.subdirectory, prefix))
+        .max_by_key(|project| project.subdirectory.len()))
+}
+
+/// Reports whether the project `subdirectory` holds the repository directory `prefix`.
+fn contains(subdirectory: &str, prefix: &str) -> bool {
+    subdirectory.is_empty()
+        || prefix
+            .strip_prefix(subdirectory)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn prepare_planned(
@@ -795,7 +877,7 @@ fn create(
     transaction: &Transaction<'_>,
     database_id: &str,
     draft: &TodoDraft,
-    territory: Option<(&str, Option<crate::core::layout::HexCell>)>,
+    territory: Option<Territory<'_>>,
     config: &crate::config::Config,
     mode: crate::core::models::ExecutionMode,
 ) -> Result<ResponseBody, Fault> {
@@ -805,8 +887,22 @@ fn create(
             .map_err(|message| Fault::new("validation", message))?;
     }
     let now = timestamp()?;
-    let project = project(transaction, &draft.repo_path, None, None, now, config)?;
-    if territory.is_some_and(|(id, _)| id != project.id) {
+    let scope = territory.as_ref().map_or(Scope::Containing, |territory| {
+        Scope::Territory(territory.subdirectory)
+    });
+    let project = project(
+        transaction,
+        &draft.repo_path,
+        scope,
+        None,
+        None,
+        now,
+        config,
+    )?;
+    if territory
+        .as_ref()
+        .is_some_and(|territory| territory.project_id != project.id)
+    {
         return Err(Fault::new(
             "repository",
             "The selected project's repository now resolves to a different project.",
@@ -852,7 +948,7 @@ fn create(
         transaction,
         &todo.id,
         &todo.project_id,
-        territory.and_then(|(_, hex)| hex),
+        territory.and_then(|territory| territory.hex),
     )?;
     record_change(
         transaction,
@@ -893,7 +989,15 @@ fn update(
         ));
     }
     let now = timestamp()?;
-    let project = project(transaction, &draft.repo_path, None, None, now, config)?;
+    let project = project(
+        transaction,
+        &draft.repo_path,
+        Scope::Containing,
+        None,
+        None,
+        now,
+        config,
+    )?;
     todo.planned = Some(prepare_planned(
         config,
         &project.repo_path,
@@ -1016,6 +1120,8 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
     })
 }
 
+const PROJECT_FIELDS: &str = "id,name,repo_path,created_at,registration,subdirectory";
+
 fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
     Ok(Project {
         registration: read_json(row, 4)?,
@@ -1023,7 +1129,16 @@ fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
         name: row.get(1)?,
         repo_path: row.get(2)?,
         created_at: row.get(3)?,
+        subdirectory: row.get(5)?,
     })
+}
+
+fn project_by_id(connection: &Connection, id: &str) -> rusqlite::Result<Project> {
+    connection.query_row(
+        &format!("SELECT {PROJECT_FIELDS} FROM projects WHERE id=?1"),
+        [id],
+        read_project,
+    )
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(
@@ -1076,8 +1191,9 @@ fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
 }
 
 fn projects(connection: &Connection) -> Result<Vec<Project>, Fault> {
-    let mut statement = connection
-        .prepare("SELECT id,name,repo_path,created_at,registration FROM projects ORDER BY rowid")?;
+    let mut statement = connection.prepare(&format!(
+        "SELECT {PROJECT_FIELDS} FROM projects ORDER BY rowid"
+    ))?;
     bounded_rows(statement.query_map([], read_project)?)
 }
 

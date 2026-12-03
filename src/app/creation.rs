@@ -582,6 +582,7 @@ mod tests {
             repo_path: "/fixture".into(),
             created_at: 1,
             registration: None,
+            subdirectory: String::new(),
         };
         let task: Todo = serde_json::from_value(json!({
             "id": "test-task", "project_id": project.id, "title": "Read the map",

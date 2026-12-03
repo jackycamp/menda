@@ -5,7 +5,7 @@ pub(super) mod interactive;
 mod lead;
 pub(super) use lead::{record_task_report, run, session, stop};
 
-use super::{Store, read_project, record_change, task_workspace, timestamp, todo};
+use super::{Store, project_by_id, record_change, task_workspace, timestamp, todo};
 use crate::core::execution::{Dispatch, Execution, FixtureScenario, Phase, Spec, Update};
 use crate::core::models::{ExecutionMode, TodoStatus};
 use crate::ipc::{Change, Fault, ResponseBody, Todo};
@@ -184,11 +184,7 @@ fn persist(
             task.id
         ],
     )?;
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&task.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(transaction, &task.project_id)?;
     record_change(
         transaction,
         database,

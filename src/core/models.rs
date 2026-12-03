@@ -41,6 +41,9 @@ pub(crate) struct Project {
     pub(crate) name: String,
     pub(crate) repo_path: String,
     pub(crate) created_at: i64,
+    /// The project's directory relative to `repo_path`; empty for the whole repository.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) subdirectory: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

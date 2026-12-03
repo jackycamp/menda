@@ -2,7 +2,7 @@
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::{Store, cursor, read_project, record_change, timestamp, todo};
+use super::{Store, cursor, project_by_id, record_change, timestamp, todo};
 use crate::core::models::TodoStatus;
 use crate::core::settings::WorkspaceMode;
 use crate::core::workspace::{Managed, State};
@@ -93,11 +93,7 @@ impl Store {
         }
         task.validate_supervised_start()
             .map_err(|message| Fault::new("validation", message))?;
-        let project = transaction.query_row(
-            "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-            [&task.project_id],
-            read_project,
-        )?;
+        let project = project_by_id(&transaction, &task.project_id)?;
         let mut effective = self.config.planned(
             &project.repo_path,
             task.planned.as_ref().map(|p| p.base_branch_choice.as_str()),
@@ -260,11 +256,7 @@ fn current(
     database: &str,
     todo: Todo,
 ) -> Result<ResponseBody, Fault> {
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&todo.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(transaction, &todo.project_id)?;
     Ok(ResponseBody::Mutation {
         change: Box::new(Change { project, todo }),
         cursor: cursor(transaction, database)?,
@@ -295,11 +287,7 @@ fn persist(
             serde_json::to_value(task.status)?.as_str()
         ],
     )?;
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&task.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(transaction, &task.project_id)?;
     record_change(
         transaction,
         database,

@@ -32,6 +32,24 @@ pub(crate) fn inspect(path: &str, choice: &str) -> Result<(String, Registration)
     Ok((root_string, branch(&root, choice)?))
 }
 
+/// Returns the directory of `path` relative to its working tree root, without a trailing
+/// slash. The result is empty at the root.
+pub(crate) fn prefix(path: &str) -> Result<String, Fault> {
+    let path = Path::new(path).canonicalize().map_err(|error| {
+        Fault::new(
+            "repository",
+            format!("cannot open repository {path:?}: {error}"),
+        )
+    })?;
+    let prefix = run(&path, &["rev-parse", "--show-prefix"])?.ok_or_else(|| {
+        Fault::new(
+            "repository",
+            "select a Git working repository; bare repositories are unsupported",
+        )
+    })?;
+    Ok(prefix.trim_end_matches('/').to_owned())
+}
+
 pub(crate) fn branch(root: &Path, choice: &str) -> Result<Registration, Fault> {
     let current = match run(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])? {
         Some(current) => Some(current),
@@ -237,5 +255,27 @@ mod tests {
             before,
             git(&["for-each-ref", "--format=%(refname) %(objectname)"])
         );
+    }
+
+    #[test]
+    fn prefix_is_relative_to_the_root_without_a_trailing_slash() {
+        let directory = tempfile::tempdir().expect("fixture repository");
+        let status = Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(directory.path())
+            .status()
+            .expect("fixture Git");
+        assert!(status.success());
+        let nested = directory.path().join("apps").join("web");
+        std::fs::create_dir_all(&nested).expect("untracked subdirectory");
+        let text = |path: &Path| path.to_str().expect("UTF-8 path").to_owned();
+
+        assert_eq!(prefix(&text(directory.path())).expect("root"), "");
+        assert_eq!(prefix(&text(&nested)).expect("nested"), "apps/web");
+        assert_eq!(
+            prefix(&format!("{}/apps/web/../web/", text(directory.path()))).expect("aliased"),
+            "apps/web"
+        );
+        assert!(prefix(&text(&directory.path().join("missing"))).is_err());
     }
 }

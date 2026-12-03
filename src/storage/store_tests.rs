@@ -599,3 +599,166 @@ fn stale_or_unproven_tasks_cannot_be_deleted_and_write_failure_is_atomic() {
         None
     );
 }
+
+/// Creates `apps/web` and `apps/api` in the fixture repository and returns its path.
+fn monorepo(directory: &Path) -> PathBuf {
+    let repo = PathBuf::from(draft(directory).repo_path);
+    for subdirectory in ["apps/web/src", "apps/api", "apps/webapp", "docs", "tools"] {
+        std::fs::create_dir_all(repo.join(subdirectory)).expect("fixture subdirectory");
+    }
+    repo
+}
+
+fn register(
+    store: &mut Store,
+    path: &Path,
+    name: Option<&str>,
+    hex: Option<crate::core::layout::HexCell>,
+) -> Result<Project, Fault> {
+    let operation = Operation::RegisterProject {
+        repo_path: path.to_string_lossy().into_owned(),
+        name: name.map(str::to_owned),
+        hex,
+    };
+    match store.handle(&request(&Uuid::new_v4().to_string(), operation))? {
+        ResponseBody::Project { project, .. } => Ok(*project),
+        other => panic!("expected a project, got {other:?}"),
+    }
+}
+
+fn saved_change(store: &mut Store, operation: Operation) -> Change {
+    match store
+        .handle(&request(&Uuid::new_v4().to_string(), operation))
+        .expect("save the task")
+    {
+        ResponseBody::Mutation { change, .. } => *change,
+        other => panic!("expected a mutation, got {other:?}"),
+    }
+}
+
+fn create_at(store: &mut Store, directory: &Path, path: &Path) -> Change {
+    let mut draft = draft(directory);
+    draft.repo_path = path.to_string_lossy().into_owned();
+    saved_change(store, Operation::CreateTodo { draft })
+}
+
+#[test]
+fn root_and_subdirectory_projects_share_one_repository() {
+    let directory = tempfile::tempdir().expect("temporary data");
+    let repo = monorepo(directory.path());
+    let mut store = Store::open(&directory.path().join("db")).expect("open database");
+
+    let web = register(&mut store, &repo.join("apps/web"), None, None).expect("web");
+    let api = register(&mut store, &repo.join("apps/api"), None, None).expect("api");
+    let whole = register(&mut store, &repo, None, None).expect("whole repository");
+    let apps = register(&mut store, &repo.join("apps"), None, None).expect("parent");
+
+    let root = repo.canonicalize().expect("canonical root");
+    for (project, subdirectory, name) in [
+        (&web, "apps/web", "web"),
+        (&api, "apps/api", "api"),
+        (&whole, "", "repo"),
+        (&apps, "apps", "apps"),
+    ] {
+        assert_eq!(Path::new(&project.repo_path), root);
+        assert_eq!(
+            (project.subdirectory.as_str(), project.name.as_str()),
+            (subdirectory, name)
+        );
+    }
+    let ids: std::collections::BTreeSet<_> = projects(&store.connection)
+        .expect("projects")
+        .into_iter()
+        .map(|project| project.id)
+        .collect();
+    assert_eq!(ids.len(), 4, "each subdirectory has its own project");
+    assert_eq!(
+        serde_json::to_value(&whole).expect("project JSON")["subdirectory"],
+        serde_json::Value::Null,
+        "a whole-repository project keeps its earlier JSON form"
+    );
+}
+
+#[test]
+fn registering_a_subdirectory_again_keeps_one_project() {
+    let directory = tempfile::tempdir().expect("temporary data");
+    let repo = monorepo(directory.path());
+    let mut store = Store::open(&directory.path().join("db")).expect("open database");
+    let web = register(&mut store, &repo.join("apps/web"), Some("Web"), None).expect("web");
+
+    let renamed = register(&mut store, &repo.join("apps/web"), Some("Other"), None)
+        .expect_err("a different name is a second project");
+    assert_eq!(renamed.code, "project_exists");
+    assert_eq!(
+        renamed.message,
+        "apps/web in this repository already belongs to Web."
+    );
+    let placed = register(&mut store, &repo.join("apps/web/"), None, Some((9, 9)))
+        .expect_err("a new hex is a second project");
+    assert_eq!(placed.code, "project_exists");
+    assert_eq!(
+        register(&mut store, &repo.join("apps/web"), None, None).expect("retry"),
+        web
+    );
+    assert_eq!(
+        register(&mut store, &repo.join("apps/web"), Some("Web"), None).expect("same name"),
+        web
+    );
+    assert_eq!(projects(&store.connection).expect("projects").len(), 1);
+}
+
+#[test]
+fn task_paths_use_the_project_with_the_longest_matching_subdirectory() {
+    let directory = tempfile::tempdir().expect("temporary data");
+    let repo = monorepo(directory.path());
+    let mut store = Store::open(&directory.path().join("db")).expect("open database");
+    let web = register(&mut store, &repo.join("apps/web"), None, None).expect("web");
+
+    let inside = create_at(&mut store, directory.path(), &repo.join("apps/web/src"));
+    assert_eq!(inside.project, web);
+    assert_eq!(inside.todo.project_id, web.id);
+
+    let sibling = create_at(&mut store, directory.path(), &repo.join("apps/webapp"));
+    assert_eq!(sibling.project.subdirectory, "apps/webapp");
+    assert_eq!(sibling.project.name, "webapp");
+
+    let whole = register(&mut store, &repo, None, None).expect("whole repository");
+    let outside = create_at(&mut store, directory.path(), &repo.join("tools"));
+    assert_eq!(outside.project, whole);
+
+    let mut moved = draft(directory.path());
+    moved.repo_path = repo.join("apps/web").to_string_lossy().into_owned();
+    let updated = saved_change(
+        &mut store,
+        Operation::UpdateTodo {
+            id: outside.todo.id.clone(),
+            expected_revision: outside.todo.revision,
+            draft: moved,
+        },
+    );
+    assert_eq!(updated.todo.project_id, web.id);
+    assert_eq!(projects(&store.connection).expect("projects").len(), 3);
+}
+
+#[test]
+fn territory_task_in_a_subdirectory_project_stays_in_that_project() {
+    let directory = tempfile::tempdir().expect("temporary data");
+    let repo = monorepo(directory.path());
+    let mut store = Store::open(&directory.path().join("db")).expect("open database");
+    let whole = register(&mut store, &repo, None, None).expect("whole repository");
+    let web = register(&mut store, &repo.join("apps/web"), None, None).expect("web");
+
+    for project in [&web, &whole] {
+        let change = saved_change(
+            &mut store,
+            Operation::CreateTerritoryTask {
+                project_id: project.id.clone(),
+                title: String::new(),
+                objective: String::new(),
+                hex: None,
+            },
+        );
+        assert_eq!(&change.project, project);
+        assert_eq!(change.todo.project_id, project.id);
+    }
+}
