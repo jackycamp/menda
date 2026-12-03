@@ -11,7 +11,6 @@ use crate::paths::AppPaths;
 
 use super::Sessions;
 
-/// Tallest height of the reported output list before it scrolls.
 const OUTPUTS_HEIGHT: f32 = 140.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,8 +88,6 @@ impl Results {
         };
         match result {
             Ok(page) => {
-                // The minimum keeps the list height when the task menu is short.
-                // The task menu then scrolls. A short list still fits its rows.
                 egui::ScrollArea::vertical()
                     .id_salt(("task-outputs", &self.task_id, key.before()))
                     .max_height(OUTPUTS_HEIGHT)
@@ -195,7 +192,6 @@ mod tests {
     use crate::app::map::task_panel;
     use eframe::egui::{Context, Pos2, RawInput, Rect, vec2};
 
-    /// Return the height of a 20-output list, with 600 points of other content above it in the task menu when `in_menu` is true.
     fn list_height(in_menu: bool) -> f32 {
         let directory = tempfile::tempdir().expect("private output data");
         let paths = AppPaths::prepare(&directory.path().join("data")).expect("output paths");
@@ -228,7 +224,6 @@ mod tests {
             results.show(ui, 1, &paths, &mut terminals);
             height = ui.cursor().top() - top;
         };
-        // A fitted task menu takes some frames to reach its size.
         for _ in 0..8 {
             let _ = ctx.run(
                 RawInput {

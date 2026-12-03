@@ -197,7 +197,6 @@ fn open_task_menu(ctx: &UiContext, app: &mut App) -> Rect {
     settle(ctx, app)
 }
 
-/// Run frames until the fitted task menu reaches its new size, and return its rect.
 fn settle(ctx: &UiContext, app: &mut App) -> Rect {
     for _ in 0..3 {
         frame(ctx, app, Vec::new());
@@ -205,10 +204,6 @@ fn settle(ctx: &UiContext, app: &mut App) -> Rect {
     task_menu_rect(ctx)
 }
 
-// Expected task menu geometry on the 1200 x 810 test screen:
-// - The default gap to the bottom-right corner is 18, so the corner is at (1182, 792).
-// - The margin and the border add 2 * (14 + 1) = 30 to each inner size.
-// - Inner widths are 322 by default and 300 to 760 after a resize. The smallest inner height is 64.
 const MENU_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
 
 #[test]
@@ -293,7 +288,6 @@ fn task_menu_resizes_from_its_left_and_top_edges() {
 fn dragging_the_task_menu_background_moves_only_the_menu() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = map_fixture(&directory);
-    // The objective overflows the menu, so the menu content scrolls.
     app.map.world.tasks[0].objective = "Step\n".repeat(80);
     let ctx = UiContext::default();
     let start = open_task_menu(&ctx, &mut app);
@@ -332,7 +326,6 @@ fn terminal_panel_stays_in_the_corner_after_the_menu_moves() {
         task_menu_rect(&ctx).right_bottom().distance(MENU_CORNER) > 100.0,
         "the menu moved away from the corner"
     );
-    // The first frame of a new area only measures its size.
     for _ in 0..2 {
         let _ = ctx.run(
             RawInput {

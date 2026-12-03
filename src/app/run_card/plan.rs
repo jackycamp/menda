@@ -14,13 +14,9 @@ struct View {
 }
 type Load = Result<Option<View>>;
 type Markers = (i64, Option<i64>);
-/// Height of the inline plan graph before the user resizes it.
 const GRAPH_HEIGHT: f32 = 240.0;
-/// Smallest height of the inline plan graph.
 const MIN_GRAPH_HEIGHT: f32 = 80.0;
-/// Height of the strip that resizes the inline plan graph.
 const HANDLE_HEIGHT: f32 = 8.0;
-/// The plan state of one task. A task change resets it.
 #[derive(Default)]
 struct TaskPlan {
     task: String,
@@ -31,7 +27,6 @@ struct TaskPlan {
 }
 pub(super) struct Section {
     plan: TaskPlan,
-    /// The user keeps this height for all tasks in the session.
     graph_height: f32,
 }
 impl Default for Section {
@@ -134,8 +129,6 @@ impl Section {
                 }
                 let tallest = (ui.ctx().screen_rect().height() * 0.8).max(MIN_GRAPH_HEIGHT);
                 let target = self.graph_height.min(tallest);
-                // The minimum keeps the graph height when the task menu is short.
-                // The task menu then scrolls. A short graph still fits its content.
                 let shown = egui::ScrollArea::both()
                     .id_salt(("graph", id))
                     .max_height(target)
@@ -151,13 +144,10 @@ impl Section {
                             "panel",
                         )
                     });
-                // The viewport is taller than a short graph. Use the height on the screen.
                 let shown = shown.inner_rect.height().min(shown.content_size.y);
                 let mut height = shown;
                 let handle = graph_handle_id(id);
                 if height_handle(ui, handle, &mut height, MIN_GRAPH_HEIGHT..=tallest).dragged()
-                    // A short graph shows less than the kept height. Keep that height
-                    // unless the user drags the handle above the graph content.
                     && (height < shown || shown >= target - 0.5)
                 {
                     self.graph_height = height;
@@ -166,7 +156,6 @@ impl Section {
         egui::Window::new(header)
             .id(egui::Id::new(("expanded-plan", id)))
             .open(&mut self.plan.expanded)
-            // The task menu is a foreground window. Keep this window above it.
             .order(egui::Order::Foreground)
             .default_size(vec2(720.0, 480.0))
             .show(ui.ctx(), |ui| {
@@ -183,14 +172,9 @@ impl Section {
             });
     }
 }
-/// The stable ID of the inline graph height handle for a task.
 fn graph_handle_id(task: &str) -> egui::Id {
     egui::Id::new(("plan-graph-handle", task))
 }
-/// Draw a full-width strip that changes `height` when the user drags it.
-///
-/// The `range` must not be empty. The stable `id` keeps a drag alive when the
-/// content above the strip changes.
 fn height_handle(
     ui: &mut Ui,
     id: egui::Id,
@@ -272,16 +256,12 @@ mod tests {
         }
     }
 
-    /// Where a test shows the plan section.
     #[derive(Clone, Copy)]
     enum Host {
-        /// A central panel with no height limit.
         Panel,
-        /// The task menu, below 300 points of other content.
         TaskMenu,
     }
 
-    /// One plan section in its own egui context.
     struct Harness {
         ctx: Context,
         _directory: tempfile::TempDir,
@@ -291,7 +271,6 @@ mod tests {
         latest: Option<Markers>,
         size: egui::Vec2,
         host: Host,
-        /// The top of the section in the last frame.
         top: f32,
     }
 
@@ -310,7 +289,6 @@ mod tests {
                 host,
                 top: 0.0,
             };
-            // New areas measure their size in the first frames.
             for _ in 0..4 {
                 harness.frame(Vec::new());
             }
@@ -350,12 +328,10 @@ mod tests {
                 .rect
         }
 
-        /// The distance from the top of the section to the handle.
         fn handle_offset(&self) -> f32 {
             self.handle().top() - self.top
         }
 
-        /// Drag the handle by `offset` in two steps.
         fn drag_handle(&mut self, offset: f32) {
             let from = self.handle().center();
             let to = from + vec2(0.0, offset);
@@ -364,14 +340,12 @@ mod tests {
             self.frame(vec![Event::PointerMoved(from.lerp(to, 0.5))]);
             self.frame(vec![Event::PointerMoved(to)]);
             self.frame(vec![press(to, false)]);
-            // A fitted task menu takes some frames to reach its new size and position.
             for _ in 0..4 {
                 self.frame(Vec::new());
             }
         }
     }
 
-    /// A plan section for `task` with a loaded chain of `steps` steps.
     fn loaded_section(task: &str, steps: usize) -> Section {
         let steps: Vec<Step> = (0..steps)
             .map(|n| Step {
@@ -402,7 +376,6 @@ mod tests {
         }
     }
 
-    /// Run one frame with a handle in a 400 by 400 screen.
     fn handle_frame(ctx: &Context, id: egui::Id, height: &mut f32, events: Vec<Event>) {
         let _ = ctx.run(screen(vec2(400.0, 400.0), events), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -461,7 +434,6 @@ mod tests {
         harness.drag_handle(-1000.0);
         assert_eq!(harness.section.graph_height, MIN_GRAPH_HEIGHT);
         harness.drag_handle(1000.0);
-        // The tallest graph is 0.8 of the 800-point screen.
         assert_eq!(harness.section.graph_height, 640.0);
 
         harness.latest = None;
