@@ -39,7 +39,7 @@ impl Default for Section {
 }
 impl Section {
     /// Return `true` if the expanded plan window of task `id` is open.
-    pub(super) fn expanded(&self, id: &str) -> bool {
+    pub(super) fn is_expanded_for(&self, id: &str) -> bool {
         self.plan.expanded && self.plan.task == id
     }
 
@@ -350,7 +350,7 @@ mod tests {
                     ui.allocate_space(vec2(10.0, 300.0));
                 }
                 *top = ui.cursor().top();
-                if *inline || section.expanded(task) {
+                if *inline || section.is_expanded_for(task) {
                     section.sync(ui.ctx(), task, *latest, paths);
                 }
                 if *inline {
@@ -527,6 +527,22 @@ mod tests {
         assert!(shown, "the expanded plan does not need the inline plan");
         assert!(harness.section.plan.expanded);
 
+        harness.task = "other task";
+        for _ in 0..2 {
+            harness.frame(Vec::new());
+        }
+        let other = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new(("expanded-plan", "other task")),
+        );
+        let shown = harness.ctx.memory(|memory| {
+            let areas = memory.areas();
+            areas.is_visible(&layer) || areas.is_visible(&other)
+        });
+        assert!(!shown, "another task does not show this plan");
+        assert!(harness.section.is_expanded_for("task"));
+        harness.task = "task";
+
         let next = (1, Some(7));
         harness.latest = Some(next);
         harness.frame(Vec::new());
@@ -539,19 +555,9 @@ mod tests {
         harness.latest = None;
         harness.frame(Vec::new());
         assert!(
-            !harness.section.expanded("task"),
+            !harness.section.is_expanded_for("task"),
             "a task without a plan closes the window"
         );
-        harness.latest = Some(LATEST);
-
-        harness.task = "other task";
-        for _ in 0..2 {
-            harness.frame(Vec::new());
-        }
-        let shown = harness
-            .ctx
-            .memory(|memory| memory.areas().is_visible(&layer));
-        assert!(!shown, "another task does not show this plan");
     }
 
     #[test]

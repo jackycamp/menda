@@ -235,7 +235,7 @@ impl Card {
 
         // The plan loads only while Monitoring or its expanded window is shown.
         // The reported results load only while Outputs is shown.
-        if chosen == Tab::Monitoring || self.plan.expanded(id) {
+        if chosen == Tab::Monitoring || self.plan.is_expanded_for(id) {
             let markers = state.and_then(|state| {
                 state
                     .latest_workflow_id
