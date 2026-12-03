@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use support::{Daemon, request};
+use support::{Daemon, PROTOCOL_VERSION, request};
 
 const PROMPT: &str = "  Use $asd-ste.\nKeep \"quoted\" text, $HOME, and Unicode Ω intact.\n\n";
 
@@ -133,10 +133,10 @@ if reporting:
 
 fn create(daemon: &Daemon, request_id: &str, hex: [i32; 2]) -> Value {
     let mut client = daemon.client();
-    let project = client.call(&json!({"version":11,"request_id":"project","kind":"register_project","repo_path":daemon.repo_path()}));
+    let project = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"project","kind":"register_project","repo_path":daemon.repo_path()}));
     assert_eq!(project["kind"], "project", "{project}");
     let response = client.call(&json!({
-        "version":11,"request_id":request_id,"kind":"create_territory_task",
+        "version":PROTOCOL_VERSION,"request_id":request_id,"kind":"create_territory_task",
         "project_id":project["project"]["id"], "title":request_id, "hex":hex,
     }));
     assert_eq!(response["kind"], "mutation", "{response}");
@@ -144,7 +144,7 @@ fn create(daemon: &Daemon, request_id: &str, hex: [i32; 2]) -> Value {
 }
 
 fn run_request(task: &Value, key: &str, prompt: &str) -> Value {
-    json!({"version":11,"request_id":key,"kind":"run","id":task["id"],"expected_revision":task["revision"],"prompt":prompt})
+    json!({"version":PROTOCOL_VERSION,"request_id":key,"kind":"run","id":task["id"],"expected_revision":task["revision"],"prompt":prompt})
 }
 
 fn run(daemon: &Daemon, task: &Value, key: &str) -> Value {
@@ -155,9 +155,9 @@ fn run(daemon: &Daemon, task: &Value, key: &str) -> Value {
 }
 
 fn status(daemon: &Daemon, task: &Value) -> Value {
-    let response = daemon
-        .client()
-        .call(&json!({"version":11,"request_id":"task","kind":"get_todo","id":task["id"]}));
+    let response = daemon.client().call(
+        &json!({"version":PROTOCOL_VERSION,"request_id":"task","kind":"get_todo","id":task["id"]}),
+    );
     assert_eq!(response["kind"], "todo", "{response}");
     response["todo"].clone()
 }
@@ -186,7 +186,7 @@ fn running(daemon: &Daemon, task: &Value) -> Value {
 }
 
 fn session(daemon: &Daemon, task: &Value, run: &Value) -> Value {
-    daemon.client().call(&json!({"version":11,"request_id":"session","kind":"get_run_session","id":task["id"],"execution_id":run["id"]}))
+    daemon.client().call(&json!({"version":PROTOCOL_VERSION,"request_id":"session","kind":"get_run_session","id":task["id"],"execution_id":run["id"]}))
 }
 
 fn release(daemon: &Daemon, execution: &Value) {
@@ -223,7 +223,7 @@ fn task_map_keeps_process_start_evidence_across_failed_attempts() {
     release(&daemon, &active);
     wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
     let replay = client.call(
-        &json!({"version":11,"request_id":"start-event","kind":"subscribe","after":snapshot["cursor"]}),
+        &json!({"version":PROTOCOL_VERSION,"request_id":"start-event","kind":"subscribe","after":snapshot["cursor"]}),
     );
     let started = replay["events"]
         .as_array()
@@ -269,7 +269,7 @@ fn renaming_a_running_task_keeps_its_active_execution_and_placement() {
 
     let rename = |request_id, expected_revision, title| {
         json!({
-            "version":11, "request_id":request_id, "kind":"rename_todo",
+            "version":PROTOCOL_VERSION, "request_id":request_id, "kind":"rename_todo",
             "id":task["id"], "expected_revision":expected_revision, "title":title,
         })
     };
@@ -338,12 +338,13 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
     let task = create(&daemon, "Check a patch", [0, 0]);
     assert_eq!(task["objective"], "");
     let mut subscriber = daemon.client();
-    let before =
-        subscriber.call(&json!({"version":11,"request_id":"feed","kind":"subscribe","after":null}));
+    let before = subscriber.call(
+        &json!({"version":PROTOCOL_VERSION,"request_id":"feed","kind":"subscribe","after":null}),
+    );
     assert_eq!(before["kind"], "snapshot");
     let rejected = daemon.client().call(&run_request(&task, "blank", " \n "));
     assert_eq!(rejected["code"], "validation");
-    let old_start = daemon.client().call(&json!({"version":11,"request_id":"removed","kind":"start","id":task["id"],"expected_revision":task["revision"]}));
+    let old_start = daemon.client().call(&json!({"version":PROTOCOL_VERSION,"request_id":"removed","kind":"start","id":task["id"],"expected_revision":task["revision"]}));
     assert_eq!(old_start["code"], "invalid_request");
 
     let reserved = run(&daemon, &task, "literal");
@@ -414,7 +415,7 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
     assert_eq!(new_client.call(&request("ping", "after-close"))["pid"], pid);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let live = new_client.call(&json!({"version":11,"request_id":"live","kind":"read_log","execution_id":execution["id"],"stream":"stdout","offset":0,"limit":4096}));
+        let live = new_client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"live","kind":"read_log","execution_id":execution["id"],"stream":"stdout","offset":0,"limit":4096}));
         if live["text"]
             .as_str()
             .is_some_and(|text| text.contains("fixture work"))
@@ -440,7 +441,7 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
     assert_eq!(resumed["session_id"], execution["lead"]["session_id"]);
     assert_eq!(resumed["directory"], daemon.repo_path());
     let history = new_client.call(
-        &json!({"version":11,"request_id":"history","kind":"get_executions","id":task["id"]}),
+        &json!({"version":PROTOCOL_VERSION,"request_id":"history","kind":"get_executions","id":task["id"]}),
     );
     assert_eq!(history["executions"].as_array().expect("history").len(), 1);
     let connection = rusqlite::Connection::open(daemon.directory.path().join("menda.db"))
@@ -456,7 +457,7 @@ fn title_only_task_runs_literal_prompt_and_reconnects_with_logs_and_exact_sessio
     assert!(saved["workflow"].is_null());
     assert!(saved.get("latest_workflow_id").is_none());
     let plans = new_client.call(&json!({
-        "version":11,"request_id":"no-plan","kind":"get_task_workflows","id":task["id"],
+        "version":PROTOCOL_VERSION,"request_id":"no-plan","kind":"get_task_workflows","id":task["id"],
     }));
     assert_eq!(plans["kind"], "task_workflows");
     assert_eq!(plans["workflows"], json!([]));
@@ -469,8 +470,9 @@ fn command_reports_arrive_live_and_a_blocker_outlasts_a_successful_run() {
     let task = create(&daemon, "Report an outcome", [0, 0]);
     let other = create(&daemon, "Do not update this task", [0, 1]);
     let mut subscriber = daemon.client();
-    let initial = subscriber
-        .call(&json!({"version":11,"request_id":"reports","kind":"subscribe","after":null}));
+    let initial = subscriber.call(
+        &json!({"version":PROTOCOL_VERSION,"request_id":"reports","kind":"subscribe","after":null}),
+    );
     assert_eq!(initial["kind"], "snapshot", "{initial}");
     run(&daemon, &task, "report-run");
     let execution = running(&daemon, &task);
@@ -554,7 +556,7 @@ fn command_reports_arrive_live_and_a_blocker_outlasts_a_successful_run() {
     assert_eq!(saved["execution"]["phase"]["success"], true);
     let mut replay = daemon.client();
     let history = replay.call(
-        &json!({"version":11,"request_id":"replay","kind":"subscribe","after":initial["cursor"]}),
+        &json!({"version":PROTOCOL_VERSION,"request_id":"replay","kind":"subscribe","after":initial["cursor"]}),
     );
     let reports: Vec<_> = history["events"]
         .as_array()
@@ -576,7 +578,7 @@ fn stop_targets_the_saved_run_and_old_controls_cannot_stop_a_new_run() {
     let first = running(&daemon, &task);
     let stop = |task: &Value, execution: &Value, key: &str| {
         daemon.client().call(&json!({
-            "version":11,"request_id":key,"kind":"stop","id":task["id"],"execution_id":execution["id"]
+            "version":PROTOCOL_VERSION,"request_id":key,"kind":"stop","id":task["id"],"execution_id":execution["id"]
         }))
     };
     assert_eq!(stop(&other, &first, "wrong-owner")["code"], "not_found");
@@ -668,7 +670,7 @@ fn shutdown_marks_interruption_and_crash_fences_an_unconfirmed_writer() {
             assert!(cloned.success());
             let mut client = daemon.client();
             let saved = client.call(&json!({
-                "version":11,"request_id":"unrelated","kind":"create_todo",
+                "version":PROTOCOL_VERSION,"request_id":"unrelated","kind":"create_todo",
                 "draft":{"repo_path":path,"title":"Unrelated","objective":"Verify separate workspace"}
             }));
             assert_eq!(saved["kind"], "mutation", "{saved}");
@@ -705,7 +707,7 @@ fn large_prompts_keep_the_feed_compact_and_full_history_paged() {
     let mut history = Vec::new();
     for index in 0..9 {
         let created = client.call(&json!({
-            "version":11,"request_id":format!("task-{index}"),"kind":"create_territory_task",
+            "version":PROTOCOL_VERSION,"request_id":format!("task-{index}"),"kind":"create_territory_task",
             "project_id":root_task["project_id"],"title":format!("Prompt {index}"),
         }));
         assert_eq!(created["kind"], "mutation", "{created}");
@@ -742,7 +744,7 @@ fn large_prompts_keep_the_feed_compact_and_full_history_paged() {
     );
     let mut subscriber = daemon.client();
     let mut segment = subscriber.call(
-        &json!({"version":11,"request_id":"replay","kind":"subscribe","after":initial["cursor"]}),
+        &json!({"version":PROTOCOL_VERSION,"request_id":"replay","kind":"subscribe","after":initial["cursor"]}),
     );
     let mut published = 0;
     loop {
@@ -768,7 +770,7 @@ fn large_prompts_keep_the_feed_compact_and_full_history_paged() {
     let mut saved = Vec::new();
     let mut pages = 0;
     loop {
-        let page = client.call(&json!({"version":11,"request_id":"history","kind":"get_executions","id":root_task["id"],"after":after}));
+        let page = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"history","kind":"get_executions","id":root_task["id"],"after":after}));
         assert_eq!(page["kind"], "executions");
         for entry in page["executions"].as_array().expect("history page") {
             assert_eq!(entry["spec"]["prompt"], prompt);
@@ -783,16 +785,16 @@ fn large_prompts_keep_the_feed_compact_and_full_history_paged() {
     }
     assert!(pages > 1);
     assert_eq!(saved, history);
-    let exact = client.call(&json!({"version":11,"request_id":"exact","kind":"get_execution","id":root_task["id"],"execution_id":history[0]}));
+    let exact = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"exact","kind":"get_execution","id":root_task["id"],"execution_id":history[0]}));
     assert_eq!(exact["execution"]["spec"]["prompt"], prompt);
-    let preview = client.call(&json!({"version":11,"request_id":"preview","kind":"read_preview","id":root_task["id"],"execution_id":history[0]}));
+    let preview = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"preview","kind":"read_preview","id":root_task["id"],"execution_id":history[0]}));
     assert_eq!(preview["kind"], "preview", "{preview}");
     assert_eq!(preview["preview"]["text"], "Fixture reply.");
     let other = tasks
         .iter()
         .find(|task| task["id"] != root_task["id"])
         .expect("other task");
-    let wrong_owner = client.call(&json!({"version":11,"request_id":"invalid-preview","kind":"read_preview","id":other["id"],"execution_id":history[0]}));
+    let wrong_owner = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"invalid-preview","kind":"read_preview","id":other["id"],"execution_id":history[0]}));
     assert_eq!(wrong_owner["code"], "not_found");
     daemon.stop();
 }
@@ -825,8 +827,8 @@ fn output_reports_save_paged_task_results_from_the_actual_worktree() {
     let worktree = worktree.canonicalize().expect("canonical linked worktree");
 
     let mut subscriber = daemon.client();
-    let initial =
-        subscriber.call(&json!({"version":11,"request_id":"outputs-feed","kind":"subscribe"}));
+    let initial = subscriber
+        .call(&json!({"version":PROTOCOL_VERSION,"request_id":"outputs-feed","kind":"subscribe"}));
     assert_eq!(initial["kind"], "snapshot");
     run(&daemon, &task, "report-outputs");
     let execution = running(&daemon, &task);
@@ -861,7 +863,7 @@ fn output_reports_save_paged_task_results_from_the_actual_worktree() {
         "running"
     );
     let mut client = daemon.client();
-    let first = client.call(&json!({"version":11,"request_id":"outputs-newest","kind":"get_task_outputs","id":task["id"]}));
+    let first = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"outputs-newest","kind":"get_task_outputs","id":task["id"]}));
     assert_eq!(first["kind"], "task_outputs");
     let entries = first["outputs"]
         .as_array()
@@ -878,7 +880,7 @@ fn output_reports_save_paged_task_results_from_the_actual_worktree() {
     );
     assert_eq!(file["run_id"], run_id);
     let before = first["next"].clone();
-    let last = client.call(&json!({"version":11,"request_id":"outputs-older","kind":"get_task_outputs","id":task["id"],"before":before}));
+    let last = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"outputs-older","kind":"get_task_outputs","id":task["id"],"before":before}));
     assert_eq!(
         last["outputs"][0]["output"],
         json!({"kind":"pr","url":"https://example.test/repo/pull/42"})
@@ -890,19 +892,19 @@ fn output_reports_save_paged_task_results_from_the_actual_worktree() {
     assert_eq!(last["outputs"].as_array().expect("older outputs").len(), 2);
     assert!(last["next"].is_null());
 
-    let foreign = client.call(&json!({"version":11,"request_id":"other-file","kind":"get_task_output","id":other["id"],"output_id":file["id"]}));
+    let foreign = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"other-file","kind":"get_task_output","id":other["id"],"output_id":file["id"]}));
     assert_eq!(foreign["code"], "not_found");
-    let empty = client.call(&json!({"version":11,"request_id":"other-outputs","kind":"get_task_outputs","id":other["id"]}));
+    let empty = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"other-outputs","kind":"get_task_outputs","id":other["id"]}));
     assert_eq!(empty["outputs"], json!([]));
     release(&daemon, &execution);
     let finished = wait(&daemon, &task, |run| run["phase"]["phase"] == "finished");
     assert_eq!(finished["phase"]["success"], true);
     daemon.stop();
     daemon.start();
-    let persisted = daemon.client().call(&json!({"version":11,"request_id":"outputs-restarted","kind":"get_task_outputs","id":task["id"]}));
+    let persisted = daemon.client().call(&json!({"version":PROTOCOL_VERSION,"request_id":"outputs-restarted","kind":"get_task_outputs","id":task["id"]}));
     assert_eq!(persisted["outputs"], first["outputs"]);
     assert_eq!(persisted["next"], first["next"]);
-    let saved_file = daemon.client().call(&json!({"version":11,"request_id":"saved-file","kind":"get_task_output","id":task["id"],"output_id":file["id"]}));
+    let saved_file = daemon.client().call(&json!({"version":PROTOCOL_VERSION,"request_id":"saved-file","kind":"get_task_output","id":task["id"],"output_id":file["id"]}));
     assert_eq!(&saved_file["output"], file);
     assert_eq!(status(&daemon, &task)["latest_output_id"], markers[9]);
     daemon.stop();
@@ -960,12 +962,12 @@ fn workflow_reports_keep_revisions_run_history_and_results_without_scheduling() 
     let task = create(&daemon, "Optional workflow", [0, 0]);
     let other = create(&daemon, "Other task", [1, 0]);
     let mut subscriber = daemon.client();
-    let initial =
-        subscriber.call(&json!({"version":11,"request_id":"workflow-feed","kind":"subscribe"}));
+    let initial = subscriber
+        .call(&json!({"version":PROTOCOL_VERSION,"request_id":"workflow-feed","kind":"subscribe"}));
     assert_eq!(initial["kind"], "snapshot");
     let read_workflows = |daemon: &Daemon, task: &Value, before: Value| {
         let response = daemon.client().call(&json!({
-            "version":11,"request_id":"plans","kind":"get_task_workflows",
+            "version":PROTOCOL_VERSION,"request_id":"plans","kind":"get_task_workflows",
             "id":task["id"],"before":before,
         }));
         assert_eq!(response["kind"], "task_workflows", "{response}");
@@ -1004,7 +1006,7 @@ fn workflow_reports_keep_revisions_run_history_and_results_without_scheduling() 
     assert_eq!(first_session["session_id"], first_run["lead"]["session_id"]);
     let before_revision = status(&daemon, &task);
     let outputs_request = json!({
-        "version":11,"request_id":"retained-output","kind":"get_task_outputs","id":task["id"],
+        "version":PROTOCOL_VERSION,"request_id":"retained-output","kind":"get_task_outputs","id":task["id"],
     });
     let saved_outputs = daemon.client().call(&outputs_request);
     assert_eq!(
@@ -1069,7 +1071,7 @@ fn workflow_reports_keep_revisions_run_history_and_results_without_scheduling() 
     );
     assert_eq!(session(&daemon, &task, &first_run), first_session);
     let history = daemon.client().call(&json!({
-        "version":11,"request_id":"workflow-runs","kind":"get_executions","id":task["id"],
+        "version":PROTOCOL_VERSION,"request_id":"workflow-runs","kind":"get_executions","id":task["id"],
     }));
     let runs = history["executions"].as_array().expect("run history");
     assert_eq!(
@@ -1085,7 +1087,7 @@ fn workflow_reports_keep_revisions_run_history_and_results_without_scheduling() 
 fn early_interactive_report_waits_for_process_registration() {
     let mut daemon = harness();
     let task = create(&daemon, "Register the terminal", [0, 0]);
-    let launch=daemon.client().call(&json!({"version":11,"kind":"start_interactive","request_id":"launch","id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
+    let launch=daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"start_interactive","request_id":"launch","id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
     let id = launch["execution_id"].as_str().unwrap();
     let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_menda"))
         .args(["task", "update", "Ready"])
@@ -1099,7 +1101,7 @@ fn early_interactive_report_waits_for_process_registration() {
     std::thread::sleep(Duration::from_millis(220));
     assert!(cli.try_wait().unwrap().is_none());
     assert!(status(&daemon, &task)["task_report"].is_null());
-    daemon.client().call(&json!({"version":11,"kind":"interactive_started","request_id":"registered","execution_id":id,"pid":std::process::id()}));
+    daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"interactive_started","request_id":"registered","execution_id":id,"pid":std::process::id()}));
     assert!(cli.wait().unwrap().success());
     assert_eq!(
         status(&daemon, &task)["task_report"]["status"]["message"],
@@ -1157,16 +1159,16 @@ fn interactive_state_keeps_newer_signals_and_final_exit_status() {
     let mut daemon = harness();
     let task = create(&daemon, "Session status", [0, 0]);
     for (code, state) in [(0, "finished"), (3, "failed")] {
-        let launch=daemon.client().call(&json!({"version":11,"kind":"start_interactive","request_id":format!("launch-{code}"),"id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
+        let launch=daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"start_interactive","request_id":format!("launch-{code}"),"id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
         let id = &launch["execution_id"];
-        daemon.client().call(&json!({"version":11,"kind":"interactive_started","request_id":format!("started-{code}"),"execution_id":id,"pid":std::process::id()}));
-        daemon.client().call(&json!({"version":11,"kind":"session_event","request_id":format!("wait-{code}"),"execution_id":id,"state":"waiting"}));
-        daemon.client().call(&json!({"version":11,"kind":"session_event","request_id":format!("late-enter-{code}"),"execution_id":id,"state":"working","observed_at":1}));
+        daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"interactive_started","request_id":format!("started-{code}"),"execution_id":id,"pid":std::process::id()}));
+        daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"session_event","request_id":format!("wait-{code}"),"execution_id":id,"state":"waiting"}));
+        daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"session_event","request_id":format!("late-enter-{code}"),"execution_id":id,"state":"working","observed_at":1}));
         assert_eq!(
             status(&daemon, &task)["sessions"][0]["attention"],
             "waiting"
         );
-        daemon.client().call(&json!({"version":11,"kind":"interactive_exited","request_id":format!("exit-{code}"),"execution_id":id,"exit_code":code}));
+        daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"interactive_exited","request_id":format!("exit-{code}"),"execution_id":id,"exit_code":code}));
         assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], state);
     }
     daemon.stop();
@@ -1176,11 +1178,11 @@ fn interactive_state_keeps_newer_signals_and_final_exit_status() {
 fn provider_hook_command_updates_the_interactive_session() {
     let mut daemon = harness();
     let task = create(&daemon, "Review permission", [0, 0]);
-    let launch=daemon.client().call(&json!({"version":11,"kind":"start_interactive","request_id":"start","id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
+    let launch=daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"start_interactive","request_id":"start","id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
     let id = launch["execution_id"]
         .as_str()
         .expect("interactive execution");
-    daemon.client().call(&json!({"version":11,"kind":"interactive_started","request_id":"registered","execution_id":id,"pid":std::process::id()}));
+    daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"interactive_started","request_id":"registered","execution_id":id,"pid":std::process::id()}));
     for state in ["working", "waiting", "idle"] {
         let reply = std::process::Command::new(env!("CARGO_BIN_EXE_menda"))
             .args(["session", "event", state])
@@ -1245,7 +1247,7 @@ fn reported_steps_follow_the_task_across_plan_revisions() {
         .join(execution["id"].as_str().unwrap());
     let graph = || {
         daemon.client().call(
-            &json!({"version":11,"request_id":"graph","kind":"get_task_plan","id":task["id"]}),
+            &json!({"version":PROTOCOL_VERSION,"request_id":"graph","kind":"get_task_plan","id":task["id"]}),
         )["graph"]
             .clone()
     };
