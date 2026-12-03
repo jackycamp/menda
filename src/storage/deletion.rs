@@ -141,7 +141,6 @@ fn release(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Confirms that a task can leave the map and releases its proven reservation.
 fn prepare_removal(
     transaction: &Transaction<'_>,
     id: &str,
@@ -201,7 +200,7 @@ pub(super) fn delete(
     })
 }
 
-/// Rows that refer to a task, in an order that satisfies foreign keys.
+// Order satisfies foreign keys.
 const PURGED_ROWS: &[&str] = &[
     "DELETE FROM approval_decisions WHERE workstream_id=?1",
     "DELETE FROM review_snapshots WHERE workstream_id=?1",
@@ -223,11 +222,7 @@ const PURGED_ROWS: &[&str] = &[
     "DELETE FROM tasks WHERE id=?1",
 ];
 
-/// Removes every saved record of a stopped task. Git worktrees and branches stay on disk.
-///
-/// The deletion event has no task reference, so it outlives the purge and tells
-/// subscribers to remove the task. The task's artifacts move to a tombstone, which
-/// the caller discards after commit. Dropping the tombstone puts them back.
+// The deletion event has no task reference, so it outlives the purge and tells subscribers.
 pub(super) fn purge(
     transaction: &Transaction<'_>,
     database_id: &str,
@@ -250,7 +245,6 @@ pub(super) fn purge(
 
 const TOMBSTONE_PREFIX: &str = ".purged-";
 
-/// Artifacts of a purged task, moved aside until the purge commits.
 pub(super) struct Tombstone {
     original: PathBuf,
     moved: PathBuf,
@@ -258,7 +252,6 @@ pub(super) struct Tombstone {
 }
 
 impl Tombstone {
-    /// Moves the artifacts aside. Returns `None` when the task has no artifacts.
     fn new(original: PathBuf, id: &str) -> Result<Option<Self>, Fault> {
         let moved =
             original.with_file_name(format!("{TOMBSTONE_PREFIX}{id}-{}", uuid::Uuid::new_v4()));
@@ -279,8 +272,6 @@ impl Tombstone {
         }
     }
 
-    /// Removes the artifacts after the purge commits. A failure is logged, and the
-    /// startup sweep removes the tombstone later.
     pub(super) fn discard(mut self) {
         self.committed = true;
         remove_tombstone(&self.moved);
@@ -310,7 +301,6 @@ fn remove_tombstone(path: &Path) {
     }
 }
 
-/// Returns the task ID in a tombstone name `.purged-<id>-<uuid>`.
 fn tombstone_task(name: &str) -> Option<&str> {
     let rest = name.strip_prefix(TOMBSTONE_PREFIX)?;
     let (id, suffix) = rest.split_at_checked(rest.len().checked_sub(37)?)?;
@@ -318,13 +308,7 @@ fn tombstone_task(name: &str) -> Option<&str> {
     (!id.is_empty() && uuid::Uuid::try_parse(suffix).is_ok()).then_some(id)
 }
 
-/// Resolves tombstones that an earlier purge left behind.
-///
-/// A purge can stop between its rename and its commit. Then the task still exists,
-/// so the sweep asks the database before it removes anything:
-/// - No task row: the purge committed, so the sweep removes the tombstone.
-/// - A task row and no artifacts directory: the sweep puts the tombstone back.
-/// - Otherwise the sweep logs the case and keeps the tombstone.
+// A crash between rename and commit leaves a tombstone for a live task, so check the database first.
 pub(super) fn sweep_purged(connection: &rusqlite::Connection, root: &Path) {
     let Ok(entries) = std::fs::read_dir(root.join("artifacts")) else {
         return;

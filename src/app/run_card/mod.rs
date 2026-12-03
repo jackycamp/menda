@@ -47,7 +47,6 @@ struct Draft {
     error: Option<String>,
 }
 
-/// The daemon's answer to a task card command.
 enum Reply {
     Saved(State),
     Deleted,
@@ -66,12 +65,10 @@ pub(super) struct Card {
     command: Option<Command>,
     reported: Option<reported::Results>,
     plan: plan::Section,
-    /// The task whose delete choices are open.
     confirm_delete: Option<String>,
 }
 
 impl Card {
-    /// Applies a finished command and returns the ID of a task that the daemon deleted.
     pub fn sync(&mut self) -> Option<String> {
         let command = self.command.as_ref()?;
         let reply = match command.reply.try_recv() {
@@ -266,7 +263,6 @@ impl Card {
     }
 }
 
-/// Shows the Delete button, or the delete choices after the user clicks it.
 fn delete_controls(
     ui: &mut Ui,
     confirm: &mut Option<String>,

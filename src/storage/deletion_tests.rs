@@ -462,7 +462,6 @@ fn purge(task: &Todo) -> Request {
     )
 }
 type Rows = Vec<Vec<rusqlite::types::Value>>;
-/// Every table column that refers to a task, read from the schema.
 fn task_columns(store: &Store) -> Vec<(String, String)> {
     let mut columns: Vec<(String, String)> = store
         .connection
@@ -493,7 +492,6 @@ fn rows(store: &Store, table: &str, column: &str, id: &str) -> Rows {
         .collect::<Result<_, _>>()
         .expect("read rows")
 }
-/// Saved rows of a task in each table, without empty tables.
 fn task_rows(store: &Store, id: &str) -> Vec<(String, Rows)> {
     task_columns(store)
         .into_iter()
@@ -527,7 +525,6 @@ fn saved_requests(store: &Store, id: &str) -> Vec<String> {
         .collect::<Result<_, _>>()
         .expect("request IDs")
 }
-/// Saves one stopped run with every kind of record that refers to a task.
 fn record_history(store: &Store, task: &Todo) -> PathBuf {
     let artifacts = store.root.join("artifacts").join(&task.id);
     let run_id = format!("{}-run", task.id);
@@ -605,7 +602,6 @@ fn other_task(store: &mut Store, root: &std::path::Path) -> Todo {
     };
     change.todo
 }
-/// Restores a directory's permissions when a test ends, even after a failed assertion.
 struct Locked(PathBuf);
 impl Locked {
     fn new(path: PathBuf) -> Option<Self> {
@@ -869,7 +865,6 @@ fn purge_succeeds_when_removal_fails_and_startup_removes_the_tombstone() {
     assert_eq!(task_rows(&store, &task.id), vec![]);
     assert!(!artifacts.exists());
     let [tombstone] = tombstones(root.path()).try_into().expect("one tombstone");
-    // The locked directory moved into the tombstone, so unlock it there.
     drop(Locked(tombstone.join("executions")));
     drop(locked);
     drop(store);
@@ -883,7 +878,6 @@ fn startup_restores_the_tombstone_of_a_task_that_still_exists() {
     let task = prepare(&mut store, &task);
     let artifacts = record_history(&store, &task);
     let log = format!("executions/{}-run/stdout.log", task.id);
-    // A crash between the rename and the commit leaves this state.
     let tombstone =
         root.path()
             .join("artifacts")
@@ -898,7 +892,6 @@ fn startup_restores_the_tombstone_of_a_task_that_still_exists() {
         "private output"
     );
 
-    // When both copies exist, the sweep keeps the tombstone for inspection.
     fs::create_dir(&tombstone).expect("second copy");
     drop(store);
     Store::open(&root.path().join("db")).expect("reopen again");

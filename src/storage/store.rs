@@ -661,11 +661,7 @@ impl Store {
     }
 }
 
-/// Returns the directory that holds a task's run artifacts.
-///
-/// The task ID must be one plain file name, so the path stays inside `artifacts`.
-/// The ID must not start with '.', so a task directory never has the name of a
-/// purge tombstone (`.purged-*`).
+// Rejecting a leading '.' keeps task directories apart from `.purged-*` tombstones.
 pub(crate) fn task_artifacts(root: &Path, id: &str) -> Result<PathBuf, Fault> {
     let mut parts = Path::new(id).components();
     match (parts.next(), parts.next()) {

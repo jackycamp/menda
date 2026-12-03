@@ -171,7 +171,6 @@ pub(crate) enum Operation {
         id: String,
         expected_revision: i64,
     },
-    /// Removes every saved record and artifact of a stopped task.
     PurgeTodo {
         id: String,
         expected_revision: i64,
