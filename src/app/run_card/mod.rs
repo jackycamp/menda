@@ -11,6 +11,7 @@ use eframe::egui::{self, Ui};
 use egui_phosphor::regular;
 
 use crate::core::execution::{Kind, Summary};
+use crate::core::settings::Provider;
 use crate::ipc::{Operation, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
@@ -211,13 +212,17 @@ impl Card {
             .filter(|(selected, _)| selected == id)
             .map(|(_, state)| state);
         let latest = state.and_then(|state| state.latest.as_ref());
-        let command_for_task = self
-            .command
-            .as_ref()
-            .is_some_and(|command| command.task_id == id);
-        let draft = self.drafts.entry(id.to_owned()).or_default();
         let pending = self.command.is_some();
-        let ready = connected && !pending && latest.is_none_or(|run| run.phase.stopped());
+        let selected = Selected {
+            id,
+            title,
+            state,
+            connected,
+            pending,
+            ready: connected && !pending && latest.is_none_or(|run| run.phase.stopped()),
+            paths,
+        };
+        let draft = self.drafts.entry(id.to_owned()).or_default();
         status_strip(ui, connected, latest.is_some(), pending, draft);
         if state.and_then(|state| state.latest_output_id).is_none()
             || self
@@ -229,107 +234,32 @@ impl Card {
         }
 
         // The plan and the reported results load only while their tab is shown.
-        let mut operation = None;
-        match chosen {
+        let operation = match chosen {
             Tab::Overview => {
-                if state.is_some() && !command_for_task {
-                    terminals.manual_buttons(ui, id, paths, title, latest.is_none());
-                    ui.separator();
-                }
-                ui.label("Prompt");
-                ui.add_enabled(
-                    !pending,
-                    egui::TextEdit::multiline(&mut draft.prompt)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Enter a prompt for Codex"),
-                );
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            ready && !draft.prompt.trim().is_empty(),
-                            egui::Button::new("Run"),
-                        )
-                        .clicked()
-                        && let Some(state) = state
-                    {
-                        operation = Some(Operation::Run {
-                            id: id.to_owned(),
-                            expected_revision: state.revision,
-                            prompt: draft.prompt.clone(),
-                        });
-                    }
-                    if let Some(run) = latest.filter(|run| run.phase.active())
-                        && ui
-                            .add_enabled(
-                                connected && !pending && !run.cancellation_requested,
-                                egui::Button::new("Stop"),
-                            )
-                            .clicked()
-                    {
-                        operation = Some(Operation::Stop {
-                            id: id.to_owned(),
-                            execution_id: run.id.clone(),
-                        });
-                    }
-                });
+                let launchers = self
+                    .command
+                    .as_ref()
+                    .is_none_or(|command| command.task_id != id);
+                overview(ui, &selected, draft, launchers, terminals)
             }
             Tab::Monitoring => {
-                let mut empty = true;
-                let sessions = state.map_or(&[][..], |state| state.sessions.as_slice());
-                for session in sessions {
-                    if connected
-                        && session.kind == Kind::Interactive
-                        && !session.active
-                        && session.resumable
-                    {
-                        let provider = match session.provider {
-                            crate::core::settings::Provider::Codex => "Codex",
-                            crate::core::settings::Provider::Claude => "Claude Code",
-                        };
-                        let short_id: String = session.id.chars().take(8).collect();
-                        let label = format!("Resume {provider} session {short_id}");
-                        terminals.task_button(ui, id, &session.id, paths, title, &label);
-                        empty = false;
-                    }
-                }
-                let markers = state.and_then(|state| {
-                    state
-                        .latest_workflow_id
-                        .map(|workflow| (workflow, state.latest_step_event_id))
-                });
-                empty &= markers.is_none();
-                self.plan.show(ui, id, markers, paths);
-                if connected
-                    && let Some(run) = latest
-                    && run.phase.stopped()
-                    && run.session_id.is_some()
-                {
-                    terminals.task_button(ui, id, &run.id, paths, title, "Open agent session");
-                    empty = false;
-                }
-                if terminals.earlier_buttons(ui, id, latest.map(|run| run.id.as_str())) {
-                    empty = false;
-                }
-                if empty {
+                if !monitoring(ui, &selected, &mut self.plan, terminals) {
                     ui.label("No sessions or plan yet.");
                 }
+                None
             }
             Tab::Outputs => {
-                let editors = terminals.editor_buttons(ui, id);
-                if let Some(latest_output) = state.and_then(|state| state.latest_output_id) {
-                    self.reported
-                        .get_or_insert_with(|| reported::Results::new(id.to_owned()))
-                        .show(ui, latest_output, paths, terminals);
-                } else if !editors {
+                if !outputs(ui, &selected, &mut self.reported, terminals) {
                     ui.label("No outputs yet.");
                 }
+                None
             }
             Tab::Settings => {
-                let revision = state.map(|state| state.revision).filter(|_| ready);
-                operation = delete_controls(ui, &mut self.confirm_delete, id, revision);
+                let revision = state.map(|state| state.revision).filter(|_| selected.ready);
+                delete_controls(ui, &mut self.confirm_delete, id, revision)
             }
-        }
+        };
+        self.plan.show_expanded(ui.ctx(), id);
         if let Some(operation) = operation {
             draft.error = None;
             match start_command(ui.ctx().clone(), id.to_owned(), paths.clone(), operation) {
@@ -338,6 +268,143 @@ impl Card {
             }
         }
     }
+}
+
+/// The selected task and the facts that each tab reads.
+struct Selected<'card> {
+    id: &'card str,
+    title: &'card str,
+    state: Option<&'card State>,
+    connected: bool,
+    pending: bool,
+    /// The task is connected, has no pending command, and has no active run.
+    ready: bool,
+    paths: &'card AppPaths,
+}
+
+impl Selected<'_> {
+    fn latest(&self) -> Option<&Summary> {
+        self.state.and_then(|state| state.latest.as_ref())
+    }
+}
+
+/// Show the manual launchers, the prompt, and the Run and Stop buttons.
+fn overview(
+    ui: &mut Ui,
+    task: &Selected<'_>,
+    draft: &mut Draft,
+    launchers: bool,
+    terminals: &mut Sessions,
+) -> Option<Operation> {
+    let latest = task.latest();
+    if task.state.is_some() && launchers {
+        terminals.manual_buttons(ui, task.id, task.paths, task.title, latest.is_none());
+        ui.separator();
+    }
+    ui.label("Prompt");
+    ui.add_enabled(
+        !task.pending,
+        egui::TextEdit::multiline(&mut draft.prompt)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .hint_text("Enter a prompt for Codex"),
+    );
+    let mut operation = None;
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                task.ready && !draft.prompt.trim().is_empty(),
+                egui::Button::new("Run"),
+            )
+            .clicked()
+            && let Some(state) = task.state
+        {
+            operation = Some(Operation::Run {
+                id: task.id.to_owned(),
+                expected_revision: state.revision,
+                prompt: draft.prompt.clone(),
+            });
+        }
+        if let Some(run) = latest.filter(|run| run.phase.active())
+            && ui
+                .add_enabled(
+                    task.connected && !task.pending && !run.cancellation_requested,
+                    egui::Button::new("Stop"),
+                )
+                .clicked()
+        {
+            operation = Some(Operation::Stop {
+                id: task.id.to_owned(),
+                execution_id: run.id.clone(),
+            });
+        }
+    });
+    operation
+}
+
+/// Show resumable sessions, the plan, the latest agent session, and earlier terminals.
+/// Return `true` if anything is drawn.
+fn monitoring(
+    ui: &mut Ui,
+    task: &Selected<'_>,
+    plan: &mut plan::Section,
+    terminals: &mut Sessions,
+) -> bool {
+    let (id, title, paths) = (task.id, task.title, task.paths);
+    let mut drawn = false;
+    let sessions = task
+        .state
+        .map_or(&[][..], |state| state.sessions.as_slice());
+    for session in sessions {
+        if task.connected
+            && session.kind == Kind::Interactive
+            && !session.active
+            && session.resumable
+        {
+            let provider = match session.provider {
+                Provider::Codex => "Codex",
+                Provider::Claude => "Claude Code",
+            };
+            let short_id: String = session.id.chars().take(8).collect();
+            let label = format!("Resume {provider} session {short_id}");
+            terminals.task_button(ui, id, &session.id, paths, title, &label);
+            drawn = true;
+        }
+    }
+    let markers = task.state.and_then(|state| {
+        state
+            .latest_workflow_id
+            .map(|workflow| (workflow, state.latest_step_event_id))
+    });
+    drawn |= plan.show(ui, id, markers, paths);
+    let latest = task.latest();
+    if task.connected
+        && let Some(run) = latest
+        && run.phase.stopped()
+        && run.session_id.is_some()
+    {
+        terminals.task_button(ui, id, &run.id, paths, title, "Open agent session");
+        drawn = true;
+    }
+    drawn |= terminals.earlier_buttons(ui, id, latest.map(|run| run.id.as_str()));
+    drawn
+}
+
+/// Show the open Neovim editors and the reported results. Return `true` if anything is drawn.
+fn outputs(
+    ui: &mut Ui,
+    task: &Selected<'_>,
+    reported: &mut Option<reported::Results>,
+    terminals: &mut Sessions,
+) -> bool {
+    let editors = terminals.editor_buttons(ui, task.id);
+    let Some(latest_output) = task.state.and_then(|state| state.latest_output_id) else {
+        return editors;
+    };
+    reported
+        .get_or_insert_with(|| reported::Results::new(task.id.to_owned()))
+        .show(ui, latest_output, task.paths, terminals);
+    true
 }
 
 /// Show the daemon connection, the last command error, and a pending command on every tab.
