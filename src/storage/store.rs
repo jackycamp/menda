@@ -740,15 +740,25 @@ fn project(
     } = crate::git::inspect(repo_path, &config.default_base_branch)?;
     let subdirectory = match scope {
         Scope::Territory(subdirectory) => subdirectory.to_owned(),
-        Scope::Exact | Scope::Containing => prefix,
+        Scope::Exact | Scope::Containing => prefix.clone(),
     };
     let mut existing = match scope {
         Scope::Containing => deepest_project(transaction, &root, &subdirectory)?,
         Scope::Exact | Scope::Territory(_) => project_at(transaction, &root, &subdirectory)?,
     };
     if existing.is_none() && repo_path != root {
-        // Older databases can hold the path as the user gave it instead of the Git root.
-        existing = project_at(transaction, repo_path, &subdirectory)?;
+        // Databases from before Git root discovery can hold the path as the user gave it,
+        // with no subdirectory. Adopt that row as the project for the directory of that path.
+        // If a current row already has that directory, keep it and leave the old row.
+        if let Some(mut legacy) = project_at(transaction, repo_path, "")? {
+            existing = match project_at(transaction, &root, &prefix)? {
+                Some(current) => Some(current),
+                None => {
+                    legacy.subdirectory = prefix;
+                    Some(legacy)
+                }
+            };
+        }
     }
     if let Some(mut project) = existing {
         if hex.is_some() || name.is_some_and(|name| name != project.name) {
@@ -760,11 +770,12 @@ fn project(
         project.registration = Some(registration);
         project.repo_path = root;
         transaction.execute(
-            "UPDATE projects SET registration=?1,repo_path=?3 WHERE id=?2",
+            "UPDATE projects SET registration=?1,repo_path=?3,subdirectory=?4 WHERE id=?2",
             params![
                 serde_json::to_string(&project.registration)?,
                 project.id,
-                project.repo_path
+                project.repo_path,
+                project.subdirectory
             ],
         )?;
         return Ok(project);

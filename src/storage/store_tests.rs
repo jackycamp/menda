@@ -759,3 +759,36 @@ fn territory_task_in_a_subdirectory_project_stays_in_that_project() {
         assert_eq!(change.todo.project_id, project.id);
     }
 }
+
+#[test]
+fn a_legacy_project_saved_at_a_subdirectory_path_is_adopted_once() {
+    let directory = tempfile::tempdir().expect("temporary data");
+    let repo = monorepo(directory.path());
+    let mut store = Store::open(&directory.path().join("db")).expect("open database");
+    let raw = repo.join("apps/web/../web");
+    let transaction = store.connection.transaction().expect("fixture transaction");
+    transaction
+        .execute(
+            "INSERT INTO projects(id,name,repo_path,created_at) VALUES('legacy','Web',?1,1)",
+            [raw.to_string_lossy()],
+        )
+        .expect("legacy project");
+    layout::initialize_project(&transaction, "legacy").expect("legacy position");
+    hex_layout::project(&transaction, "legacy", None).expect("legacy hex");
+    transaction.commit().expect("save the legacy project");
+
+    let adopted = register(&mut store, &raw, None, None).expect("register the saved path");
+    assert_eq!(adopted.id, "legacy");
+    assert_eq!(adopted.subdirectory, "apps/web");
+    assert_eq!(
+        Path::new(&adopted.repo_path),
+        repo.canonicalize().expect("canonical root")
+    );
+    let task = create_at(&mut store, directory.path(), &repo.join("apps/web/src"));
+    assert_eq!(task.project.id, "legacy");
+    assert_eq!(
+        register(&mut store, &repo.join("apps/web"), Some("Web"), None).expect("same project"),
+        adopted
+    );
+    assert_eq!(projects(&store.connection).expect("projects").len(), 1);
+}
