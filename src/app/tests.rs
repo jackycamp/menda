@@ -5,7 +5,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Color32, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2,
+    Color32, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape,
+    WidgetType, vec2,
 };
 
 use super::activity::Activity;
@@ -278,7 +279,7 @@ fn selected_tab(ctx: &UiContext, app: &mut App) -> &'static str {
                 .shapes
                 .iter()
                 .find_map(|shape| fill_at(&shape.shape, center))
-                .is_some_and(|fill| fill == Color32::from_gray(78))
+                .is_some_and(|fill| fill == hex_button::SELECTED_FILL)
         })
         .collect();
     match selected.as_slice() {
@@ -326,7 +327,7 @@ fn task_card_starts_on_overview_and_shows_each_section_in_its_tab() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = card_fixture(&directory);
     let ctx = UiContext::default();
-    map::install_fonts(&ctx);
+    hex_button::install_fonts(&ctx);
     open_task_menu(&ctx, &mut app);
     assert_eq!(selected_tab(&ctx, &mut app), OVERVIEW);
     let overview = frame(&ctx, &mut app, Vec::new());
@@ -358,11 +359,75 @@ fn task_card_starts_on_overview_and_shows_each_section_in_its_tab() {
 }
 
 #[test]
+fn each_task_card_tab_names_itself_on_hover_and_to_assistive_technology() {
+    // Tooltips depend on input time, so every frame here gives an explicit, increasing time.
+    fn later(
+        ctx: &UiContext,
+        app: &mut App,
+        time: &mut f64,
+        seconds: f64,
+        events: Vec<Event>,
+    ) -> FullOutput {
+        *time += seconds;
+        frame_at(ctx, app, events, Some(*time))
+    }
+
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    let ctx = UiContext::default();
+    hex_button::install_fonts(&ctx);
+    open_task_menu(&ctx, &mut app);
+    let mut time = 10.0;
+    for (icon, name) in TABS
+        .into_iter()
+        .zip(["Overview", "Monitoring", "Outputs", "Settings"])
+    {
+        let away = Event::PointerMoved(Pos2::new(10.0, 10.0));
+        let output = later(&ctx, &mut app, &mut time, 1.0, vec![away]);
+        let tab = find_text_in(&output, task_menu_rect(&ctx), icon)
+            .unwrap_or_else(|| panic!("the task card shows the tab {name:?}"));
+        assert!(
+            find_text(&output, name).is_none(),
+            "no {name:?} before hover"
+        );
+        // egui shows a tooltip only after the pointer moves with some speed, well after a click.
+        for step in [30.0, 20.0, 10.0, 0.0] {
+            let pointer = Event::PointerMoved(tab - vec2(0.0, step));
+            later(&ctx, &mut app, &mut time, 0.02, vec![pointer]);
+        }
+        // A new tooltip area measures itself in its first frame and shows in the next frame.
+        later(&ctx, &mut app, &mut time, 1.0, Vec::new());
+        let hovered = later(&ctx, &mut app, &mut time, 0.1, Vec::new());
+        assert!(find_text(&hovered, name).is_some(), "hover shows {name:?}");
+
+        let mut clicked = Vec::new();
+        for pressed in [true, false] {
+            let press = Event::PointerButton {
+                pos: tab,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let output = later(&ctx, &mut app, &mut time, 0.05, vec![press]);
+            clicked.extend(output.platform_output.events);
+        }
+        assert!(
+            clicked.iter().any(|event| matches!(
+                event,
+                eframe::egui::output::OutputEvent::Clicked(info)
+                    if info.label.as_deref() == Some(name) && info.typ == WidgetType::Button
+            )),
+            "the {name:?} tab reports its name: {clicked:?}"
+        );
+    }
+}
+
+#[test]
 fn task_card_returns_to_overview_for_another_task_and_after_reselection() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = card_fixture(&directory);
     let ctx = UiContext::default();
-    map::install_fonts(&ctx);
+    hex_button::install_fonts(&ctx);
     open_task_menu(&ctx, &mut app);
     click_tab(&ctx, &mut app, SETTINGS);
     assert_eq!(selected_tab(&ctx, &mut app), SETTINGS);
@@ -579,7 +644,7 @@ fn settings_button_shows_the_gear_icon_in_its_hexagon() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = map_fixture(&directory);
     let ctx = UiContext::default();
-    map::install_fonts(&ctx);
+    hex_button::install_fonts(&ctx);
     frame(&ctx, &mut app, Vec::new());
     let output = frame(&ctx, &mut app, Vec::new());
     let settings = settings_button_center(&output, minimap_surface(&output));
