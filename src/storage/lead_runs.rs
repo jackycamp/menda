@@ -402,7 +402,6 @@ fn reset_target(request: &Request) -> Result<(&str, &str), Fault> {
 }
 
 impl Store {
-    /// Reads the facts that a Reset must check. This changes nothing.
     pub(crate) fn reset_plan(&mut self, request: &Request) -> Result<Step, Fault> {
         request.validate()?;
         let (id, run_id) = reset_target(request)?;
@@ -427,7 +426,6 @@ impl Store {
         })))
     }
 
-    /// Saves a checked Reset: the run counts as stopped and no longer fences its workspace.
     pub(crate) fn reset_commit(
         &mut self,
         request: &Request,

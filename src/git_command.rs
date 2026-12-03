@@ -79,8 +79,7 @@ fn run_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>
         command.env_remove(key);
     }
     command.env("GIT_TERMINAL_PROMPT", "0");
-    // Callers read Git's messages, for example "not a git repository". A translated Git
-    // must not change them.
+    // Reset matches Git's English messages; a translated Git must not change them.
     command.env("LC_ALL", "C");
     capture(command, input)
 }

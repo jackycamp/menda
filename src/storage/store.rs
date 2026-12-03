@@ -617,11 +617,6 @@ impl Store {
     }
 }
 
-/// Returns the saved response of a completed mutation with this request ID.
-///
-/// # Errors
-///
-/// Returns `request_id_conflict` when the ID belongs to a different operation.
 fn cached_response(
     connection: &Connection,
     request: &Request,
@@ -646,7 +641,6 @@ fn cached_response(
     Ok(Some(serde_json::from_str(&response)?))
 }
 
-/// Refuses a request ID that a recorded provisioning intent owns.
 fn ensure_not_provisioning(connection: &Connection, request: &Request) -> Result<(), Fault> {
     let pending: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM provisioning_requests WHERE request_id=?1)",
@@ -662,7 +656,6 @@ fn ensure_not_provisioning(connection: &Connection, request: &Request) -> Result
     Ok(())
 }
 
-/// Saves the response of a mutation, so a repeated request ID returns it.
 fn cache_response(
     connection: &Connection,
     request: &Request,

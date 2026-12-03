@@ -31,11 +31,7 @@ pub(super) fn nonblocking(fd: &impl std::os::fd::AsFd) -> Result<(), String> {
     let flags = rustix::fs::fcntl_getfl(fd).map_err(|e| e.to_string())?;
     rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK).map_err(|e| e.to_string())
 }
-/// Reads the live members of one process group without signalling any process.
-///
-/// # Errors
-///
-/// Returns an error when the bounded process observation fails.
+/// This never signals a process.
 pub(crate) fn group_members(group: u32) -> Result<Vec<u32>, String> {
     Ok(table()?.live_members(group))
 }
@@ -46,7 +42,6 @@ struct Record {
     group: u32,
     zombie: bool,
 }
-/// One bounded snapshot of the OS process table.
 #[derive(Debug, Default)]
 pub(super) struct Table(Vec<Record>);
 impl Table {
@@ -141,10 +136,6 @@ impl Descendants {
         self.seen.extend(members);
     }
 
-    /// Records new descendants of `leader` and reports whether all known descendants stopped.
-    ///
-    /// Each successful snapshot is a complete observation, so one earlier failure does not
-    /// make later proof impossible.
     pub(super) fn observe_table(&mut self, table: &Table, leader: u32) -> bool {
         let mut parents = self.seen.clone();
         parents.insert(leader);
@@ -168,26 +159,18 @@ impl Descendants {
     }
 }
 
-/// The result of one failed observation attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Failure {
-    /// Consecutive failed attempts, including this one.
     pub(super) count: u8,
-    /// Menda gave up: no more attempts follow.
     pub(super) lost: bool,
 }
 
-/// Exponential retry schedule for process observation.
-///
-/// After failure `n` (1 to 4) the next attempt waits `base * 2^(n-1)`. Failure number
-/// [`OBSERVATION_ATTEMPTS`] ends the schedule. A success resets the count.
 #[derive(Debug, Default)]
 pub(super) struct Backoff {
     failures: u8,
     retry_at: Option<Instant>,
 }
 impl Backoff {
-    /// An attempt is allowed now. Always false after Menda gave up.
     pub(super) fn ready(&self, now: Instant) -> bool {
         !self.lost() && self.retry_at.is_none_or(|at| now >= at)
     }
@@ -196,7 +179,6 @@ impl Backoff {
         self.failures >= OBSERVATION_ATTEMPTS
     }
 
-    /// A retry is scheduled and Menda has not given up.
     pub(super) fn retry_pending(&self) -> bool {
         self.failures > 0 && !self.lost()
     }
@@ -211,7 +193,6 @@ impl Backoff {
         }
     }
 
-    /// Returns true when this success ends a series of failures.
     pub(super) fn succeed(&mut self) -> bool {
         let changed = self.failures > 0;
         self.failures = 0;

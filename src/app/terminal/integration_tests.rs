@@ -802,7 +802,6 @@ fn a_lost_run_shows_retries_and_reset_gives_a_clean_slate() {
         .repo
         .join(crate::runner::test_hooks::FAIL_OBSERVATION);
     fs::write(fixture.repo.join(".hold-run"), "").expect("hold the fixture provider");
-    // A 200 ms base delay gives up after about 3 seconds.
     fs::write(&marker, "200").expect("fail process observation");
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
@@ -848,7 +847,6 @@ fn a_lost_run_shows_retries_and_reset_gives_a_clean_slate() {
 
     fs::remove_file(&marker).expect("restore process observation");
     fs::remove_file(fixture.repo.join(".hold-run")).expect("release later runs");
-    // Reset also saves the user's own uncommitted changes.
     fs::write(fixture.repo.join("user-notes.txt"), "mine\n").expect("user change");
     click(&ctx, &mut app, "Reset");
     wait_card(&ctx, &mut app, "Confirm reset");

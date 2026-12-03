@@ -125,8 +125,6 @@ pub(crate) enum Operation {
         id: String,
         execution_id: String,
     },
-    /// Clears a run whose stop Menda could not prove. The daemon checks the recorded
-    /// process group and cleans the workspace before it saves the change.
     ResetRun {
         id: String,
         execution_id: String,

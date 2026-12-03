@@ -155,14 +155,12 @@ impl Database {
             .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))
     }
 
-    /// Reads the checks for a Reset, or the saved response of a repeated request.
     pub(crate) async fn reset_plan(&self, request: Request) -> Result<Step, Fault> {
         let (sender, receiver) = oneshot::channel();
         self.send(Job::ResetPlan(request, sender)).await?;
         receiver.await.map_err(unavailable)?
     }
 
-    /// Saves a Reset after the process check and workspace cleanup succeeded.
     pub(crate) async fn reset_commit(
         &self,
         request: Request,

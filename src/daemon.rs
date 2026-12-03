@@ -225,7 +225,6 @@ async fn connection(
             }
             Operation::ResetRun { .. } => {
                 let body = reset(&database, request.clone()).await;
-                // Replay after a failed Reset is harmless: the cursor does not change.
                 let _ = changes.send(());
                 if matches!(body, ResponseBody::Mutation { .. }) {
                     wake.notify_one();
@@ -292,9 +291,7 @@ async fn connection(
 /// Allows one Reset at a time, so two Git cleanups never share a workspace.
 static RESETS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Reads the plan, checks the process group, cleans Git, then saves. Only the last step
-/// changes the database, so any failure keeps the run fenced. When the save fails after
-/// the Git cleanup, the fault says where the changes are.
+/// Only the last step changes the database, so any failure keeps the run fenced.
 async fn reset(database: &Database, request: Request) -> ResponseBody {
     let _one_at_a_time = RESETS.lock().await;
     let plan = match database.reset_plan(request.clone()).await {

@@ -60,11 +60,9 @@ pub(super) struct Card {
     command: Option<Command>,
     reported: Option<reported::Results>,
     plan: plan::Section,
-    /// The run whose Reset waits for a second confirmation.
     confirm_reset: Option<String>,
 }
 
-/// The colour of connection and Reset warnings.
 const WARNING: egui::Color32 = egui::Color32::from_rgb(230, 170, 60);
 
 impl Card {
@@ -128,7 +126,6 @@ impl Card {
             .as_ref()
             .is_some_and(|command| command.task_id == id);
         if state.is_some() && !command_for_task {
-            // A reset run gives the task a clean slate, like a task without a run.
             let clean_slate = latest.is_none_or(|run| run.reset.is_some());
             terminals.manual_buttons(ui, id, paths, title, clean_slate);
         }
@@ -283,7 +280,6 @@ impl Card {
     }
 }
 
-/// Connection, Reset, and recovery lines for the latest run.
 fn run_status(ui: &mut Ui, run: &Summary, confirming: bool) {
     let lost = run.connection() == Connection::Lost;
     if run.phase.active() {

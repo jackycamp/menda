@@ -260,7 +260,6 @@ fn helper_cleanup_does_not_make_a_failed_native_turn_successful() {
     assert_eq!(outcome.exit_code, Some(0));
 }
 
-/// Answers process observations from a shared script, then succeeds.
 struct Scripted {
     failures: Arc<std::sync::Mutex<std::collections::VecDeque<bool>>>,
     delay: std::time::Duration,
@@ -301,7 +300,6 @@ fn observed_run(
     observed_run_notifying(execution, observer, stop, None)
 }
 
-/// Runs with a scripted observer and sends a message once the process started.
 fn observed_run_notifying(
     execution: Execution,
     observer: &mut Scripted,
@@ -331,7 +329,6 @@ fn observed_run_notifying(
     (outcome, failures)
 }
 
-/// Starts a scripted run on a worker thread and returns once its process started.
 fn started_run(
     execution: Execution,
     mut observer: Scripted,
@@ -402,7 +399,6 @@ fn backoff_doubles_each_delay_and_gives_up_on_the_fifth_failure() {
 #[test]
 fn a_snapshot_without_a_known_descendant_proves_that_it_stopped() {
     let mut descendants = process::Descendants::default();
-    // A failed observation leaves no state. The next complete snapshot decides.
     assert!(!descendants.observe_table(&process::Table::with_member(20, 10, 20), 10));
     assert!(descendants.observe_table(&process::Table::default(), 10));
 }

@@ -158,40 +158,31 @@ pub(crate) struct Lead {
     pub(crate) provider: super::settings::Provider,
     pub(crate) workspace: super::workspace::Identity,
     pub(crate) session_id: Option<String>,
-    /// The Git position of the workspace just before the provider started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) start: Option<StartPoint>,
 }
 
-/// Consecutive failed process observations after which Menda stops the run.
 pub(crate) const OBSERVATION_ATTEMPTS: u8 = 5;
 
-/// The workspace commit and branch that Reset rewinds to.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct StartPoint {
     pub(crate) commit: String,
-    /// The checked-out branch, or `None` for a detached HEAD.
     pub(crate) branch: Option<String>,
 }
 
-/// Uncommitted changes that Reset saved.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Stash {
     pub(crate) commit: String,
     pub(crate) message: String,
-    /// An earlier Reset attempt of the same run saved changes in this stash commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) earlier: Option<String>,
 }
 
-/// What Reset did to the workspace HEAD.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Rewind {
-    /// HEAD moved back to the start point. The old commits stay in the reflog.
     Rewound {
         previous_head: String,
-        /// The earlier tip of the start branch, when it differs from `previous_head`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         previous_branch_tip: Option<String>,
     },
@@ -200,7 +191,6 @@ pub(crate) enum Rewind {
     NotRepository,
 }
 
-/// The recovery record of a run that a user reset.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Reset {
     pub(crate) at: i64,
@@ -209,7 +199,6 @@ pub(crate) struct Reset {
 }
 
 impl Reset {
-    /// One line that tells the user where Reset saved their work.
     pub(crate) fn describe(&self) -> String {
         format!(
             "Run reset.{}",
@@ -218,8 +207,6 @@ impl Reset {
     }
 }
 
-/// Tells the user where Reset saved changes and where HEAD was. Each sentence starts with
-/// a space.
 pub(crate) fn describe_cleanup(stash: Option<&Stash>, rewind: &Rewind) -> String {
     let short = |sha: &str| sha.chars().take(8).collect::<String>();
     let mut text = String::new();
@@ -261,19 +248,15 @@ pub(crate) fn describe_cleanup(stash: Option<&Stash>, rewind: &Rewind) -> String
     text
 }
 
-/// Why Reset does not apply to a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResetBlocker {
     Interactive,
     Active,
     AlreadyReset,
-    /// The run stopped with proof, so it fences nothing.
     Stopped,
-    /// No process was recorded, so no process check is possible.
     NoProcess,
 }
 
-/// The single Reset eligibility rule for saved runs and their summaries.
 fn reset_blocker(
     kind: Kind,
     phase: &Phase,
@@ -296,7 +279,6 @@ fn reset_blocker(
 }
 
 impl Execution {
-    /// Returns why Reset does not apply, or `None` when it applies.
     pub(crate) fn reset_blocker(&self) -> Option<ResetBlocker> {
         reset_blocker(
             self.kind,
@@ -307,12 +289,10 @@ impl Execution {
     }
 }
 
-/// How the supervisor currently observes the run's processes.
 #[cfg(feature = "desktop")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Connection {
     Healthy,
-    /// The number of consecutive failed observations, below the limit.
     Retrying(u8),
     Lost,
 }
@@ -328,12 +308,10 @@ pub(crate) struct Summary {
     pub(crate) session_id: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) observation_failures: u8,
-    /// The supervisor recorded a process for this run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) process_recorded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reset: Option<Reset>,
-    /// Menda recorded the start commit, so Reset can rewind.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) start_recorded: bool,
 }
@@ -364,10 +342,7 @@ impl Summary {
         }
     }
 
-    /// The run ended without proof that its processes stopped, so Reset can apply.
-    ///
-    /// Summaries exist only for autonomous runs (the task query selects them), so the
-    /// interactive check happens in [`Execution::reset_blocker`] on the server side.
+    /// Summaries are autonomous only; the interactive check is in [`Execution::reset_blocker`].
     #[cfg(feature = "desktop")]
     pub(crate) fn resettable(&self) -> bool {
         reset_blocker(
@@ -403,7 +378,6 @@ pub(crate) struct Execution {
     pub(crate) cancellation_requested: bool,
     pub(crate) intended_at: i64,
     pub(crate) finished_at: Option<i64>,
-    /// Consecutive failed process observations; zero while observation succeeds.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) observation_failures: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -435,10 +409,8 @@ impl LogStream {
 #[derive(Clone, Debug)]
 pub(crate) enum Update {
     Inspect,
-    /// The workspace position, recorded before spawn.
     StartPoint(StartPoint),
     Started(ProcessIdentity),
-    /// The count of consecutive failed process observations changed.
     Observation {
         failures: u8,
     },

@@ -1,8 +1,3 @@
-//! Workspace start points and the Git cleanup that Reset performs on a lost run.
-//!
-//! Reset saves every uncommitted change in a stash, then moves HEAD back to the commit and
-//! branch that the run started from. Old commits stay reachable through the reflog. Every
-//! step is idempotent, so a failed Reset can run again.
 use std::path::Path;
 
 use std::path::PathBuf;
@@ -11,41 +6,28 @@ use crate::core::execution::{Phase, Rewind, StartPoint, Stash};
 use crate::git_command::text;
 use crate::ipc::{Fault, ResponseBody};
 
-/// The saved facts that a Reset checks before it changes the workspace.
 #[derive(Clone, Debug)]
 pub(crate) struct Plan {
     pub(crate) execution_id: String,
-    /// The recorded process group of the run.
     pub(crate) group: u32,
     pub(crate) workspace: PathBuf,
     pub(crate) start: Option<StartPoint>,
-    /// The saved phase. A different phase at commit time makes the Reset stale.
     pub(crate) phase: Phase,
     pub(crate) finished_at: Option<i64>,
 }
 
-/// The first Reset step: a replayed response, or the plan to check and clean.
 #[derive(Debug)]
 pub(crate) enum Step {
     Replay(ResponseBody),
     Check(Box<Plan>),
 }
 
-/// The workspace changes that a Reset made.
 #[derive(Clone, Debug)]
 pub(crate) struct Cleanup {
     pub(crate) stash: Option<Stash>,
     pub(crate) rewind: Rewind,
 }
 
-/// Confirms that the recorded process group has no live member, then cleans the workspace.
-///
-/// This never signals a process.
-///
-/// # Errors
-///
-/// Returns `reset_unverified` when the process table cannot be read, `reset_refused` when
-/// group members still run, and `reset_git_failed` when the Git cleanup fails.
 pub(crate) fn check_and_clean(plan: &Plan) -> Result<Cleanup, Fault> {
     let members = crate::runner::group_members(plan.group, &plan.workspace).map_err(|error| {
         Fault::new(
@@ -69,7 +51,6 @@ pub(crate) fn check_and_clean(plan: &Plan) -> Result<Cleanup, Fault> {
     Ok(Cleanup { stash, rewind })
 }
 
-/// Identity for the stash commit when the repository has no committer identity.
 const FALLBACK_IDENTITY: [&str; 4] = [
     "-c",
     "user.name=Menda",
@@ -77,7 +58,6 @@ const FALLBACK_IDENTITY: [&str; 4] = [
     "user.email=menda@localhost.invalid",
 ];
 
-/// Reads the workspace commit and branch, or `None` outside a repository with commits.
 pub(crate) fn start_point(directory: &Path) -> Option<StartPoint> {
     let commit = head(directory).ok()?;
     Some(StartPoint {
@@ -86,20 +66,10 @@ pub(crate) fn start_point(directory: &Path) -> Option<StartPoint> {
     })
 }
 
-/// The stash message that identifies the changes of one reset run.
 pub(crate) fn stash_message(execution_id: &str) -> String {
     format!("menda reset {execution_id}")
 }
 
-/// Saves all uncommitted changes and rewinds HEAD to `start`.
-///
-/// Ignored files and the contents of submodules stay in place. Without a recorded start
-/// point, Reset only saves changes.
-///
-/// # Errors
-///
-/// Returns a `reset_git_failed` fault when a Git step fails. Menda then has not rewound
-/// anything after the failed step, and the caller must keep the run fenced.
 pub(crate) fn clean(
     directory: &Path,
     start: Option<&StartPoint>,
@@ -108,8 +78,7 @@ pub(crate) fn clean(
     match text(directory, &["rev-parse", "--is-inside-work-tree"]) {
         Ok(inside) if inside == "true" => {}
         Ok(_) => return Err(failure("The workspace is not a Git work tree.")),
-        // Only a definite answer allows Reset without cleanup. Any other Git failure,
-        // such as a missing Git program or a safe.directory refusal, stops the Reset.
+        // Only "not a git repository" skips cleanup; any other Git failure stops Reset.
         Err(error) if start.is_none() && error.message.contains("not a git repository") => {
             return Ok((None, Rewind::NotRepository));
         }
@@ -125,7 +94,6 @@ pub(crate) fn clean(
 }
 
 fn save(directory: &Path, message: &str) -> Result<Option<Stash>, Fault> {
-    // An earlier attempt can have saved changes before a later step failed.
     let earlier = earlier_stash(directory, message)?;
     if !dirty(directory)? {
         return Ok(earlier);
@@ -163,7 +131,6 @@ fn save(directory: &Path, message: &str) -> Result<Option<Stash>, Fault> {
 
 fn earlier_stash(directory: &Path, message: &str) -> Result<Option<Stash>, Fault> {
     if head(directory).is_err() {
-        // A repository without commits has no stash.
         return Ok(None);
     }
     let list = git(directory, &["stash", "list", "--format=%H%x09%s"])?;
@@ -232,7 +199,6 @@ fn head(directory: &Path) -> Result<String, Fault> {
     )
 }
 
-/// The checked-out branch, or `None` for a detached HEAD.
 fn branch(directory: &Path) -> Option<String> {
     text(directory, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
 }
@@ -240,8 +206,7 @@ fn branch(directory: &Path) -> Option<String> {
 fn dirty(directory: &Path) -> Result<bool, Fault> {
     Ok(!git(
         directory,
-        // Submodule contents are outside the scope of Reset. Git cannot stash them, so
-        // counting them would make every Reset attempt fail.
+        // Git cannot stash submodule contents, so counting them would make every Reset fail.
         &[
             "status",
             "--porcelain",

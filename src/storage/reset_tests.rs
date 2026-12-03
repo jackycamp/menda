@@ -110,7 +110,6 @@ impl Fixture {
             .expect("saved run")
     }
 
-    /// Records a started run whose process group is `group`.
     fn started(&mut self, task: &Todo, key: &str, group: u32) -> Execution {
         let run = self.run(task, key).expect("accepted run");
         let start = crate::recovery::start_point(&self.repo).expect("start point");
@@ -161,7 +160,6 @@ impl Fixture {
     }
 }
 
-/// A process group that existed and stopped. The test reaps it, so no member remains.
 fn stopped_group() -> u32 {
     let mut child = std::process::Command::new("/bin/sleep")
         .arg("60")

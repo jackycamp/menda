@@ -4,7 +4,6 @@ pub(crate) mod preview;
 mod process;
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) mod test_hooks;
-/// Default builds have no fault injection.
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod test_hooks {
     pub(super) fn check(_directory: &std::path::Path) -> Result<(), String> {
@@ -34,23 +33,17 @@ pub(crate) const SHUTDOWN: u8 = 2;
 const GRACE: Duration = Duration::from_millis(300);
 const STOP_LIMIT: Duration = Duration::from_secs(3);
 const NATIVE_EXIT_SETTLE: Duration = Duration::from_secs(1);
-/// The first retry delay after a failed process observation. Each later delay doubles.
 const OBSERVATION_BASE_DELAY: Duration = Duration::from_secs(1);
-/// The interval between routine descendant observations of a native run.
 const OBSERVATION_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Process-table access for the supervision loop.
 trait Observe {
-    /// Takes one bounded snapshot of the process table.
     fn table(&mut self) -> Result<process::Table, String>;
 
-    /// The first retry delay after a failed snapshot.
     fn base_delay(&self) -> Duration {
         OBSERVATION_BASE_DELAY
     }
 }
 
-/// The production observer. Test builds can make it fail with a marker file.
 struct System<'a> {
     directory: &'a std::path::Path,
 }
@@ -65,11 +58,6 @@ impl Observe for System<'_> {
     }
 }
 
-/// Reads the live members of a recorded process group. This never signals a process.
-///
-/// # Errors
-///
-/// Returns an error when the process table cannot be read.
 pub(crate) fn group_members(group: u32, directory: &std::path::Path) -> Result<Vec<u32>, String> {
     test_hooks::check(directory)?;
     process::group_members(group)
@@ -248,7 +236,7 @@ fn execute(
     let mut interrupted = false;
     let mut descendants = process::Descendants::default();
     let mut backoff = process::Backoff::default();
-    // The only record of a lost connection. Later signal failures can replace `reason`.
+    // Kept apart from `reason`, which later signal failures can replace.
     let mut connection_lost: Option<String> = None;
     let mut next_observation = Instant::now();
     let mut exit_observed = None;
@@ -325,8 +313,7 @@ fn execute(
                 None
             }
         };
-        // Take at most one process-table snapshot per iteration, and only when a
-        // conclusion needs it. A failed snapshot waits for its retry and proves nothing.
+        // A failed snapshot proves nothing and waits for its retry.
         let now = Instant::now();
         let wanted = exit.is_some()
             || (native && (now >= next_observation || stop_request != 0 || stop_started.is_some()));
@@ -342,7 +329,6 @@ fn execute(
                 }
                 Err(error) => {
                     let failure = backoff.fail(now, observer.base_delay());
-                    // Delivery is best effort. The final outcome carries the result.
                     let _ = update(Update::Observation {
                         failures: failure.count,
                     });
@@ -421,7 +407,7 @@ fn execute(
                     reason = Some(format!("group KILL failed: {error}"));
                 }
             }
-            // A scheduled retry can still prove the stop. Backoff ends after a bounded total.
+            // A scheduled retry can still prove the stop.
             if stopping.elapsed() >= stop_limit && !backoff.retry_pending() {
                 if exit.is_some() {
                     status = child.wait().ok();
