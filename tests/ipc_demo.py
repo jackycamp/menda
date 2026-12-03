@@ -3,11 +3,17 @@
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
 
-BINARY = Path(__file__).resolve().parents[1] / "target/debug/menda"
+REPO = Path(__file__).resolve().parents[1]
+BINARY = REPO / "target/debug/menda"
+PROTOCOL = int(re.search(
+    r"VERSION\s*:\s*u32\s*=\s*(\d+)",
+    (REPO / "src/ipc/protocol.rs").read_text(),
+).group(1))
 
 
 def main():
@@ -17,7 +23,7 @@ def main():
         socket = root / "run/menda.sock"
 
         def call(kind, request_id, **fields):
-            request = dict(version=11, request_id=request_id, kind=kind, **fields)
+            request = dict(version=PROTOCOL, request_id=request_id, kind=kind, **fields)
             result = subprocess.run(
                 [str(BINARY), "--data-dir", str(root), "ipc"],
                 input=json.dumps(request) + "\n", text=True,

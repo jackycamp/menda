@@ -13,6 +13,7 @@ mod fixture;
 mod git;
 mod git_command;
 mod ipc;
+pub use ipc::VERSION as PROTOCOL_VERSION;
 mod paths;
 mod runner;
 mod session_command;
