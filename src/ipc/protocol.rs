@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 11;
+/// Version of the IPC protocol that the client and the daemon must share.
+pub const VERSION: u32 = 11;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;

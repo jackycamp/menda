@@ -7,7 +7,8 @@ pub(crate) mod protocol;
 
 pub(crate) use client::{command, data_directory};
 pub(crate) use framing::{read_frame, write_response};
+pub use protocol::VERSION;
 pub(crate) use protocol::{
     Change, Cursor, Event, Fault, Operation, Project, Request, Response, ResponseBody, Todo,
-    TodoDraft, VERSION,
+    TodoDraft,
 };

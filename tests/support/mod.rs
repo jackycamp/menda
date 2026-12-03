@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+pub use menda::PROTOCOL_VERSION;
 use serde_json::{Value, json};
 
 pub struct Client {
@@ -234,11 +235,11 @@ impl Drop for Daemon {
 }
 
 pub fn request(kind: &str, id: &str) -> Value {
-    json!({"version":11,"request_id":id,"kind":kind})
+    json!({"version":PROTOCOL_VERSION,"request_id":id,"kind":kind})
 }
 
 pub fn create(daemon: &Daemon, id: &str) -> Value {
-    json!({"version":11,"request_id":id,"kind":"create_todo","draft": {
+    json!({"version":PROTOCOL_VERSION,"request_id":id,"kind":"create_todo","draft": {
         "repo_path":daemon.repo_path(), "title":"Greeting", "objective":"Add a greeting and a test", "acceptance":"Tests pass"
     }})
 }
