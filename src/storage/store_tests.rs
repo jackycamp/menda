@@ -760,11 +760,9 @@ fn territory_task_in_a_subdirectory_project_stays_in_that_project() {
     }
 }
 
-#[test]
-fn a_legacy_project_saved_at_a_subdirectory_path_is_adopted_once() {
-    let directory = tempfile::tempdir().expect("temporary data");
-    let repo = monorepo(directory.path());
-    let mut store = Store::open(&directory.path().join("db")).expect("open database");
+/// Saves project `legacy` the way older databases held it: at a raw subdirectory path,
+/// with no subdirectory. Returns that raw path.
+fn legacy_project(store: &mut Store, repo: &Path) -> PathBuf {
     let raw = repo.join("apps/web/../web");
     let transaction = store.connection.transaction().expect("fixture transaction");
     transaction
@@ -776,6 +774,15 @@ fn a_legacy_project_saved_at_a_subdirectory_path_is_adopted_once() {
     layout::initialize_project(&transaction, "legacy").expect("legacy position");
     hex_layout::project(&transaction, "legacy", None).expect("legacy hex");
     transaction.commit().expect("save the legacy project");
+    raw
+}
+
+#[test]
+fn a_legacy_project_saved_at_a_subdirectory_path_is_adopted_once() {
+    let directory = tempfile::tempdir().expect("temporary data");
+    let repo = monorepo(directory.path());
+    let mut store = Store::open(&directory.path().join("db")).expect("open database");
+    let raw = legacy_project(&mut store, &repo);
 
     let adopted = register(&mut store, &raw, None, None).expect("register the saved path");
     assert_eq!(adopted.id, "legacy");
@@ -791,4 +798,49 @@ fn a_legacy_project_saved_at_a_subdirectory_path_is_adopted_once() {
         adopted
     );
     assert_eq!(projects(&store.connection).expect("projects").len(), 1);
+}
+
+#[test]
+fn a_legacy_territory_task_does_not_take_a_current_subdirectory_project() {
+    let directory = tempfile::tempdir().expect("temporary data");
+    let repo = monorepo(directory.path());
+    let mut store = Store::open(&directory.path().join("db")).expect("open database");
+    let web = register(&mut store, &repo.join("apps/web"), None, None).expect("web");
+    let raw = legacy_project(&mut store, &repo);
+
+    let fault = store
+        .handle(&request(
+            "legacy-task",
+            Operation::CreateTerritoryTask {
+                project_id: "legacy".into(),
+                title: String::new(),
+                objective: String::new(),
+                hex: None,
+            },
+        ))
+        .expect_err("the raw path now belongs to the current project");
+    assert_eq!(fault.code, "repository");
+    let legacy = project_by_id(&store.connection, "legacy").expect("legacy row");
+    assert_eq!(
+        (legacy.repo_path.as_str(), legacy.subdirectory.as_str()),
+        (raw.to_string_lossy().as_ref(), "")
+    );
+    assert_eq!(
+        project_by_id(&store.connection, &web.id).expect("web row"),
+        web
+    );
+}
+
+#[test]
+fn a_deeper_project_wins_over_an_older_whole_repository_project() {
+    let directory = tempfile::tempdir().expect("temporary data");
+    let repo = monorepo(directory.path());
+    let mut store = Store::open(&directory.path().join("db")).expect("open database");
+    let whole = register(&mut store, &repo, None, None).expect("whole repository");
+    let web = register(&mut store, &repo.join("apps/web"), None, None).expect("web");
+
+    let inside = create_at(&mut store, directory.path(), &repo.join("apps/web/src"));
+    assert_eq!(inside.todo.project_id, web.id);
+    let outside = create_at(&mut store, directory.path(), &repo.join("apps/api"));
+    assert_eq!(outside.todo.project_id, whole.id);
 }
