@@ -3,41 +3,41 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 #[test]
-fn task_reports_write_one_record_without_opening_application_data() {
+fn offline_task_reports_fail_without_output_or_application_data() {
     let directory = tempfile::tempdir().expect("isolated HOME");
     let run = "01900000-0000-7000-8000-000000000002";
+    let socket = directory.path().join("missing.sock");
     let command = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_menda"));
         command
             .current_dir(directory.path())
             .env("HOME", directory.path())
-            .env_remove("MENDA_SOCKET")
+            .env("MENDA_SOCKET", &socket)
             .env_remove("MENDA_REPORT_MAILBOX")
             .env("MENDA_EXECUTION_ID", run);
         command
     };
     for kind in ["update", "blocked"] {
-        let message = "Should the choice be \"Ω\" or $default?";
         let result = command()
-            .args(["task", kind, message])
+            .args(["task", kind, "Should the choice be \"Ω\" or $default?"])
             .output()
             .expect("run task report command");
-        assert!(result.status.success(), "{:?}", result.stderr);
-        assert!(result.stderr.is_empty());
-        let output = String::from_utf8(result.stdout).expect("UTF-8 report output");
-        assert_eq!(output.lines().count(), 1);
-        assert!(output.ends_with('\n'));
-        let record: serde_json::Value = serde_json::from_str(
-            output
-                .strip_prefix("MENDA_TASK_REPORT ")
-                .expect("marked report"),
-        )
-        .expect("structured report record");
-        assert_eq!(
-            record,
-            serde_json::json!({"version":1,"execution_id":run,"report":{"kind":kind,"message":message}})
+        assert!(!result.status.success(), "{kind}");
+        assert!(result.stdout.is_empty(), "no stdout record for {kind}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("Menda daemon is unavailable"),
+            "{:?}",
+            result.stderr
         );
     }
+    let result = command()
+        .env_remove("MENDA_SOCKET")
+        .args(["task", "update", "A result."])
+        .output()
+        .expect("reject report without a socket");
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("MENDA_SOCKET is not set"));
+    assert!(result.stdout.is_empty());
     for message in [" ".into(), "line\nbreak".into(), "Ω".repeat(257)] {
         let result = command()
             .args(["task", "update", &message])
@@ -45,14 +45,18 @@ fn task_reports_write_one_record_without_opening_application_data() {
             .expect("reject invalid report");
         assert!(!result.status.success());
         assert!(result.stdout.is_empty());
+        assert!(
+            !String::from_utf8_lossy(&result.stderr).contains("daemon is unavailable"),
+            "validation happens before delivery"
+        );
     }
     let result = command()
         .env_remove("MENDA_EXECUTION_ID")
         .args(["task", "blocked", "A reason."])
         .output()
-        .expect("reject report outside run");
+        .expect("reject report outside a session");
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("from a Menda agent run"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("from a Menda agent session"));
     assert!(result.stdout.is_empty());
     assert_eq!(
         directory
@@ -274,11 +278,12 @@ fn task_output_rejects_invalid_references_without_creating_app_data() {
 fn task_set_workflow_reads_one_bounded_strict_document() {
     let directory = tempfile::tempdir().expect("isolated HOME");
     let run = "01900000-0000-7000-8000-000000000002";
+    let socket = directory.path().join("missing.sock");
     let command = |document: &str| -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_menda"))
             .current_dir(directory.path())
             .env("HOME", directory.path())
-            .env_remove("MENDA_SOCKET")
+            .env("MENDA_SOCKET", &socket)
             .env_remove("MENDA_REPORT_MAILBOX")
             .env("MENDA_EXECUTION_ID", run)
             .args(["task", "set-workflow"])
@@ -295,29 +300,19 @@ fn task_set_workflow_reads_one_bounded_strict_document() {
             .expect("send the plan document");
         child.wait_with_output().expect("read the plan result")
     };
-    let planned = command(
+    // A valid document reaches delivery. The daemon tests cover the saved plan.
+    let unavailable = |result: &Output| {
+        String::from_utf8_lossy(&result.stderr).contains("Menda daemon is unavailable")
+    };
+    for valid in [
         r#"{"steps":[{"id":"check","name":"Ω Review","depends_on":["run"]},{"id":"run","name":"Run checks"}]}"#,
-    );
-    assert!(planned.status.success(), "{:?}", planned.stderr);
-    let stdout = std::str::from_utf8(&planned.stdout).expect("report is UTF-8");
-    assert_eq!(stdout.lines().count(), 1);
-    let record: serde_json::Value = serde_json::from_str(
-        stdout
-            .strip_prefix("MENDA_TASK_REPORT ")
-            .expect("marked report"),
-    )
-    .expect("structured report record");
-    assert_eq!(
-        record,
-        serde_json::json!({
-            "version":1,"execution_id":run,
-            "report":{"kind":"set_workflow","steps":[
-                {"id":"check","name":"Ω Review","depends_on":["run"]},
-                {"id":"run","name":"Run checks","depends_on":[]},
-            ]}
-        })
-    );
-    assert!(command(r#"{"steps":[]}"#).status.success());
+        r#"{"steps":[]}"#,
+    ] {
+        let result = command(valid);
+        assert!(!result.status.success(), "{valid}");
+        assert!(result.stdout.is_empty(), "{valid}");
+        assert!(unavailable(&result), "{valid}: {:?}", result.stderr);
+    }
 
     let oversized = " ".repeat(4097);
     for invalid in [
@@ -336,6 +331,10 @@ fn task_set_workflow_reads_one_bounded_strict_document() {
         let result = command(invalid);
         assert!(!result.status.success(), "{invalid:?}");
         assert!(result.stdout.is_empty(), "{invalid:?}");
+        assert!(
+            !unavailable(&result),
+            "{invalid:?} is rejected before delivery"
+        );
     }
     assert_eq!(
         directory

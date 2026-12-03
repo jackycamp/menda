@@ -1,4 +1,4 @@
-//! Provider-neutral task reports and their tool-output encoding.
+//! Provider-neutral task reports that agent sessions send to the daemon.
 
 use serde::{Deserialize, Serialize};
 
@@ -7,10 +7,8 @@ use super::task_plan::Plan;
 
 /// Each report stays small enough to include in task snapshots and status events.
 const MAX_MESSAGE_BYTES: usize = 512;
-/// Byte limit for an encoded report or a plan document read by the CLI.
+/// Byte limit for a plan document read by the CLI.
 pub(crate) const MAX_RECORD_BYTES: usize = 4096;
-const PREFIX: &str = "MENDA_TASK_REPORT ";
-const VERSION: u32 = 1;
 
 /// Supplied by the daemon to the provider and its commands.
 pub(crate) const SOCKET_ENV: &str = "MENDA_SOCKET";
@@ -93,35 +91,6 @@ impl From<Status> for Report {
     fn from(status: Status) -> Self {
         Self::Status(status)
     }
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Envelope {
-    version: u32,
-    execution_id: String,
-    report: Report,
-}
-
-/// Write a single record for capture by the provider, without opening application data.
-pub(crate) fn write_record(
-    mut output: impl std::io::Write,
-    execution_id: uuid::Uuid,
-    report: impl Into<Report>,
-) -> anyhow::Result<()> {
-    let report = report.into();
-    report.validate()?;
-    let record = serde_json::to_string(&Envelope {
-        version: VERSION,
-        execution_id: execution_id.to_string(),
-        report,
-    })?;
-    anyhow::ensure!(
-        record.len() <= MAX_RECORD_BYTES,
-        "the encoded report is too large"
-    );
-    writeln!(output, "{PREFIX}{record}")?;
-    Ok(())
 }
 
 #[cfg(test)]

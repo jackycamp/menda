@@ -1,4 +1,4 @@
-//! Agent-facing report commands. Send to the run’s daemon, with stdout fallback for offline runs.
+//! Agent-facing report commands. Each report goes to the session's daemon or fails.
 
 use std::io::Read;
 use std::num::NonZeroU32;
@@ -39,25 +39,25 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let execution_id = std::env::var(EXECUTION_ID_ENV)
         .ok()
         .and_then(|id| uuid::Uuid::parse_str(&id).ok())
-        .context("run this command from a Menda agent run")?;
-    if let Some(socket) = std::env::var_os(task_report::SOCKET_ENV) {
-        report.validate()?;
-        let operation = crate::ipc::Operation::ReportTask {
-            execution_id: execution_id.to_string(),
-            report: report.clone(),
-        };
-        if tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(crate::ipc::client::send_agent_operation(
-                Path::new(&socket),
-                operation,
-            ))?
-        {
-            return Ok(());
-        }
+        .context("run this command from a Menda agent session")?;
+    let socket = std::env::var_os(task_report::SOCKET_ENV)
+        .context("run this command from a Menda agent session; MENDA_SOCKET is not set")?;
+    report.validate()?;
+    let operation = crate::ipc::Operation::ReportTask {
+        execution_id: execution_id.to_string(),
+        report,
+    };
+    let saved = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(crate::ipc::client::send_agent_operation(
+            Path::new(&socket),
+            operation,
+        ))?;
+    if !saved {
+        bail!("Menda daemon is unavailable; the report was not saved");
     }
-    task_report::write_record(std::io::stdout().lock(), execution_id, report)
+    Ok(())
 }
 
 fn plan(input: impl Read) -> Result<Plan> {
