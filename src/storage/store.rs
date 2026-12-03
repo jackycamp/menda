@@ -14,6 +14,8 @@ mod managed;
 mod reservations;
 #[path = "task_outputs.rs"]
 mod task_outputs;
+#[path = "task_reports.rs"]
+mod task_reports;
 #[path = "task_titles.rs"]
 mod task_titles;
 #[path = "task_workflows.rs"]
@@ -41,20 +43,12 @@ pub(super) struct Store {
     config: crate::config::Config,
     connection: Connection,
     database_id: String,
-    mode: crate::core::models::ExecutionMode,
     root: PathBuf,
 }
 
 impl Store {
-    #[cfg(test)]
     pub(super) fn open(path: &Path) -> Result<Self> {
-        Self::open_with_mode(path, crate::core::models::ExecutionMode::Preparation)
-    }
-
-    pub(super) fn open_with_mode(
-        path: &Path,
-        mode: crate::core::models::ExecutionMode,
-    ) -> Result<Self> {
+        let mode = ExecutionMode::Preparation;
         drop(crate::paths::private_file(path)?);
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
@@ -77,11 +71,10 @@ impl Store {
                 .map(|json| serde_json::from_str::<crate::core::models::ExecutionMode>(&json))
                 .transpose()?
                 .unwrap_or_default();
-            let archived_simulation =
-                saved_mode == ExecutionMode::Simulation && mode == ExecutionMode::Preparation;
-            if saved_mode != mode && !archived_simulation {
+            // Archived simulation data opens normally. Retired fixture execution data does not.
+            if saved_mode == ExecutionMode::FixtureExecution {
                 bail!(
-                    "application directory mode mismatch; use a separate directory for --fixture-execution"
+                    "this data directory was created by the retired --fixture-execution mode; use a separate directory"
                 );
             }
         }
@@ -262,7 +255,6 @@ impl Store {
             config,
             connection,
             database_id,
-            mode,
             root: path.parent().unwrap_or(Path::new(".")).into(),
         };
         store
@@ -286,15 +278,6 @@ impl Store {
     }
     pub(super) fn handle(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
         request.validate()?;
-        if self.mode == crate::core::models::ExecutionMode::FixtureExecution
-            && matches!(request.operation, Operation::StartFixture { .. })
-        {
-            return self.start_managed(request);
-        }
-        #[cfg(test)]
-        if matches!(request.operation, Operation::PrepareLegacyFixture { .. }) {
-            return self.start_managed(request);
-        }
         // Reads, snapshots, state changes, durable events, and idempotency records all
         // pass through this single owner. A snapshot's cursor describes its exact rows.
         let transaction =
@@ -340,35 +323,22 @@ impl Store {
                 report,
             } => {
                 let run = execution::load(&transaction, execution_id)?;
-                execution::record_task_report(
-                    &transaction,
-                    &self.database_id,
-                    &run,
-                    report.clone(),
-                )?
+                task_reports::record(&transaction, &self.database_id, &run, report.clone())?
             }
             Operation::StartInteractive {
                 id,
                 provider,
                 parent_execution_id,
                 owner_pid,
-            } => {
-                if self.mode != ExecutionMode::Preparation {
-                    return Err(Fault::new(
-                        "execution_disabled",
-                        "Interactive sessions require normal mode.",
-                    ));
-                }
-                execution::interactive::start(
-                    &transaction,
-                    &self.database_id,
-                    &self.config,
-                    id,
-                    *provider,
-                    parent_execution_id.as_deref(),
-                    *owner_pid,
-                )?
-            }
+            } => execution::interactive::start(
+                &transaction,
+                &self.database_id,
+                &self.config,
+                id,
+                *provider,
+                parent_execution_id.as_deref(),
+                *owner_pid,
+            )?,
             Operation::SessionEvent {
                 observed_at,
                 execution_id,
@@ -413,36 +383,6 @@ impl Store {
                 *x,
                 *y,
             )?,
-            Operation::ReadPreview { .. } => {
-                return Err(Fault::new(
-                    "internal_error",
-                    "preview requires daemon file worker",
-                ));
-            }
-            Operation::Run {
-                id,
-                expected_revision,
-                prompt,
-            } => {
-                if self.mode != ExecutionMode::Preparation {
-                    return Err(Fault::new(
-                        "execution_disabled",
-                        "Run requires normal mode.",
-                    ));
-                }
-                execution::run(
-                    &transaction,
-                    &self.database_id,
-                    &self.root,
-                    &self.config,
-                    id,
-                    *expected_revision,
-                    prompt,
-                )?
-            }
-            Operation::Stop { id, execution_id } => {
-                execution::stop(&transaction, &self.database_id, id, execution_id)?
-            }
             Operation::GetTaskOutputs { id, before } => {
                 task_outputs::page(&transaction, id, *before)?
             }
@@ -452,35 +392,6 @@ impl Store {
             Operation::GetTaskPlan { id } => task_workflows::graph(&transaction, id)?,
             Operation::GetTaskWorkflows { id, before } => {
                 task_workflows::page(&transaction, id, *before)?
-            }
-            Operation::GetRunSession { id, execution_id } => {
-                execution::session(&transaction, id, execution_id)?
-            }
-            #[cfg(test)]
-            Operation::PrepareLegacyFixture { .. } => {
-                unreachable!("legacy fixture is handled before the transaction")
-            }
-            Operation::StartFixture { .. } => {
-                return Err(Fault::new(
-                    "execution_disabled",
-                    "fixture subprocess Start requires --fixture-execution",
-                ));
-            }
-            Operation::Cancel {
-                id,
-                expected_revision,
-            } => {
-                if self.mode == crate::core::models::ExecutionMode::Preparation {
-                    checkout::cancel(&transaction, &self.database_id, id, *expected_revision)?
-                } else {
-                    execution::cancel(
-                        &transaction,
-                        &self.database_id,
-                        id,
-                        *expected_revision,
-                        self.mode,
-                    )?
-                }
             }
             Operation::GetExecutions { id, after } => {
                 let _ = todo(&transaction, id)?;
@@ -494,12 +405,6 @@ impl Store {
             Operation::GetExecution { id, execution_id } => ResponseBody::Execution {
                 execution: Box::new(execution::owned(&transaction, id, execution_id)?),
             },
-            Operation::ReadLog { .. } => {
-                return Err(Fault::new(
-                    "internal_error",
-                    "log reads require daemon file worker",
-                ));
-            }
             Operation::GetConfig => ResponseBody::Config {
                 config: Box::new(self.config.clone()),
                 kitty_hex_layout: true,
@@ -531,14 +436,9 @@ impl Store {
                     cursor: cursor(&transaction, &self.database_id)?,
                 }
             }
-            Operation::CreateTodo { draft } => create(
-                &transaction,
-                &self.database_id,
-                draft,
-                None,
-                &self.config,
-                self.mode,
-            )?,
+            Operation::CreateTodo { draft } => {
+                create(&transaction, &self.database_id, draft, None, &self.config)?
+            }
             Operation::CreateTerritoryTask {
                 project_id,
                 title,
@@ -568,7 +468,6 @@ impl Store {
                     &draft,
                     Some((project_id, *hex)),
                     &self.config,
-                    self.mode,
                 )?
             }
             Operation::DeleteTodo {
@@ -600,7 +499,6 @@ impl Store {
                 *expected_revision,
                 draft,
                 &self.config,
-                self.mode,
             )?,
             Operation::RenameTodo {
                 id,
@@ -754,25 +652,13 @@ fn project(
     Ok(project)
 }
 
+/// New and edited tasks start in the current checkout. Managed worktrees are legacy records.
 fn prepare_planned(
     config: &crate::config::Config,
     repo: &str,
-    choice: Option<&str>,
-    mode: crate::core::models::ExecutionMode,
 ) -> Result<crate::core::settings::Planned, Fault> {
-    let mut planned = config.planned(
-        repo,
-        if mode == crate::core::models::ExecutionMode::Preparation {
-            Some("current")
-        } else {
-            choice
-        },
-    )?;
-    if mode == crate::core::models::ExecutionMode::Preparation {
-        planned.workspace_mode = crate::core::settings::WorkspaceMode::Existing;
-    } else if mode == crate::core::models::ExecutionMode::FixtureExecution {
-        planned.workspace_mode = crate::core::settings::WorkspaceMode::Worktree;
-    }
+    let mut planned = config.planned(repo, Some("current"))?;
+    planned.workspace_mode = crate::core::settings::WorkspaceMode::Existing;
     Ok(planned)
 }
 
@@ -782,7 +668,6 @@ fn create(
     draft: &TodoDraft,
     territory: Option<(&str, Option<crate::core::layout::HexCell>)>,
     config: &crate::config::Config,
-    mode: crate::core::models::ExecutionMode,
 ) -> Result<ResponseBody, Fault> {
     if territory.is_none() {
         draft
@@ -814,12 +699,7 @@ fn create(
         latest_step_event_id: None,
         latest_workflow_id: None,
         managed: None,
-        planned: Some(prepare_planned(
-            config,
-            &project.repo_path,
-            draft.base_branch.as_deref(),
-            mode,
-        )?),
+        planned: Some(prepare_planned(config, &project.repo_path)?),
         id: id.to_string(),
         project_id: project.id.clone(),
         title,
@@ -855,7 +735,6 @@ fn update(
     revision: i64,
     draft: &TodoDraft,
     config: &crate::config::Config,
-    mode: crate::core::models::ExecutionMode,
 ) -> Result<ResponseBody, Fault> {
     draft
         .validate()
@@ -879,12 +758,7 @@ fn update(
     }
     let now = timestamp()?;
     let project = project(transaction, &draft.repo_path, None, None, now, config)?;
-    todo.planned = Some(prepare_planned(
-        config,
-        &project.repo_path,
-        draft.base_branch.as_deref(),
-        mode,
-    )?);
+    todo.planned = Some(prepare_planned(config, &project.repo_path)?);
     let project_changed = todo.project_id != project.id;
     todo.project_id = project.id.clone();
     todo.title.clone_from(&draft.title);

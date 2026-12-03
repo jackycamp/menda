@@ -187,24 +187,21 @@ fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
 }
 
 #[test]
-fn ipc_works_without_a_display_in_each_execution_mode() {
-    for (fixture_execution, mode) in [(false, "preparation"), (true, "fixture_execution")] {
-        let mut daemon = Daemon::new();
-        daemon.fixture_execution = fixture_execution;
-        let output = daemon
-            .cli(&request("ping", "without-display"))
-            .wait_with_output()
-            .expect("IPC client completed");
-        assert!(
-            output.status.success(),
-            "{mode}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let value: Value = serde_json::from_slice(&output.stdout).expect("JSON reply");
-        assert_eq!(value["kind"], "pong");
-        assert_eq!(value["mode"], mode);
-        daemon.stop();
-    }
+fn ipc_works_without_a_display() {
+    let mut daemon = Daemon::new();
+    let output = daemon
+        .cli(&request("ping", "without-display"))
+        .wait_with_output()
+        .expect("IPC client completed");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).expect("JSON reply");
+    assert_eq!(value["kind"], "pong");
+    assert_eq!(value["mode"], "preparation");
+    daemon.stop();
 }
 
 #[test]
@@ -618,47 +615,6 @@ fn deletion_is_broadcast_replayed_and_durable_with_stale_confirmation_protection
 }
 
 #[test]
-fn failed_start_finalization_still_publishes_committed_intent_to_subscribers() {
-    let mut daemon = Daemon::new();
-    daemon.fixture_execution = true;
-    fs::write(
-        daemon.directory.path().join("menda.conf"),
-        "worktree_directory worktrees\n",
-    )
-    .expect("isolated worktree configuration");
-    daemon.start();
-    let saved = daemon.client().call(&create(&daemon, "create"));
-    let task = &saved["change"]["todo"];
-    let mut subscriber = daemon.client();
-    let initial = subscriber.call(
-        &json!({"version":PROTOCOL_VERSION,"request_id":"watch","kind":"subscribe","after":null}),
-    );
-    assert_eq!(initial["todos"][0]["status"], "todo");
-    let connection = rusqlite::Connection::open(daemon.directory.path().join("menda.db"))
-        .expect("fixture database");
-    connection.execute_batch("CREATE TRIGGER fail_finish BEFORE INSERT ON events WHEN NEW.event_type='ExecutionLaunchIntended' BEGIN SELECT RAISE(ABORT,'interrupted finalization'); END;").expect("inject final transaction failure");
-    let response = daemon.client().call(&json!({"version":PROTOCOL_VERSION,"request_id":"start","kind":"start_fixture","id":task["id"],"expected_revision":task["revision"]}));
-    assert_eq!(response["code"], "storage_error");
-    let event = subscriber.receive();
-    assert_eq!(event["kind"], "events");
-    assert_eq!(
-        event["events"][0]["event_type"],
-        "WorkspaceProvisioningIntended"
-    );
-    let observed = &event["events"][0]["payload"]["todo"];
-    assert_eq!(observed["status"], "blocked");
-    assert_eq!(observed["managed"]["state"]["stage"], "intent");
-    let authoritative = daemon.client().call(
-        &json!({"version":PROTOCOL_VERSION,"request_id":"get","kind":"get_todo","id":task["id"]}),
-    );
-    assert_eq!(
-        observed, &authoritative["todo"],
-        "subscriber must receive the committed authoritative state despite failed finalization"
-    );
-    daemon.stop();
-}
-
-#[test]
 fn retired_routes_are_unavailable_without_affecting_desktop_snapshots() {
     let mut daemon = Daemon::new();
     daemon.start();
@@ -676,9 +632,17 @@ fn retired_routes_are_unavailable_without_affecting_desktop_snapshots() {
             "workspace":{"path":daemon.repo_path(),"device":0,"inode":0},
             "session_id":"01900000-0000-7000-8000-000000000001"}),
         json!({"kind":"read_snapshot","id":task["id"],"snapshot_id":"old-review","offset":0,"limit":1}),
+        json!({"kind":"run","id":task["id"],"expected_revision":task["revision"],"prompt":"Do the work"}),
+        json!({"kind":"stop","id":task["id"],"execution_id":"retired-run"}),
+        json!({"kind":"start_fixture","id":task["id"],"expected_revision":task["revision"]}),
+        json!({"kind":"prepare_legacy_fixture","id":task["id"],"expected_revision":task["revision"]}),
+        json!({"kind":"cancel","id":task["id"],"expected_revision":task["revision"]}),
+        json!({"kind":"read_preview","id":task["id"],"execution_id":"retired-run"}),
+        json!({"kind":"read_log","execution_id":"retired-run","stream":"stdout","offset":0,"limit":1}),
+        json!({"kind":"get_run_session","id":task["id"],"execution_id":"retired-run"}),
     ] {
         let mut frame = operation;
-        frame["version"] = json!(9);
+        frame["version"] = json!(PROTOCOL_VERSION);
         frame["request_id"] = json!("retired");
         assert_eq!(client.call(&frame)["code"], "invalid_request", "{frame}");
     }

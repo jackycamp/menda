@@ -1,7 +1,6 @@
 //! Reconcile legacy checkout records without switching branches or starting a workflow.
 use super::{Store, read_project, record_change, timestamp, todo};
 use crate::core::checkout::State;
-use crate::core::models::TodoStatus;
 use crate::ipc::{Change, Fault, ResponseBody, Todo};
 use rusqlite::{Transaction, params};
 
@@ -75,49 +74,4 @@ impl Store {
         }
         Ok(())
     }
-}
-pub(super) fn cancel(
-    transaction: &Transaction<'_>,
-    database: &str,
-    id: &str,
-    revision: i64,
-) -> Result<ResponseBody, Fault> {
-    let mut task = todo(transaction, id)?;
-    if task.revision != revision {
-        return Err(Fault::new(
-            "stale_revision",
-            "task changed; inspect the latest revision before Cancel",
-        ));
-    }
-    if task.status == TodoStatus::Cancelled {
-        return Err(Fault::new(
-            "invalid_state",
-            "checkout task is already cancelled",
-        ));
-    }
-    let checkout = task.checkout.as_ref().ok_or_else(|| {
-        Fault::new(
-            "execution_disabled",
-            "normal Cancel applies only to a prepared checkout",
-        )
-    })?;
-    let launched: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM executions WHERE workstream_id=?1)
-             OR EXISTS(SELECT 1 FROM attempts WHERE workstream_id=?1)
-             OR EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND workflow IS NOT NULL AND workflow!='null')",
-        [id],
-        |row| row.get(0),
-    )?;
-    if checkout.owner != task.id || checkout.preparation_completed_at.is_none() || launched {
-        return Err(Fault::new(
-            "checkout_uncertain",
-            "preparation completion is unproven or execution history exists; ownership must remain reserved",
-        ));
-    }
-    transaction.execute(
-        "DELETE FROM workspace_reservations WHERE workstream_id=?1",
-        [id],
-    )?;
-    task.status = TodoStatus::Cancelled;
-    persist(transaction, database, task, "CheckoutCancelled")
 }

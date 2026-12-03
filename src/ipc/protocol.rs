@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Version of the IPC protocol that the client and the daemon must share.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
@@ -83,46 +83,12 @@ pub(crate) enum Operation {
         x: i32,
         y: i32,
     },
-    ReadPreview {
-        id: String,
-        execution_id: String,
-    },
-    #[cfg(test)]
-    PrepareLegacyFixture {
-        id: String,
-        expected_revision: i64,
-    },
-    StartFixture {
-        id: String,
-        expected_revision: i64,
-        #[serde(default)]
-        scenario: crate::core::execution::FixtureScenario,
-    },
-    Cancel {
-        id: String,
-        expected_revision: i64,
-    },
     GetExecutions {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
     },
     GetExecution {
-        id: String,
-        execution_id: String,
-    },
-    ReadLog {
-        execution_id: String,
-        stream: crate::core::execution::LogStream,
-        offset: u64,
-        limit: u32,
-    },
-    Run {
-        id: String,
-        expected_revision: i64,
-        prompt: String,
-    },
-    Stop {
         id: String,
         execution_id: String,
     },
@@ -142,10 +108,6 @@ pub(crate) enum Operation {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<i64>,
-    },
-    GetRunSession {
-        id: String,
-        execution_id: String,
     },
     GetConfig,
     RegisterProject {
@@ -208,8 +170,6 @@ impl Operation {
                 | Self::InteractiveExited { .. }
                 | Self::ReportTask { .. }
                 | Self::MoveLayout { .. }
-                | Self::StartFixture { .. }
-                | Self::Cancel { .. }
                 | Self::CreateTodo { .. }
                 | Self::CreateTerritoryTask { .. }
                 | Self::UpdateTodo { .. }
@@ -217,8 +177,6 @@ impl Operation {
                 | Self::DeleteTodo { .. }
                 | Self::PurgeTodo { .. }
                 | Self::RegisterProject { .. }
-                | Self::Run { .. }
-                | Self::Stop { .. }
         )
     }
 }
@@ -291,9 +249,6 @@ pub(crate) enum ResponseBody {
         placement: crate::core::layout::Placement,
         cursor: Cursor,
     },
-    Preview {
-        preview: crate::core::preview::Preview,
-    },
     TaskOutputs {
         outputs: Vec<crate::core::task_output::SavedOutput>,
         next: Option<i64>,
@@ -308,12 +263,6 @@ pub(crate) enum ResponseBody {
         workflows: Vec<crate::core::task_plan::SavedPlan>,
         next: Option<i64>,
     },
-    RunSession {
-        provider: crate::core::settings::Provider,
-        session_id: String,
-        directory: std::path::PathBuf,
-        executable: std::path::PathBuf,
-    },
     Executions {
         id: String,
         executions: Vec<crate::core::execution::Execution>,
@@ -322,13 +271,6 @@ pub(crate) enum ResponseBody {
     },
     Execution {
         execution: Box<crate::core::execution::Execution>,
-    },
-    Log {
-        execution_id: String,
-        stream: crate::core::execution::LogStream,
-        offset: u64,
-        next_offset: u64,
-        text: String,
     },
     Deleted {
         deleted_todo_id: String,

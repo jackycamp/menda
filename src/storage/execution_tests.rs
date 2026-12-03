@@ -1,8 +1,9 @@
+//! Restart fencing for runs that earlier daemon versions recorded and left active.
 use super::*;
-use crate::core::execution::{FixtureScenario, Phase, ProcessIdentity, Update};
-use crate::core::models::ExecutionMode;
+use crate::core::execution::Phase;
 use std::fs;
 use std::process::Command;
+
 fn request(id: &str, operation: Operation) -> Request {
     Request {
         version: crate::ipc::VERSION,
@@ -10,6 +11,7 @@ fn request(id: &str, operation: Operation) -> Request {
         operation,
     }
 }
+
 fn fixture() -> (tempfile::TempDir, Store, Todo) {
     let root = tempfile::tempdir().expect("isolated data");
     let repo = root.path().join("repo");
@@ -42,11 +44,7 @@ fn fixture() -> (tempfile::TempDir, Store, Todo) {
                 .success()
         );
     }
-    let mut store = Store::open_with_mode(
-        &root.path().join("menda.db"),
-        ExecutionMode::FixtureExecution,
-    )
-    .expect("fixture database");
+    let mut store = Store::open(&root.path().join("menda.db")).expect("fixture database");
     let response = store
         .handle(&request(
             "create",
@@ -64,138 +62,82 @@ fn fixture() -> (tempfile::TempDir, Store, Todo) {
     let ResponseBody::Mutation { change, .. } = response else {
         panic!("mutation")
     };
-    let response = store
-        .handle(&request(
-            "start",
-            Operation::StartFixture {
-                id: change.todo.id,
-                expected_revision: 1,
-                scenario: FixtureScenario::Happy,
-            },
-        ))
-        .expect("start");
-    let ResponseBody::Mutation { change, .. } = response else {
-        panic!("mutation")
-    };
     (root, store, change.todo)
 }
-#[test]
-fn cancellation_before_claim_is_finalized_without_spawn_and_overrides_late_success() {
-    let (_root, mut store, task) = fixture();
-    let id = task.execution.as_ref().expect("execution").id.clone();
-    let cancel = request(
-        "cancel",
-        Operation::Cancel {
-            id: task.id.clone(),
-            expected_revision: task.revision,
-        },
-    );
-    let first = store.handle(&cancel).expect("persist cancellation");
-    assert_eq!(store.handle(&cancel).expect("dedup"), first);
-    let claimed = store
-        .execution_job(None, Update::Inspect)
-        .expect("claim cancellation")
-        .expect("cancelled unspawned invocation must remain eligible for stop processing");
-    assert!(claimed.cancellation_requested);
-    assert!(claimed.process.is_none());
-    assert!(matches!(claimed.phase, Phase::Cancelling));
-    let stopped = crate::runner::run(
-        claimed.clone(),
-        std::path::Path::new("/unused"),
-        std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
-        |update| {
-            assert!(
-                matches!(update, Update::Inspect),
-                "cancellation before claim must never reach spawn metadata"
-            );
-            Ok(claimed.clone())
-        },
-    );
-    assert!(stopped.stopped);
-    assert!(!stopped.success);
-    assert!(
-        !claimed.spec.directory.join("fixture-output.txt").exists(),
-        "no fixture subprocess may run before cancellation finalizes"
-    );
 
-    // A spawn that raced the cancellation transaction still records ownership and stays Cancelling.
-    let spawned = store
-        .execution_job(
-            Some(&id),
-            Update::Started(ProcessIdentity {
-                pid: std::process::id(),
-                group: std::process::id(),
-                start_observation: "fixture metadata only; no signal".into(),
-            }),
+/// Save an active run in the shape that the retired run engine wrote.
+fn legacy_run(store: &Store, task: &Todo, lead: bool, phase: &str, pid: Option<u32>) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    let repo: String = store
+        .connection
+        .query_row(
+            "SELECT repo_path FROM projects WHERE id=?1",
+            [&task.project_id],
+            |row| row.get(0),
         )
-        .expect("racing spawn")
-        .expect("execution");
-    assert!(spawned.cancellation_requested);
-    assert!(matches!(spawned.phase, Phase::Cancelling));
-    let finished = store
-        .execution_job(
-            Some(&id),
-            Update::Finished {
-                success: true,
-                stopped: true,
-                reason: "plausible late success".into(),
-                exit_code: Some(0),
-            },
+        .expect("project repository");
+    let workspace = crate::worktrees::identity(std::path::Path::new(&repo)).expect("workspace");
+    let mut record = serde_json::json!({
+        "id": id, "workstream_id": task.id, "launch_token": "legacy-token",
+        "fixture": !lead, "scenario": if lead { serde_json::Value::Null } else { "happy".into() },
+        "spec": {"executable": "/retired/provider", "arguments": ["exec"], "directory": repo,
+            "prompt": "Retired prompt", "timeout_seconds": 1800, "output_limit": 1,
+            "artifacts": "/retired/artifacts", "permission": "retired"},
+        "phase": {"phase": phase},
+        "process": pid.map(|pid| serde_json::json!({
+            "pid": pid, "group": pid, "start_observation": "retired runner"
+        })),
+        "cancellation_requested": false, "intended_at": 1, "finished_at": null,
+    });
+    if lead {
+        record["lead"] =
+            serde_json::json!({"provider": "codex", "workspace": workspace, "session_id": null});
+    }
+    store
+        .connection
+        .execute(
+            "INSERT INTO executions(id,workstream_id,record,active) VALUES(?1,?2,?3,1)",
+            params![id, task.id, record.to_string()],
         )
-        .expect("finalize")
-        .expect("execution");
-    assert!(matches!(
-        finished.phase,
-        Phase::Finished { success: false, .. }
-    ));
-    assert_eq!(
-        todo(&store.connection, &task.id).expect("cancelled").status,
-        TodoStatus::Cancelled
-    );
-    assert_eq!(
-        store
-            .connection
-            .query_row("SELECT count(*) FROM workspace_reservations", [], |r| r
-                .get::<_, i64>(0))
-            .expect("reservations"),
-        0
-    );
+        .expect("legacy run");
+    id
 }
+
+fn saved(store: &Store, id: &str) -> (serde_json::Value, bool) {
+    let (record, active): (String, bool) = store
+        .connection
+        .query_row(
+            "SELECT record,active FROM executions WHERE id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("saved execution");
+    (serde_json::from_str(&record).expect("saved JSON"), active)
+}
+
 #[test]
-fn restart_with_launch_intent_never_dispatches_and_does_not_signal_unrelated_pid() {
-    let (root, mut store, task) = fixture();
-    let id = task.execution.as_ref().expect("execution").id.clone();
+fn restart_fences_a_running_legacy_run_without_signalling_its_recorded_process() {
+    let (root, store, task) = fixture();
     let mut unrelated = Command::new("/bin/sleep")
         .arg("20")
         .spawn()
         .expect("unrelated disposable child");
-    store
-        .execution_job(
-            Some(&id),
-            Update::Started(ProcessIdentity {
-                pid: unrelated.id(),
-                group: unrelated.id(),
-                start_observation: "deliberately mismatched identity".into(),
-            }),
-        )
-        .expect("persist uncertain metadata");
+    let id = legacy_run(&store, &task, true, "running", Some(unrelated.id()));
     drop(store);
-    let mut reopened = Store::open_with_mode(
-        &root.path().join("menda.db"),
-        ExecutionMode::FixtureExecution,
-    )
-    .expect("restart");
-    let recovered = todo(&reopened.connection, &task.id).expect("blocked");
-    assert_eq!(recovered.status, TodoStatus::Blocked);
-    assert!(matches!(
-        recovered.execution.expect("execution").phase,
-        Phase::Interrupted { .. }
-    ));
-    assert!(
-        reopened
-            .execution_job(None, Update::Inspect)
-            .expect("no claim")
-            .is_none()
+    let reopened = Store::open(&root.path().join("menda.db")).expect("restart");
+    let (record, active) = saved(&reopened, &id);
+    assert_eq!(record["phase"]["phase"], "interrupted");
+    assert_eq!(record["phase"]["stopped"], false);
+    assert!(!active, "a fenced lead run leaves the active slot");
+    let recovered = todo(&reopened.connection, &task.id).expect("task");
+    assert_eq!(
+        recovered.status,
+        TodoStatus::Todo,
+        "run state is not task status"
+    );
+    assert_eq!(
+        recovered.sessions[0].attention,
+        crate::core::execution::Attention::Failed
     );
     assert!(
         unrelated.try_wait().expect("unrelated state").is_none(),
@@ -206,66 +148,61 @@ fn restart_with_launch_intent_never_dispatches_and_does_not_signal_unrelated_pid
 }
 
 #[test]
-fn crash_after_spawn_before_pid_persistence_fences_the_intent_without_touching_survivor() {
-    use std::os::unix::process::CommandExt;
+fn restart_fences_an_unlaunched_legacy_fixture_and_blocks_its_task() {
     let (root, store, task) = fixture();
-    // The database still has only LaunchIntended when this real disposable child starts.
-    let mut child = Command::new("/bin/sleep")
-        .arg("20")
-        .process_group(0)
-        .spawn()
-        .expect("unrecorded owned fixture child");
+    let id = legacy_run(&store, &task, false, "launch_intended", None);
     drop(store);
-    let mut reopened = Store::open_with_mode(
-        &root.path().join("menda.db"),
-        ExecutionMode::FixtureExecution,
-    )
-    .expect("restart after spawn boundary");
+    let reopened = Store::open(&root.path().join("menda.db")).expect("restart");
     let recovered = todo(&reopened.connection, &task.id).expect("blocked");
-    let execution = recovered.execution.expect("intent");
+    assert_eq!(recovered.status, TodoStatus::Blocked);
+    let execution = recovered.execution.expect("fixture intent");
     assert!(execution.process.is_none());
-    assert!(matches!(execution.phase, Phase::Interrupted { .. }));
+    assert!(matches!(
+        execution.phase,
+        Phase::Interrupted { stopped: false, .. }
+    ));
     assert!(
-        reopened
-            .execution_job(None, Update::Inspect)
-            .expect("fenced")
-            .is_none()
+        saved(&reopened, &id).1,
+        "the uncertain fixture keeps its slot"
     );
-    assert!(child.try_wait().expect("survivor").is_none());
-    child.kill().expect("stop child owned by test");
-    child.wait().expect("reap test child");
 }
 
 #[test]
 fn restart_updates_the_process_fence_without_erasing_retired_data() {
     let (root, store, task) = fixture();
-    let id = &task.execution.as_ref().expect("execution").id;
+    let id = legacy_run(&store, &task, false, "running", None);
     store.connection.execute(
         r#"UPDATE executions SET record=json_set(record,'$.contract',json('{"provider":"retired"}'),
             '$.native_result',json('{"old":"opaque result"}')) WHERE id=?1"#,
-        [id],
+        [&id],
     ).expect("write retired data");
     drop(store);
 
-    let reopened = Store::open_with_mode(
-        &root.path().join("menda.db"),
-        ExecutionMode::FixtureExecution,
-    )
-    .expect("restart with retired data");
-    let record: (String, bool) = reopened
-        .connection
-        .query_row(
-            "SELECT record,active FROM executions WHERE id=?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .expect("recover saved execution");
-    let json: serde_json::Value = serde_json::from_str(&record.0).expect("saved JSON");
+    let reopened = Store::open(&root.path().join("menda.db")).expect("restart with retired data");
+    let (json, active) = saved(&reopened, &id);
     assert_eq!(json["phase"]["phase"], "interrupted");
-    assert!(record.1, "the uncertain fixture keeps its slot");
+    assert!(active, "the uncertain fixture keeps its slot");
     assert_eq!(json["contract"], serde_json::json!({"provider":"retired"}));
+    assert_eq!(json["scenario"], "happy");
     assert_eq!(
         json["native_result"],
         serde_json::json!({"old":"opaque result"})
     );
+}
+
+#[test]
+fn a_data_directory_from_the_retired_fixture_mode_is_refused() {
+    let (root, store, _task) = fixture();
+    store
+        .connection
+        .execute(
+            "UPDATE metadata SET value='\"fixture_execution\"' WHERE key='execution_mode'",
+            [],
+        )
+        .expect("retired fixture mode");
+    drop(store);
+    let Err(error) = Store::open(&root.path().join("menda.db")) else {
+        panic!("a fixture-mode data directory opened");
+    };
+    assert!(error.to_string().contains("--fixture-execution"), "{error}");
 }

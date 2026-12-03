@@ -29,24 +29,6 @@ pub(crate) struct CodexRunPermissions {
     pub(crate) network: Option<bool>,
 }
 
-impl CodexRunPermissions {
-    pub(crate) fn workspace_network(&self) -> Option<bool> {
-        self.network.filter(|_| self.sandbox == "workspace-write")
-    }
-
-    pub(crate) fn description(&self) -> String {
-        let network = match self.workspace_network() {
-            Some(true) => ", workspace network enabled",
-            Some(false) => ", workspace network disabled",
-            None => "",
-        };
-        format!(
-            "Codex sandbox {}, approval policy {}{network}",
-            self.sandbox, self.approval
-        )
-    }
-}
-
 impl Default for CodexRunPermissions {
     fn default() -> Self {
         Self {

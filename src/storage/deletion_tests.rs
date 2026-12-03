@@ -128,7 +128,6 @@ fn execution(task: &Todo, id: &str, phase: Phase, root: PathBuf) -> Execution {
         fixture: true,
         kind: Default::default(),
         parent_execution_id: None,
-        scenario: None,
         lead: None,
         spec: Spec {
             executable: "/never-spawn".into(),
@@ -337,7 +336,7 @@ fn incomplete_preparation_and_mismatched_owner_are_never_released() {
 }
 
 #[test]
-fn retired_workflow_data_stays_inert_and_does_not_block_a_new_run() {
+fn retired_workflow_data_stays_inert_and_does_not_block_a_new_session() {
     let (root, store, task) = fixture();
     let workflow = r#"{"phase":{"state":"running"},"retired":"opaque metadata"}"#;
     store
@@ -371,17 +370,18 @@ fn retired_workflow_data_stays_inert_and_does_not_block_a_new_run() {
             .code,
         "delete_active"
     );
-    store.config.codex.command = "/bin/sh".into();
-    store
+    let launch = store
         .handle(&request(
-            "new-run",
-            Operation::Run {
+            "new-session",
+            Operation::StartInteractive {
+                parent_execution_id: None,
+                owner_pid: std::process::id(),
                 id: task.id.clone(),
-                expected_revision: saved.revision,
-                prompt: "A new run is independent of the retired workflow".into(),
+                provider: crate::core::settings::Provider::Codex,
             },
         ))
-        .expect("accept a new intent");
+        .expect("a new session is independent of the retired workflow");
+    assert!(matches!(launch, ResponseBody::InteractiveLaunch { .. }));
     let actual: (String, String) = store
         .connection
         .query_row(

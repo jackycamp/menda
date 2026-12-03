@@ -124,20 +124,6 @@ pub(crate) fn write_record(
     Ok(())
 }
 
-/// Accept only a complete marked line associated with the run whose output is being read.
-pub(crate) fn read_record(line: &str, execution_id: &str) -> Option<Report> {
-    let record = line.strip_prefix(PREFIX)?;
-    if record.len() > MAX_RECORD_BYTES {
-        return None;
-    }
-    let envelope: Envelope = serde_json::from_str(record).ok()?;
-    if envelope.version != VERSION || envelope.execution_id != execution_id {
-        return None;
-    }
-    envelope.report.validate().ok()?;
-    Some(envelope.report)
-}
-
 #[cfg(test)]
 mod step_tests {
     use super::*;

@@ -1,7 +1,11 @@
 //! Managed worktree creation and read-only reconciliation from durable ownership evidence.
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::io::Read;
+#[cfg(test)]
+use std::io::Write;
+#[cfg(test)]
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +20,7 @@ fn fault(message: impl Into<String>) -> Fault {
 fn io(error: std::io::Error) -> Fault {
     fault(error.to_string())
 }
+#[cfg(test)]
 fn path_text(path: &Path) -> Result<&str, Fault> {
     path.to_str()
         .ok_or_else(|| fault("workspace paths must be UTF-8"))
@@ -51,6 +56,8 @@ pub(crate) fn commit(source: &Path, base: &str) -> Result<String, Fault> {
 }
 
 /// Resolve the destination before reserving it. Existing ancestors may be aliases.
+/// Only tests create managed worktrees now; Menda keeps reconciling the saved ones.
+#[cfg(test)]
 pub(crate) fn destination(
     root: &Path,
     project: &str,
@@ -111,6 +118,8 @@ fn lock_reason(managed: &Managed) -> String {
 }
 
 /// Create resources once. Any failure leaves evidence intact for conservative reconciliation.
+/// Tests use this to build the legacy managed worktrees that startup reconciliation checks.
+#[cfg(test)]
 pub(crate) fn provision(managed: &Managed) -> Result<Owned, Fault> {
     if repository(&managed.source)? != managed.repository {
         return Err(fault("source repository identity changed"));
@@ -297,6 +306,7 @@ fn inspect_ownership(managed: &Managed) -> Result<Owned, Fault> {
     })
 }
 
+#[cfg(test)]
 fn prospective(path: &Path) -> Result<std::path::PathBuf, Fault> {
     match fs::symlink_metadata(path) {
         Ok(_) => path.canonicalize().map_err(io),

@@ -462,10 +462,7 @@ mod tests {
         );
     }
 
-    async fn receive_request(
-        listener: &UnixListener,
-        paths: &AppPaths,
-    ) -> (Request, OwnedWriteHalf) {
+    async fn receive_request(listener: &UnixListener) -> (Request, OwnedWriteHalf) {
         let (socket, _) = listener.accept().await.expect("client connection");
         let (reader, mut writer) = socket.into_split();
         let mut reader = BufReader::new(reader);
@@ -479,7 +476,7 @@ mod tests {
             ping.request_id,
             ResponseBody::Pong {
                 pid: std::process::id(),
-                mode: paths.mode,
+                mode: crate::core::models::ExecutionMode::Preparation,
             },
         );
         write_response(&mut writer, &pong)
@@ -541,7 +538,7 @@ mod tests {
         runtime().expect("fixture runtime").block_on(async {
             let listener = UnixListener::bind(paths.socket()).expect("fixture listener");
             let server = async {
-                let (request, mut writer) = receive_request(&listener, &paths).await;
+                let (request, mut writer) = receive_request(&listener).await;
                 assert!(matches!(request.operation, Operation::GetConfig));
                 let mut config = json!({
                     "version": VERSION,
@@ -629,7 +626,7 @@ mod tests {
             let created = runtime().expect("fixture runtime").block_on(async {
                 let listener = UnixListener::bind(paths.socket()).expect("fixture listener");
                 let server = async {
-                    let (config, mut writer) = receive_request(&listener, &paths).await;
+                    let (config, mut writer) = receive_request(&listener).await;
                     assert!(matches!(config.operation, Operation::GetConfig));
                     write_response(
                         &mut writer,
@@ -646,7 +643,7 @@ mod tests {
                     )
                     .await
                     .expect("reply to capability request");
-                    let (request, mut writer) = receive_request(&listener, &paths).await;
+                    let (request, mut writer) = receive_request(&listener).await;
                     assert_eq!(
                         request.request_id, submission.request_id,
                         "keep the durable request ID"

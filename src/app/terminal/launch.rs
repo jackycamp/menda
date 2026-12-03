@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::adapters::codex;
 use crate::core::settings::Provider;
 use crate::core::task_output::Output;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -70,12 +69,11 @@ impl Launch {
                 command.display()
             )
         })?;
-        let instructions =
-            crate::adapters::report_instructions(crate::core::execution::Kind::Interactive);
+        let instructions = super::instructions::report_instructions();
         let mut args = match provider {
             Provider::Codex => {
                 let mut args = session_id
-                    .map(codex::resume_arguments)
+                    .map(super::instructions::codex_resume_arguments)
                     .unwrap_or_else(|| vec!["--no-daemon".into()]);
                 args.extend([
                     "-c".into(),

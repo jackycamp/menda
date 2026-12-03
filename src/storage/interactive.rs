@@ -53,7 +53,6 @@ pub(in crate::storage::store) fn start(
         kind: Kind::Interactive,
         parent_execution_id: parent.map(str::to_owned),
         fixture: false,
-        scenario: None,
         lead: Some(Lead {
             provider,
             workspace: workspace.clone(),

@@ -39,7 +39,6 @@ impl Client {
 pub struct Daemon {
     pub directory: tempfile::TempDir,
     children: Vec<Child>,
-    pub fixture_execution: bool,
 }
 
 impl Daemon {
@@ -74,7 +73,6 @@ impl Daemon {
         Self {
             directory,
             children: vec![],
-            fixture_execution: false,
         }
     }
     pub fn repo_path(&self) -> String {
@@ -96,12 +94,8 @@ impl Daemon {
                 .join(format!("test-daemon-{}.log", self.children.len())),
         )
         .expect("test log");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_mendad"));
-        if self.fixture_execution {
-            command.arg("--fixture-execution");
-        }
         self.children.push(
-            command
+            Command::new(env!("CARGO_BIN_EXE_mendad"))
                 .arg("--data-dir")
                 .arg(self.directory.path())
                 .stdin(Stdio::null())
@@ -185,11 +179,7 @@ impl Daemon {
         self.children.clear();
     }
     pub fn cli(&self, value: &Value) -> Child {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_menda"));
-        if self.fixture_execution {
-            command.arg("--fixture-execution");
-        }
-        let mut child = command
+        let mut child = Command::new(env!("CARGO_BIN_EXE_menda"))
             .arg("--data-dir")
             .arg(self.directory.path())
             .arg("ipc")

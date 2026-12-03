@@ -451,7 +451,6 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
                 fixture: true,
                 kind: Default::default(),
                 parent_execution_id: None,
-                scenario: None,
                 lead: None,
                 spec: Spec {
                     executable: "/unused/fixture".into(),

@@ -2,6 +2,7 @@
 
 mod files;
 mod hooks;
+mod instructions;
 mod io;
 mod keys;
 mod launch;

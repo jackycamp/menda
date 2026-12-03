@@ -681,3 +681,111 @@ fn session_history_is_paged_and_exact_records_stay_readable() {
     assert_eq!(wrong_owner["code"], "not_found");
     daemon.stop();
 }
+
+#[test]
+fn early_interactive_report_waits_for_process_registration() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Register the terminal", [0, 0]);
+    let launch=daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"start_interactive","request_id":"launch","id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
+    let id = launch["execution_id"].as_str().unwrap();
+    let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_menda"))
+        .args(["task", "update", "Ready"])
+        .env("MENDA_EXECUTION_ID", id)
+        .env(
+            "MENDA_SOCKET",
+            daemon.directory.path().join("run/menda.sock"),
+        )
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(220));
+    assert!(cli.try_wait().unwrap().is_none());
+    assert!(status(&daemon, &task)["task_report"].is_null());
+    daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"interactive_started","request_id":"registered","execution_id":id,"pid":std::process::id()}));
+    assert!(cli.wait().unwrap().success());
+    assert_eq!(
+        status(&daemon, &task)["task_report"]["status"]["message"],
+        "Ready"
+    );
+    daemon.stop();
+}
+
+#[test]
+fn interactive_state_keeps_newer_signals_and_final_exit_status() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Session status", [0, 0]);
+    for (code, state) in [(0, "finished"), (3, "failed")] {
+        let launch=daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"start_interactive","request_id":format!("launch-{code}"),"id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
+        let id = &launch["execution_id"];
+        daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"interactive_started","request_id":format!("started-{code}"),"execution_id":id,"pid":std::process::id()}));
+        daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"session_event","request_id":format!("wait-{code}"),"execution_id":id,"state":"waiting"}));
+        daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"session_event","request_id":format!("late-enter-{code}"),"execution_id":id,"state":"working","observed_at":1}));
+        assert_eq!(
+            status(&daemon, &task)["sessions"][0]["attention"],
+            "waiting"
+        );
+        daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"interactive_exited","request_id":format!("exit-{code}"),"execution_id":id,"exit_code":code}));
+        assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], state);
+    }
+    daemon.stop();
+}
+
+#[test]
+fn provider_hook_command_updates_the_interactive_session() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Review permission", [0, 0]);
+    let launch=daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"start_interactive","request_id":"start","id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
+    let id = launch["execution_id"]
+        .as_str()
+        .expect("interactive execution");
+    daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"interactive_started","request_id":"registered","execution_id":id,"pid":std::process::id()}));
+    for state in ["working", "waiting", "idle"] {
+        let reply = std::process::Command::new(env!("CARGO_BIN_EXE_menda"))
+            .args(["session", "event", state])
+            .env("MENDA_EXECUTION_ID", id)
+            .env(
+                "MENDA_SOCKET",
+                daemon.directory.path().join("run/menda.sock"),
+            )
+            .output()
+            .unwrap();
+        assert!(reply.status.success(), "{:?}", reply.stderr);
+        assert!(reply.stdout.is_empty());
+        assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], state);
+    }
+    let lead = uuid::Uuid::new_v4().to_string();
+    let background = uuid::Uuid::new_v4().to_string();
+    let signal = |args: &[&str], stdin: &str, expected: &str| {
+        use std::io::Write;
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_menda"))
+            .args(["session", "event"])
+            .args(args)
+            .env("MENDA_EXECUTION_ID", id)
+            .env(
+                "MENDA_SOCKET",
+                daemon.directory.path().join("run/menda.sock"),
+            )
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], expected);
+    };
+    let completion =
+        |thread: &str| json!({"type":"agent-turn-complete","thread-id":thread}).to_string();
+    signal(&["working"], "", "working");
+    signal(&["idle", &completion(&background)], "", "working");
+    signal(
+        &["idle", "--bind-session"],
+        &json!({"session_id":lead}).to_string(),
+        "working",
+    );
+    signal(&["idle", &completion(&background)], "", "working");
+    signal(&["idle", &completion(&lead)], "", "idle");
+    daemon.stop();
+}

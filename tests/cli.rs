@@ -109,8 +109,14 @@ fn old_demo_flags_are_unlisted_and_do_not_open_the_desktop() {
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).expect("UTF-8 help");
     assert!(!help.contains("--demo"));
+    assert!(!help.contains("--fixture-execution"));
 
-    for flag in ["--demo", "--demo-large", "--simulate"] {
+    for flag in [
+        "--demo",
+        "--demo-large",
+        "--simulate",
+        "--fixture-execution",
+    ] {
         let mut child = command()
             .arg(flag)
             .stdout(Stdio::piped())
@@ -145,17 +151,29 @@ fn old_demo_flags_are_unlisted_and_do_not_open_the_desktop() {
 fn invalid_daemon_args_do_not_start_it() {
     let directory = tempfile::tempdir().expect("isolated data directory");
     let data = directory.path().join("data");
-    let output = Command::new(env!("CARGO_BIN_EXE_mendad"))
-        .arg("--data-dir")
-        .arg(&data)
-        .arg("--unknown")
-        .current_dir(directory.path())
-        .env_remove("HOME")
+    for flag in ["--unknown", "--fixture-execution"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_mendad"))
+            .arg("--data-dir")
+            .arg(&data)
+            .arg(flag)
+            .current_dir(directory.path())
+            .env_remove("HOME")
+            .output()
+            .expect("run daemon with invalid arguments");
+        assert!(!output.status.success(), "{flag}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("usage: mendad"),
+            "{flag}"
+        );
+        assert!(!data.exists(), "no application state should be created");
+    }
+    let help = Command::new(env!("CARGO_BIN_EXE_mendad"))
+        .arg("--help")
         .output()
-        .expect("run daemon with invalid arguments");
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("usage: mendad"));
-    assert!(!data.exists(), "no application state should be created");
+        .expect("daemon help");
+    assert!(help.status.success());
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(!help.contains("--fixture-execution") && !help.contains("Run starts"));
 }
 
 #[test]
@@ -195,51 +213,6 @@ fn config_validate_reports_path_and_line_without_starting_a_daemon() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!directory.path().join("run").exists());
-}
-
-#[test]
-fn fixture_execution_requires_an_explicit_isolated_directory() {
-    let directory = tempfile::tempdir().expect("isolated HOME");
-    for args in [
-        vec!["--fixture-execution".to_owned()],
-        vec![
-            "--fixture-execution".to_owned(),
-            "--data-dir".into(),
-            directory
-                .path()
-                .join(".menda")
-                .to_string_lossy()
-                .into_owned(),
-            "ipc".into(),
-        ],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_menda"))
-            .args(args)
-            .env("HOME", directory.path())
-            .stdin(std::process::Stdio::null())
-            .output()
-            .expect("fixture CLI rejects unsafe data selection");
-        assert!(!output.status.success());
-    }
-    assert!(!directory.path().join(".menda").exists());
-}
-
-#[test]
-fn fixture_mode_does_not_open_the_desktop() {
-    let directory = tempfile::tempdir().expect("isolated data directory");
-    let data = directory.path().join("no-command");
-    {
-        let output = Command::new(env!("CARGO_BIN_EXE_menda"))
-            .args(["--fixture-execution", "--data-dir"])
-            .arg(&data)
-            .current_dir(directory.path())
-            .env_remove("HOME")
-            .output()
-            .expect("run isolated mode without a command");
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("requires the ipc command"));
-        assert!(!data.exists(), "no application state should be created");
-    }
 }
 
 #[cfg(not(feature = "desktop"))]

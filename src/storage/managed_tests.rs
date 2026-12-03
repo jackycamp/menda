@@ -92,14 +92,74 @@ fn fixture() -> (tempfile::TempDir, Store, PathBuf, Todo) {
         .expect("legacy fixture");
     (directory, store, repo, task)
 }
+/// Save a ready managed worktree as the retired Start operation did.
+/// Menda no longer creates these, but it still reconciles, reserves, and releases them.
 fn start(store: &mut Store, task: &Todo) -> Result<ResponseBody, Fault> {
-    store.start_managed(&request(
-        "start",
-        Operation::PrepareLegacyFixture {
-            id: task.id.clone(),
-            expected_revision: task.revision,
+    let repo: String = store.connection.query_row(
+        "SELECT repo_path FROM projects WHERE id=?1",
+        [&task.project_id],
+        |row| row.get(0),
+    )?;
+    let mut effective = store.config.planned(
+        &repo,
+        task.planned.as_ref().map(|p| p.base_branch_choice.as_str()),
+    )?;
+    effective.workspace_mode = crate::core::settings::WorkspaceMode::Worktree;
+    let source = PathBuf::from(&repo);
+    let mut managed = Managed {
+        owner: task.id.clone(),
+        token: uuid::Uuid::new_v4().to_string(),
+        repository: crate::worktrees::repository(&source)?,
+        base_commit: crate::worktrees::commit(&source, &effective.base_branch)?,
+        path: crate::worktrees::destination(
+            &effective.worktree_directory,
+            &task.project_id,
+            &task.id,
+            &source,
+        )?,
+        source,
+        base_branch: effective.base_branch.clone(),
+        branch: format!("menda/{}", task.id),
+        effective,
+        state: State::Intent,
+        owned: None,
+    };
+    store.connection.execute("INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token) VALUES(?1,?2,?3,?4,?5)", params![task.id,serde_json::to_string(&managed.repository)?,managed.branch,managed.path.to_string_lossy(),managed.token])?;
+    managed.owned = Some(crate::worktrees::provision(&managed)?);
+    managed.state = State::Ready;
+    let transaction = store.connection.transaction()?;
+    super::reservations::retain_managed(&transaction, &task.id, &managed)?;
+    let mut saved = todo(&transaction, &task.id)?;
+    saved.status = TodoStatus::Blocked;
+    saved.planned = Some(managed.effective.clone());
+    saved.managed = Some(managed);
+    saved.revision += 1;
+    transaction.execute(
+        "UPDATE tasks SET status='blocked',managed=?1,planned=?2,revision=?3 WHERE id=?4",
+        params![
+            serde_json::to_string(&saved.managed)?,
+            serde_json::to_string(&saved.planned)?,
+            saved.revision,
+            saved.id
+        ],
+    )?;
+    let project = transaction.query_row(
+        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
+        [&saved.project_id],
+        read_project,
+    )?;
+    let response = record_change(
+        &transaction,
+        &store.database_id,
+        "WorkspaceProvisioningFinished",
+        Change {
+            project,
+            todo: saved,
         },
-    ))
+        timestamp()?,
+    )?;
+    transaction.commit()?;
+    Ok(response)
 }
 fn started(response: ResponseBody) -> Todo {
     let ResponseBody::Mutation { change, .. } = response else {
@@ -114,86 +174,6 @@ fn reservations(store: &Store) -> i64 {
             row.get(0)
         })
         .expect("reservations")
-}
-
-#[test]
-fn explicit_start_pins_selected_commit_and_preserves_all_dirty_source_state() {
-    let (_directory, mut store, repo, task) = fixture();
-    let base = text(&repo, &["rev-parse", "HEAD"]);
-    git(&repo, &["checkout", "--quiet", "-b", "feature"]);
-    fs::write(repo.join("tracked"), "feature\n").expect("feature");
-    git(&repo, &["add", "tracked"]);
-    git(
-        &repo,
-        &[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "--quiet",
-            "-m",
-            "feature",
-        ],
-    );
-    fs::write(repo.join("tracked"), "staged\n").expect("stage");
-    git(&repo, &["add", "tracked"]);
-    fs::write(repo.join("tracked"), "unstaged\n").expect("unstaged");
-    fs::write(repo.join("untracked"), "private\n").expect("new");
-    let index = fs::read(repo.join(".git/index")).expect("index");
-    let before = git(&repo, &["status", "--porcelain=v1", "-z"]);
-    assert_eq!(reservations(&store), 0, "Todo must not own a workspace");
-    let response = start(&mut store, &task).expect("Start");
-    let saved = started(response.clone());
-    let managed = saved.managed.as_ref().expect("managed");
-    assert!(matches!(managed.state, State::Ready), "{:?}", managed.state);
-    assert_eq!(saved.status, TodoStatus::Blocked);
-    assert_eq!(managed.base_commit, base);
-    assert_eq!(text(&managed.path, &["rev-parse", "HEAD"]), base);
-    assert_eq!(
-        fs::read_to_string(managed.path.join("tracked")).expect("workspace file"),
-        "base\n"
-    );
-    assert!(!managed.path.join("untracked").exists());
-    assert_eq!(
-        fs::read(repo.join(".git/index")).expect("source index"),
-        index
-    );
-    assert_eq!(git(&repo, &["status", "--porcelain=v1", "-z"]), before);
-    assert_eq!(text(&repo, &["branch", "--show-current"]), "feature");
-    fs::write(managed.path.join("user-edit"), "keep").expect("workspace edit");
-    assert_eq!(
-        start(&mut store, &task).expect("same request replay"),
-        response
-    );
-    let duplicate = store
-        .handle(&request(
-            "start-again",
-            Operation::PrepareLegacyFixture {
-                id: task.id.clone(),
-                expected_revision: saved.revision,
-            },
-        ))
-        .expect_err("already started");
-    assert_eq!(duplicate.code, "invalid_state");
-    assert_eq!(
-        text(&repo, &["worktree", "list", "--porcelain"])
-            .matches("worktree ")
-            .count(),
-        2
-    );
-    assert_eq!(reservations(&store), 1);
-    store
-        .reconcile_managed()
-        .expect("reconcile dirty owned workspace");
-    assert_eq!(
-        fs::read_to_string(managed.path.join("user-edit")).expect("preserved"),
-        "keep"
-    );
 }
 
 #[test]
@@ -231,124 +211,7 @@ fn aliases_and_linked_checkouts_have_one_repository_identity() {
         crate::worktrees::repository(&repo).expect("repo"),
         crate::worktrees::repository(&linked).expect("linked")
     );
-    let alias_root = directory.path().join("managed-alias");
-    fs::create_dir(directory.path().join("managed")).expect("managed root");
-    fs::set_permissions(
-        directory.path().join("managed"),
-        fs::Permissions::from_mode(0o700),
-    )
-    .expect("private root");
-    std::os::unix::fs::symlink(directory.path().join("managed"), &alias_root).expect("root alias");
-    store.config.worktree_directory = alias_root;
-    let saved = started(start(&mut store, &task).expect("start"));
-    assert!(
-        saved.managed.expect("managed").path.starts_with(
-            directory
-                .path()
-                .canonicalize()
-                .expect("canonical")
-                .join("managed")
-        )
-    );
 }
-
-#[test]
-fn branch_collision_and_existing_directory_are_blocked_without_adoption_or_deletion() {
-    for collision in ["branch", "directory", "symlink"] {
-        let (directory, mut store, repo, task) = fixture();
-        let parent = crate::worktrees::destination(
-            &store.config.worktree_directory,
-            &task.project_id,
-            &task.id,
-            &repo,
-        )
-        .expect("destination")
-        .parent()
-        .expect("parent")
-        .to_owned();
-        match collision {
-            "branch" => {
-                git(&repo, &["branch", &format!("menda/{}", task.id)]);
-            }
-            "directory" => {
-                fs::create_dir(&parent).expect("foreign dir");
-                fs::write(parent.join("keep"), "foreign").expect("foreign");
-            }
-            _ => {
-                std::os::unix::fs::symlink(directory.path(), &parent).expect("foreign alias");
-            }
-        }
-        let saved = started(start(&mut store, &task).expect("Start records block"));
-        assert!(
-            matches!(
-                saved.managed.as_ref().expect("managed").state,
-                State::Blocked { .. }
-            ),
-            "{collision}"
-        );
-        assert_eq!(reservations(&store), 1);
-        assert!(
-            !parent.join("workspace").exists(),
-            "must not create a foreign resource"
-        );
-        if collision == "directory" {
-            assert_eq!(
-                fs::read_to_string(parent.join("keep")).expect("foreign content"),
-                "foreign"
-            );
-        }
-    }
-}
-
-#[test]
-fn final_transaction_failure_reconciles_proven_git_resources_and_keeps_frozen_settings() {
-    let (directory, mut store, repo, task) = fixture();
-    store.connection.execute_batch("CREATE TRIGGER fail_finish BEFORE INSERT ON events WHEN NEW.event_type='WorkspaceProvisioningFinished' BEGIN SELECT RAISE(ABORT,'interrupted finalization'); END;").expect("fault injection");
-    assert_eq!(
-        start(&mut store, &task)
-            .expect_err("final commit interrupted")
-            .code,
-        "storage_error"
-    );
-    let intent = todo(&store.connection, &task.id).expect("intent");
-    assert!(matches!(
-        intent.managed.as_ref().expect("managed").state,
-        State::Intent
-    ));
-    let base = intent
-        .managed
-        .as_ref()
-        .expect("managed")
-        .base_commit
-        .clone();
-    let refs = git(&repo, &["for-each-ref"]);
-    store
-        .connection
-        .execute_batch("DROP TRIGGER fail_finish")
-        .expect("remove fault");
-    drop(store);
-    fs::write(
-        directory.path().join("menda.conf"),
-        "default_model changed\nworktree_directory other\n",
-    )
-    .expect("changed configuration");
-    let mut reopened = Store::open(&directory.path().join("menda.db")).expect("restart");
-    let recovered = todo(&reopened.connection, &task.id).expect("recovered");
-    let managed = recovered.managed.as_ref().expect("managed");
-    assert!(matches!(managed.state, State::Ready), "{:?}", managed.state);
-    assert_eq!(managed.base_commit, base);
-    assert_eq!(managed.effective.implementation.agent.model, None);
-    assert_eq!(reservations(&reopened), 1);
-    assert_eq!(git(&repo, &["for-each-ref"]), refs);
-    let replay = started(start(&mut reopened, &task).expect("recover request"));
-    assert_eq!(replay.managed, recovered.managed);
-    assert_eq!(git(&repo, &["for-each-ref"]), refs);
-    let conflict = reopened
-        .handle(&request("start", Operation::ListTodos))
-        .expect_err("ID conflict");
-    assert_eq!(conflict.code, "request_id_conflict");
-}
-
 #[test]
 fn ready_workspace_replacement_or_missing_token_blocks_but_keeps_reservation() {
     for tamper in ["token", "lock", "head", "workspace"] {
@@ -406,23 +269,6 @@ fn ready_workspace_replacement_or_missing_token_blocks_but_keeps_reservation() {
 }
 
 #[test]
-fn existing_workspace_mode_is_rejected_without_reservation_or_git_mutation() {
-    let (_directory, mut store, repo, task) = fixture();
-    store.config.default_workspace_mode = crate::core::settings::WorkspaceMode::Existing;
-    let refs = git(&repo, &["for-each-ref"]);
-    assert_eq!(
-        start(&mut store, &task).expect_err("unsupported mode").code,
-        "workspace_mode"
-    );
-    assert_eq!(reservations(&store), 0);
-    assert_eq!(
-        todo(&store.connection, &task.id).expect("Todo").status,
-        TodoStatus::Todo
-    );
-    assert_eq!(git(&repo, &["for-each-ref"]), refs);
-}
-
-#[test]
 fn reservation_uniqueness_rejects_an_alias_of_an_owned_path() {
     let (_directory, mut store, _repo, task) = fixture();
     let saved = started(start(&mut store, &task).expect("Start"));
@@ -445,21 +291,6 @@ fn reservation_uniqueness_rejects_an_alias_of_an_owned_path() {
     let result = store.connection.execute("INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token) VALUES(?1,?2,'different',?3,'different')",params![other.id,serde_json::to_string(&managed.repository).expect("repository"),managed.path.to_string_lossy()]);
     assert!(result.is_err(), "owned canonical path must be unique");
     assert_eq!(reservations(&store), 1);
-}
-
-#[test]
-fn nested_source_destination_is_rejected_before_any_directory_is_created() {
-    let (_directory, mut store, repo, task) = fixture();
-    let nested = repo.join("new").join("worktrees");
-    store.config.worktree_directory = nested.clone();
-    assert_eq!(
-        start(&mut store, &task)
-            .expect_err("nested destination")
-            .code,
-        "workspace"
-    );
-    assert!(!repo.join("new").exists());
-    assert_eq!(reservations(&store), 0);
 }
 
 fn pending_intent(store: &mut Store, repo: &Path, task: &Todo) -> Managed {
@@ -494,11 +325,10 @@ fn pending_intent(store: &mut Store, repo: &Path, task: &Todo) -> Managed {
         )
         .expect("intent");
     store.connection.execute("INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token) VALUES(?1,?2,?3,?4,?5)",params![task.id,serde_json::to_string(&managed.repository).expect("repo"),managed.branch,managed.path.to_string_lossy(),managed.token]).expect("reserve");
-    let operation = Operation::PrepareLegacyFixture {
-        id: task.id.clone(),
-        expected_revision: task.revision,
-    };
-    store.connection.execute("INSERT INTO provisioning_requests(request_id,operation,workstream_id) VALUES('start',?1,?2)",params![serde_json::to_string(&operation).expect("operation"),task.id]).expect("receipt");
+    let operation = serde_json::json!({
+        "kind": "prepare_legacy_fixture", "id": task.id, "expected_revision": task.revision,
+    });
+    store.connection.execute("INSERT INTO provisioning_requests(request_id,operation,workstream_id) VALUES('start',?1,?2)",params![operation.to_string(),task.id]).expect("receipt");
     managed
 }
 #[test]
@@ -548,8 +378,10 @@ fn restart_fences_absent_branch_only_and_unproven_matching_resources_without_ret
             "{partial}"
         );
         assert_eq!(reservations(&reopened), 1);
-        let replay = started(start(&mut reopened, &task).expect("replay recorded intent"));
-        assert_eq!(replay.managed, blocked.managed);
+        let conflict = reopened
+            .handle(&request("start", Operation::ListTodos))
+            .expect_err("the recorded intent keeps its request ID");
+        assert_eq!(conflict.code, "request_id_conflict");
         assert_eq!(git(&repo, &["for-each-ref"]), refs);
         assert_eq!(git(&repo, &["worktree", "list", "--porcelain"]), listing);
     }
@@ -619,8 +451,13 @@ fn metadata_created_before_checkout_completion_never_recovers_as_ready() {
     };
     assert!(reason.contains("completion receipt"), "{reason}");
     assert_eq!(reservations(&reopened), 1);
-    let replay = started(start(&mut reopened, &task).expect("replay fenced intent"));
-    assert_eq!(replay.managed, blocked.managed);
+    reopened.reconcile_managed().expect("reconcile again");
+    assert_eq!(
+        todo(&reopened.connection, &task.id)
+            .expect("still blocked")
+            .managed,
+        blocked.managed
+    );
     assert!(
         !managed.path.join("tracked").exists(),
         "recovery must not finish checkout"
@@ -675,42 +512,6 @@ fn deleting_incomplete_managed_intent_never_releases_ownership() {
         "delete_uncertain"
     );
     assert_eq!(reservations(&store), 1);
-}
-
-#[test]
-fn clean_shutdown_interrupts_a_queued_run_without_fencing_its_workspace() {
-    let (_directory, mut store, _repo, task) = fixture();
-    store.config.codex.command = "/bin/sh".into();
-    store
-        .handle(&request(
-            "queued",
-            Operation::Run {
-                id: task.id.clone(),
-                expected_revision: task.revision,
-                prompt: "Queued while the daemon stops".into(),
-            },
-        ))
-        .expect("accepted lead intent");
-    store
-        .interrupt_queued_run()
-        .expect("final shutdown job after the supervisor exits");
-    let saved = todo(&store.connection, &task.id).expect("interrupted task");
-    let run = saved.execution.expect("retained intent");
-    assert!(matches!(
-        run.phase,
-        crate::core::execution::Phase::Interrupted { stopped: true, .. }
-    ));
-    assert!(run.process.is_none());
-    store
-        .handle(&request(
-            "replacement",
-            Operation::Run {
-                id: task.id,
-                expected_revision: saved.revision,
-                prompt: "Run again in the same workspace".into(),
-            },
-        ))
-        .expect("clean interruption leaves no workspace fence");
 }
 
 #[test]
