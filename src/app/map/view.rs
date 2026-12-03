@@ -7,6 +7,7 @@ use eframe::egui::{self, Align2, Color32, Context, Frame, RichText, Ui};
 
 use super::canvas::{Camera, status_color};
 use super::scene::{SceneTerritory, Task, Territory, World};
+use crate::app::install_icon_font;
 use crate::core::layout::HexCell;
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
@@ -28,6 +29,7 @@ pub fn run_window(create: eframe::AppCreator<'_>) -> Result<()> {
         },
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            install_icon_font(&cc.egui_ctx);
             create(cc)
         }),
     )

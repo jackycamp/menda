@@ -2,6 +2,7 @@
 
 mod activity;
 mod creation;
+mod hex_button;
 pub mod map;
 mod plan_graph;
 mod run_card;
@@ -27,6 +28,12 @@ pub(super) fn run(root: PathBuf) -> Result<()> {
         let saved = SavedMap::new(paths, &cc.egui_ctx)?;
         Ok(Box::new(App::new(Map::from_world(world), saved)))
     }))
+}
+
+fn install_icon_font(ctx: &UiContext) {
+    let mut fonts = eframe::egui::FontDefinitions::default();
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    ctx.set_fonts(fonts);
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {

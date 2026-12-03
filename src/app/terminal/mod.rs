@@ -287,7 +287,12 @@ impl Sessions {
         }
     }
 
-    pub(super) fn earlier_buttons(&mut self, ui: &mut Ui, task: &str, latest: Option<&str>) {
+    pub(super) fn earlier_buttons(
+        &mut self,
+        ui: &mut Ui,
+        task: &str,
+        latest: Option<&str>,
+    ) -> bool {
         let mut live: Vec<_> = self
             .slots
             .iter()
@@ -302,7 +307,7 @@ impl Sessions {
             })
             .collect();
         if live.is_empty() {
-            return;
+            return false;
         }
         live.sort_unstable_by_key(|(run, _)| *run);
         let mut show = None;
@@ -339,6 +344,7 @@ impl Sessions {
         } else if let Some(key) = close {
             self.slots.remove(&key);
         }
+        true
     }
 
     pub(super) fn open_file(
@@ -364,7 +370,7 @@ impl Sessions {
         }
     }
 
-    pub(super) fn editor_buttons(&mut self, ui: &mut Ui, task: &str) {
+    pub(super) fn editor_buttons(&mut self, ui: &mut Ui, task: &str) -> bool {
         let mut editors: Vec<_> = self
             .slots
             .iter()
@@ -376,7 +382,7 @@ impl Sessions {
             })
             .collect();
         if editors.is_empty() {
-            return;
+            return false;
         }
         editors.sort_unstable_by_key(|(id, _, _)| *id);
         let mut show = None;
@@ -415,6 +421,7 @@ impl Sessions {
         if let Some(key) = show {
             self.show(ui.ctx(), key);
         }
+        true
     }
 
     pub(super) fn panel_size(&self, ctx: &Context) -> Vec2 {
