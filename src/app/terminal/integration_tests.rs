@@ -3,14 +3,10 @@
 use std::os::unix::fs::PermissionsExt;
 use std::thread::JoinHandle;
 
-use eframe::egui::MouseWheelUnit;
 use rustix::process::{Pid, test_kill_process};
 
 use super::*;
-use crate::core::models::TodoStatus;
 use crate::core::settings::Provider;
-
-const MARKER: &str = "Keep this $asd-ste marker.";
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -95,10 +91,6 @@ impl Fixture {
         *todo
     }
 
-    fn execution(&self, id: &str) -> crate::core::execution::Execution {
-        self.saved(id).execution.expect("saved run")
-    }
-
     fn pid(&self, session: &str) -> Pid {
         let log = fs::read_to_string(self.repo.join(format!("{session}.pid")))
             .expect("test program recorded its PID");
@@ -131,8 +123,11 @@ fn program(directory: &Path, name: &str) -> PathBuf {
     fs::write(
         &file,
         r#"#!/bin/sh
-if [ "$2" != exec ] && [ "$2" != resume ]; then
-    agent="${0##*/}"
+agent="${0##*/}"
+session=
+if [ "$1" = --resume ]; then session=$2; fi
+if [ "$2" = resume ]; then session=$3; fi
+if [ -z "$session" ]; then
     if [ -f .sandbox-probe ]; then
         frontend=$(cat .sandbox-probe)
         codex sandbox -c 'sandbox_mode="workspace-write"' -- /bin/sh -c '
@@ -147,47 +142,12 @@ if [ "$2" != exec ] && [ "$2" != resume ]; then
     while IFS= read -r line; do printf 'manual %s REPLY=%s\n' "$agent" "$line"; done
     exit
 fi
-if [ "$2" = exec ]; then
-    id="${MENDA_EXECUTION_ID%?}a"
-    [ "$id" != "$MENDA_EXECUTION_ID" ] || id="${MENDA_EXECUTION_ID%?}b"
-    cat > "exchange.$id"
-    printf '\nPrior fixture reply.\n' >> "exchange.$id"
-    printf '{"type":"thread.started","thread_id":"%s"}\n' "$id"
-    printf '{"type":"turn.started"}\n'
-    printf '{"type":"item.started","item":{"type":"command_execution","command":"fixture waiting"}}\n'
-    while [ -f .hold-run ]; do
-        if [ -f .fixture-report ]; then
-            cat .fixture-report
-            rm .fixture-report
-        fi
-        /bin/sleep 0.02
-    done
-    printf '{"type":"item.completed","item":{"type":"agent_message","text":"Prior fixture reply."}}\n'
-    printf '{"type":"turn.completed"}\n'
-    exit
-fi
-[ "$2" = resume ] && [ -f "exchange.$3" ] || exit 2
 stty -echo
-printf '%s\n' "$$" >> "$3.pid"
-printf 'codex READY %s\n' "$3"
-cat "exchange.$3"
-while IFS= read -r line; do
-    case "$line" in
-        history)
-            printf 'SCROLLBACK START\n'
-            n=0
-            while [ "$n" -lt 70 ]; do
-                printf 'history row %s\n' "$n"
-                n=$((n + 1))
-            done
-            ;;
-        deferred)
-            printf 'WAITING FOR RELEASE\n'
-            while [ ! -f .release ]; do /bin/sleep 0.02; done
-            ;;
-    esac
-    printf 'codex REPLY=%s\n' "$line"
-done
+printf '%s\n' "$$" >> "$session.pid"
+printf '%s\n' "$PWD" > "$session.cwd"
+printf '%s\n' "$@" > "$session.args"
+printf '%s RESUMED %s\n' "$agent" "$session"
+while IFS= read -r line; do printf '%s REPLY=%s\n' "$agent" "$line"; done
 "#,
     )
     .expect("write local provider test program");
@@ -229,31 +189,6 @@ fn card_text(ctx: &UiContext, app: &mut App, label: &str) -> bool {
     find_text(&frame(ctx, app, Vec::new()), label).is_some()
 }
 
-fn wait_for_run_session(ctx: &UiContext, app: &mut App, fixture: &Fixture, task_id: &str) {
-    wait_card(ctx, app, "Stop");
-    wait_for(ctx, app, "provider session recorded", |_| {
-        fixture
-            .execution(task_id)
-            .lead
-            .is_some_and(|lead| lead.session_id.is_some())
-    });
-}
-
-fn assert_compact_task_card(ctx: &UiContext, app: &mut App) {
-    let output = frame(ctx, app, Vec::new());
-    assert!(
-        find_text_matching(&output, |text| text.starts_with("Codex · ")
-            || text.starts_with("Claude Code · ")
-            || matches!(
-                text,
-                "Waiting for output…" | "No output recorded." | "Codex turn finished."
-            )
-            || text.contains("fixture waiting")
-            || text.contains("Prior fixture reply."))
-        .is_none()
-    );
-}
-
 fn wait_card(ctx: &UiContext, app: &mut App, label: &str) {
     wait_card_matching(ctx, app, label, |text| text == label);
 }
@@ -269,14 +204,6 @@ fn wait_card_matching(ctx: &UiContext, app: &mut App, label: &str, matches: impl
     }
 }
 
-fn submit(ctx: &UiContext, app: &mut App, prompt: &str) {
-    wait_card(ctx, app, "Enter a prompt for Codex");
-    frame(ctx, app, Vec::new());
-    click(ctx, app, "Enter a prompt for Codex");
-    frame(ctx, app, vec![Event::Text(prompt.into())]);
-    click(ctx, app, "Run");
-}
-
 #[test]
 fn title_only_task_opens_and_reuses_each_manual_provider() {
     let fixture = Fixture::new();
@@ -285,7 +212,14 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Manual check");
-    assert!(!card_text(&ctx, &mut app, "Open agent session"));
+    for retired in [
+        "Enter a prompt for Codex",
+        "Run",
+        "Stop",
+        "Open agent session",
+    ] {
+        assert!(!card_text(&ctx, &mut app, retired), "{retired}");
+    }
 
     click(&ctx, &mut app, "Open Codex");
     wait_for(&ctx, &mut app, "standalone Codex terminal", |app| {
@@ -387,246 +321,96 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
 }
 
 #[test]
-fn autonomous_run_hides_manual_launchers_and_keeps_its_session_accessible() {
+fn closed_claude_session_resumes_from_the_task_card() {
     let fixture = Fixture::new();
-    let task = fixture.task(fixture.project(), "Run check");
-    fs::write(fixture.repo.join(".hold-run"), "").expect("hold the fixture provider");
+    let task = fixture.task(fixture.project(), "Resume check");
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
-    click(&ctx, &mut app, "Run check");
-    let idle = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
-    assert!(
-        idle.r() < 150 && idle.r() == idle.g() && idle.r() == idle.b() && idle.a() < 255,
-        "the unstarted tile has a darker translucent gray face"
+    click(&ctx, &mut app, "Resume check");
+    click(&ctx, &mut app, "Open Claude Code");
+    wait_for(&ctx, &mut app, "manual Claude ready", |app| {
+        manual_contains(app, &task.id, Provider::Claude, "manual claude READY")
+    });
+    let first = fixture.saved(&task.id).sessions[0].clone();
+    assert!(first.active && first.resumable);
+    let manual = fixture.pid("claude-manual");
+    click(&ctx, &mut app, "Close terminal");
+    assert_eq!(test_kill_process(manual), Err(rustix::io::Errno::SRCH));
+
+    let short_id: String = first.id.chars().take(8).collect();
+    let resume = format!("Resume Claude Code session {short_id}");
+    wait_card(&ctx, &mut app, &resume);
+    click(&ctx, &mut app, &resume);
+    // Menda chose the Claude session ID, so it equals the first execution ID.
+    let session_id = first.id.clone();
+    wait_for(&ctx, &mut app, "resumed Claude terminal", |app| {
+        app.terminals.shown()
+            && contains(
+                app,
+                &task.id,
+                &first.id,
+                &format!("claude RESUMED {session_id}"),
+            )
+    });
+    let args = fs::read_to_string(fixture.repo.join(format!("{session_id}.args")))
+        .expect("resumed provider arguments");
+    let args: Vec<_> = args.lines().collect();
+    assert_eq!(&args[..2], ["--resume", session_id.as_str()]);
+    assert!(args.contains(&"--append-system-prompt"));
+    assert!(!args.contains(&"--session-id"));
+    let cwd = fs::read_to_string(fixture.repo.join(format!("{session_id}.cwd")))
+        .expect("resumed provider directory");
+    assert_eq!(
+        cwd.trim_end(),
+        fixture.repo.to_str().expect("UTF-8 fixture")
     );
-    submit(&ctx, &mut app, "Background exchange only");
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let running = loop {
-        let fill = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
-        if fill.g() > fill.r() && fill.g() > fill.b() {
-            break fill;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the live run never painted green"
-        );
-        std::thread::sleep(Duration::from_millis(15));
-    };
-    wait_for_run_session(&ctx, &mut app, &fixture, &task.id);
-    let run = fixture.execution(&task.id);
-    assert_ne!(running, idle);
-    assert!(!card_text(&ctx, &mut app, "Open agent session"));
-
-    assert!(!card_text(&ctx, &mut app, "Open Codex"));
-    assert!(!card_text(&ctx, &mut app, "Open Claude Code"));
-
-    fs::remove_file(fixture.repo.join(".hold-run")).expect("finish the provider");
-    wait_card(&ctx, &mut app, "Open agent session");
-    let finished = task_face(&frame(&ctx, &mut app, Vec::new()), &task.title).fill;
-    assert_ne!(finished, idle, "a finished run is not an unstarted task");
-    assert_ne!(finished, running, "a finished run is no longer running");
-    assert_eq!(fixture.saved(&task.id).status, TodoStatus::Todo);
-    assert!(!card_text(&ctx, &mut app, "Open Codex"));
-    assert!(!card_text(&ctx, &mut app, "Open Claude Code"));
-    click(&ctx, &mut app, "Open agent session");
-    wait_for(&ctx, &mut app, "exact background exchange", |app| {
-        contains(app, &task.id, &run.id, "Background exchange only")
-            && contains(app, &task.id, &run.id, "Prior fixture reply.")
-    });
-    let session = fixture
-        .execution(&task.id)
-        .lead
-        .expect("lead")
-        .session_id
-        .expect("session ID");
-    let resumed = fixture.pid(&session);
-    click(&ctx, &mut app, "Close terminal");
-    assert_eq!(test_kill_process(resumed), Err(rustix::io::Errno::SRCH));
-}
-
-#[test]
-fn an_existing_manual_terminal_can_be_shown_after_an_autonomous_run() {
-    let fixture = Fixture::new();
-    let task = fixture.task(fixture.project(), "Existing terminal");
-    let ctx = UiContext::default();
-    let mut app = fixture.app(&ctx);
-    click(&ctx, &mut app, "Existing terminal");
-    wait_card(&ctx, &mut app, "Open Codex");
-    click(&ctx, &mut app, "Open Codex");
-    wait_for(&ctx, &mut app, "manual Codex ready", |app| {
-        manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
-    });
-    let pid = fixture.pid("codex-manual");
-    click(&ctx, &mut app, "Hide");
-    submit(&ctx, &mut app, "Background exchange");
-    wait_card(&ctx, &mut app, "Open agent session");
-    assert!(!card_text(&ctx, &mut app, "Open Codex"));
-    click(&ctx, &mut app, "Show Codex terminal");
-    assert_eq!(fixture.pid("codex-manual"), pid);
-    click(&ctx, &mut app, "Close terminal");
-    assert_eq!(test_kill_process(pid), Err(rustix::io::Errno::SRCH));
-    assert!(!card_text(&ctx, &mut app, "Show Codex terminal"));
-    assert!(!card_text(&ctx, &mut app, "Open Codex"));
-}
-
-#[test]
-fn task_card_reconnects_and_resumes_without_showing_transcript_or_session_status() {
-    let fixture = Fixture::new();
-    let task = fixture.task(fixture.project(), "Check a patch");
-    fs::write(fixture.repo.join(".hold-run"), "").expect("hold the fixture provider");
-    let ctx = UiContext::default();
-    let mut app = fixture.app(&ctx);
-    click(&ctx, &mut app, "Check a patch");
-    wait_card(&ctx, &mut app, "Run");
-    submit(&ctx, &mut app, MARKER);
-    wait_for_run_session(&ctx, &mut app, &fixture, &task.id);
-    assert!(card_text(&ctx, &mut app, "Stop"));
-    assert!(!card_text(&ctx, &mut app, "Open agent session"));
-
-    let run = fixture.execution(&task.id);
-    let mut report = Vec::new();
-    crate::core::task_report::write_record(
-        &mut report,
-        uuid::Uuid::parse_str(&run.id).expect("run UUID"),
-        crate::core::task_report::Status::Blocked("Which output format do you want?".into()),
-    )
-    .expect("encode fixture report");
-    let report_event = serde_json::json!({
-        "type":"item.completed",
-        "item":{"type":"command_execution","exit_code":0,"status":"completed",
-                "aggregated_output":String::from_utf8(report).expect("encoded report output")},
-    });
-    let pending_report = fixture.repo.join(".pending-report");
-    fs::write(&pending_report, format!("{report_event}\n")).expect("write fixture tool output");
-    fs::rename(pending_report, fixture.repo.join(".fixture-report"))
-        .expect("publish fixture tool output");
-    wait_card(&ctx, &mut app, "Task status · Waiting on you");
-    wait_card(&ctx, &mut app, "Which output format do you want?");
-    assert_compact_task_card(&ctx, &mut app);
-    let process = run.process.as_ref().expect("running provider PID");
-    let pid = Pid::from_raw(process.pid as i32).expect("test process ID");
-    drop(app);
-    assert!(
-        test_kill_process(pid).is_ok(),
-        "closing the desktop leaves the provider running"
+    let resumed = fixture.pid(&session_id);
+    assert_eq!(
+        fixture.pid("claude-manual"),
+        manual,
+        "resume is not a new session"
     );
 
-    let ctx = UiContext::default();
-    let mut reopened = fixture.app(&ctx);
-    click(&ctx, &mut reopened, "Check a patch");
-    wait_card(&ctx, &mut reopened, "Stop");
-    assert_compact_task_card(&ctx, &mut reopened);
-    assert!(!card_text(&ctx, &mut reopened, "Open agent session"));
-    assert_eq!(fixture.execution(&task.id).process.as_ref(), Some(process));
-
-    fs::remove_file(fixture.repo.join(".hold-run")).expect("finish the provider");
-    wait_card(&ctx, &mut reopened, "Open agent session");
-    assert_compact_task_card(&ctx, &mut reopened);
-    assert!(card_text(&ctx, &mut reopened, "Task status · Blocked"));
-    assert!(card_text(
-        &ctx,
-        &mut reopened,
-        "Which output format do you want?"
-    ));
-    click(&ctx, &mut reopened, "Open agent session");
-    wait_for(&ctx, &mut reopened, "resumed exchange", |app| {
-        contains(app, &task.id, &run.id, MARKER)
-            && contains(app, &task.id, &run.id, "Prior fixture reply.")
-    });
-    let finished = fixture.execution(&task.id);
-    let session_id = finished
-        .lead
-        .expect("saved provider")
-        .session_id
-        .expect("saved session ID");
     let ResponseBody::Executions { executions, .. } = fixture.request(Operation::GetExecutions {
         id: task.id.clone(),
         after: None,
     }) else {
         panic!("expected executions")
     };
-    let resumed = executions
+    let child = executions
         .iter()
-        .find(|child| child.parent_execution_id.as_ref() == Some(&run.id))
-        .expect("linked resume");
+        .find(|run| run.parent_execution_id.as_deref() == Some(first.id.as_str()))
+        .expect("resumed session links its parent");
+    assert!(child.interactive());
     assert_eq!(
-        resumed.lead.as_ref().unwrap().session_id.as_ref(),
-        Some(&session_id)
+        child
+            .lead
+            .as_ref()
+            .and_then(|lead| lead.session_id.as_deref()),
+        Some(session_id.as_str())
     );
-    let terminal_pid = fixture.pid(&session_id);
-    assert!(test_kill_process(terminal_pid).is_ok());
-    assert_eq!(fixture.saved(&task.id).status, TodoStatus::Todo);
-
-    input(&ctx, &mut reopened, "history");
-    wait_for(&ctx, &mut reopened, "scrollback output", |app| {
-        contains(app, &task.id, &run.id, "codex REPLY=history")
+    wait_for(&ctx, &mut app, "resumed session is active", |app| {
+        app.saved.feed.run_state(&task.id).is_some_and(|state| {
+            matches!(state.sessions.as_slice(), [session] if session.id == child.id && session.active)
+        })
     });
-    frame(
-        &ctx,
-        &mut reopened,
-        vec![Event::PointerMoved(Pos2::new(900.0, 560.0))],
-    );
-    frame(
-        &ctx,
-        &mut reopened,
-        vec![Event::MouseWheel {
-            unit: MouseWheelUnit::Point,
-            delta: vec2(0.0, 2000.0),
-            modifiers: Modifiers::NONE,
-        }],
-    );
-    assert!(contains(&reopened, &task.id, &run.id, "SCROLLBACK START"));
 
-    click(&ctx, &mut reopened, "Close terminal");
-    assert_eq!(
-        test_kill_process(terminal_pid),
-        Err(rustix::io::Errno::SRCH)
-    );
-}
-
-#[test]
-fn a_new_run_on_the_same_task_opens_its_own_terminal() {
-    let fixture = Fixture::new();
-    let task = fixture.task(fixture.project(), "Repeatable check");
-    let ctx = UiContext::default();
-    let mut app = fixture.app(&ctx);
-    click(&ctx, &mut app, "Repeatable check");
-    submit(&ctx, &mut app, "First exchange");
-    wait_card(&ctx, &mut app, "Open agent session");
-    let first = fixture.execution(&task.id);
-    click(&ctx, &mut app, "Open agent session");
-    wait_for(&ctx, &mut app, "first resumed exchange", |app| {
-        contains(app, &task.id, &first.id, "First exchange")
+    input(&ctx, &mut app, "hello again");
+    wait_for(&ctx, &mut app, "resumed terminal accepts input", |app| {
+        contains(app, &task.id, &first.id, "claude REPLY=hello again")
     });
     click(&ctx, &mut app, "Hide");
-
-    submit(&ctx, &mut app, "Second exchange");
-    wait_card(&ctx, &mut app, "Open agent session");
-    let second = fixture.execution(&task.id);
-    assert_ne!(first.id, second.id);
-    click(&ctx, &mut app, "Open agent session");
-    wait_for(&ctx, &mut app, "second resumed exchange", |app| {
-        contains(app, &task.id, &second.id, "Second exchange")
-    });
-    assert!(!contains(&app, &task.id, &second.id, "First exchange"));
-    click(&ctx, &mut app, "Hide");
-    let old_session = first
-        .lead
-        .expect("lead provider")
-        .session_id
-        .expect("old session");
-    let old_pid = fixture.pid(&old_session);
+    assert!(!app.terminals.shown());
     assert!(
-        test_kill_process(old_pid).is_ok(),
-        "hiding keeps the earlier terminal alive"
+        test_kill_process(resumed).is_ok(),
+        "Hide keeps the terminal alive"
     );
+    wait_card(&ctx, &mut app, &format!("Session {short_id}"));
     click(&ctx, &mut app, "Show earlier terminal");
     assert!(app.terminals.shown());
-    assert!(contains(&app, &task.id, &first.id, "First exchange"));
-    assert_eq!(fixture.pid(&old_session), old_pid);
-    click(&ctx, &mut app, "Hide");
-    click(&ctx, &mut app, "Close earlier terminal");
-    assert_eq!(test_kill_process(old_pid), Err(rustix::io::Errno::SRCH));
+    assert_eq!(fixture.pid(&session_id), resumed);
+    click(&ctx, &mut app, "Close terminal");
+    assert_eq!(test_kill_process(resumed), Err(rustix::io::Errno::SRCH));
     assert!(!card_text(&ctx, &mut app, "Show earlier terminal"));
 }
 
@@ -698,31 +482,25 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     fs::write(&file, "one\ntwo\nthree\nfour\nfive\nsix\nseven\n").expect("file to open");
 
     let task = fixture.task(fixture.project(), "Find the file");
-    fs::write(fixture.repo.join(".hold-run"), "").expect("hold the fixture provider");
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Find the file");
-    submit(&ctx, &mut app, "Find the report");
-    wait_for_run_session(&ctx, &mut app, &fixture, &task.id);
-    let run = fixture.execution(&task.id);
-    let mut report = Vec::new();
-    crate::core::task_report::write_record(
-        &mut report,
-        uuid::Uuid::parse_str(&run.id).expect("run UUID"),
-        crate::core::task_report::Report::Output(crate::core::task_output::Output::File(
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(&ctx, &mut app, "manual Codex ready", |app| {
+        manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
+    });
+    click(&ctx, &mut app, "Hide");
+    // The agent in the session reports the file through the daemon.
+    let session = fixture.saved(&task.id).sessions[0].id.clone();
+    let ResponseBody::Mutation { .. } = fixture.request(Operation::ReportTask {
+        execution_id: session,
+        report: crate::core::task_report::Report::Output(crate::core::task_output::Output::File(
             crate::core::task_output::FileOutput::discover(&file, NonZeroU32::new(7))
                 .expect("file output"),
         )),
-    )
-    .expect("encode output report");
-    let event = serde_json::json!({
-        "type":"item.completed",
-        "item":{"type":"command_execution","exit_code":0,"status":"completed",
-                "aggregated_output":String::from_utf8(report).expect("encoded output report")},
-    });
-    let pending = fixture.repo.join(".pending-report");
-    fs::write(&pending, format!("{event}\n")).expect("write command result");
-    fs::rename(pending, fixture.repo.join(".fixture-report")).expect("publish command result");
+    }) else {
+        panic!("expected the saved output report");
+    };
     wait_card(&ctx, &mut app, "File · Example report.txt:7");
 
     click(&ctx, &mut app, "Open in Neovim");
@@ -770,7 +548,6 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
         initial,
         "the stale path did not start an editor"
     );
-    fs::remove_file(fixture.repo.join(".hold-run")).expect("release the fixture provider");
 }
 
 #[cfg(target_os = "macos")]

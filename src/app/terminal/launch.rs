@@ -21,7 +21,8 @@ impl Launch {
     pub(super) fn manual(id: String, provider: Provider, paths: AppPaths) -> Result<Self> {
         Self::interactive(id, provider, None, paths)
     }
-    pub(super) fn prepare(id: String, execution_id: String, paths: AppPaths) -> Result<Self> {
+    /// Resume a closed session. The daemon uses the provider saved with that session.
+    pub(super) fn resume(id: String, execution_id: String, paths: AppPaths) -> Result<Self> {
         Self::interactive(id, Provider::Codex, Some(execution_id), paths)
     }
     fn interactive(
