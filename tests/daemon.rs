@@ -495,6 +495,8 @@ fn repository_registration_resolves_aliases_and_defaults_without_execution_readi
     let registered = daemon.client().call(&register);
     assert_eq!(registered["kind"], "project");
     assert_eq!(registered["project"]["repo_path"], daemon.repo_path());
+    assert_eq!(registered["project"]["subdirectory"], "nested");
+    assert_eq!(registered["project"]["name"], "nested");
     assert_eq!(
         registered["project"]["registration"]["default_base_branch"],
         "main"

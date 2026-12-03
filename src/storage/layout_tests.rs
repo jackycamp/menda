@@ -817,6 +817,13 @@ fn published_schema_twenty_projects_upgrade_to_the_whole_repository() {
     let old = published_schema_nineteen(&path, &repo_path);
     old.execute_batch(include_str!("migrations/020_task_step_events.sql"))
         .unwrap();
+    let registration =
+        r#"{"base_branch_choice":"current","default_base_branch":"main","base_branch_issue":null}"#;
+    old.execute(
+        "UPDATE projects SET registration=?1 WHERE id='project'",
+        [registration],
+    )
+    .unwrap();
     let before: i64 = old
         .query_row("SELECT rowid FROM projects WHERE id='project'", [], |row| {
             row.get(0)
@@ -838,6 +845,12 @@ fn published_schema_twenty_projects_upgrade_to_the_whole_repository() {
         assert_eq!(
             saved,
             (before, "Repo".into(), repo_path.clone(), String::new())
+        );
+        let project = project_by_id(&store.connection, "project").unwrap();
+        assert_eq!(project.created_at, 1);
+        assert_eq!(
+            serde_json::to_value(project.registration).unwrap(),
+            serde_json::from_str::<serde_json::Value>(registration).unwrap()
         );
         let linked: Vec<String> = store
             .connection
