@@ -233,7 +233,16 @@ impl Card {
             self.reported = None;
         }
 
-        // The plan and the reported results load only while their tab is shown.
+        // The plan loads only while Monitoring or its expanded window is shown.
+        // The reported results load only while Outputs is shown.
+        if chosen == Tab::Monitoring || self.plan.expanded(id) {
+            let markers = state.and_then(|state| {
+                state
+                    .latest_workflow_id
+                    .map(|workflow| (workflow, state.latest_step_event_id))
+            });
+            self.plan.sync(ui.ctx(), id, markers, paths);
+        }
         let operation = match chosen {
             Tab::Overview => {
                 let launchers = self
@@ -243,15 +252,11 @@ impl Card {
                 overview(ui, &selected, draft, launchers, terminals)
             }
             Tab::Monitoring => {
-                if !monitoring(ui, &selected, &mut self.plan, terminals) {
-                    ui.label("No sessions or plan yet.");
-                }
+                monitoring(ui, &selected, &mut self.plan, terminals);
                 None
             }
             Tab::Outputs => {
-                if !outputs(ui, &selected, &mut self.reported, terminals) {
-                    ui.label("No outputs yet.");
-                }
+                outputs(ui, &selected, &mut self.reported, terminals);
                 None
             }
             Tab::Settings => {
@@ -343,13 +348,13 @@ fn overview(
 }
 
 /// Show resumable sessions, the plan, the latest agent session, and earlier terminals.
-/// Return `true` if anything is drawn.
+/// Show an empty-state label when there is none of these.
 fn monitoring(
     ui: &mut Ui,
     task: &Selected<'_>,
     plan: &mut plan::Section,
     terminals: &mut Sessions,
-) -> bool {
+) {
     let (id, title, paths) = (task.id, task.title, task.paths);
     let mut drawn = false;
     let sessions = task
@@ -371,12 +376,7 @@ fn monitoring(
             drawn = true;
         }
     }
-    let markers = task.state.and_then(|state| {
-        state
-            .latest_workflow_id
-            .map(|workflow| (workflow, state.latest_step_event_id))
-    });
-    drawn |= plan.show(ui, id, markers, paths);
+    drawn |= plan.show(ui, id);
     let latest = task.latest();
     if task.connected
         && let Some(run) = latest
@@ -387,24 +387,27 @@ fn monitoring(
         drawn = true;
     }
     drawn |= terminals.earlier_buttons(ui, id, latest.map(|run| run.id.as_str()));
-    drawn
+    if !drawn {
+        ui.label("No sessions or plan yet.");
+    }
 }
 
-/// Show the open Neovim editors and the reported results. Return `true` if anything is drawn.
+/// Show the open Neovim editors and the reported results.
+/// Show an empty-state label when there is none of these.
 fn outputs(
     ui: &mut Ui,
     task: &Selected<'_>,
     reported: &mut Option<reported::Results>,
     terminals: &mut Sessions,
-) -> bool {
+) {
     let editors = terminals.editor_buttons(ui, task.id);
-    let Some(latest_output) = task.state.and_then(|state| state.latest_output_id) else {
-        return editors;
-    };
-    reported
-        .get_or_insert_with(|| reported::Results::new(task.id.to_owned()))
-        .show(ui, latest_output, task.paths, terminals);
-    true
+    if let Some(latest_output) = task.state.and_then(|state| state.latest_output_id) {
+        reported
+            .get_or_insert_with(|| reported::Results::new(task.id.to_owned()))
+            .show(ui, latest_output, task.paths, terminals);
+    } else if !editors {
+        ui.label("No outputs yet.");
+    }
 }
 
 /// Show the daemon connection, the last command error, and a pending command on every tab.

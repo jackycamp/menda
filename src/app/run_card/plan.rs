@@ -38,17 +38,24 @@ impl Default for Section {
     }
 }
 impl Section {
-    /// Load the plan for task `id` and draw it in the card. Return `true` if anything is drawn.
-    pub(super) fn show(
+    /// Return `true` if the expanded plan window of task `id` is open.
+    pub(super) fn expanded(&self, id: &str) -> bool {
+        self.plan.expanded && self.plan.task == id
+    }
+
+    /// Receive a finished load, and load the plan of task `id` again when its markers change.
+    ///
+    /// Without markers the task has no plan, so this clears the plan and closes its window.
+    pub(super) fn sync(
         &mut self,
-        ui: &mut Ui,
+        ctx: &egui::Context,
         id: &str,
         latest: Option<Markers>,
         paths: &AppPaths,
-    ) -> bool {
+    ) {
         let Some(latest) = latest else {
             self.plan = TaskPlan::default();
-            return false;
+            return;
         };
         if self.plan.task != id {
             self.plan = TaskPlan {
@@ -71,10 +78,19 @@ impl Section {
         }
         if self.plan.loading.is_none() && self.plan.requested != Some(latest) {
             self.plan.requested = Some(latest);
-            match load(ui.ctx().clone(), id.to_owned(), paths.clone()) {
+            match load(ctx.clone(), id.to_owned(), paths.clone()) {
                 Ok(rx) => self.plan.loading = Some(rx),
                 Err(error) => self.plan.result = Some(Err(error)),
             }
+        }
+    }
+
+    /// Draw the plan of task `id` in the card. Return `true` if anything is drawn.
+    ///
+    /// Call [`Section::sync`] first in the same frame.
+    pub(super) fn show(&mut self, ui: &mut Ui, id: &str) -> bool {
+        if self.plan.task != id {
+            return false;
         }
         let Some(result) = &self.plan.result else {
             return false;
@@ -334,8 +350,11 @@ mod tests {
                     ui.allocate_space(vec2(10.0, 300.0));
                 }
                 *top = ui.cursor().top();
+                if *inline || section.expanded(task) {
+                    section.sync(ui.ctx(), task, *latest, paths);
+                }
                 if *inline {
-                    section.show(ui, task, *latest, paths);
+                    section.show(ui, task);
                 }
                 section.show_expanded(ui.ctx(), task);
             };
@@ -507,6 +526,23 @@ mod tests {
             .memory(|memory| memory.areas().is_visible(&layer));
         assert!(shown, "the expanded plan does not need the inline plan");
         assert!(harness.section.plan.expanded);
+
+        let next = (1, Some(7));
+        harness.latest = Some(next);
+        harness.frame(Vec::new());
+        assert_eq!(
+            harness.section.plan.requested,
+            Some(next),
+            "the expanded plan loads a new step marker while the inline plan is hidden"
+        );
+
+        harness.latest = None;
+        harness.frame(Vec::new());
+        assert!(
+            !harness.section.expanded("task"),
+            "a task without a plan closes the window"
+        );
+        harness.latest = Some(LATEST);
 
         harness.task = "other task";
         for _ in 0..2 {
