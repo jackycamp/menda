@@ -14,7 +14,7 @@ use eframe::egui::{Context as UiContext, CursorIcon, Sense, Ui};
 
 use self::activity::Feed;
 use self::creation::{Draft, Form, Saved, name_text};
-use self::map::{Map, Selection, World, run_window, selection_panel};
+use self::map::{Map, Selection, World, run_window, task_panel, terminal_panel};
 use self::terminal::Sessions;
 use crate::core::layout::{HexCell, in_bounds};
 use crate::ipc::{Operation, ResponseBody, client};
@@ -202,18 +202,16 @@ impl App {
                 .any(|task| task.id.as_deref() == Some(id))
         });
 
-        if self.map.selected.is_none() && !self.terminals.shown() {
+        if self.terminals.shown() {
+            terminal_panel(ctx, |ui| {
+                self.terminals.pane(ui, self.terminals.panel_size(ctx));
+            });
             return;
         }
-        selection_panel(ctx, |ui| {
-            if self.terminals.shown() {
-                self.terminals.pane(ui, self.terminals.panel_size(ctx));
-                return;
-            }
-            let Some(cell) = self.map.selected else {
-                return;
-            };
-            ui.set_width(322.0);
+        let Some(cell) = self.map.selected else {
+            return;
+        };
+        task_panel(ctx, |ui| {
             if let Some(form) = &mut self.saved.form
                 && form.rename_id().is_none()
             {

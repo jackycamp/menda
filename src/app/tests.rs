@@ -172,6 +172,206 @@ fn click_at(ctx: &UiContext, app: &mut App, pos: Pos2) {
     frame(ctx, app, Vec::new());
 }
 
+fn drag(ctx: &UiContext, app: &mut App, from: Pos2, to: Pos2) {
+    frame(ctx, app, vec![Event::PointerMoved(from)]);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(ctx, app, vec![button(from, true)]);
+    frame(ctx, app, vec![Event::PointerMoved(from.lerp(to, 0.5))]);
+    frame(ctx, app, vec![Event::PointerMoved(to)]);
+    frame(ctx, app, vec![button(to, false)]);
+    frame(ctx, app, Vec::new());
+}
+
+fn task_menu_rect(ctx: &UiContext) -> Rect {
+    ctx.memory(|memory| memory.area_rect(map::task_menu_id()))
+        .expect("the task menu is shown")
+}
+
+fn open_task_menu(ctx: &UiContext, app: &mut App) -> Rect {
+    click(ctx, app, "First task");
+    settle(ctx, app)
+}
+
+fn settle(ctx: &UiContext, app: &mut App) -> Rect {
+    for _ in 0..3 {
+        frame(ctx, app, Vec::new());
+    }
+    task_menu_rect(ctx)
+}
+
+const MENU_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
+
+#[test]
+fn task_menu_starts_in_the_bottom_right_corner_and_fits_its_content() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    let menu = open_task_menu(&ctx, &mut app);
+    assert!(
+        menu.right_bottom().distance(MENU_CORNER) < 1.0,
+        "the menu is 18 points from the corner: {menu:?}"
+    );
+    assert!(
+        (menu.width() - 352.0).abs() < 1.0 && menu.height() < 200.0,
+        "the menu has the default width and fits a short task: {menu:?}"
+    );
+
+    app.map.world.tasks[0].objective = "Line\n".repeat(10);
+    let taller = settle(&ctx, &mut app);
+    assert!(
+        taller.right_bottom().distance(MENU_CORNER) < 1.0
+            && taller.height() > menu.height() + 100.0,
+        "the menu grows upward with its content: {menu:?} to {taller:?}"
+    );
+
+    app.map.world.tasks[0].objective.clear();
+    let shorter = settle(&ctx, &mut app);
+    assert!(
+        shorter.right_bottom().distance(MENU_CORNER) < 1.0
+            && (shorter.height() - menu.height()).abs() < 1.0,
+        "the menu shrinks back to its first size: {menu:?} to {shorter:?}"
+    );
+}
+
+#[test]
+fn task_menu_resizes_from_its_left_and_top_edges() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    let start = open_task_menu(&ctx, &mut app);
+    let left = Pos2::new(start.left() + 0.5, start.center().y);
+    drag(&ctx, &mut app, left, left - vec2(120.0, 0.0));
+    let top = Pos2::new(start.center().x - 60.0, start.top() + 0.5);
+    drag(&ctx, &mut app, top, top - vec2(0.0, 80.0));
+    let grown = task_menu_rect(&ctx);
+    assert!(
+        (grown.width() - start.width() - 120.0).abs() < 1.0
+            && (grown.height() - start.height() - 80.0).abs() < 1.0,
+        "the menu grows with the pointer: {start:?} to {grown:?}"
+    );
+    assert!(
+        grown.right_bottom().distance(MENU_CORNER) < 1.0,
+        "the bottom-right corner stays in place: {grown:?}"
+    );
+
+    app.map.world.tasks[0].objective = "Line\n".repeat(10);
+    let kept = settle(&ctx, &mut app);
+    assert_eq!(kept, grown, "the menu keeps the height that the user chose");
+
+    let corner = grown.left_top() + vec2(0.5, 0.5);
+    drag(&ctx, &mut app, corner, Pos2::new(1150.0, 780.0));
+    let smallest = task_menu_rect(&ctx);
+    assert!(
+        (smallest.width() - 330.0).abs() < 1.0 && (smallest.height() - 94.0).abs() < 1.0,
+        "the menu stops at its minimum size: {smallest:?}"
+    );
+    assert!(
+        ctx.screen_rect().contains_rect(smallest),
+        "the menu stays on the screen: {smallest:?}"
+    );
+
+    let left = Pos2::new(smallest.left() + 0.5, smallest.center().y);
+    drag(&ctx, &mut app, left, Pos2::new(0.0, left.y));
+    let widest = task_menu_rect(&ctx);
+    assert!(
+        (widest.width() - 790.0).abs() < 1.0,
+        "the menu stops at its maximum width: {widest:?}"
+    );
+}
+
+#[test]
+fn dragging_the_task_menu_background_moves_only_the_menu() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    app.map.world.tasks[0].objective = "Step\n".repeat(80);
+    let ctx = UiContext::default();
+    let start = open_task_menu(&ctx, &mut app);
+    let neighbor = text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task");
+    let grip = Pos2::new(start.left() + 9.0, start.center().y);
+    drag(&ctx, &mut app, grip, grip - vec2(300.0, 10.0));
+    let moved = task_menu_rect(&ctx);
+    assert!(
+        moved.min.distance(start.min - vec2(300.0, 10.0)) < 1.0 && moved.size() == start.size(),
+        "the menu follows the pointer: {start:?} to {moved:?}"
+    );
+    let blank = moved.center_bottom() - vec2(0.0, 40.0);
+    drag(&ctx, &mut app, blank, blank + vec2(100.0, 20.0));
+    let again = task_menu_rect(&ctx);
+    assert!(
+        again.min.distance(moved.min + vec2(100.0, 20.0)) < 1.0,
+        "a drag on blank scrolling content also moves the menu: {moved:?} to {again:?}"
+    );
+    assert_eq!(app.map.selected, Some((0, 0)), "the selection stays");
+    assert_eq!(
+        text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task"),
+        neighbor,
+        "the map camera does not pan"
+    );
+}
+
+#[test]
+fn terminal_panel_stays_in_the_corner_after_the_menu_moves() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    let start = open_task_menu(&ctx, &mut app);
+    let grip = Pos2::new(start.left() + 9.0, start.center().y);
+    drag(&ctx, &mut app, grip, grip - vec2(300.0, 100.0));
+    assert!(
+        task_menu_rect(&ctx).right_bottom().distance(MENU_CORNER) > 100.0,
+        "the menu moved away from the corner"
+    );
+    for _ in 0..2 {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 810.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                map::terminal_panel(ctx, |ui| {
+                    ui.allocate_space(vec2(400.0, 200.0));
+                });
+            },
+        );
+    }
+    let terminal = ctx
+        .memory(|memory| memory.area_rect(eframe::egui::Id::new("task-command")))
+        .expect("the terminal panel is shown");
+    assert!(
+        terminal.right_bottom().distance(MENU_CORNER) < 1.0,
+        "the terminal panel stays in the corner after the menu moves: {terminal:?}"
+    );
+}
+
+#[test]
+fn task_menu_stays_on_a_smaller_screen() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    app.map.world.tasks[0].objective = "Step\n".repeat(80);
+    let ctx = UiContext::default();
+    open_task_menu(&ctx, &mut app);
+    let small = Rect::from_min_size(Pos2::ZERO, vec2(700.0, 520.0));
+    for _ in 0..2 {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(small),
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx),
+        );
+    }
+    let menu = task_menu_rect(&ctx);
+    assert!(
+        small.contains_rect(menu),
+        "the menu fits the minimum window: {menu:?}"
+    );
+}
+
 #[test]
 fn minimap_shows_the_world_and_repositions_the_canvas() {
     fn has_mini_hex(shape: &Shape, map_rect: Rect) -> bool {
