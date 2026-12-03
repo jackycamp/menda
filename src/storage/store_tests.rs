@@ -689,10 +689,7 @@ fn registering_a_subdirectory_again_keeps_one_project() {
     let renamed = register(&mut store, &repo.join("apps/web"), Some("Other"), None)
         .expect_err("a different name is a second project");
     assert_eq!(renamed.code, "project_exists");
-    assert_eq!(
-        renamed.message,
-        "apps/web in this repository already belongs to Web."
-    );
+    assert_eq!(renamed.message, "That repository already belongs to Web.");
     let placed = register(&mut store, &repo.join("apps/web/"), None, Some((9, 9)))
         .expect_err("a new hex is a second project");
     assert_eq!(placed.code, "project_exists");

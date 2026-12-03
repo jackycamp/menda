@@ -752,15 +752,10 @@ fn project(
     }
     if let Some(mut project) = existing {
         if hex.is_some() || name.is_some_and(|name| name != project.name) {
-            let message = if project.subdirectory.is_empty() {
-                format!("That repository already belongs to {}.", project.name)
-            } else {
-                format!(
-                    "{} in this repository already belongs to {}.",
-                    project.subdirectory, project.name
-                )
-            };
-            return Err(Fault::new("project_exists", message));
+            return Err(Fault::new(
+                "project_exists",
+                format!("That repository already belongs to {}.", project.name),
+            ));
         }
         project.registration = Some(registration);
         project.repo_path = root;
