@@ -17,6 +17,7 @@ pub(crate) struct Discovery {
     /// The directory of the inspected path relative to `root`, without a trailing slash.
     /// It is empty at the root.
     pub(crate) prefix: String,
+    /// The default base branch for this working tree, selected from `choice`.
     pub(crate) registration: Registration,
 }
 

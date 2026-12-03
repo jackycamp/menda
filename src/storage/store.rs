@@ -750,6 +750,8 @@ fn project(
         // Databases from before Git root discovery can hold the path as the user gave it,
         // with no subdirectory. Adopt that row as the project for the directory of that path.
         // If a current row already has that directory, keep it and leave the old row.
+        // This case occurs for territory tasks, whose subdirectory comes from the request
+        // instead of from Git, so the first lookup can miss the current row.
         if let Some(mut legacy) = project_at(transaction, repo_path, "")? {
             existing = match project_at(transaction, &root, &prefix)? {
                 Some(current) => Some(current),
