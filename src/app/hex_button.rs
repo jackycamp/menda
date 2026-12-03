@@ -97,10 +97,11 @@ mod tests {
     #[test]
     fn a_selected_button_stays_distinct_while_disabled() {
         let enabled = fills(true);
+        assert_eq!(enabled.len(), 2, "both enabled buttons are drawn");
         assert_eq!(enabled[0], SELECTED_FILL);
         assert_ne!(enabled[0], enabled[1]);
         let disabled = fills(false);
-        assert_eq!(disabled.len(), 2);
+        assert_eq!(disabled.len(), 2, "both disabled buttons are drawn");
         assert_ne!(
             disabled[0], disabled[1],
             "the disabled tabs show the selection"
