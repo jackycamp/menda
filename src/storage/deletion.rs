@@ -1,8 +1,9 @@
-//! Task removal retains files and audit records and releases only proven stopped ownership.
-use super::{cursor, timestamp, todo};
+//! Task removal hides a task or purges its records, and releases only proven stopped ownership.
+use super::{cursor, task_artifacts, timestamp, todo};
 use crate::core::execution::{Execution, Phase};
 use crate::ipc::{Fault, ResponseBody, Todo};
 use rusqlite::{OptionalExtension, Transaction, params};
+use std::path::{Path, PathBuf};
 
 fn uncertain(message: &str) -> Fault {
     Fault::new("delete_uncertain", message)
@@ -140,12 +141,11 @@ fn release(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
     Ok(())
 }
 
-pub(super) fn delete(
+fn prepare_removal(
     transaction: &Transaction<'_>,
-    database_id: &str,
     id: &str,
     expected_revision: i64,
-) -> Result<ResponseBody, Fault> {
+) -> Result<Todo, Fault> {
     let task = todo(transaction, id)?;
     if task.revision != expected_revision {
         return Err(Fault::new(
@@ -155,19 +155,200 @@ pub(super) fn delete(
     }
     stopped(transaction, &task)?;
     release(transaction, &task)?;
+    Ok(task)
+}
+
+fn record_deletion(
+    transaction: &Transaction<'_>,
+    workstream_id: Option<&str>,
+    event_type: &str,
+    id: &str,
+    now: i64,
+) -> Result<(), Fault> {
+    let payload = crate::ipc::protocol::EventPayload::Deleted {
+        deleted_todo_id: id.into(),
+    };
+    transaction.execute(
+        "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,?3,?4,?5)",
+        params![
+            uuid::Uuid::new_v4().to_string(),
+            workstream_id,
+            event_type,
+            now,
+            serde_json::to_string(&payload)?
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn delete(
+    transaction: &Transaction<'_>,
+    database_id: &str,
+    id: &str,
+    expected_revision: i64,
+) -> Result<ResponseBody, Fault> {
+    prepare_removal(transaction, id, expected_revision)?;
     let now = timestamp()?;
     transaction.execute(
         "UPDATE tasks SET deleted_at=?1 WHERE id=?2",
         params![now, id],
     )?;
-    let payload = crate::ipc::protocol::EventPayload::Deleted {
-        deleted_todo_id: id.into(),
-    };
-    transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,'WorkstreamDeleted',?3,?4)", params![uuid::Uuid::new_v4().to_string(), id, now, serde_json::to_string(&payload)?])?;
+    record_deletion(transaction, Some(id), "WorkstreamDeleted", id, now)?;
     Ok(ResponseBody::Deleted {
         deleted_todo_id: id.into(),
         cursor: cursor(transaction, database_id)?,
     })
+}
+
+// Order satisfies foreign keys.
+const PURGED_ROWS: &[&str] = &[
+    "DELETE FROM approval_decisions WHERE workstream_id=?1",
+    "DELETE FROM review_snapshots WHERE workstream_id=?1",
+    "DELETE FROM task_outputs WHERE task_id=?1",
+    "DELETE FROM task_workflows WHERE task_id=?1",
+    "DELETE FROM task_step_events WHERE task_id=?1",
+    "DELETE FROM attempts WHERE workstream_id=?1",
+    "DELETE FROM main_sessions WHERE task_id=?1",
+    "DELETE FROM provisioning_requests WHERE workstream_id=?1",
+    "DELETE FROM workspace_reservations WHERE workstream_id=?1",
+    "DELETE FROM executions WHERE workstream_id=?1",
+    "DELETE FROM events WHERE workstream_id=?1",
+    "DELETE FROM events WHERE workstream_id IS NULL
+        AND json_extract(payload,'$.placement.target.kind')='task'
+        AND json_extract(payload,'$.placement.target.id')=?1",
+    "DELETE FROM map_positions WHERE kind='task' AND entity_id=?1",
+    // Idempotency records keep task names and objectives in their saved responses.
+    "DELETE FROM requests WHERE instr(operation,json_quote(?1))>0 OR instr(response,json_quote(?1))>0",
+    "DELETE FROM tasks WHERE id=?1",
+];
+
+// The deletion event has no task reference, so it outlives the purge and tells subscribers.
+pub(super) fn purge(
+    transaction: &Transaction<'_>,
+    database_id: &str,
+    root: &Path,
+    id: &str,
+    expected_revision: i64,
+) -> Result<(ResponseBody, Option<Tombstone>), Fault> {
+    let artifacts = task_artifacts(root, id)?;
+    prepare_removal(transaction, id, expected_revision)?;
+    for statement in PURGED_ROWS {
+        transaction.execute(statement, [id])?;
+    }
+    record_deletion(transaction, None, "WorkstreamPurged", id, timestamp()?)?;
+    let body = ResponseBody::Deleted {
+        deleted_todo_id: id.into(),
+        cursor: cursor(transaction, database_id)?,
+    };
+    Ok((body, Tombstone::new(artifacts, id)?))
+}
+
+const TOMBSTONE_PREFIX: &str = ".purged-";
+
+pub(super) struct Tombstone {
+    original: PathBuf,
+    moved: PathBuf,
+    committed: bool,
+}
+
+impl Tombstone {
+    fn new(original: PathBuf, id: &str) -> Result<Option<Self>, Fault> {
+        let moved =
+            original.with_file_name(format!("{TOMBSTONE_PREFIX}{id}-{}", uuid::Uuid::new_v4()));
+        match std::fs::rename(&original, &moved) {
+            Ok(()) => Ok(Some(Self {
+                original,
+                moved,
+                committed: false,
+            })),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(Fault::new(
+                "purge_files",
+                format!(
+                    "Could not move {} aside, so the task was kept: {error}",
+                    original.display()
+                ),
+            )),
+        }
+    }
+
+    pub(super) fn discard(mut self) {
+        self.committed = true;
+        remove_tombstone(&self.moved);
+    }
+}
+
+impl Drop for Tombstone {
+    fn drop(&mut self) {
+        if !self.committed
+            && let Err(error) = std::fs::rename(&self.moved, &self.original)
+        {
+            eprintln!(
+                "mendad: could not restore {} to {}: {error}",
+                self.moved.display(),
+                self.original.display()
+            );
+        }
+    }
+}
+
+fn remove_tombstone(path: &Path) {
+    if let Err(error) = std::fs::remove_dir_all(path) {
+        eprintln!(
+            "mendad: could not remove purged artifacts {}: {error}",
+            path.display()
+        );
+    }
+}
+
+fn tombstone_task(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix(TOMBSTONE_PREFIX)?;
+    let (id, suffix) = rest.split_at_checked(rest.len().checked_sub(37)?)?;
+    let suffix = suffix.strip_prefix('-')?;
+    (!id.is_empty() && uuid::Uuid::try_parse(suffix).is_ok()).then_some(id)
+}
+
+// A crash between rename and commit leaves a tombstone for a live task, so check the database first.
+pub(super) fn sweep_purged(connection: &rusqlite::Connection, root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root.join("artifacts")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name
+            .to_str()
+            .filter(|name| name.starts_with(TOMBSTONE_PREFIX))
+        else {
+            continue;
+        };
+        let path = entry.path();
+        let Some(id) = tombstone_task(name) else {
+            eprintln!("mendad: kept unrecognized tombstone {}", path.display());
+            continue;
+        };
+        let task = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        );
+        let original = task_artifacts(root, id);
+        match (task, original) {
+            (Ok(false), _) => remove_tombstone(&path),
+            (Ok(true), Ok(original)) if !original.exists() => {
+                if let Err(error) = std::fs::rename(&path, &original) {
+                    eprintln!(
+                        "mendad: could not restore {} to {}: {error}",
+                        path.display(),
+                        original.display()
+                    );
+                }
+            }
+            _ => eprintln!(
+                "mendad: kept tombstone {} because its task state is uncertain",
+                path.display()
+            ),
+        }
+    }
 }
 
 #[cfg(test)]

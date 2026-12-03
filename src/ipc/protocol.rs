@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 10;
+pub(crate) const VERSION: u32 = 11;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
@@ -171,6 +171,10 @@ pub(crate) enum Operation {
         id: String,
         expected_revision: i64,
     },
+    PurgeTodo {
+        id: String,
+        expected_revision: i64,
+    },
     UpdateTodo {
         id: String,
         expected_revision: i64,
@@ -210,6 +214,7 @@ impl Operation {
                 | Self::UpdateTodo { .. }
                 | Self::RenameTodo { .. }
                 | Self::DeleteTodo { .. }
+                | Self::PurgeTodo { .. }
                 | Self::RegisterProject { .. }
                 | Self::Run { .. }
                 | Self::Stop { .. }

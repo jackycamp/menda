@@ -20,7 +20,7 @@ mod task_titles;
 mod task_workflows;
 #[path = "task_workspace.rs"]
 mod task_workspace;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
@@ -42,7 +42,7 @@ pub(super) struct Store {
     connection: Connection,
     database_id: String,
     mode: crate::core::models::ExecutionMode,
-    root: std::path::PathBuf,
+    root: PathBuf,
 }
 
 impl Store {
@@ -277,6 +277,7 @@ impl Store {
         store
             .reconcile_interactive()
             .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        deletion::sweep_purged(&store.connection, &store.root);
         Ok(store)
     }
 
@@ -331,6 +332,8 @@ impl Store {
                 "request_id belongs to a recorded provisioning intent",
             ));
         }
+        // Restores purged artifacts if this request does not commit.
+        let mut purged_artifacts = None;
         let body = match &request.operation {
             Operation::ReportTask {
                 execution_id,
@@ -572,6 +575,20 @@ impl Store {
                 id,
                 expected_revision,
             } => deletion::delete(&transaction, &self.database_id, id, *expected_revision)?,
+            Operation::PurgeTodo {
+                id,
+                expected_revision,
+            } => {
+                let (body, artifacts) = deletion::purge(
+                    &transaction,
+                    &self.database_id,
+                    &self.root,
+                    id,
+                    *expected_revision,
+                )?;
+                purged_artifacts = artifacts;
+                body
+            }
             Operation::UpdateTodo {
                 id,
                 expected_revision,
@@ -637,7 +654,21 @@ impl Store {
             )?;
         }
         transaction.commit()?;
+        if let Some(artifacts) = purged_artifacts {
+            artifacts.discard();
+        }
         Ok(body)
+    }
+}
+
+// Rejecting a leading '.' keeps task directories apart from `.purged-*` tombstones.
+pub(crate) fn task_artifacts(root: &Path, id: &str) -> Result<PathBuf, Fault> {
+    let mut parts = Path::new(id).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) if !id.starts_with('.') => {
+            Ok(root.join("artifacts").join(id))
+        }
+        _ => Err(Fault::new("invalid_task_id", "Task ID is not a file name.")),
     }
 }
 

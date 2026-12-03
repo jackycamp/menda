@@ -158,7 +158,15 @@ impl App {
             self.saved.form = None;
         }
         let confirmed = self.saved.feed.sync(&mut self.map.world);
-        self.runs.sync();
+        // The feed can remove the deleted task before its reply arrives.
+        if let Some(deleted) = self.runs.sync()
+            && self
+                .map
+                .selected_task_id()
+                .is_none_or(|selected| selected == deleted)
+        {
+            self.map.select(ctx, None);
+        }
         if self
             .saved
             .form

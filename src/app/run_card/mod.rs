@@ -47,10 +47,15 @@ struct Draft {
     error: Option<String>,
 }
 
+enum Reply {
+    Saved(State),
+    Deleted,
+}
+
 struct Command {
     task_id: String,
     clear_prompt: bool,
-    reply: mpsc::Receiver<Result<State>>,
+    reply: mpsc::Receiver<Result<Reply>>,
 }
 
 #[derive(Default)]
@@ -60,21 +65,34 @@ pub(super) struct Card {
     command: Option<Command>,
     reported: Option<reported::Results>,
     plan: plan::Section,
+    confirm_delete: Option<String>,
 }
 
 impl Card {
-    pub fn sync(&mut self) {
-        let Some(command) = &self.command else { return };
+    pub fn sync(&mut self) -> Option<String> {
+        let command = self.command.as_ref()?;
         let reply = match command.reply.try_recv() {
             Ok(reply) => reply,
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
                 Err(anyhow::anyhow!("Run command worker stopped."))
             }
         };
-        let draft = self.drafts.entry(command.task_id.clone()).or_default();
+        let command = self.command.take()?;
         match reply {
-            Ok(state) => {
+            Ok(Reply::Deleted) => {
+                self.drafts.remove(&command.task_id);
+                if self
+                    .state
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &command.task_id)
+                {
+                    self.state = None;
+                }
+                return Some(command.task_id);
+            }
+            Ok(Reply::Saved(state)) => {
+                let draft = self.drafts.entry(command.task_id.clone()).or_default();
                 draft.error = None;
                 if command.clear_prompt {
                     draft.prompt.clear();
@@ -82,16 +100,19 @@ impl Card {
                 if self.state.as_ref().is_none_or(|(id, prior)| {
                     id != &command.task_id || state.revision >= prior.revision
                 }) {
-                    self.state = Some((command.task_id.clone(), state));
+                    self.state = Some((command.task_id, state));
                 }
             }
-            Err(error) => draft.error = Some(format!("{error:#}")),
+            Err(error) => {
+                self.drafts.entry(command.task_id).or_default().error = Some(format!("{error:#}"));
+            }
         }
-        self.command = None;
+        None
     }
 
     pub fn deselect(&mut self) {
         self.reported = None;
+        self.confirm_delete = None;
     }
 
     pub fn show(
@@ -228,6 +249,10 @@ impl Card {
         } else {
             self.reported = None;
         }
+        let revision = state.map(|state| state.revision).filter(|_| ready);
+        if let Some(choice) = delete_controls(ui, &mut self.confirm_delete, id, revision) {
+            operation = Some(choice);
+        }
         if let Some(operation) = operation {
             draft.error = None;
             match start_command(ui.ctx().clone(), id.to_owned(), paths.clone(), operation) {
@@ -236,6 +261,58 @@ impl Card {
             }
         }
     }
+}
+
+fn delete_controls(
+    ui: &mut Ui,
+    confirm: &mut Option<String>,
+    id: &str,
+    revision: Option<i64>,
+) -> Option<Operation> {
+    ui.separator();
+    if confirm.as_deref() != Some(id) {
+        if ui
+            .add_enabled(revision.is_some(), egui::Button::new("Delete"))
+            .on_disabled_hover_text("Stop the task before you delete it.")
+            .clicked()
+        {
+            *confirm = Some(id.to_owned());
+        }
+        return None;
+    }
+    ui.label("Delete this task?");
+    let enabled = revision.is_some();
+    let hide = ui
+        .add_enabled(enabled, egui::Button::new("Delete task"))
+        .on_hover_text("Remove the task from the map. Menda keeps its records.")
+        .clicked();
+    let erase_label = egui::RichText::new("Delete all data").color(ui.visuals().error_fg_color);
+    let erase = ui
+        .add_enabled(enabled, egui::Button::new(erase_label))
+        .on_hover_text(
+            "Erase the task's records, runs, and logs. The Git worktree and branch stay.",
+        )
+        .clicked();
+    let id = id.to_owned();
+    let choice = revision.and_then(|expected_revision| {
+        if hide {
+            Some(Operation::DeleteTodo {
+                id,
+                expected_revision,
+            })
+        } else if erase {
+            Some(Operation::PurgeTodo {
+                id,
+                expected_revision,
+            })
+        } else {
+            None
+        }
+    });
+    if ui.button("Cancel").clicked() || choice.is_some() {
+        *confirm = None;
+    }
+    choice
 }
 
 fn start_command(
@@ -251,12 +328,13 @@ fn start_command(
         .spawn(move || {
             let result = super::runtime().and_then(|runtime| {
                 runtime.block_on(async {
-                    let ResponseBody::Mutation { change, .. } =
-                        client::request(&paths, operation).await?
-                    else {
-                        bail!("Expected a saved run state.");
-                    };
-                    Ok(State::saved(&change.todo))
+                    match client::request(&paths, operation).await? {
+                        ResponseBody::Mutation { change, .. } => {
+                            Ok(Reply::Saved(State::saved(&change.todo)))
+                        }
+                        ResponseBody::Deleted { .. } => Ok(Reply::Deleted),
+                        _ => bail!("Expected a saved run state or a deletion."),
+                    }
                 })
             });
             let _ = send.send(result);

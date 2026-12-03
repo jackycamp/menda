@@ -19,7 +19,7 @@ fn fixture(timeout: u32) -> Daemon {
 fn get(daemon: &Daemon, id: &Value) -> Value {
     daemon
         .client()
-        .call(&json!({"version":10,"request_id":"read","kind":"get_todo","id":id}))["todo"]
+        .call(&json!({"version":11,"request_id":"read","kind":"get_todo","id":id}))["todo"]
         .clone()
 }
 fn start(daemon: &Daemon, scenario: &str) -> Value {
@@ -29,7 +29,7 @@ fn start(daemon: &Daemon, scenario: &str) -> Value {
     }
     let saved = daemon.client().call(&creation);
     let task = &saved["change"]["todo"];
-    let response=daemon.client().call(&json!({"version":10,"request_id":"start","kind":"start_fixture","id":task["id"],"expected_revision":task["revision"],"scenario":scenario}));
+    let response=daemon.client().call(&json!({"version":11,"request_id":"start","kind":"start_fixture","id":task["id"],"expected_revision":task["revision"],"scenario":scenario}));
     assert_eq!(response["kind"], "mutation", "{response}");
     response["change"]["todo"].clone()
 }
@@ -75,7 +75,7 @@ fn wait_file(path: &Path) {
     }
 }
 fn cancel(daemon: &Daemon, task: &Value) -> Value {
-    daemon.client().call(&json!({"version":10,"request_id":"cancel","kind":"cancel","id":task["id"],"expected_revision":task["revision"]}))
+    daemon.client().call(&json!({"version":11,"request_id":"cancel","kind":"cancel","id":task["id"],"expected_revision":task["revision"]}))
 }
 fn reservation_count(daemon: &Daemon) -> i64 {
     rusqlite::Connection::open(daemon.directory.path().join("menda.db"))
@@ -128,19 +128,19 @@ fn fixture_writes_evidence_streams_logs_and_finishes_without_production_done() {
             .as_bytes()
     );
     for stream in ["stdout", "stderr"] {
-        let response=daemon.client().call(&json!({"version":10,"request_id":format!("log-{stream}"),"kind":"read_log","execution_id":done["execution"]["id"],"stream":stream,"offset":0,"limit":64}));
+        let response=daemon.client().call(&json!({"version":11,"request_id":format!("log-{stream}"),"kind":"read_log","execution_id":done["execution"]["id"],"stream":stream,"offset":0,"limit":64}));
         assert_eq!(response["kind"], "log", "{response}");
         assert!(response["next_offset"].as_u64().expect("offset") <= 64);
         assert!(response["text"].as_str().expect("log").contains("FIXTURE"));
     }
-    let excessive=daemon.client().call(&json!({"version":10,"request_id":"oversized-read","kind":"read_log","execution_id":done["execution"]["id"],"stream":"stdout","offset":0,"limit":65536}));
+    let excessive=daemon.client().call(&json!({"version":11,"request_id":"oversized-read","kind":"read_log","execution_id":done["execution"]["id"],"stream":"stdout","offset":0,"limit":65536}));
     assert_eq!(excessive["code"], "log");
     assert!(artifacts(&done).join("final.json").is_file());
     let history = daemon.client().call(
-        &json!({"version":10,"request_id":"executions","kind":"get_executions","id":done["id"]}),
+        &json!({"version":11,"request_id":"executions","kind":"get_executions","id":done["id"]}),
     );
     assert_eq!(history["executions"].as_array().expect("history").len(), 1);
-    let retry=daemon.client().call(&json!({"version":10,"request_id":"start","kind":"start_fixture","id":task["id"],"expected_revision":1,"scenario":"happy"}));
+    let retry=daemon.client().call(&json!({"version":11,"request_id":"start","kind":"start_fixture","id":task["id"],"expected_revision":1,"scenario":"happy"}));
     assert_eq!(
         retry["change"]["todo"]["execution"]["id"],
         done["execution"]["id"]
@@ -292,7 +292,7 @@ fn restart_fences_a_surviving_group_and_never_signals_or_launches_replacement() 
         "startup must not signal an integer PID/group from disk"
     );
     assert_eq!(reservation_count(&daemon), 1);
-    let resume=daemon.client().call(&json!({"version":10,"request_id":"resume","kind":"resume","id":task["id"],"expected_revision":recovered["revision"]}));
+    let resume=daemon.client().call(&json!({"version":11,"request_id":"resume","kind":"resume","id":task["id"],"expected_revision":recovered["revision"]}));
     assert_eq!(resume["code"], "invalid_request");
     kill_fixture_group(&active);
     daemon.stop();
@@ -364,10 +364,10 @@ fn fixture_capacity_and_typed_mode_boundary_do_not_dispatch_arbitrary_commands()
     let first = start(&daemon, "slow");
     let active = running(&daemon, &first["id"]);
     let second = daemon.client().call(&create(&daemon, "second-create"))["change"]["todo"].clone();
-    let denied=daemon.client().call(&json!({"version":10,"request_id":"second-start","kind":"start_fixture","id":second["id"],"expected_revision":second["revision"]}));
+    let denied=daemon.client().call(&json!({"version":11,"request_id":"second-start","kind":"start_fixture","id":second["id"],"expected_revision":second["revision"]}));
     assert_eq!(denied["code"], "capacity");
     assert_eq!(get(&daemon, &second["id"])["status"], "todo");
-    let arbitrary=daemon.client().call(&json!({"version":10,"request_id":"arbitrary","kind":"start_fixture","id":second["id"],"expected_revision":second["revision"],"executable":"/bin/sh","arguments":["-c","touch forbidden"]}));
+    let arbitrary=daemon.client().call(&json!({"version":11,"request_id":"arbitrary","kind":"start_fixture","id":second["id"],"expected_revision":second["revision"],"executable":"/bin/sh","arguments":["-c","touch forbidden"]}));
     assert_eq!(arbitrary["code"], "invalid_request");
     assert_eq!(cancel(&daemon, &active)["kind"], "mutation");
     wait(&daemon, &first["id"], |t| t["status"] == "cancelled");
@@ -417,7 +417,7 @@ fn failed_metadata_and_finalization_fence_dispatch_even_after_artifacts_move_and
         connection
             .execute_batch("DROP TRIGGER fail_dispatch_writes")
             .expect("restore database writes");
-        let unrelated=daemon.client().call(&json!({"version":10,"request_id":"wake-unrelated","kind":"register_project","repo_path":daemon.repo_path()}));
+        let unrelated=daemon.client().call(&json!({"version":11,"request_id":"wake-unrelated","kind":"register_project","repo_path":daemon.repo_path()}));
         assert_eq!(unrelated["kind"], "project");
         let latest = get(&daemon, &task["id"]);
         assert_eq!(latest["execution"]["phase"]["phase"], "launch_intended");
@@ -452,7 +452,7 @@ fn failed_metadata_and_finalization_fence_dispatch_even_after_artifacts_move_and
         );
         let second =
             daemon.client().call(&create(&daemon, "capacity-create"))["change"]["todo"].clone();
-        let denied=daemon.client().call(&json!({"version":10,"request_id":"capacity-start","kind":"start_fixture","id":second["id"],"expected_revision":second["revision"]}));
+        let denied=daemon.client().call(&json!({"version":11,"request_id":"capacity-start","kind":"start_fixture","id":second["id"],"expected_revision":second["revision"]}));
         assert_eq!(denied["code"], "capacity");
         daemon.stop();
         daemon.start();
