@@ -9,7 +9,7 @@ default-run = "menda"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:alacritty_terminal", "dep:eframe"]
+desktop = ["dep:alacritty_terminal", "dep:eframe", "dep:egui-phosphor"]
 
 [[example]]
 name = "simple_map"
@@ -24,6 +24,7 @@ test = true
 [dependencies]
 alacritty_terminal = { version = "0.25", default-features = false, optional = true }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"], optional = true }
+egui-phosphor = { version = "0.9", optional = true, default-features = false, features = ["regular"] }
 anyhow = "1"
 fs2 = "0.4"
 hmac = "0.12"

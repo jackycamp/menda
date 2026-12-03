@@ -3,6 +3,7 @@
 use eframe::egui::{self, Align2, Color32, Frame, Rect, Sense, Stroke, vec2};
 
 use super::{CORNERS, Camera, DEFAULT_SCALE, TILT, World, basis};
+use crate::app::hex_button::hex_button;
 
 const MAP_SIZE: egui::Vec2 = vec2(230.0, 146.0);
 const BORDER: Color32 = Color32::from_gray(70);
@@ -16,27 +17,7 @@ struct Projection {
 }
 
 fn settings_button(ui: &mut egui::Ui) {
-    let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-    let painter = ui.painter_at(rect);
-    let center = rect.center();
-    let points: [egui::Pos2; 6] = std::array::from_fn(|index| {
-        let angle = -std::f32::consts::FRAC_PI_2 + index as f32 * std::f32::consts::TAU / 6.0;
-        center + vec2(angle.cos(), angle.sin()) * 14.0
-    });
-    painter.add(egui::Shape::convex_polygon(
-        points.to_vec(),
-        Color32::from_gray(if response.hovered() { 62 } else { 38 }),
-        Stroke::new(1.0, Color32::from_gray(105)),
-    ));
-    let icon = Stroke::new(1.8, Color32::from_gray(190));
-    for index in 0..8 {
-        let angle = index as f32 * std::f32::consts::TAU / 8.0;
-        let direction = vec2(angle.cos(), angle.sin());
-        painter.line_segment([center + direction * 6.0, center + direction * 9.0], icon);
-    }
-    painter.circle_stroke(center, 5.0, icon);
-    painter.circle_filled(center, 1.6, Color32::from_gray(190));
-    response.on_hover_text("Settings");
+    hex_button(ui, egui_phosphor::regular::GEAR_SIX, "Settings", false);
 }
 
 impl Projection {

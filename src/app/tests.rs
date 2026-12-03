@@ -433,6 +433,22 @@ fn minimap_shows_the_world_and_repositions_the_canvas() {
 }
 
 #[test]
+fn settings_button_shows_the_gear_icon_in_its_hexagon() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    map::install_fonts(&ctx);
+    frame(&ctx, &mut app, Vec::new());
+    let output = frame(&ctx, &mut app, Vec::new());
+    let settings = settings_button_center(&output, minimap_surface(&output));
+    let icon = text_position(&output, egui_phosphor::regular::GEAR_SIX);
+    assert!(
+        icon.distance(settings) < 2.0,
+        "the gear icon is centered in the hexagon: {icon:?} and {settings:?}"
+    );
+}
+
+#[test]
 fn minimap_shows_two_distant_territories() {
     fn occupied_hex_centers(shape: &Shape, bounds: Rect, centers: &mut Vec<Pos2>) {
         match shape {

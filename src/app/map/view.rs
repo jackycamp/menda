@@ -28,10 +28,18 @@ pub fn run_window(create: eframe::AppCreator<'_>) -> Result<()> {
         },
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            install_fonts(&cc.egui_ctx);
             create(cc)
         }),
     )
     .map_err(|error| anyhow::anyhow!("opening the native map: {error}"))
+}
+
+/// Add the Phosphor icon font after the default text fonts.
+pub(in crate::app) fn install_fonts(ctx: &Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    ctx.set_fonts(fonts);
 }
 
 /// A native map, its camera, and its selection.

@@ -2,6 +2,7 @@
 
 mod activity;
 mod creation;
+mod hex_button;
 pub mod map;
 mod plan_graph;
 mod run_card;
