@@ -9,19 +9,33 @@ use crate::ipc::Fault;
 
 pub(crate) use crate::core::models::Registration;
 
-pub(crate) fn inspect(path: &str, choice: &str) -> Result<(String, Registration), Fault> {
+/// A working tree found from a path inside it.
+#[derive(Debug)]
+pub(crate) struct Discovery {
+    /// The canonical working tree root.
+    pub(crate) root: String,
+    /// The directory of the inspected path relative to `root`, without a trailing slash.
+    /// It is empty at the root.
+    pub(crate) prefix: String,
+    pub(crate) registration: Registration,
+}
+
+pub(crate) fn inspect(path: &str, choice: &str) -> Result<Discovery, Fault> {
     let path = Path::new(path).canonicalize().map_err(|error| {
         Fault::new(
             "repository",
             format!("cannot open repository {path:?}: {error}"),
         )
     })?;
-    let root = run(&path, &["rev-parse", "--show-toplevel"])?.ok_or_else(|| {
-        Fault::new(
-            "repository",
-            "select a Git working repository; bare repositories are unsupported",
-        )
-    })?;
+    let output =
+        run(&path, &["rev-parse", "--show-toplevel", "--show-prefix"])?.ok_or_else(|| {
+            Fault::new(
+                "repository",
+                "select a Git working repository; bare repositories are unsupported",
+            )
+        })?;
+    // Git prints the root, then the prefix. `run` removes the empty prefix line at the root.
+    let (root, prefix) = output.split_once('\n').unwrap_or((&output, ""));
     let root = PathBuf::from(root)
         .canonicalize()
         .map_err(|error| Fault::new("repository", error.to_string()))?;
@@ -29,25 +43,11 @@ pub(crate) fn inspect(path: &str, choice: &str) -> Result<(String, Registration)
         .to_str()
         .ok_or_else(|| Fault::new("repository", "repository path must be UTF-8"))?
         .to_owned();
-    Ok((root_string, branch(&root, choice)?))
-}
-
-/// Returns the directory of `path` relative to its working tree root, without a trailing
-/// slash. The result is empty at the root.
-pub(crate) fn prefix(path: &str) -> Result<String, Fault> {
-    let path = Path::new(path).canonicalize().map_err(|error| {
-        Fault::new(
-            "repository",
-            format!("cannot open repository {path:?}: {error}"),
-        )
-    })?;
-    let prefix = run(&path, &["rev-parse", "--show-prefix"])?.ok_or_else(|| {
-        Fault::new(
-            "repository",
-            "select a Git working repository; bare repositories are unsupported",
-        )
-    })?;
-    Ok(prefix.trim_end_matches('/').to_owned())
+    Ok(Discovery {
+        registration: branch(&root, choice)?,
+        root: root_string,
+        prefix: prefix.trim_end_matches('/').to_owned(),
+    })
 }
 
 pub(crate) fn branch(root: &Path, choice: &str) -> Result<Registration, Fault> {
@@ -185,8 +185,8 @@ mod tests {
         git(&["init", "--quiet", "--initial-branch=main"]);
         let unborn = inspect(directory.path().to_str().expect("path"), "current")
             .expect("unborn is a valid project");
-        assert_eq!(unborn.1.default_base_branch, "main");
-        assert!(unborn.1.base_branch_issue.is_some());
+        assert_eq!(unborn.registration.default_base_branch, "main");
+        assert!(unborn.registration.base_branch_issue.is_some());
         git(&[
             "-c",
             "user.name=Fixture",
@@ -269,13 +269,21 @@ mod tests {
         let nested = directory.path().join("apps").join("web");
         std::fs::create_dir_all(&nested).expect("untracked subdirectory");
         let text = |path: &Path| path.to_str().expect("UTF-8 path").to_owned();
+        let found = |path: &str| inspect(path, "current").expect("working tree");
+        let root = text(&directory.path().canonicalize().expect("canonical root"));
 
-        assert_eq!(prefix(&text(directory.path())).expect("root"), "");
-        assert_eq!(prefix(&text(&nested)).expect("nested"), "apps/web");
+        let whole = found(&text(directory.path()));
         assert_eq!(
-            prefix(&format!("{}/apps/web/../web/", text(directory.path()))).expect("aliased"),
-            "apps/web"
+            (whole.root.as_str(), whole.prefix.as_str()),
+            (root.as_str(), "")
         );
-        assert!(prefix(&text(&directory.path().join("missing"))).is_err());
+        let inside = found(&text(&nested));
+        assert_eq!(
+            (inside.root.as_str(), inside.prefix.as_str()),
+            (root.as_str(), "apps/web")
+        );
+        let aliased = found(&format!("{}/apps/web/../web/", text(directory.path())));
+        assert_eq!(aliased.prefix, "apps/web");
+        assert!(inspect(&text(&directory.path().join("missing")), "current").is_err());
     }
 }

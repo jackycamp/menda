@@ -733,11 +733,15 @@ fn project(
             "Use a project name between 1 and 120 bytes, without control characters.",
         ));
     }
+    let crate::git::Discovery {
+        root,
+        prefix,
+        registration,
+    } = crate::git::inspect(repo_path, &config.default_base_branch)?;
     let subdirectory = match scope {
         Scope::Territory(subdirectory) => subdirectory.to_owned(),
-        Scope::Exact | Scope::Containing => crate::git::prefix(repo_path)?,
+        Scope::Exact | Scope::Containing => prefix,
     };
-    let (root, registration) = crate::git::inspect(repo_path, &config.default_base_branch)?;
     let mut existing = match scope {
         Scope::Containing => deepest_project(transaction, &root, &subdirectory)?,
         Scope::Exact | Scope::Territory(_) => project_at(transaction, &root, &subdirectory)?,

@@ -17,8 +17,8 @@ fn fault(message: impl Into<String>) -> Fault {
     Fault::new("checkout", message)
 }
 pub(crate) fn inspect(path: &str) -> Result<Inspection, Fault> {
-    let (root, _) = crate::git::inspect(path, "current")?;
-    let root = Path::new(&root);
+    let discovery = crate::git::inspect(path, "current")?;
+    let root = Path::new(&discovery.root);
     let branch = git::text(root, &["symbolic-ref", "--quiet", "HEAD"]).map_err(|_| {
         fault("Start requires a named current branch; detached HEAD is unsupported")
     })?;
