@@ -844,13 +844,17 @@ fn deepest_project(
     let mut statement = connection.prepare(&format!(
         "SELECT {PROJECT_FIELDS} FROM projects WHERE repo_path=?1"
     ))?;
-    let projects = statement
-        .query_map([root], read_project)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(projects
-        .into_iter()
-        .filter(|project| contains(&project.subdirectory, prefix))
-        .max_by_key(|project| project.subdirectory.len()))
+    let mut deepest: Option<Project> = None;
+    for project in statement.query_map([root], read_project)? {
+        let project = project?;
+        let deeper = deepest
+            .as_ref()
+            .is_none_or(|best| project.subdirectory.len() > best.subdirectory.len());
+        if deeper && contains(&project.subdirectory, prefix) {
+            deepest = Some(project);
+        }
+    }
+    Ok(deepest)
 }
 
 /// Reports whether the project `subdirectory` holds the repository directory `prefix`.
