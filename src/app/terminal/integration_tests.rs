@@ -225,10 +225,6 @@ fn manual_contains(app: &App, task: &str, provider: Provider, text: &str) -> boo
         .is_some_and(|output| output.contains(text))
 }
 
-fn card_text(ctx: &UiContext, app: &mut App, label: &str) -> bool {
-    find_text(&frame(ctx, app, Vec::new()), label).is_some()
-}
-
 fn wait_for_run_session(ctx: &UiContext, app: &mut App, fixture: &Fixture, task_id: &str) {
     wait_card(ctx, app, "Stop");
     wait_for(ctx, app, "provider session recorded", |_| {
@@ -239,19 +235,24 @@ fn wait_for_run_session(ctx: &UiContext, app: &mut App, fixture: &Fixture, task_
     });
 }
 
+/// Check every tab for transcript or session status text, then return to Overview.
 fn assert_compact_task_card(ctx: &UiContext, app: &mut App) {
-    let output = frame(ctx, app, Vec::new());
-    assert!(
-        find_text_matching(&output, |text| text.starts_with("Codex · ")
-            || text.starts_with("Claude Code · ")
-            || matches!(
-                text,
-                "Waiting for output…" | "No output recorded." | "Codex turn finished."
-            )
-            || text.contains("fixture waiting")
-            || text.contains("Prior fixture reply."))
-        .is_none()
-    );
+    for tab in [MONITORING, OUTPUTS, SETTINGS, OVERVIEW] {
+        click_tab(ctx, app, tab);
+        let output = frame(ctx, app, Vec::new());
+        assert!(
+            find_text_matching(&output, |text| text.starts_with("Codex · ")
+                || text.starts_with("Claude Code · ")
+                || matches!(
+                    text,
+                    "Waiting for output…" | "No output recorded." | "Codex turn finished."
+                )
+                || text.contains("fixture waiting")
+                || text.contains("Prior fixture reply."))
+            .is_none(),
+            "the {tab:?} tab shows no transcript or session status"
+        );
+    }
 }
 
 fn wait_card(ctx: &UiContext, app: &mut App, label: &str) {
@@ -270,6 +271,7 @@ fn wait_card_matching(ctx: &UiContext, app: &mut App, label: &str, matches: impl
 }
 
 fn submit(ctx: &UiContext, app: &mut App, prompt: &str) {
+    click_tab(ctx, app, OVERVIEW);
     wait_card(ctx, app, "Enter a prompt for Codex");
     frame(ctx, app, Vec::new());
     click(ctx, app, "Enter a prompt for Codex");
@@ -285,7 +287,10 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Manual check");
+    wait_card(&ctx, &mut app, "Open Codex");
+    click_tab(&ctx, &mut app, MONITORING);
     assert!(!card_text(&ctx, &mut app, "Open agent session"));
+    click_tab(&ctx, &mut app, OVERVIEW);
 
     click(&ctx, &mut app, "Open Codex");
     wait_for(&ctx, &mut app, "standalone Codex terminal", |app| {
@@ -335,6 +340,7 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     }
     click(&ctx, &mut app, "Hide");
 
+    click_tab(&ctx, &mut app, SETTINGS);
     click(&ctx, &mut app, "Delete");
     click(&ctx, &mut app, "Delete all data");
     wait_card_matching(&ctx, &mut app, "refused deletion", |text| {
@@ -342,6 +348,12 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     });
     assert_eq!(fixture.saved(&task.id).id, task.id);
     assert_eq!(app.map.selected_task_id(), Some(task.id.as_str()));
+    click_tab(&ctx, &mut app, OVERVIEW);
+    assert!(
+        card_text_matching(&ctx, &mut app, |text| text
+            .contains("Cancel this task first")),
+        "the refusal stays visible on Overview"
+    );
 
     click(&ctx, &mut app, "Open Codex");
     assert!(app.terminals.shown());
@@ -415,10 +427,10 @@ fn autonomous_run_hides_manual_launchers_and_keeps_its_session_accessible() {
     wait_for_run_session(&ctx, &mut app, &fixture, &task.id);
     let run = fixture.execution(&task.id);
     assert_ne!(running, idle);
-    assert!(!card_text(&ctx, &mut app, "Open agent session"));
-
     assert!(!card_text(&ctx, &mut app, "Open Codex"));
     assert!(!card_text(&ctx, &mut app, "Open Claude Code"));
+    click_tab(&ctx, &mut app, MONITORING);
+    assert!(!card_text(&ctx, &mut app, "Open agent session"));
 
     fs::remove_file(fixture.repo.join(".hold-run")).expect("finish the provider");
     wait_card(&ctx, &mut app, "Open agent session");
@@ -426,8 +438,11 @@ fn autonomous_run_hides_manual_launchers_and_keeps_its_session_accessible() {
     assert_ne!(finished, idle, "a finished run is not an unstarted task");
     assert_ne!(finished, running, "a finished run is no longer running");
     assert_eq!(fixture.saved(&task.id).status, TodoStatus::Todo);
+    click_tab(&ctx, &mut app, OVERVIEW);
+    wait_card(&ctx, &mut app, "Run");
     assert!(!card_text(&ctx, &mut app, "Open Codex"));
     assert!(!card_text(&ctx, &mut app, "Open Claude Code"));
+    click_tab(&ctx, &mut app, MONITORING);
     click(&ctx, &mut app, "Open agent session");
     wait_for(&ctx, &mut app, "exact background exchange", |app| {
         contains(app, &task.id, &run.id, "Background exchange only")
@@ -459,7 +474,9 @@ fn an_existing_manual_terminal_can_be_shown_after_an_autonomous_run() {
     let pid = fixture.pid("codex-manual");
     click(&ctx, &mut app, "Hide");
     submit(&ctx, &mut app, "Background exchange");
+    click_tab(&ctx, &mut app, MONITORING);
     wait_card(&ctx, &mut app, "Open agent session");
+    click_tab(&ctx, &mut app, OVERVIEW);
     assert!(!card_text(&ctx, &mut app, "Open Codex"));
     click(&ctx, &mut app, "Show Codex terminal");
     assert_eq!(fixture.pid("codex-manual"), pid);
@@ -481,6 +498,7 @@ fn task_card_reconnects_and_resumes_without_showing_transcript_or_session_status
     submit(&ctx, &mut app, MARKER);
     wait_for_run_session(&ctx, &mut app, &fixture, &task.id);
     assert!(card_text(&ctx, &mut app, "Stop"));
+    click_tab(&ctx, &mut app, MONITORING);
     assert!(!card_text(&ctx, &mut app, "Open agent session"));
 
     let run = fixture.execution(&task.id);
@@ -516,6 +534,7 @@ fn task_card_reconnects_and_resumes_without_showing_transcript_or_session_status
     click(&ctx, &mut reopened, "Check a patch");
     wait_card(&ctx, &mut reopened, "Stop");
     assert_compact_task_card(&ctx, &mut reopened);
+    click_tab(&ctx, &mut reopened, MONITORING);
     assert!(!card_text(&ctx, &mut reopened, "Open agent session"));
     assert_eq!(fixture.execution(&task.id).process.as_ref(), Some(process));
 
@@ -528,6 +547,7 @@ fn task_card_reconnects_and_resumes_without_showing_transcript_or_session_status
         &mut reopened,
         "Which output format do you want?"
     ));
+    click_tab(&ctx, &mut reopened, MONITORING);
     click(&ctx, &mut reopened, "Open agent session");
     wait_for(&ctx, &mut reopened, "resumed exchange", |app| {
         contains(app, &task.id, &run.id, MARKER)
@@ -592,6 +612,7 @@ fn a_new_run_on_the_same_task_opens_its_own_terminal() {
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Repeatable check");
     submit(&ctx, &mut app, "First exchange");
+    click_tab(&ctx, &mut app, MONITORING);
     wait_card(&ctx, &mut app, "Open agent session");
     let first = fixture.execution(&task.id);
     click(&ctx, &mut app, "Open agent session");
@@ -601,6 +622,7 @@ fn a_new_run_on_the_same_task_opens_its_own_terminal() {
     click(&ctx, &mut app, "Hide");
 
     submit(&ctx, &mut app, "Second exchange");
+    click_tab(&ctx, &mut app, MONITORING);
     wait_card(&ctx, &mut app, "Open agent session");
     let second = fixture.execution(&task.id);
     assert_ne!(first.id, second.id);
@@ -723,6 +745,7 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     let pending = fixture.repo.join(".pending-report");
     fs::write(&pending, format!("{event}\n")).expect("write command result");
     fs::rename(pending, fixture.repo.join(".fixture-report")).expect("publish command result");
+    click_tab(&ctx, &mut app, OUTPUTS);
     wait_card(&ctx, &mut app, "File · Example report.txt:7");
 
     click(&ctx, &mut app, "Open in Neovim");

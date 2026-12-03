@@ -37,6 +37,15 @@ fn map_fixture(directory: &tempfile::TempDir) -> App {
     App::new(map, saved)
 }
 
+/// The map fixture with saved task IDs, so the selected task shows its card.
+fn card_fixture(directory: &tempfile::TempDir) -> App {
+    let mut app = map_fixture(directory);
+    for (index, task) in app.map.world.tasks.iter_mut().enumerate() {
+        task.id = Some(format!("fixture-task-{index}"));
+    }
+    app
+}
+
 fn frame(ctx: &UiContext, app: &mut App, events: Vec<Event>) -> FullOutput {
     frame_at(ctx, app, events, None)
 }
@@ -72,6 +81,14 @@ fn find_text_matching(output: &FullOutput, matches: impl Fn(&str) -> bool) -> Op
         .shapes
         .iter()
         .find_map(|value| find(&value.shape, &matches))
+}
+
+fn card_text(ctx: &UiContext, app: &mut App, label: &str) -> bool {
+    find_text(&frame(ctx, app, Vec::new()), label).is_some()
+}
+
+fn card_text_matching(ctx: &UiContext, app: &mut App, matches: impl Fn(&str) -> bool) -> bool {
+    find_text_matching(&frame(ctx, app, Vec::new()), matches).is_some()
 }
 
 fn text_position(output: &FullOutput, label: &str) -> Pos2 {
@@ -204,6 +221,72 @@ fn settle(ctx: &UiContext, app: &mut App) -> Rect {
     task_menu_rect(ctx)
 }
 
+const OVERVIEW: &str = egui_phosphor::regular::HOUSE;
+const MONITORING: &str = egui_phosphor::regular::HAND_EYE;
+const OUTPUTS: &str = egui_phosphor::regular::PACKAGE;
+const SETTINGS: &str = egui_phosphor::regular::GEAR_SIX;
+const TABS: [&str; 4] = [OVERVIEW, MONITORING, OUTPUTS, SETTINGS];
+
+/// Find `label` only where its center is inside `area`.
+fn find_text_in(output: &FullOutput, area: Rect, label: &str) -> Option<Pos2> {
+    fn find(shape: &Shape, area: Rect, label: &str) -> Option<Pos2> {
+        match shape {
+            Shape::Text(text) if text.galley.text() == label => {
+                let center = text.pos + text.galley.rect.center().to_vec2();
+                area.contains(center).then_some(center)
+            }
+            Shape::Vec(children) => children.iter().find_map(|shape| find(shape, area, label)),
+            _ => None,
+        }
+    }
+
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| find(&shape.shape, area, label))
+}
+
+/// Click the task card tab with `icon`. The minimap settings button also shows a gear.
+fn click_tab(ctx: &UiContext, app: &mut App, icon: &str) {
+    let output = frame(ctx, app, Vec::new());
+    let tab = find_text_in(&output, task_menu_rect(ctx), icon)
+        .unwrap_or_else(|| panic!("the task card shows the tab {icon:?}"));
+    click_at(ctx, app, tab);
+}
+
+/// Return the task card tab that is drawn as selected.
+fn selected_tab(ctx: &UiContext, app: &mut App) -> &'static str {
+    fn fill_at(shape: &Shape, point: Pos2) -> Option<Color32> {
+        match shape {
+            Shape::Path(path) if path.points.len() == 6 => {
+                (Rect::from_points(&path.points).center().distance(point) < 1.0)
+                    .then_some(path.fill)
+            }
+            Shape::Vec(children) => children.iter().find_map(|shape| fill_at(shape, point)),
+            _ => None,
+        }
+    }
+
+    let output = frame(ctx, app, Vec::new());
+    let menu = task_menu_rect(ctx);
+    let selected: Vec<_> = TABS
+        .into_iter()
+        .filter(|icon| {
+            let center = find_text_in(&output, menu, icon)
+                .unwrap_or_else(|| panic!("the task card shows the tab {icon:?}"));
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| fill_at(&shape.shape, center))
+                .is_some_and(|fill| fill == Color32::from_gray(78))
+        })
+        .collect();
+    match selected.as_slice() {
+        [icon] => icon,
+        other => panic!("expected one selected tab, found {other:?}"),
+    }
+}
+
 const MENU_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
 
 #[test]
@@ -236,6 +319,65 @@ fn task_menu_starts_in_the_bottom_right_corner_and_fits_its_content() {
             && (shorter.height() - menu.height()).abs() < 1.0,
         "the menu shrinks back to its first size: {menu:?} to {shorter:?}"
     );
+}
+
+#[test]
+fn task_card_starts_on_overview_and_shows_each_section_in_its_tab() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    let ctx = UiContext::default();
+    map::install_fonts(&ctx);
+    open_task_menu(&ctx, &mut app);
+    assert_eq!(selected_tab(&ctx, &mut app), OVERVIEW);
+    let overview = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text(&overview, "Prompt").is_some());
+    assert!(find_text(&overview, "Delete").is_none());
+
+    for (tab, shown, hidden) in [
+        (MONITORING, "No sessions or plan yet.", "Prompt"),
+        (OUTPUTS, "No outputs yet.", "Delete"),
+        (SETTINGS, "Delete", "Prompt"),
+        (OVERVIEW, "Prompt", "Delete"),
+    ] {
+        click_tab(&ctx, &mut app, tab);
+        assert_eq!(selected_tab(&ctx, &mut app), tab);
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(
+            find_text(&output, shown).is_some(),
+            "{tab:?} shows {shown:?}"
+        );
+        assert!(
+            find_text(&output, hidden).is_none(),
+            "{tab:?} hides {hidden:?}"
+        );
+        assert!(
+            find_text(&output, "Waiting for the daemon.").is_some(),
+            "{tab:?} keeps the daemon status visible"
+        );
+    }
+}
+
+#[test]
+fn task_card_returns_to_overview_for_another_task_and_after_reselection() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    let ctx = UiContext::default();
+    map::install_fonts(&ctx);
+    open_task_menu(&ctx, &mut app);
+    click_tab(&ctx, &mut app, SETTINGS);
+    assert_eq!(selected_tab(&ctx, &mut app), SETTINGS);
+
+    click(&ctx, &mut app, "Neighbor task");
+    settle(&ctx, &mut app);
+    assert_eq!(app.map.selected, Some((1, -1)));
+    assert_eq!(selected_tab(&ctx, &mut app), OVERVIEW, "another task");
+
+    click_tab(&ctx, &mut app, OUTPUTS);
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(app.map.selected, None);
+    click(&ctx, &mut app, "Neighbor task");
+    settle(&ctx, &mut app);
+    assert_eq!(selected_tab(&ctx, &mut app), OVERVIEW, "a reselected task");
 }
 
 #[test]
@@ -1133,6 +1275,20 @@ fn task_menu_deletes_a_task_or_all_of_its_data() {
     };
 
     select(&ctx, &mut app, (0, 1), &hidden.id);
+    let overview = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        find_text(&overview, "Delete").is_none(),
+        "Overview has no Delete"
+    );
+    click_tab(&ctx, &mut app, SETTINGS);
+    click(&ctx, &mut app, "Delete");
+    assert!(card_text(&ctx, &mut app, "Delete this task?"));
+    click_tab(&ctx, &mut app, OVERVIEW);
+    click_tab(&ctx, &mut app, SETTINGS);
+    assert!(
+        !card_text(&ctx, &mut app, "Delete this task?"),
+        "leaving Settings cancels the choices"
+    );
     click(&ctx, &mut app, "Delete");
     let choices = frame(&ctx, &mut app, Vec::new());
     for label in [
@@ -1163,6 +1319,7 @@ fn task_menu_deletes_a_task_or_all_of_its_data() {
     );
 
     select(&ctx, &mut app, (1, 0), &erased.id);
+    click_tab(&ctx, &mut app, SETTINGS);
     click(&ctx, &mut app, "Delete");
     click(&ctx, &mut app, "Delete all data");
     wait_for(&ctx, &mut app, "erased task leaves the map", |app| {
