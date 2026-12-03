@@ -714,6 +714,56 @@ fn clean_shutdown_interrupts_a_queued_run_without_fencing_its_workspace() {
 }
 
 #[test]
+fn manual_launch_without_a_saved_workspace_starts_in_the_repository() {
+    use crate::core::settings::Provider;
+
+    let (_directory, mut store, repo, task) = fixture();
+    assert!(task.managed.is_none() && task.checkout.is_none());
+    let repo = repo.canonicalize().expect("canonical repository");
+    for (provider, command) in [(Provider::Codex, "codex"), (Provider::Claude, "claude")] {
+        let ResponseBody::InteractiveLaunch {
+            directory,
+            command: executable,
+            execution_id,
+            session_id,
+            ..
+        } = store
+            .handle(&request(
+                command,
+                Operation::StartInteractive {
+                    parent_execution_id: None,
+                    owner_pid: std::process::id(),
+                    id: task.id.clone(),
+                    provider,
+                },
+            ))
+            .expect("manual launch context")
+        else {
+            panic!("expected interactive launch")
+        };
+        assert_eq!(directory, repo);
+        assert_eq!(executable, Path::new(command));
+        assert_eq!(
+            session_id.is_some(),
+            provider == Provider::Claude,
+            "only Claude accepts a session ID chosen by Menda"
+        );
+        let execution = super::execution::load(&store.connection, &execution_id)
+            .expect("saved interactive execution");
+        assert!(execution.interactive());
+        assert_eq!(execution.spec.directory, repo);
+        assert_eq!(execution.lead.expect("provider").workspace.path, repo);
+    }
+    assert_eq!(reservations(&store), 0, "a manual session reserves nothing");
+    assert!(
+        todo(&store.connection, &task.id)
+            .expect("saved task")
+            .managed
+            .is_none()
+    );
+}
+
+#[test]
 fn manual_launch_uses_the_saved_workspace_and_creates_an_interactive_execution() {
     use crate::core::settings::Provider;
 

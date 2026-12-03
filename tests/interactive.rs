@@ -1,0 +1,683 @@
+//! Exercise interactive sessions and agent reports through the daemon and the report CLI.
+
+#[allow(dead_code)] // Each integration binary uses a different subset of the shared harness.
+mod support;
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use support::{Daemon, PROTOCOL_VERSION};
+
+/// A run ID that no task owns.
+const FOREIGN_RUN: &str = "00000000-0000-0000-0000-000000000000";
+
+fn harness() -> Daemon {
+    let mut daemon = Daemon::new();
+    daemon.start();
+    daemon
+}
+
+fn create(daemon: &Daemon, request_id: &str, hex: [i32; 2]) -> Value {
+    let mut client = daemon.client();
+    let project = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"project","kind":"register_project","repo_path":daemon.repo_path()}));
+    assert_eq!(project["kind"], "project", "{project}");
+    let response = client.call(&json!({
+        "version":PROTOCOL_VERSION,"request_id":request_id,"kind":"create_territory_task",
+        "project_id":project["project"]["id"], "title":request_id, "hex":hex,
+    }));
+    assert_eq!(response["kind"], "mutation", "{response}");
+    response["change"]["todo"].clone()
+}
+
+fn status(daemon: &Daemon, task: &Value) -> Value {
+    let response = daemon.client().call(
+        &json!({"version":PROTOCOL_VERSION,"request_id":"task","kind":"get_todo","id":task["id"]}),
+    );
+    assert_eq!(response["kind"], "todo", "{response}");
+    response["todo"].clone()
+}
+
+/// Open a session the way the desktop does: record the launch, then register the process.
+/// The test process stands in for the terminal, so liveness checks keep the session active.
+fn open_session(daemon: &Daemon, task: &Value, provider: &str, key: &str) -> String {
+    let mut client = daemon.client();
+    let launch = client.call(&json!({
+        "version":PROTOCOL_VERSION,"kind":"start_interactive","request_id":format!("{key}-launch"),
+        "id":task["id"],"provider":provider,"owner_pid":std::process::id(),
+    }));
+    assert_eq!(launch["kind"], "interactive_launch", "{launch}");
+    let id = launch["execution_id"]
+        .as_str()
+        .expect("interactive execution ID")
+        .to_owned();
+    let started = client.call(&json!({
+        "version":PROTOCOL_VERSION,"kind":"interactive_started","request_id":format!("{key}-started"),
+        "execution_id":id,"pid":std::process::id(),
+    }));
+    assert_eq!(started["kind"], "mutation", "{started}");
+    id
+}
+
+fn close_session(daemon: &Daemon, execution_id: &str, key: &str) {
+    let exited = daemon.client().call(&json!({
+        "version":PROTOCOL_VERSION,"kind":"interactive_exited","request_id":format!("{key}-exited"),
+        "execution_id":execution_id,"exit_code":0,
+    }));
+    assert_eq!(exited["kind"], "mutation", "{exited}");
+}
+
+/// Run `menda task …` as an agent inside the session would.
+fn report_in(
+    daemon: &Daemon,
+    execution_id: &str,
+    args: &[&str],
+    document: &str,
+    cwd: Option<&Path>,
+) -> Output {
+    use std::io::Write;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_menda"));
+    command
+        .arg("task")
+        .args(args)
+        .env("MENDA_EXECUTION_ID", execution_id)
+        .env("MENDA_SOCKET", daemon.socket())
+        .env_remove("MENDA_REPORT_MAILBOX")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let mut child = command.spawn().expect("start the report CLI");
+    child
+        .stdin
+        .take()
+        .expect("report CLI stdin")
+        .write_all(document.as_bytes())
+        .expect("write the report document");
+    child.wait_with_output().expect("finish the report CLI")
+}
+
+fn report(daemon: &Daemon, execution_id: &str, args: &[&str]) {
+    let output = report_in(daemon, execution_id, args, "", None);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "{args:?} wrote to stdout");
+}
+
+fn rejected(output: &Output, case: &str) {
+    assert!(!output.status.success(), "{case} was accepted");
+    assert!(
+        output.stdout.is_empty(),
+        "{case}: rejections cannot fall back to stdout"
+    );
+}
+
+fn set_workflow(daemon: &Daemon, execution_id: &str, plan: &Value) {
+    let output = report_in(
+        daemon,
+        execution_id,
+        &["set-workflow"],
+        &plan.to_string(),
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{plan}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn reports_arrive_live_and_a_blocker_outlasts_the_session() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Report an outcome", [0, 0]);
+    let other = create(&daemon, "Do not update this task", [0, 1]);
+    let mut subscriber = daemon.client();
+    let initial = subscriber.call(
+        &json!({"version":PROTOCOL_VERSION,"request_id":"reports","kind":"subscribe","after":null}),
+    );
+    assert_eq!(initial["kind"], "snapshot", "{initial}");
+    let session = open_session(&daemon, &task, "codex", "report");
+    report(&daemon, &session, &["update", "The existing checks pass."]);
+    report(
+        &daemon,
+        &session,
+        &["blocked", "Which output format do you want?"],
+    );
+    rejected(
+        &report_in(&daemon, FOREIGN_RUN, &["update", "Wrong run."], "", None),
+        "a report from an unknown run",
+    );
+
+    let mut observed = Vec::new();
+    while observed.len() < 2 {
+        let frame = subscriber.receive();
+        for event in frame["events"].as_array().expect("live status events") {
+            if event["event_type"] == "TaskStatusReported" {
+                let saved = &event["payload"]["todo"];
+                assert_eq!(saved["id"], task["id"]);
+                assert_eq!(saved["sessions"][0]["id"], session.as_str());
+                assert_eq!(saved["sessions"][0]["active"], true);
+                assert!(
+                    saved["execution"].is_null(),
+                    "report event contains a full execution"
+                );
+                assert_eq!(saved["task_report"]["run_id"], session.as_str());
+                assert!(
+                    saved["task_report"]["reported_at"]
+                        .as_i64()
+                        .is_some_and(|time| time > 0)
+                );
+                observed.push((
+                    saved["revision"].as_i64().expect("revision"),
+                    saved["task_report"]["status"].clone(),
+                ));
+            }
+        }
+    }
+    assert_eq!(observed.len(), 2);
+    assert!(observed[0].0 < observed[1].0);
+    assert_eq!(
+        observed[0].1,
+        json!({"kind":"update","message":"The existing checks pass."})
+    );
+    assert_eq!(
+        observed[1].1,
+        json!({"kind":"blocked","message":"Which output format do you want?"})
+    );
+    let active = status(&daemon, &task);
+    assert_eq!(active["sessions"][0]["attention"], "waiting");
+    assert_eq!(active["task_report"]["status"], observed[1].1);
+    assert!(status(&daemon, &other)["task_report"].is_null());
+
+    close_session(&daemon, &session, "report");
+    let closed = status(&daemon, &task);
+    assert_eq!(closed["sessions"][0]["active"], false);
+    assert_eq!(closed["sessions"][0]["attention"], "finished");
+    for id in [session.as_str(), FOREIGN_RUN] {
+        rejected(
+            &report_in(&daemon, id, &["update", "Too late"], "", None),
+            "a report after the session closed",
+        );
+    }
+    drop(subscriber);
+    daemon.stop();
+    daemon.start();
+    let saved = status(&daemon, &task);
+    assert_eq!(
+        saved["task_report"], active["task_report"],
+        "invalid reports or restart changed the blocker"
+    );
+    assert_eq!(saved["sessions"][0]["id"], session.as_str());
+    assert_eq!(saved["sessions"][0]["attention"], "finished");
+    let mut replay = daemon.client();
+    let history = replay.call(
+        &json!({"version":PROTOCOL_VERSION,"request_id":"replay","kind":"subscribe","after":initial["cursor"]}),
+    );
+    let reports: Vec<_> = history["events"]
+        .as_array()
+        .expect("retained events")
+        .iter()
+        .filter(|event| event["event_type"] == "TaskStatusReported")
+        .map(|event| &event["payload"]["todo"]["task_report"]["status"])
+        .collect();
+    assert_eq!(reports, [&observed[0].1, &observed[1].1]);
+    daemon.stop();
+}
+
+#[test]
+fn output_reports_save_paged_task_results_from_the_actual_worktree() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Reported outputs", [0, 0]);
+    let other = create(&daemon, "Other task", [1, 0]);
+    let worktree = daemon.directory.path().join("output worktree");
+    let result = Command::new("git")
+        .current_dir(daemon.repo_path())
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "worktree",
+            "add",
+            "--detach",
+        ])
+        .arg(&worktree)
+        .output()
+        .expect("create a linked test worktree");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    fs::create_dir(worktree.join("notes")).expect("test subdirectory");
+    fs::write(worktree.join("notes/Example report.txt"), "fixture").expect("test output file");
+    let worktree = worktree.canonicalize().expect("canonical linked worktree");
+
+    let mut subscriber = daemon.client();
+    let initial = subscriber
+        .call(&json!({"version":PROTOCOL_VERSION,"request_id":"outputs-feed","kind":"subscribe"}));
+    assert_eq!(initial["kind"], "snapshot");
+    let session = open_session(&daemon, &task, "codex", "outputs");
+    report(&daemon, &session, &["output", "branch", "topic/main"]);
+    report(
+        &daemon,
+        &session,
+        &["output", "pr", "https://example.test/repo/pull/42"],
+    );
+    let file = report_in(
+        &daemon,
+        &session,
+        &["output", "file", "Example report.txt", "7"],
+        "",
+        Some(&worktree.join("notes")),
+    );
+    assert!(
+        file.status.success(),
+        "{}",
+        String::from_utf8_lossy(&file.stderr)
+    );
+    for index in 0..7 {
+        report(
+            &daemon,
+            &session,
+            &["output", "branch", &format!("report/{index}")],
+        );
+    }
+    rejected(
+        &report_in(
+            &daemon,
+            FOREIGN_RUN,
+            &["output", "branch", "foreign"],
+            "",
+            None,
+        ),
+        "an output from an unknown run",
+    );
+
+    let mut markers = Vec::new();
+    while markers.len() < 10 {
+        let response = subscriber.receive();
+        assert_eq!(response["kind"], "events", "{response}");
+        for event in response["events"].as_array().expect("task events") {
+            if event["event_type"] == "TaskOutputReported" {
+                let todo = &event["payload"]["todo"];
+                assert_eq!(todo["id"], task["id"]);
+                assert!(
+                    todo.get("outputs").is_none(),
+                    "feed contains records: {todo}"
+                );
+                assert_eq!(todo["sessions"][0]["active"], true);
+                markers.push(
+                    todo["latest_output_id"]
+                        .as_i64()
+                        .expect("latest output marker"),
+                );
+            }
+        }
+    }
+    assert!(markers.windows(2).all(|pair| pair[0] < pair[1]));
+    let mut client = daemon.client();
+    let first = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"outputs-newest","kind":"get_task_outputs","id":task["id"]}));
+    assert_eq!(first["kind"], "task_outputs");
+    let entries = first["outputs"]
+        .as_array()
+        .expect("one bounded output page");
+    assert_eq!(entries.len(), 8);
+    assert_eq!(entries[0]["id"], markers[9]);
+    let file = entries.last().expect("reported file");
+    assert_eq!(file["output"]["kind"], "file");
+    assert_eq!(file["output"]["path"], "notes/Example report.txt");
+    assert_eq!(file["output"]["line"], 7);
+    assert_eq!(
+        file["output"]["worktree"]["path"],
+        worktree.to_str().expect("UTF-8 worktree")
+    );
+    assert_eq!(file["run_id"], session.as_str());
+    let before = first["next"].clone();
+    let last = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"outputs-older","kind":"get_task_outputs","id":task["id"],"before":before}));
+    assert_eq!(
+        last["outputs"][0]["output"],
+        json!({"kind":"pr","url":"https://example.test/repo/pull/42"})
+    );
+    assert_eq!(
+        last["outputs"][1]["output"],
+        json!({"kind":"branch","name":"topic/main"})
+    );
+    assert_eq!(last["outputs"].as_array().expect("older outputs").len(), 2);
+    assert!(last["next"].is_null());
+
+    let foreign = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"other-file","kind":"get_task_output","id":other["id"],"output_id":file["id"]}));
+    assert_eq!(foreign["code"], "not_found");
+    let empty = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"other-outputs","kind":"get_task_outputs","id":other["id"]}));
+    assert_eq!(empty["outputs"], json!([]));
+    close_session(&daemon, &session, "outputs");
+    drop(subscriber);
+    daemon.stop();
+    daemon.start();
+    let persisted = daemon.client().call(&json!({"version":PROTOCOL_VERSION,"request_id":"outputs-restarted","kind":"get_task_outputs","id":task["id"]}));
+    assert_eq!(persisted["outputs"], first["outputs"]);
+    assert_eq!(persisted["next"], first["next"]);
+    let saved_file = daemon.client().call(&json!({"version":PROTOCOL_VERSION,"request_id":"saved-file","kind":"get_task_output","id":task["id"],"output_id":file["id"]}));
+    assert_eq!(&saved_file["output"], file);
+    assert_eq!(status(&daemon, &task)["latest_output_id"], markers[9]);
+    daemon.stop();
+}
+
+fn workflow_events(subscriber: &mut support::Client, task: &Value, count: usize) -> Vec<i64> {
+    let mut ids = Vec::new();
+    while ids.len() < count {
+        let response = subscriber.receive();
+        assert_eq!(response["kind"], "events", "{response}");
+        for event in response["events"].as_array().expect("task events") {
+            if event["event_type"] == "TaskWorkflowReported" {
+                let todo = &event["payload"]["todo"];
+                assert_eq!(todo["id"], task["id"]);
+                assert!(
+                    todo.get("workflows").is_none(),
+                    "full plans in feed: {todo}"
+                );
+                assert!(
+                    todo.get("workflow").is_none(),
+                    "old workflow in feed: {todo}"
+                );
+                assert_eq!(todo["sessions"][0]["active"], true);
+                ids.push(
+                    todo["latest_workflow_id"]
+                        .as_i64()
+                        .expect("latest workflow ID"),
+                );
+            }
+        }
+    }
+    ids
+}
+
+#[test]
+fn workflow_reports_keep_revisions_session_history_and_results_without_scheduling() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Optional workflow", [0, 0]);
+    let other = create(&daemon, "Other task", [1, 0]);
+    let mut subscriber = daemon.client();
+    let initial = subscriber
+        .call(&json!({"version":PROTOCOL_VERSION,"request_id":"workflow-feed","kind":"subscribe"}));
+    assert_eq!(initial["kind"], "snapshot");
+    let read_workflows = |daemon: &Daemon, task: &Value, before: Value| {
+        let response = daemon.client().call(&json!({
+            "version":PROTOCOL_VERSION,"request_id":"plans","kind":"get_task_workflows",
+            "id":task["id"],"before":before,
+        }));
+        assert_eq!(response["kind"], "task_workflows", "{response}");
+        response
+    };
+    let read_execution = |daemon: &Daemon, execution_id: &str| {
+        let response = daemon.client().call(&json!({
+            "version":PROTOCOL_VERSION,"request_id":"execution","kind":"get_execution",
+            "id":task["id"],"execution_id":execution_id,
+        }));
+        assert_eq!(response["kind"], "execution", "{response}");
+        response["execution"].clone()
+    };
+    assert!(status(&daemon, &task).get("latest_workflow_id").is_none());
+    assert_eq!(
+        read_workflows(&daemon, &task, Value::Null)["workflows"],
+        json!([])
+    );
+
+    let first_session = open_session(&daemon, &task, "claude", "original-plan");
+    let original = json!({"steps":[
+        {"id":"inspect","name":"Inspect patch","depends_on":[]},
+        {"id":"verify","name":"Verify","depends_on":["inspect"]},
+        {"id":"archive","name":"Archive notes","depends_on":["verify"]},
+    ]});
+    report(&daemon, &first_session, &["update", "The patch passed."]);
+    report(
+        &daemon,
+        &first_session,
+        &["output", "branch", "retain/patch"],
+    );
+    set_workflow(&daemon, &first_session, &original);
+    rejected(
+        &report_in(
+            &daemon,
+            FOREIGN_RUN,
+            &["set-workflow"],
+            r#"{"steps":[]}"#,
+            None,
+        ),
+        "a plan from an unknown run",
+    );
+    rejected(
+        &report_in(
+            &daemon,
+            &first_session,
+            &["set-workflow"],
+            r#"{"steps":[{"id":"loop","name":"Invalid cycle","depends_on":["loop"]}]}"#,
+            None,
+        ),
+        "a plan with a dependency cycle",
+    );
+    let first_marker = workflow_events(&mut subscriber, &task, 1)[0];
+    let first = read_workflows(&daemon, &task, Value::Null);
+    let saved_original = &first["workflows"][0];
+    assert_eq!(saved_original["id"], first_marker);
+    assert_eq!(saved_original["run_id"], first_session.as_str());
+    assert!(
+        saved_original["reported_at"]
+            .as_i64()
+            .is_some_and(|time| time > 0)
+    );
+    assert_eq!(saved_original["plan"], original);
+    assert_eq!(first["workflows"].as_array().expect("one plan").len(), 1);
+
+    close_session(&daemon, &first_session, "original-plan");
+    let first_record = read_execution(&daemon, &first_session);
+    assert_eq!(first_record["phase"]["success"], true);
+    assert_eq!(first_record["lead"]["session_id"], first_session.as_str());
+    let before_revision = status(&daemon, &task);
+    let outputs_request = json!({
+        "version":PROTOCOL_VERSION,"request_id":"retained-output","kind":"get_task_outputs","id":task["id"],
+    });
+    let saved_outputs = daemon.client().call(&outputs_request);
+    assert_eq!(
+        saved_outputs["outputs"][0]["output"]["name"],
+        "retain/patch"
+    );
+    assert_eq!(
+        before_revision["task_report"]["status"]["message"],
+        "The patch passed."
+    );
+
+    let second_session = open_session(&daemon, &task, "codex", "revised-plan");
+    assert_ne!(second_session, first_session);
+    let mut revisions = (1..=8)
+        .map(|number| {
+            json!({"steps":[
+                {"id":"verify","name":format!("Review revision {number}"),"depends_on":[]},
+                {"id":"inspect","name":"Inspect review notes","depends_on":["verify"]},
+            ]})
+        })
+        .collect::<Vec<_>>();
+    revisions.push(json!({"steps":[]}));
+    for plan in &revisions {
+        set_workflow(&daemon, &second_session, plan);
+    }
+    let markers = workflow_events(&mut subscriber, &task, revisions.len());
+    assert!(markers.windows(2).all(|pair| pair[0] < pair[1]));
+    let newest = read_workflows(&daemon, &task, Value::Null);
+    let newest_records = newest["workflows"].as_array().expect("one bounded page");
+    assert_eq!(newest_records.len(), 8);
+    assert_eq!(newest_records[0]["id"], markers[8]);
+    assert_eq!(newest_records[0]["plan"], json!({"steps":[]}));
+    for (record, expected) in newest_records.iter().zip(revisions.iter().rev()) {
+        assert_eq!(record["run_id"], second_session.as_str());
+        assert_eq!(&record["plan"], expected);
+    }
+    let older = read_workflows(&daemon, &task, newest["next"].clone());
+    assert_eq!(older["workflows"][0]["plan"], revisions[0]);
+    assert_eq!(&older["workflows"][1], saved_original);
+    assert_eq!(older["workflows"].as_array().expect("older page").len(), 2);
+    assert!(older["next"].is_null());
+    let unrelated = read_workflows(&daemon, &other, newest["next"].clone());
+    assert_eq!(unrelated["workflows"], json!([]));
+
+    close_session(&daemon, &second_session, "revised-plan");
+    drop(subscriber);
+    daemon.stop();
+    daemon.start();
+    let retained = status(&daemon, &task);
+    assert_eq!(retained["latest_workflow_id"], markers[8]);
+    assert_eq!(retained["task_report"], before_revision["task_report"]);
+    assert_eq!(
+        retained["latest_output_id"],
+        before_revision["latest_output_id"]
+    );
+    assert_eq!(daemon.client().call(&outputs_request), saved_outputs);
+    assert_eq!(read_workflows(&daemon, &task, Value::Null), newest);
+    assert_eq!(
+        read_workflows(&daemon, &task, newest["next"].clone()),
+        older
+    );
+    assert_eq!(read_execution(&daemon, &first_session), first_record);
+    let history = daemon.client().call(&json!({
+        "version":PROTOCOL_VERSION,"request_id":"workflow-runs","kind":"get_executions","id":task["id"],
+    }));
+    let sessions = history["executions"].as_array().expect("session history");
+    assert_eq!(
+        sessions.len(),
+        2,
+        "recorded dependencies must not schedule work"
+    );
+    assert!(
+        sessions
+            .iter()
+            .all(|session| session["kind"] == "interactive" && session["phase"]["success"] == true)
+    );
+    daemon.stop();
+}
+
+#[test]
+fn reported_steps_follow_the_task_across_plan_revisions() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Track plan progress", [0, 0]);
+    let session = open_session(&daemon, &task, "codex", "steps");
+    let graph = || {
+        daemon.client().call(
+            &json!({"version":PROTOCOL_VERSION,"request_id":"graph","kind":"get_task_plan","id":task["id"]}),
+        )["graph"]
+            .clone()
+    };
+    set_workflow(
+        &daemon,
+        &session,
+        &json!({"steps":[{"id":"build","name":"Build"},{"id":"review","name":"Review","depends_on":["build"]}]}),
+    );
+    report(&daemon, &session, &["step", "build", "started"]);
+    report(&daemon, &session, &["step", "build", "done"]);
+    report(&daemon, &session, &["step", "review", "blocked"]);
+    report(&daemon, &session, &["blocked", "Please review."]);
+    report(&daemon, &session, &["step", "later", "failed"]);
+    assert_eq!(
+        graph()["states"],
+        json!({"build":"done","review":"blocked"})
+    );
+    let saved = status(&daemon, &task);
+    assert_eq!(saved["sessions"][0]["attention"], "waiting");
+    let marker = saved["latest_step_event_id"]
+        .as_i64()
+        .expect("step event marker");
+
+    set_workflow(
+        &daemon,
+        &session,
+        &json!({"steps":[{"id":"later","name":"Test"},{"id":"build","name":"Compile"}]}),
+    );
+    let revised = graph();
+    assert_eq!(revised["workflow"]["revision"], 2);
+    assert_eq!(revised["states"], json!({"build":"done","later":"failed"}));
+    report(&daemon, &session, &["step", "later", "started"]);
+    report(&daemon, &session, &["step", "later", "done"]);
+    assert_eq!(graph()["states"], json!({"build":"done","later":"done"}));
+    assert!(
+        status(&daemon, &task)["latest_step_event_id"]
+            .as_i64()
+            .expect("step event marker")
+            > marker
+    );
+    close_session(&daemon, &session, "steps");
+    assert_eq!(
+        status(&daemon, &task)["sessions"][0]["attention"],
+        "finished"
+    );
+    daemon.stop();
+}
+
+#[test]
+fn session_history_is_paged_and_exact_records_stay_readable() {
+    let mut daemon = Daemon::new();
+    // A long provider path makes each saved session large, so a few sessions fill a page.
+    let command = format!("/{}", "long-provider-path/".repeat(1500));
+    fs::write(
+        daemon.directory.path().join("menda.conf"),
+        format!("agent codex command \"{command}codex\"\n"),
+    )
+    .expect("isolated provider configuration");
+    daemon.start();
+    let task = create(&daemon, "Repeated sessions", [0, 0]);
+    let other = create(&daemon, "Other sessions", [0, 1]);
+    let mut history = Vec::new();
+    for index in 0..24 {
+        let session = open_session(&daemon, &task, "codex", &format!("session-{index}"));
+        close_session(&daemon, &session, &format!("session-{index}"));
+        history.push(Value::String(session));
+    }
+    let snapshot = daemon.client().call(&support::request("snapshot", "after"));
+    let saved = snapshot["todos"]
+        .as_array()
+        .expect("saved tasks")
+        .iter()
+        .find(|saved| saved["id"] == task["id"])
+        .expect("task in snapshot");
+    assert_eq!(
+        saved["sessions"].as_array().expect("latest session").len(),
+        1,
+        "the feed keeps only the latest closed session"
+    );
+    assert_eq!(saved["sessions"][0]["id"], history[23]);
+
+    let mut client = daemon.client();
+    let mut after = Value::Null;
+    let mut paged = Vec::new();
+    let mut pages = 0;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let page = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"history","kind":"get_executions","id":task["id"],"after":after}));
+        assert_eq!(page["kind"], "executions", "{page}");
+        for entry in page["executions"].as_array().expect("history page") {
+            assert_eq!(entry["kind"], "interactive");
+            paged.push(entry["id"].clone());
+        }
+        pages += 1;
+        after = page["next"].clone();
+        if after.is_null() {
+            break;
+        }
+        assert!(pages < 10 && Instant::now() < deadline);
+    }
+    assert!(pages > 1, "history fit on one page");
+    assert_eq!(paged, history);
+    let exact = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"exact","kind":"get_execution","id":task["id"],"execution_id":history[0]}));
+    assert_eq!(exact["execution"]["id"], history[0]);
+    assert_eq!(
+        exact["execution"]["spec"]["executable"],
+        format!("{command}codex")
+    );
+    let wrong_owner = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"wrong-owner","kind":"get_execution","id":other["id"],"execution_id":history[0]}));
+    assert_eq!(wrong_owner["code"], "not_found");
+    daemon.stop();
+}
