@@ -108,6 +108,16 @@ impl Fixture {
         self.daemon = Some(fixture_daemon(self.paths.clone()));
     }
 
+    fn registered(&self, task_id: &str, execution_id: &str) -> bool {
+        matches!(
+            self.request(Operation::GetExecution {
+                id: task_id.into(),
+                execution_id: execution_id.into(),
+            }),
+            ResponseBody::Execution { execution } if execution.process.is_some()
+        )
+    }
+
     fn pid(&self, session: &str) -> Pid {
         let log = fs::read_to_string(self.repo.join(format!("{session}.pid")))
             .expect("test program recorded its PID");
@@ -544,10 +554,7 @@ fn codex_resume_requires_a_bound_session_id() {
     let parent = start(&mut app);
     assert_ne!(parent, unbound);
     wait_for(&ctx, &mut app, "registered Codex process", |_| {
-        matches!(fixture.request(Operation::GetExecution {
-            id: task.id.clone(),
-            execution_id: parent.clone(),
-        }), ResponseBody::Execution { execution } if execution.process.is_some())
+        fixture.registered(&task.id, &parent)
     });
     let session_id = uuid::Uuid::new_v4().to_string();
     let bound = fixture.request(Operation::SessionEvent {
@@ -681,9 +688,12 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     wait_for(&ctx, &mut app, "manual Codex ready", |app| {
         manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
     });
+    let session = fixture.saved(&task.id).sessions[0].id.clone();
+    wait_for(&ctx, &mut app, "registered Codex process", |_| {
+        fixture.registered(&task.id, &session)
+    });
     click(&ctx, &mut app, "Hide");
     // The agent in the session reports the file through the daemon.
-    let session = fixture.saved(&task.id).sessions[0].id.clone();
     let ResponseBody::Mutation { .. } = fixture.request(Operation::ReportTask {
         execution_id: session.clone(),
         report: crate::core::task_report::Report::Output(crate::core::task_output::Output::File(

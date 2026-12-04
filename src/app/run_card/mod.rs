@@ -38,14 +38,9 @@ impl State {
     }
 }
 
-enum Reply {
-    Saved(State),
-    Deleted,
-}
-
 struct Command {
     task_id: String,
-    reply: mpsc::Receiver<Result<Reply>>,
+    reply: mpsc::Receiver<Result<()>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,12 +98,12 @@ impl Card {
             Ok(reply) => reply,
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(anyhow::anyhow!("Task command worker stopped."))
+                Err(anyhow::anyhow!("Task deletion worker stopped."))
             }
         };
         let command = self.command.take()?;
         match reply {
-            Ok(Reply::Deleted) => {
+            Ok(()) => {
                 self.errors.remove(&command.task_id);
                 if self
                     .state
@@ -117,21 +112,13 @@ impl Card {
                 {
                     self.state = None;
                 }
-                return Some(command.task_id);
-            }
-            Ok(Reply::Saved(state)) => {
-                self.errors.remove(&command.task_id);
-                if self.state.as_ref().is_none_or(|(id, prior)| {
-                    id != &command.task_id || state.revision >= prior.revision
-                }) {
-                    self.state = Some((command.task_id, state));
-                }
+                Some(command.task_id)
             }
             Err(error) => {
                 self.errors.insert(command.task_id, format!("{error:#}"));
+                None
             }
         }
-        None
     }
 
     pub fn deselect(&mut self) {
@@ -374,16 +361,13 @@ fn start_command(
 ) -> Result<Command> {
     let (send, reply) = mpsc::channel();
     std::thread::Builder::new()
-        .name("menda-task-command".into())
+        .name("menda-task-delete".into())
         .spawn(move || {
             let result = super::runtime().and_then(|runtime| {
                 runtime.block_on(async {
                     match client::request(&paths, operation).await? {
-                        ResponseBody::Mutation { change, .. } => {
-                            Ok(Reply::Saved(State::saved(&change.todo)))
-                        }
-                        ResponseBody::Deleted { .. } => Ok(Reply::Deleted),
-                        _ => bail!("Expected a saved task state or a deletion."),
+                        ResponseBody::Deleted { .. } => Ok(()),
+                        _ => bail!("Expected a task deletion reply."),
                     }
                 })
             });

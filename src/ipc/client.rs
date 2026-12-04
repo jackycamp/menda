@@ -266,14 +266,15 @@ async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
     Ok(())
 }
 
-/// Send one operation from an agent session's command and wait for the daemon to save it.
-/// Fail when the daemon is unavailable, so the command never reports a lost signal as saved.
+/// Send an operation from an agent session and wait for the daemon to acknowledge it.
+/// The daemon can acknowledge a provider event without changing state.
+/// Return an error if the daemon is unavailable.
 pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<()> {
-    let saved = tokio::runtime::Builder::new_current_thread()
+    let acknowledged = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(send_agent_operation(socket, operation))?;
-    if !saved {
+    if !acknowledged {
         bail!("Menda daemon is unavailable; nothing was saved");
     }
     Ok(())
