@@ -206,3 +206,86 @@ fn a_data_directory_from_the_retired_fixture_mode_is_refused() {
     };
     assert!(error.to_string().contains("--fixture-execution"), "{error}");
 }
+
+/// Save a closed lead run with a provider session ID, as the retired run engine left it.
+fn closed_legacy_session(store: &Store, task: &Todo, phase: serde_json::Value) -> String {
+    let id = legacy_run(store, task, true, "running", None);
+    store
+        .connection
+        .execute(
+            "UPDATE executions SET active=0,
+                record=json_set(record,'$.phase',json(?2),'$.lead.session_id','legacy-session')
+             WHERE id=?1",
+            params![id, phase.to_string()],
+        )
+        .expect("closed legacy session");
+    id
+}
+
+#[test]
+fn only_a_confirmed_stopped_legacy_session_offers_resume() {
+    let (_root, mut store, task) = fixture();
+    let stopped = closed_legacy_session(
+        &store,
+        &task,
+        serde_json::json!({"phase": "finished", "success": true, "stopped": true,
+            "reason": "Provider finished", "exit_code": 0}),
+    );
+    let saved = todo(&store.connection, &task.id).expect("task");
+    assert_eq!(saved.sessions.len(), 1);
+    assert_eq!(saved.sessions[0].id, stopped);
+    assert!(!saved.sessions[0].active);
+    assert!(saved.sessions[0].resumable, "a confirmed stop can resume");
+    let launch = store
+        .handle(&request(
+            "resume-stopped",
+            Operation::StartInteractive {
+                parent_execution_id: Some(stopped.clone()),
+                owner_pid: std::process::id(),
+                id: task.id.clone(),
+                provider: crate::core::settings::Provider::Codex,
+            },
+        ))
+        .expect("resume the stopped legacy session");
+    let ResponseBody::InteractiveLaunch {
+        execution_id,
+        session_id,
+        command,
+        ..
+    } = launch
+    else {
+        panic!("expected an interactive launch");
+    };
+    assert_eq!(session_id.as_deref(), Some("legacy-session"));
+    assert_eq!(command, std::path::Path::new("/retired/provider"));
+    let child = execution::load(&store.connection, &execution_id).expect("resumed session");
+    assert_eq!(child.parent_execution_id.as_deref(), Some(stopped.as_str()));
+
+    let (_root, mut store, task) = fixture();
+    let unconfirmed = closed_legacy_session(
+        &store,
+        &task,
+        serde_json::json!({"phase": "interrupted", "reason": "Daemon stopped", "stopped": false}),
+    );
+    let saved = todo(&store.connection, &task.id).expect("task");
+    assert_eq!(saved.sessions[0].id, unconfirmed);
+    assert!(
+        !saved.sessions[0].resumable,
+        "an unconfirmed stop must not offer Resume"
+    );
+    assert_eq!(
+        store
+            .handle(&request(
+                "resume-unconfirmed",
+                Operation::StartInteractive {
+                    parent_execution_id: Some(unconfirmed),
+                    owner_pid: std::process::id(),
+                    id: task.id.clone(),
+                    provider: crate::core::settings::Provider::Codex,
+                },
+            ))
+            .expect_err("the daemon refuses an unconfirmed stop")
+            .code,
+        "busy"
+    );
+}

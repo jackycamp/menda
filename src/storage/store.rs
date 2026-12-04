@@ -823,11 +823,19 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id),
     EXISTS(SELECT 1 FROM executions WHERE workstream_id=tasks.id AND json_type(record,'$.process')='object'),
     (SELECT json_group_array(json(summary)) FROM (
-        SELECT summary FROM task_session_status
-        WHERE workstream_id=tasks.id AND (active=1 OR ordinal=(
+        -- A closed session is resumable only after a confirmed stop, as StartInteractive requires.
+        -- The saved view checks only the provider session ID, so legacy unconfirmed runs
+        -- are refined here.
+        SELECT json_set(status.summary,'$.resumable',json(CASE
+            WHEN json_extract(status.summary,'$.resumable')
+                AND (status.active=1 OR json_extract(execution.record,'$.phase.stopped') IS 1)
+            THEN 'true' ELSE 'false' END)) AS summary
+        FROM task_session_status AS status
+        JOIN executions AS execution ON execution.rowid=status.ordinal
+        WHERE status.workstream_id=tasks.id AND (status.active=1 OR status.ordinal=(
             SELECT ordinal FROM task_session_status WHERE workstream_id=tasks.id
             ORDER BY active DESC,ordinal DESC LIMIT 1))
-        ORDER BY active DESC,ordinal DESC)),
+        ORDER BY status.active DESC,status.ordinal DESC)),
     (SELECT max(id) FROM task_step_events WHERE task_id=tasks.id)";
 
 fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
