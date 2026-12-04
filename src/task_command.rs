@@ -47,17 +47,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         execution_id: execution_id.to_string(),
         report,
     };
-    let saved = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(crate::ipc::client::send_agent_operation(
-            Path::new(&socket),
-            operation,
-        ))?;
-    if !saved {
-        bail!("Menda daemon is unavailable; the report was not saved");
-    }
-    Ok(())
+    crate::ipc::client::send_from_session(Path::new(&socket), operation)
 }
 
 fn plan(input: impl Read) -> Result<Plan> {

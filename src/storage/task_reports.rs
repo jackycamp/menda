@@ -4,29 +4,18 @@ use rusqlite::{Transaction, params};
 
 use super::execution::set_attention;
 use super::{read_project, record_change, timestamp, todo};
-use crate::core::execution::{Attention, Execution, Phase};
+use crate::core::execution::{Attention, Execution};
 use crate::core::task_report::{Report, SavedStatus, Status, StepReport, WorkflowReport};
 use crate::ipc::{Change, Fault, ResponseBody};
 
-/// Save one report from a session and publish the changed task.
+/// Save one report from a registered interactive session and publish the changed task.
+/// The caller gets `run` from `interactive::registered`.
 pub(super) fn record(
     transaction: &Transaction,
     database: &str,
     run: &Execution,
     report: Report,
 ) -> Result<ResponseBody, Fault> {
-    if run.interactive() && run.phase == Phase::LaunchIntended {
-        return Err(Fault::new(
-            "registration_pending",
-            "The desktop is registering the terminal process.",
-        ));
-    }
-    if !matches!(run.phase, Phase::Running | Phase::Cancelling) || run.lead.is_none() {
-        return Err(Fault::new(
-            "invalid_state",
-            "Only an active lead can submit task reports.",
-        ));
-    }
     report
         .validate()
         .map_err(|error| Fault::new("validation", error.to_string()))?;

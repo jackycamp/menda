@@ -322,7 +322,7 @@ impl Store {
                 execution_id,
                 report,
             } => {
-                let run = execution::load(&transaction, execution_id)?;
+                let run = execution::interactive::registered(&transaction, execution_id)?;
                 task_reports::record(&transaction, &self.database_id, &run, report.clone())?
             }
             Operation::StartInteractive {

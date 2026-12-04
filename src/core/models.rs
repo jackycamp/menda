@@ -51,7 +51,7 @@ pub(crate) struct Todo {
     pub(crate) execution: Option<super::execution::Execution>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) sessions: Vec<super::execution::SessionStatus>,
-    /// A retired supervised run recorded a process for this task.
+    /// Any session for this task, interactive or retired, has recorded a process.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) has_started_run: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

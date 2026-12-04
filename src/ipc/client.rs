@@ -270,8 +270,21 @@ async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
     Ok(())
 }
 
+/// Send one operation from an agent session's command and wait for the daemon to save it.
+/// Fail when the daemon is unavailable, so the command never reports a lost signal as saved.
+pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<()> {
+    let saved = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(send_agent_operation(socket, operation))?;
+    if !saved {
+        bail!("Menda daemon is unavailable; nothing was saved");
+    }
+    Ok(())
+}
+
 /// Return false only when the daemon socket is unavailable before delivery.
-pub(crate) async fn send_agent_operation(socket: &Path, operation: Operation) -> Result<bool> {
+async fn send_agent_operation(socket: &Path, operation: Operation) -> Result<bool> {
     let request = new_request(operation);
     match deliver(socket, &request).await? {
         Delivery::Denied => match std::env::var_os(super::mailbox::MAILBOX_ENV) {

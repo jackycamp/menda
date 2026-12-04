@@ -335,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retired_run_start_shows_as_started_without_a_live_session() {
+    fn a_recorded_process_shows_as_started_without_a_live_session() {
         let mut task: Todo = serde_json::from_value(serde_json::json!({
             "id": "task", "project_id": "project", "title": "Saved task",
             "objective": "", "acceptance": "", "status": "todo", "revision": 1,
@@ -345,7 +345,11 @@ mod tests {
         assert_eq!(Activity::saved(&task).run, RunAppearance::Unstarted);
         task.has_started_run = true;
         let started = Activity::saved(&task);
-        assert_eq!(started.kind, Status::Idle, "a run does not set task status");
+        assert_eq!(
+            started.kind,
+            Status::Idle,
+            "a recorded process does not set task status"
+        );
         assert_eq!(started.run, RunAppearance::Started);
     }
 
