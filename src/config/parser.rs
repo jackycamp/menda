@@ -189,17 +189,23 @@ fn apply(config: &mut Config, directory: &Path, tokens: &[String]) -> Result<(),
     }
     let value = &tokens[1];
     match directive {
-        "codex_run_sandbox" => match value.as_str() {
-            "read-only" | "workspace-write" | "danger-full-access" => {
-                config.codex_run.sandbox.clone_from(value)
+        // Retired autonomous run settings. Check each value, then ignore it.
+        "codex_run_sandbox" => {
+            if !matches!(
+                value.as_str(),
+                "read-only" | "workspace-write" | "danger-full-access"
+            ) {
+                return Err("expected read-only, workspace-write, or danger-full-access".into());
             }
-            _ => return Err("expected read-only, workspace-write, or danger-full-access".into()),
-        },
-        "codex_run_approval" => match value.as_str() {
-            "never" | "on-request" => config.codex_run.approval.clone_from(value),
-            _ => return Err("expected never or on-request".into()),
-        },
-        "codex_run_workspace_network" => config.codex_run.network = Some(boolean(value)?),
+        }
+        "codex_run_approval" => {
+            if !matches!(value.as_str(), "never" | "on-request") {
+                return Err("expected never or on-request".into());
+            }
+        }
+        "codex_run_workspace_network" => {
+            boolean(value)?;
+        }
         "default_agent" => config.default_agent = Provider::parse(value)?,
         "default_model" if !value.is_empty() => {
             config.default_model = (value != "default").then(|| value.clone())

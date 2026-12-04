@@ -216,6 +216,12 @@ fn config_validate_reports_path_and_line_without_starting_a_daemon() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("valid (codex: /missing/provider / claude: claude)"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     assert!(!directory.path().join("run").exists());
 }
 

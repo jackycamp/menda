@@ -56,11 +56,10 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
                             config::Config::defaults(&root)
                         };
                         println!(
-                            "{}: valid ({} / {} / {})",
+                            "{}: valid (codex: {} / claude: {})",
                             root.join("menda.conf").display(),
-                            config.default_agent,
-                            config.review_agent,
-                            config.lead_agent
+                            config.codex.command.display(),
+                            config.claude.command.display()
                         );
                         Ok(())
                     }
