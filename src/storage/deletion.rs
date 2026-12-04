@@ -26,7 +26,7 @@ fn stopped(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
             Phase::LaunchIntended | Phase::Running | Phase::Cancelling => {
                 return Err(Fault::new(
                     "delete_active",
-                    "Cancel this task first. Delete is available after its execution stops.",
+                    "Close this task's terminal first.",
                 ));
             }
             _ => {
@@ -52,7 +52,7 @@ fn stopped(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
     if unfinished {
         return Err(Fault::new(
             "delete_active",
-            "Cancel or wait for this task to stop before deleting it.",
+            "An earlier execution has no recorded result. Keep this task for inspection.",
         ));
     }
     if has_retired_workflow {

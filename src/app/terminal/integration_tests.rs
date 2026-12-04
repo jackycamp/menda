@@ -288,14 +288,14 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     click(&ctx, &mut app, "Delete");
     click(&ctx, &mut app, "Delete all data");
     wait_card_matching(&ctx, &mut app, "refused deletion", |text| {
-        text.contains("Cancel this task first")
+        text.contains("Close this task's terminal first.")
     });
     assert_eq!(fixture.saved(&task.id).id, task.id);
     assert_eq!(app.map.selected_task_id(), Some(task.id.as_str()));
     click_tab(&ctx, &mut app, OVERVIEW);
     assert!(
         card_text_matching(&ctx, &mut app, |text| text
-            .contains("Cancel this task first")),
+            .contains("Close this task's terminal first.")),
         "the refusal stays visible on Overview"
     );
 
@@ -496,9 +496,114 @@ fn closed_claude_session_resumes_from_the_task_card() {
     click(&ctx, &mut app, "Show earlier terminal");
     assert!(app.terminals.shown());
     assert_eq!(fixture.pid(&session_id), resumed);
-    click(&ctx, &mut app, "Close terminal");
+    click(&ctx, &mut app, "Hide");
+    wait_card(&ctx, &mut app, "Close earlier terminal");
+    click(&ctx, &mut app, "Close earlier terminal");
     assert_eq!(test_kill_process(resumed), Err(rustix::io::Errno::SRCH));
     assert!(!card_text(&ctx, &mut app, "Show earlier terminal"));
+}
+
+#[test]
+fn codex_resume_requires_a_bound_session_id() {
+    let fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Codex resume");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Codex resume");
+
+    let start = |app: &mut App| {
+        wait_card(&ctx, app, "Open Codex");
+        click(&ctx, app, "Open Codex");
+        wait_for(&ctx, app, "manual Codex ready", |app| {
+            manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
+        });
+        let session = fixture.saved(&task.id).sessions.remove(0);
+        assert!(session.active && !session.resumable);
+        session.id
+    };
+    let unbound = start(&mut app);
+    click(&ctx, &mut app, "Close terminal");
+    wait_for(
+        &ctx,
+        &mut app,
+        "closed Codex session without an identity",
+        |app| {
+            app.saved.feed.run_state(&task.id).is_some_and(|state| {
+            matches!(state.sessions.as_slice(), [session] if session.id == unbound && !session.active)
+        })
+        },
+    );
+    click_tab(&ctx, &mut app, MONITORING);
+    let unbound_label = format!(
+        "Resume Codex session {}",
+        unbound.chars().take(8).collect::<String>()
+    );
+    assert!(!card_text(&ctx, &mut app, &unbound_label));
+
+    click_tab(&ctx, &mut app, OVERVIEW);
+    let parent = start(&mut app);
+    assert_ne!(parent, unbound);
+    wait_for(&ctx, &mut app, "registered Codex process", |_| {
+        matches!(fixture.request(Operation::GetExecution {
+            id: task.id.clone(),
+            execution_id: parent.clone(),
+        }), ResponseBody::Execution { execution } if execution.process.is_some())
+    });
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let bound = fixture.request(Operation::SessionEvent {
+        execution_id: parent.clone(),
+        provider_session_id: Some(session_id.clone()),
+        observed_at: None,
+        state: None,
+    });
+    assert!(matches!(bound, ResponseBody::Mutation { .. }), "{bound:?}");
+    click(&ctx, &mut app, "Close terminal");
+
+    click_tab(&ctx, &mut app, MONITORING);
+    let resume = format!(
+        "Resume Codex session {}",
+        parent.chars().take(8).collect::<String>()
+    );
+    wait_card(&ctx, &mut app, &resume);
+    click(&ctx, &mut app, &resume);
+    wait_for(&ctx, &mut app, "resumed Codex terminal", |app| {
+        app.terminals.shown()
+            && contains(
+                app,
+                &task.id,
+                &parent,
+                &format!("codex RESUMED {session_id}"),
+            )
+    });
+    let args = fs::read_to_string(fixture.repo.join(format!("{session_id}.args")))
+        .expect("resumed Codex arguments");
+    assert_eq!(
+        args.lines().take(3).collect::<Vec<_>>(),
+        ["--no-daemon", "resume", &session_id]
+    );
+    let cwd = fs::read_to_string(fixture.repo.join(format!("{session_id}.cwd")))
+        .expect("resumed Codex directory");
+    assert_eq!(Path::new(cwd.trim_end()), fixture.repo);
+
+    let ResponseBody::Executions { executions, .. } = fixture.request(Operation::GetExecutions {
+        id: task.id,
+        after: None,
+    }) else {
+        panic!("expected Codex session history");
+    };
+    let child = executions
+        .iter()
+        .find(|run| run.parent_execution_id.as_deref() == Some(parent.as_str()))
+        .expect("resumed Codex session links its parent");
+    assert!(child.interactive());
+    assert_eq!(
+        child
+            .lead
+            .as_ref()
+            .and_then(|lead| lead.session_id.as_deref()),
+        Some(session_id.as_str())
+    );
+    click(&ctx, &mut app, "Close terminal");
 }
 
 #[test]
@@ -580,7 +685,7 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     // The agent in the session reports the file through the daemon.
     let session = fixture.saved(&task.id).sessions[0].id.clone();
     let ResponseBody::Mutation { .. } = fixture.request(Operation::ReportTask {
-        execution_id: session,
+        execution_id: session.clone(),
         report: crate::core::task_report::Report::Output(crate::core::task_output::Output::File(
             crate::core::task_output::FileOutput::discover(&file, NonZeroU32::new(7))
                 .expect("file output"),
@@ -588,7 +693,15 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     }) else {
         panic!("expected the saved output report");
     };
+    let blocker = "Which format should I use?";
+    let reply = fixture.request(Operation::ReportTask {
+        execution_id: session,
+        report: crate::core::task_report::Status::Blocked(blocker.into()).into(),
+    });
+    assert!(matches!(reply, ResponseBody::Mutation { .. }), "{reply:?}");
     click_tab(&ctx, &mut app, OUTPUTS);
+    wait_card(&ctx, &mut app, "Task status · Waiting on you");
+    wait_card(&ctx, &mut app, blocker);
     wait_card(&ctx, &mut app, "File · Example report.txt:7");
 
     click(&ctx, &mut app, "Open in Neovim");

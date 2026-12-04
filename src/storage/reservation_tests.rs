@@ -108,7 +108,7 @@ fn interrupted_managed_without_committed_native_proof_retains_its_moved_lock_cla
     );
     let moved_git = text(&moved, &["rev-parse", "--absolute-git-dir"]);
     assert!(
-        crate::worktrees::reservation_lock(Path::new(&moved_git))
+        crate::worktrees::test_fixture::reservation_lock(Path::new(&moved_git))
             .expect("retained lock")
             .is_some()
     );

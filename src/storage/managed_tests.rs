@@ -111,7 +111,7 @@ fn start(store: &mut Store, task: &Todo) -> Result<ResponseBody, Fault> {
         token: uuid::Uuid::new_v4().to_string(),
         repository: crate::worktrees::repository(&source)?,
         base_commit: crate::worktrees::commit(&source, &effective.base_branch)?,
-        path: crate::worktrees::destination(
+        path: crate::worktrees::test_fixture::destination(
             &effective.worktree_directory,
             &task.project_id,
             &task.id,
@@ -125,7 +125,7 @@ fn start(store: &mut Store, task: &Todo) -> Result<ResponseBody, Fault> {
         owned: None,
     };
     store.connection.execute("INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token) VALUES(?1,?2,?3,?4,?5)", params![task.id,serde_json::to_string(&managed.repository)?,managed.branch,managed.path.to_string_lossy(),managed.token])?;
-    managed.owned = Some(crate::worktrees::provision(&managed)?);
+    managed.owned = Some(crate::worktrees::test_fixture::provision(&managed)?);
     managed.state = State::Ready;
     let transaction = store.connection.transaction()?;
     super::reservations::retain_managed(&transaction, &task.id, &managed)?;
@@ -306,7 +306,7 @@ fn pending_intent(store: &mut Store, repo: &Path, task: &Todo) -> Managed {
         base_branch: "main".into(),
         base_commit: text(repo, &["rev-parse", "main"]),
         branch: format!("menda/{}", task.id),
-        path: crate::worktrees::destination(
+        path: crate::worktrees::test_fixture::destination(
             &effective.worktree_directory,
             &task.project_id,
             &task.id,
@@ -565,13 +565,25 @@ fn manual_launch_without_a_saved_workspace_starts_in_the_repository() {
 }
 
 #[test]
-fn manual_launch_uses_the_saved_workspace_and_creates_an_interactive_execution() {
+fn manual_launch_uses_the_saved_worktree_after_restart() {
     use crate::core::settings::Provider;
 
-    let (_directory, mut store, repo, task) = fixture();
+    let (directory, mut store, repo, task) = fixture();
     let saved = started(start(&mut store, &task).expect("saved managed workspace"));
-    let workspace = &saved.managed.as_ref().expect("managed workspace").path;
+    let managed = saved.managed.as_ref().expect("managed workspace");
+    let workspace = &managed.path;
     assert_ne!(&repo, workspace);
+    drop(store);
+
+    let mut store = Store::open(&directory.path().join("menda.db")).expect("reopen fixture store");
+    let reopened = todo(&store.connection, &saved.id).expect("saved task after restart");
+    let retained = reopened
+        .managed
+        .as_ref()
+        .expect("retained managed workspace");
+    assert_eq!(retained.state, State::Ready);
+    assert_eq!(retained.effective, managed.effective);
+    assert_eq!(retained.owned, managed.owned);
 
     for (provider, command) in [(Provider::Codex, "codex"), (Provider::Claude, "claude")] {
         let response = store

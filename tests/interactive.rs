@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use support::{Daemon, PROTOCOL_VERSION};
+use support::{Daemon, PROTOCOL_VERSION, request};
 
 /// A run ID that no task owns.
 const FOREIGN_RUN: &str = "00000000-0000-0000-0000-000000000000";
@@ -67,6 +67,59 @@ fn close_session(daemon: &Daemon, execution_id: &str, key: &str) {
         "execution_id":execution_id,"exit_code":0,
     }));
     assert_eq!(exited["kind"], "mutation", "{exited}");
+}
+
+#[test]
+fn renaming_a_task_keeps_its_active_session_and_placement() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Initial title", [0, 1]);
+    let layout = daemon
+        .client()
+        .call(&request("get_layout", "before-rename"));
+    let placements = layout["placements"].as_array().expect("saved placements");
+    assert!(placements.iter().any(|placement| {
+        placement["target"]["id"] == task["id"] && placement["hex"] == json!([0, 1])
+    }));
+    let session = open_session(&daemon, &task, "codex", "rename-session");
+    let before = status(&daemon, &task);
+    assert_eq!(before["sessions"][0]["id"], session.as_str());
+    assert_eq!(before["sessions"][0]["active"], true);
+
+    let rename = |request_id, expected_revision, title| {
+        json!({
+            "version":PROTOCOL_VERSION, "request_id":request_id, "kind":"rename_todo",
+            "id":task["id"], "expected_revision":expected_revision, "title":title,
+        })
+    };
+    let revision = before["revision"].as_i64().expect("task revision");
+    let invalid = daemon.client().call(&rename("blank", revision, " \t "));
+    assert_eq!(invalid["code"], "validation");
+    let stale = daemon
+        .client()
+        .call(&rename("stale", revision - 1, "Do not save"));
+    assert_eq!(stale["code"], "stale_revision");
+    assert_eq!(status(&daemon, &task), before);
+
+    let operation = rename("rename", revision, " New title ");
+    let renamed = daemon.client().call(&operation);
+    assert_eq!(renamed["kind"], "mutation", "{renamed}");
+    assert_eq!(daemon.client().call(&operation), renamed);
+    let after = status(&daemon, &task);
+    let mut expected = before;
+    expected["title"] = json!("New title");
+    expected["revision"] = json!(revision + 1);
+    expected["updated_at"] = after["updated_at"].clone();
+    assert_eq!(
+        after, expected,
+        "only the task title, revision, and time changed"
+    );
+    assert_eq!(
+        daemon.client().call(&request("get_layout", "after-rename"))["placements"],
+        layout["placements"]
+    );
+    close_session(&daemon, &session, "rename-session");
+    assert_eq!(status(&daemon, &task)["title"], "New title");
+    daemon.stop();
 }
 
 /// Run `menda task …` as an agent inside the session would.
