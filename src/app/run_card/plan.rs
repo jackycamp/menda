@@ -38,9 +38,13 @@ impl Default for Section {
     }
 }
 impl Section {
-    pub(super) fn show(
+    pub(super) fn is_expanded_for(&self, id: &str) -> bool {
+        self.plan.expanded && self.plan.task == id
+    }
+
+    pub(super) fn sync(
         &mut self,
-        ui: &mut Ui,
+        ctx: &egui::Context,
         id: &str,
         latest: Option<Markers>,
         paths: &AppPaths,
@@ -70,38 +74,35 @@ impl Section {
         }
         if self.plan.loading.is_none() && self.plan.requested != Some(latest) {
             self.plan.requested = Some(latest);
-            match load(ui.ctx().clone(), id.to_owned(), paths.clone()) {
+            match load(ctx.clone(), id.to_owned(), paths.clone()) {
                 Ok(rx) => self.plan.loading = Some(rx),
                 Err(error) => self.plan.result = Some(Err(error)),
             }
         }
+    }
+
+    /// Call [`Section::sync`] first in the same frame.
+    pub(super) fn show(&mut self, ui: &mut Ui, id: &str) -> bool {
+        if self.plan.task != id {
+            return false;
+        }
         let Some(result) = &self.plan.result else {
-            return;
+            return false;
         };
         let view = match result {
             Ok(Some(plan)) if !plan.graph.workflow.plan.steps.is_empty() => plan,
-            Ok(_) => return,
+            Ok(_) => return false,
             Err(error) => {
                 ui.colored_label(egui::Color32::LIGHT_RED, format!("Plan: {error:#}"));
                 if ui.small_button("Retry plan").clicked() {
                     self.plan.requested = None;
                 }
-                return;
+                return true;
             }
         };
         let saved = &view.graph;
         let plan = &saved.workflow.plan;
-        let done = saved
-            .states
-            .values()
-            .filter(|s| **s == StepState::Done)
-            .count();
-
-        let header = format!(
-            "Plan · revision {} · {done}/{} done",
-            saved.workflow.revision,
-            plan.steps.len()
-        );
+        let header = view.header();
         let state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
             ui.make_persistent_id(("plan", id)),
@@ -153,23 +154,50 @@ impl Section {
                     self.graph_height = height;
                 }
             });
-        egui::Window::new(header)
+        true
+    }
+
+    pub(super) fn show_expanded(&mut self, ctx: &egui::Context, id: &str) {
+        let plan = &mut self.plan;
+        let Some(Ok(Some(view))) = &plan.result else {
+            return;
+        };
+        if plan.task != id || !plan.expanded || view.graph.workflow.plan.steps.is_empty() {
+            return;
+        }
+        egui::Window::new(view.header())
             .id(egui::Id::new(("expanded-plan", id)))
-            .open(&mut self.plan.expanded)
+            .open(&mut plan.expanded)
             .order(egui::Order::Foreground)
             .default_size(vec2(720.0, 480.0))
-            .show(ui.ctx(), |ui| {
+            .show(ctx, |ui| {
                 egui::ScrollArea::both().show(ui, |ui| {
                     graph(
                         ui,
-                        plan,
-                        &saved.states,
+                        &view.graph.workflow.plan,
+                        &view.graph.states,
                         &view.layers,
                         vec2(180.0, 40.0),
                         "expanded",
                     )
                 });
             });
+    }
+}
+
+impl View {
+    fn header(&self) -> String {
+        let done = self
+            .graph
+            .states
+            .values()
+            .filter(|state| **state == StepState::Done)
+            .count();
+        format!(
+            "Plan · revision {} · {done}/{} done",
+            self.graph.workflow.revision,
+            self.graph.workflow.plan.steps.len()
+        )
     }
 }
 fn graph_handle_id(task: &str) -> egui::Id {
@@ -272,6 +300,7 @@ mod tests {
         size: egui::Vec2,
         host: Host,
         top: f32,
+        inline: bool,
     }
 
     impl Harness {
@@ -288,6 +317,7 @@ mod tests {
                 size,
                 host,
                 top: 0.0,
+                inline: true,
             };
             for _ in 0..4 {
                 harness.frame(Vec::new());
@@ -304,6 +334,7 @@ mod tests {
                 latest,
                 host,
                 top,
+                inline,
                 ..
             } = self;
             let mut show = |ui: &mut Ui| {
@@ -311,7 +342,13 @@ mod tests {
                     ui.allocate_space(vec2(10.0, 300.0));
                 }
                 *top = ui.cursor().top();
-                section.show(ui, task, *latest, paths);
+                if *inline || section.is_expanded_for(task) {
+                    section.sync(ui.ctx(), task, *latest, paths);
+                }
+                if *inline {
+                    section.show(ui, task);
+                }
+                section.show_expanded(ui.ctx(), task);
             };
             let _ = ctx.run(screen(self.size, events), |ctx| match host {
                 Host::Panel => {
@@ -461,6 +498,57 @@ mod tests {
             harness.section.graph_height < GRAPH_HEIGHT - 100.0,
             "a drag above a short graph sets the height: {}",
             harness.section.graph_height
+        );
+    }
+
+    #[test]
+    fn the_expanded_graph_stays_open_while_another_tab_is_shown() {
+        let mut harness = Harness::new(3, vec2(800.0, 600.0), Host::TaskMenu);
+        harness.section.plan.expanded = true;
+        harness.inline = false;
+        for _ in 0..2 {
+            harness.frame(Vec::new());
+        }
+        let layer = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new(("expanded-plan", "task")),
+        );
+        let shown = harness
+            .ctx
+            .memory(|memory| memory.areas().is_visible(&layer));
+        assert!(shown, "the expanded plan does not need the inline plan");
+        assert!(harness.section.plan.expanded);
+
+        harness.task = "other task";
+        for _ in 0..2 {
+            harness.frame(Vec::new());
+        }
+        let other = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new(("expanded-plan", "other task")),
+        );
+        let shown = harness.ctx.memory(|memory| {
+            let areas = memory.areas();
+            areas.is_visible(&layer) || areas.is_visible(&other)
+        });
+        assert!(!shown, "another task does not show this plan");
+        assert!(harness.section.is_expanded_for("task"));
+        harness.task = "task";
+
+        let next = (1, Some(7));
+        harness.latest = Some(next);
+        harness.frame(Vec::new());
+        assert_eq!(
+            harness.section.plan.requested,
+            Some(next),
+            "the expanded plan loads a new step marker while the inline plan is hidden"
+        );
+
+        harness.latest = None;
+        harness.frame(Vec::new());
+        assert!(
+            !harness.section.is_expanded_for("task"),
+            "a task without a plan closes the window"
         );
     }
 

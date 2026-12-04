@@ -75,6 +75,7 @@ impl Fixture {
     }
 
     fn app(&self, ctx: &UiContext) -> App {
+        install_icon_font(ctx);
         let world = self
             .rt
             .block_on(load(&self.paths))
@@ -201,10 +202,6 @@ fn manual_contains(app: &App, task: &str, provider: Provider, text: &str) -> boo
         .is_some_and(|output| output.contains(text))
 }
 
-fn card_text(ctx: &UiContext, app: &mut App, label: &str) -> bool {
-    find_text(&frame(ctx, app, Vec::new()), label).is_some()
-}
-
 fn wait_card(ctx: &UiContext, app: &mut App, label: &str) {
     wait_card_matching(ctx, app, label, |text| text == label);
 }
@@ -228,14 +225,16 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Manual check");
-    for retired in [
-        "Enter a prompt for Codex",
-        "Run",
-        "Stop",
-        "Open agent session",
-    ] {
+    wait_card(&ctx, &mut app, "Open Codex");
+    assert!(card_text(&ctx, &mut app, "Open Claude Code"));
+    for retired in ["Prompt", "Enter a prompt for Codex", "Run", "Stop"] {
         assert!(!card_text(&ctx, &mut app, retired), "{retired}");
     }
+    click_tab(&ctx, &mut app, MONITORING);
+    assert!(!card_text(&ctx, &mut app, "Open agent session"));
+    assert!(!card_text(&ctx, &mut app, "Open Codex"));
+    assert!(!card_text(&ctx, &mut app, "Open Claude Code"));
+    click_tab(&ctx, &mut app, OVERVIEW);
 
     click(&ctx, &mut app, "Open Codex");
     wait_for(&ctx, &mut app, "standalone Codex terminal", |app| {
@@ -285,6 +284,7 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     }
     click(&ctx, &mut app, "Hide");
 
+    click_tab(&ctx, &mut app, SETTINGS);
     click(&ctx, &mut app, "Delete");
     click(&ctx, &mut app, "Delete all data");
     wait_card_matching(&ctx, &mut app, "refused deletion", |text| {
@@ -292,6 +292,12 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     });
     assert_eq!(fixture.saved(&task.id).id, task.id);
     assert_eq!(app.map.selected_task_id(), Some(task.id.as_str()));
+    click_tab(&ctx, &mut app, OVERVIEW);
+    assert!(
+        card_text_matching(&ctx, &mut app, |text| text
+            .contains("Cancel this task first")),
+        "the refusal stays visible on Overview"
+    );
 
     click(&ctx, &mut app, "Open Codex");
     assert!(app.terminals.shown());
@@ -385,12 +391,14 @@ fn a_task_with_retired_runs_keeps_both_launch_buttons_and_hides_an_unconfirmed_r
     click(&ctx, &mut app, "Legacy runs");
     wait_card(&ctx, &mut app, "Open Codex");
     assert!(card_text(&ctx, &mut app, "Open Claude Code"));
+    click_tab(&ctx, &mut app, MONITORING);
     assert!(
         find_text_matching(&frame(&ctx, &mut app, Vec::new()), |text| text
             .starts_with("Resume"))
         .is_none(),
         "the daemon refuses to resume an unconfirmed stop"
     );
+    click_tab(&ctx, &mut app, OVERVIEW);
     click(&ctx, &mut app, "Open Codex");
     wait_for(&ctx, &mut app, "new Codex session", |app| {
         manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
@@ -417,6 +425,7 @@ fn closed_claude_session_resumes_from_the_task_card() {
 
     let short_id: String = first.id.chars().take(8).collect();
     let resume = format!("Resume Claude Code session {short_id}");
+    click_tab(&ctx, &mut app, MONITORING);
     wait_card(&ctx, &mut app, &resume);
     click(&ctx, &mut app, &resume);
     // Menda chose the Claude session ID, so it equals the first execution ID.
@@ -579,6 +588,7 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     }) else {
         panic!("expected the saved output report");
     };
+    click_tab(&ctx, &mut app, OUTPUTS);
     wait_card(&ctx, &mut app, "File · Example report.txt:7");
 
     click(&ctx, &mut app, "Open in Neovim");

@@ -1,4 +1,4 @@
-//! Session controls, plan, and reported results for the selected task.
+//! Tabs for the selected task: launchers, sessions and plan, outputs, and deletion.
 
 mod plan;
 mod reported;
@@ -8,10 +8,13 @@ use std::sync::mpsc;
 
 use anyhow::{Result, bail};
 use eframe::egui::{self, Ui};
+use egui_phosphor::regular;
 
+use crate::core::settings::Provider;
 use crate::ipc::{Operation, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
+use super::hex_button::hex_button;
 use super::terminal::Sessions;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +48,42 @@ struct Command {
     reply: mpsc::Receiver<Result<Reply>>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Overview,
+    Monitoring,
+    Outputs,
+    Settings,
+}
+
+impl Tab {
+    const ALL: [Self; 4] = [
+        Self::Overview,
+        Self::Monitoring,
+        Self::Outputs,
+        Self::Settings,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Monitoring => "Monitoring",
+            Self::Outputs => "Outputs",
+            Self::Settings => "Settings",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Overview => regular::HOUSE,
+            Self::Monitoring => regular::HAND_EYE,
+            Self::Outputs => regular::PACKAGE,
+            Self::Settings => regular::GEAR_SIX,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Card {
     errors: HashMap<String, String>,
@@ -53,6 +92,8 @@ pub(super) struct Card {
     reported: Option<reported::Results>,
     plan: plan::Section,
     confirm_delete: Option<String>,
+    /// Keyed by task ID, so another task starts on Overview.
+    tab: Option<(String, Tab)>,
 }
 
 impl Card {
@@ -96,6 +137,31 @@ impl Card {
     pub fn deselect(&mut self) {
         self.reported = None;
         self.confirm_delete = None;
+        self.tab = None;
+    }
+
+    fn tab_bar(&mut self, ui: &mut Ui, id: &str) -> Tab {
+        let shown = match &self.tab {
+            Some((selected, tab)) if selected == id => *tab,
+            _ => {
+                self.confirm_delete = None;
+                Tab::Overview
+            }
+        };
+        let mut chosen = shown;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for tab in Tab::ALL {
+                if hex_button(ui, tab.icon(), tab.name(), tab == shown).clicked() {
+                    chosen = tab;
+                }
+            }
+        });
+        if chosen != Tab::Settings {
+            self.confirm_delete = None;
+        }
+        self.tab = Some((id.to_owned(), chosen));
+        chosen
     }
 
     pub fn show(
@@ -116,66 +182,75 @@ impl Card {
         {
             self.state = Some((id.to_owned(), next));
         }
+        let chosen = self.tab_bar(ui, id);
+        ui.separator();
+
         let state = self
             .state
             .as_ref()
             .filter(|(selected, _)| selected == id)
             .map(|(_, state)| state);
-        let command_for_task = self
-            .command
-            .as_ref()
-            .is_some_and(|command| command.task_id == id);
-        if state.is_some() && !command_for_task {
-            terminals.manual_buttons(ui, id, paths, title);
-        }
         let pending = self.command.is_some();
         let ready = connected && !pending;
-        if pending {
-            ui.spinner();
-        }
         if !connected {
             ui.label("Waiting for the daemon.");
         }
         if let Some(error) = self.errors.get(id) {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
-
-        let sessions = state.map_or(&[][..], |state| state.sessions.as_slice());
-        for session in sessions {
-            if connected && !session.active && session.resumable {
-                let provider = match session.provider {
-                    crate::core::settings::Provider::Codex => "Codex",
-                    crate::core::settings::Provider::Claude => "Claude Code",
-                };
-                let short_id: String = session.id.chars().take(8).collect();
-                let label = format!("Resume {provider} session {short_id}");
-                terminals.task_button(ui, id, &session.id, paths, title, &label);
-            }
+        if pending {
+            ui.spinner();
         }
-        self.plan.show(
-            ui,
-            id,
-            state.and_then(|s| s.latest_workflow_id.map(|id| (id, s.latest_step_event_id))),
-            paths,
-        );
-        terminals.earlier_buttons(ui, id);
-        terminals.editor_buttons(ui, id);
-        if let Some(latest_output) = state.and_then(|state| state.latest_output_id) {
-            if self
+        if state.and_then(|state| state.latest_output_id).is_none()
+            || self
                 .reported
                 .as_ref()
                 .is_some_and(|results| results.task_id != id)
-            {
-                self.reported = None;
-            }
-            self.reported
-                .get_or_insert_with(|| reported::Results::new(id.to_owned()))
-                .show(ui, latest_output, paths, terminals);
-        } else {
+        {
             self.reported = None;
         }
-        let revision = state.map(|state| state.revision).filter(|_| ready);
-        if let Some(operation) = delete_controls(ui, &mut self.confirm_delete, id, revision) {
+
+        if chosen == Tab::Monitoring || self.plan.is_expanded_for(id) {
+            let markers = state.and_then(|state| {
+                state
+                    .latest_workflow_id
+                    .map(|workflow| (workflow, state.latest_step_event_id))
+            });
+            self.plan.sync(ui.ctx(), id, markers, paths);
+        }
+        let selected = Selected {
+            id,
+            title,
+            state,
+            connected,
+            paths,
+        };
+        let operation = match chosen {
+            Tab::Overview => {
+                let command_for_task = self
+                    .command
+                    .as_ref()
+                    .is_some_and(|command| command.task_id == id);
+                if state.is_some() && !command_for_task {
+                    terminals.manual_buttons(ui, id, paths, title);
+                }
+                None
+            }
+            Tab::Monitoring => {
+                monitoring(ui, &selected, &mut self.plan, terminals);
+                None
+            }
+            Tab::Outputs => {
+                outputs(ui, &selected, &mut self.reported, terminals);
+                None
+            }
+            Tab::Settings => {
+                let revision = state.map(|state| state.revision).filter(|_| ready);
+                delete_controls(ui, &mut self.confirm_delete, id, revision)
+            }
+        };
+        self.plan.show_expanded(ui.ctx(), id);
+        if let Some(operation) = operation {
             self.errors.remove(id);
             match start_command(ui.ctx().clone(), id.to_owned(), paths.clone(), operation) {
                 Ok(command) => self.command = Some(command),
@@ -187,13 +262,66 @@ impl Card {
     }
 }
 
+struct Selected<'card> {
+    id: &'card str,
+    title: &'card str,
+    state: Option<&'card State>,
+    connected: bool,
+    paths: &'card AppPaths,
+}
+
+fn monitoring(
+    ui: &mut Ui,
+    task: &Selected<'_>,
+    plan: &mut plan::Section,
+    terminals: &mut Sessions,
+) {
+    let (id, title, paths) = (task.id, task.title, task.paths);
+    let mut drawn = false;
+    let sessions = task
+        .state
+        .map_or(&[][..], |state| state.sessions.as_slice());
+    for session in sessions {
+        if task.connected && !session.active && session.resumable {
+            let provider = match session.provider {
+                Provider::Codex => "Codex",
+                Provider::Claude => "Claude Code",
+            };
+            let short_id: String = session.id.chars().take(8).collect();
+            let label = format!("Resume {provider} session {short_id}");
+            terminals.task_button(ui, id, &session.id, paths, title, &label);
+            drawn = true;
+        }
+    }
+    drawn |= plan.show(ui, id);
+    drawn |= terminals.earlier_buttons(ui, id);
+    if !drawn {
+        ui.label("No sessions or plan yet.");
+    }
+}
+
+fn outputs(
+    ui: &mut Ui,
+    task: &Selected<'_>,
+    reported: &mut Option<reported::Results>,
+    terminals: &mut Sessions,
+) {
+    let editors = terminals.editor_buttons(ui, task.id);
+    if let Some(latest_output) = task.state.and_then(|state| state.latest_output_id) {
+        reported
+            .get_or_insert_with(|| reported::Results::new(task.id.to_owned()))
+            .show(ui, latest_output, task.paths, terminals);
+    } else if !editors {
+        ui.label("No outputs yet.");
+    }
+}
+
 fn delete_controls(
     ui: &mut Ui,
     confirm: &mut Option<String>,
     id: &str,
     revision: Option<i64>,
 ) -> Option<Operation> {
-    ui.separator();
     if confirm.as_deref() != Some(id) {
         if ui
             .add_enabled(revision.is_some(), egui::Button::new("Delete"))
