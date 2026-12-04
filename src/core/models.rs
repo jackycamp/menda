@@ -49,11 +49,9 @@ pub(crate) struct Todo {
     pub(crate) checkout: Option<super::checkout::Checkout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution: Option<super::execution::Execution>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) latest_run: Option<super::execution::Summary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) sessions: Vec<super::execution::SessionStatus>,
-    /// A supervised run has recorded a process for this task.
+    /// A retired supervised run recorded a process for this task.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) has_started_run: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,16 +78,10 @@ pub(crate) struct Todo {
 }
 
 impl Todo {
-    /// Keep invocation details on explicit reads, not map snapshots and live events.
-    pub(crate) fn project_run(&mut self) {
-        if let Some(summary) = self
-            .execution
-            .as_ref()
-            .and_then(super::execution::Summary::from_run)
-        {
-            self.latest_run = Some(summary);
-            self.execution = None;
-        }
+    /// Keep the saved run record on explicit reads, not map snapshots and live events.
+    /// The desktop reads session state from `sessions`.
+    pub(crate) fn strip_execution(&mut self) {
+        self.execution = None;
     }
 }
 

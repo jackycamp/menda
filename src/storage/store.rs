@@ -691,7 +691,6 @@ fn create(
     let todo = Todo {
         checkout: None,
         execution: None,
-        latest_run: None,
         sessions: Vec::new(),
         has_started_run: false,
         task_report: None,
@@ -788,7 +787,7 @@ fn record_change(
     mut change: Change,
     now: i64,
 ) -> Result<ResponseBody, Fault> {
-    change.todo.project_run();
+    change.todo.strip_execution();
     transaction.execute(
         "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,?3,?4,?5)",
         params![
@@ -846,7 +845,6 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
     Ok(Todo {
         managed: read_json(row, 10)?,
         execution: read_json(row, 11)?,
-        latest_run: None,
         sessions: read_json(row, 17)?.unwrap_or_default(),
         has_started_run: row.get(16)?,
         task_report: read_json(row, 13)?,
@@ -929,7 +927,7 @@ fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
     ))?;
     bounded_rows(statement.query_map([], |row| {
         let mut task = read_todo(row)?;
-        task.project_run();
+        task.strip_execution();
         Ok(task)
     })?)
 }
@@ -966,7 +964,7 @@ fn events(connection: &Connection, after: &Cursor, high: i64) -> Result<Response
             payload: serde_json::from_str(&payload)?,
         };
         if let crate::ipc::protocol::EventPayload::Todo(change) = &mut event.payload {
-            change.todo.project_run();
+            change.todo.strip_execution();
         }
         bytes += serde_json::to_vec(&event)?.len() + 1;
         if bytes > MAX_RESPONSE / 2 {
