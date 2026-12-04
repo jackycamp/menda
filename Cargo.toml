@@ -27,8 +27,6 @@ eframe = { version = "0.31.1", default-features = false, features = ["default_fo
 egui-phosphor = { version = "0.9", optional = true, default-features = false, features = ["regular"] }
 anyhow = "1"
 fs2 = { version = "0.4", optional = true }
-hmac = "0.12"
-sha2 = "0.10"
 rusqlite = { version = "0.41", features = ["bundled"], optional = true }
 rustix = { version = "1", features = ["process", "fs", "event"] }
 serde = { version = "1", features = ["derive"] }

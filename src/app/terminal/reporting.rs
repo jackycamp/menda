@@ -1,5 +1,4 @@
 //! Queue terminal lifecycle writes in order without blocking PTY I/O.
-use crate::ipc::mailbox::Mailbox;
 use crate::ipc::{Operation, Request, ResponseBody, client};
 use crate::paths::AppPaths;
 use anyhow::Result;
@@ -78,27 +77,20 @@ impl ReportDrain {
     }
 }
 
-struct PendingReport {
-    operation: Operation,
-    mailbox: Option<Mailbox>,
-}
-
 pub(super) struct Reporter {
-    pending: Arc<Mutex<VecDeque<PendingReport>>>,
+    pending: Arc<Mutex<VecDeque<Operation>>>,
     wake: mpsc::SyncSender<()>,
 }
 
 // Terminal input conveys the latest submission time. Keep the latest queued
 // submission between lifecycle events even if the service is unavailable.
-fn enqueue(queue: &mut VecDeque<PendingReport>, report: PendingReport) {
-    if matches!(report.operation, Operation::SessionEvent { .. })
-        && queue
-            .back()
-            .is_some_and(|previous| matches!(previous.operation, Operation::SessionEvent { .. }))
+fn enqueue(queue: &mut VecDeque<Operation>, operation: Operation) {
+    if matches!(operation, Operation::SessionEvent { .. })
+        && matches!(queue.back(), Some(Operation::SessionEvent { .. }))
     {
         queue.pop_back();
     }
-    queue.push_back(report);
+    queue.push_back(operation);
 }
 impl Reporter {
     pub(super) fn start(paths: AppPaths, ticket: ReportTicket) -> Result<Self> {
@@ -123,36 +115,25 @@ impl Reporter {
             })?;
         Ok(Self { pending, wake })
     }
-    pub(super) fn send(&self, op: Operation) {
-        self.send_with_mailbox(op, None);
-    }
-
-    pub(super) fn send_with_mailbox(&self, operation: Operation, mailbox: Option<Mailbox>) {
+    pub(super) fn send(&self, operation: Operation) {
         enqueue(
             &mut self.pending.lock().expect("terminal report queue"),
-            PendingReport { operation, mailbox },
+            operation,
         );
         let _ = self.wake.try_send(());
     }
 }
 
 fn process_pending(
-    queue: &Mutex<VecDeque<PendingReport>>,
+    queue: &Mutex<VecDeque<Operation>>,
     ticket: &ReportTicket,
     mut exchange: impl FnMut(&Request) -> Result<ResponseBody>,
     mut wait: impl FnMut(Duration),
 ) {
     while !ticket.cancelled() {
-        let Some(PendingReport { operation, mailbox }) =
-            queue.lock().expect("terminal report queue").pop_front()
-        else {
+        let Some(operation) = queue.lock().expect("terminal report queue").pop_front() else {
             return;
         };
-        if let Some(mailbox) = mailbox
-            && let Err(error) = mailbox.finish()
-        {
-            ticket.failed(error);
-        }
         if let Err(error) = deliver(
             &client::new_request(operation),
             &mut exchange,
@@ -196,15 +177,7 @@ mod tests {
     #[test]
     fn offline_submissions_keep_only_the_latest_time_between_start_and_exit() {
         let mut queue = VecDeque::new();
-        let mut push = |operation| {
-            enqueue(
-                &mut queue,
-                PendingReport {
-                    operation,
-                    mailbox: None,
-                },
-            )
-        };
+        let mut push = |operation| enqueue(&mut queue, operation);
         push(Operation::InteractiveStarted {
             execution_id: "run".into(),
             pid: 42,
@@ -222,21 +195,15 @@ mod tests {
             exit_code: Some(0),
         });
         assert_eq!(queue.len(), 3);
+        assert!(matches!(queue[0], Operation::InteractiveStarted { .. }));
         assert!(matches!(
-            queue[0].operation,
-            Operation::InteractiveStarted { .. }
-        ));
-        assert!(matches!(
-            queue[1].operation,
+            queue[1],
             Operation::SessionEvent {
                 observed_at: Some(1000),
                 ..
             }
         ));
-        assert!(matches!(
-            queue[2].operation,
-            Operation::InteractiveExited { .. }
-        ));
+        assert!(matches!(queue[2], Operation::InteractiveExited { .. }));
     }
 
     #[test]
@@ -290,12 +257,7 @@ mod tests {
             execution_id: "run".into(),
             exit_code: Some(0),
         };
-        let queue = Mutex::new(VecDeque::from([start.clone(), exit.clone()].map(
-            |operation| PendingReport {
-                operation,
-                mailbox: None,
-            },
-        )));
+        let queue = Mutex::new(VecDeque::from([start.clone(), exit.clone()]));
         let mut operations = Vec::new();
 
         process_pending(
@@ -321,8 +283,7 @@ mod tests {
                 .into_inner()
                 .expect("report queue")
                 .pop_front()
-                .expect("undelivered exit")
-                .operation,
+                .expect("undelivered exit"),
             exit
         );
     }

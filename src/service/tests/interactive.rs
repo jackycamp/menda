@@ -132,7 +132,6 @@ fn report_in(
     command
         .env("MENDA_EXECUTION_ID", execution_id)
         .env("MENDA_SOCKET", daemon.socket())
-        .env_remove("MENDA_REPORT_MAILBOX")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

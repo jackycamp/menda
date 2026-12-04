@@ -21,7 +21,7 @@ use crate::storage::Database;
 const MAX_CLIENTS: usize = 64;
 /// Notifications carry no state. Lagging subscribers replay durable database events.
 const NOTIFICATION_QUEUE: usize = 16;
-pub(crate) const LIVENESS_INTERVAL: Duration = Duration::from_secs(3);
+const LIVENESS_INTERVAL: Duration = Duration::from_secs(3);
 
 pub(crate) struct LocalService {
     shutdown: oneshot::Sender<()>,
@@ -300,4 +300,4 @@ async fn connection(
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

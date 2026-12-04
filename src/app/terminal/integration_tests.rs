@@ -144,13 +144,6 @@ session=
 if [ "$1" = --resume ]; then session=$2; fi
 if [ "$2" = resume ]; then session=$3; fi
 if [ -z "$session" ]; then
-    if [ -f .sandbox-probe ]; then
-        frontend=$(cat .sandbox-probe)
-        codex sandbox -c 'sandbox_mode="workspace-write"' -- /bin/sh -c '
-            /usr/bin/python3 -c "import os,socket;socket.socket(socket.AF_UNIX).connect(os.environ[\"MENDA_SOCKET\"])" && exit 12
-            exec "$1" task blocked "Sandbox report delivered"
-        ' sh "$frontend" || exit 13
-    fi
     stty -echo
     printf '%s\n' "$$" >> "$agent-manual.pid"
     printf '%s\n' "$PWD" > "$agent-manual.cwd"
@@ -343,6 +336,8 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
 
 #[test]
 fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
+    use crate::core::task_report::Status;
+
     let mut fixture = Fixture::new();
     let task = fixture.task(fixture.project(), "Save on quit");
     let ctx = UiContext::default();
@@ -355,6 +350,19 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
         manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
     });
     let codex = fixture.pid("codex-manual");
+    let execution_id = fixture.saved(&task.id).sessions[0].id.clone();
+    wait_for(&ctx, &mut app, "registered Codex process", |_| {
+        fixture.registered(&task.id, &execution_id)
+    });
+    let status = Status::Update("Preserve acknowledged status on quit".into());
+    client::send_from_session(
+        &fixture.paths.socket(),
+        Operation::ReportTask {
+            execution_id,
+            report: status.clone().into(),
+        },
+    )
+    .expect("send a direct task report while the terminal is open");
     click(&ctx, &mut app, "Hide");
     assert!(test_kill_process(codex).is_ok(), "Hide keeps Codex alive");
     let card = frame(&ctx, &mut app, Vec::new());
@@ -372,15 +380,23 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
     assert!(!fixture.repo.join("claude-manual.pid").exists());
 
     fixture.restart_with(|database| {
-        let exits: i64 = database
-            .query_row(
-                "SELECT count(*) FROM events WHERE workstream_id=?1 AND event_type='InteractiveExited'",
-                [&task.id],
-                |row| row.get(0),
-            )
-            .expect("read exit events after a clean shutdown");
-        assert_eq!(exits, 2, "both exits must be saved before restart can reconcile them");
+        let mut query = database.prepare(
+            "SELECT event_type FROM events WHERE workstream_id=?1
+             AND event_type IN ('TaskStatusReported','InteractiveInterrupted','InteractiveExited') ORDER BY sequence",
+        ).expect("query report and exit order");
+        let events = query.query_map([&task.id], |row| row.get::<_, String>(0))
+            .expect("read the quit events")
+            .collect::<rusqlite::Result<Vec<_>>>().expect("read durable event kinds");
+        assert_eq!(events, ["TaskStatusReported", "InteractiveExited", "InteractiveExited"]);
     });
+    assert_eq!(
+        fixture
+            .saved(&task.id)
+            .task_report
+            .expect("saved task report")
+            .status,
+        status
+    );
     let ResponseBody::Executions { executions, .. } = fixture.request(Operation::GetExecutions {
         id: task.id,
         after: None,
@@ -800,34 +816,5 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
         fs::read_to_string(worktree.join(".fixture-editor-pid")).expect("saved process"),
         initial,
         "the stale path did not start an editor"
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore = "requires codex sandbox and a built menda binary"]
-fn real_workspace_sandbox_delivers_an_interactive_report() {
-    let fixture = Fixture::new();
-    let exe = std::env::current_exe().unwrap();
-    let frontend = exe.parent().unwrap().parent().unwrap().join("menda");
-    fs::write(
-        fixture.repo.join(".sandbox-probe"),
-        frontend.to_str().unwrap(),
-    )
-    .unwrap();
-    let task = fixture.task(fixture.project(), "Probe status");
-    let ctx = UiContext::default();
-    let mut app = fixture.app(&ctx);
-    click(&ctx, &mut app, "Probe status");
-    click(&ctx, &mut app, "Open Codex");
-    wait_for(
-        &ctx,
-        &mut app,
-        "sandboxed provider reported through CLI",
-        |app| manual_contains(app, &task.id, Provider::Codex, "manual codex READY"),
-    );
-    assert_eq!(
-        fixture.saved(&task.id).task_report.unwrap().status,
-        crate::core::task_report::Status::Blocked("Sandbox report delivered".into())
     );
 }

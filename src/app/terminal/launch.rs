@@ -65,16 +65,11 @@ impl Launch {
         let mut session = InteractiveSession {
             settings: None,
             reports,
-            mailbox: None,
             provider,
             paths,
             id: execution_id,
             exit_code: None,
         };
-        session.mailbox = Some(crate::ipc::mailbox::Mailbox::start(
-            session.paths.socket(),
-            session.id.clone(),
-        )?);
         let program = crate::paths::find_executable(&command).with_context(|| {
             format!(
                 "Could not find {}. Install the provider or set its command in menda.conf.",
@@ -158,7 +153,6 @@ pub(super) struct InteractiveSession {
     pub(super) paths: AppPaths,
     pub(super) id: String,
     pub(super) provider: Provider,
-    pub(super) mailbox: Option<crate::ipc::mailbox::Mailbox>,
     reports: Reporter,
     pub(super) exit_code: Option<i32>,
 }
@@ -180,13 +174,10 @@ impl InteractiveSession {
 }
 impl Drop for InteractiveSession {
     fn drop(&mut self) {
-        self.reports.send_with_mailbox(
-            Operation::InteractiveExited {
-                execution_id: self.id.clone(),
-                exit_code: self.exit_code,
-            },
-            self.mailbox.take(),
-        );
+        self.reports.send(Operation::InteractiveExited {
+            execution_id: self.id.clone(),
+            exit_code: self.exit_code,
+        });
     }
 }
 
@@ -199,123 +190,6 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
     use std::time::Duration;
-
-    #[test]
-    fn quit_saves_a_queued_mailbox_report_before_the_terminal_exit() {
-        use crate::core::task_report::{SavedStatus, Status};
-        use crate::ipc::mailbox::Mailbox;
-        use crate::service::tests::support::{Daemon, create};
-        use std::process::{Command, Stdio};
-
-        let fixture = Daemon::new();
-        let paths = fixture.paths();
-        let mut service = Some(
-            crate::service::LocalService::start(paths.clone()).expect("start the fixture service"),
-        );
-        let mut client = fixture.client();
-        let task = client.call(&create(&fixture, "pending-mailbox-task"));
-        let id = task["change"]["todo"]["id"]
-            .as_str()
-            .expect("saved task ID");
-        let call = |client: &mut crate::service::tests::support::Client, operation| {
-            client.call(
-                &serde_json::to_value(client::new_request(operation)).expect("encode request"),
-            )
-        };
-        let launch = call(
-            &mut client,
-            Operation::StartInteractive {
-                id: id.into(),
-                provider: Provider::Codex,
-                parent_execution_id: None,
-                owner_pid: std::process::id(),
-            },
-        );
-        let execution_id = launch["execution_id"]
-            .as_str()
-            .expect("fixture execution ID")
-            .to_owned();
-        let mut child = Command::new("/bin/cat")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .expect("start test-owned terminal process");
-        let started = call(
-            &mut client,
-            Operation::InteractiveStarted {
-                execution_id: execution_id.clone(),
-                pid: child.id(),
-            },
-        );
-        assert_eq!(started["kind"], "mutation", "{started}");
-
-        let mailbox = Mailbox::finish_only_for_test(paths.socket(), execution_id.clone())
-            .expect("hold the signed report until the terminal finishes");
-        let status = Status::Blocked("Save the queued report on quit".into());
-        mailbox
-            .queue_for_test(&client::new_request(Operation::ReportTask {
-                execution_id: execution_id.clone(),
-                report: status.clone().into(),
-            }))
-            .expect("publish the signed report before quit");
-        let drain = super::super::reporting::ReportDrain::new();
-        let session = InteractiveSession {
-            settings: None,
-            reports: Reporter::start(paths.clone(), drain.ticket()).expect("start terminal writer"),
-            mailbox: Some(mailbox),
-            provider: Provider::Codex,
-            paths,
-            id: execution_id.clone(),
-            exit_code: Some(0),
-        };
-
-        crate::app::shut_down_window(&mut service, || {
-            drop(child.stdin.take());
-            assert!(
-                child
-                    .wait()
-                    .expect("reap test-owned terminal process")
-                    .success()
-            );
-            std::thread::sleep(crate::service::LIVENESS_INTERVAL + Duration::from_millis(100));
-            let before_exit = call(
-                &mut client,
-                Operation::GetExecution {
-                    id: id.into(),
-                    execution_id,
-                },
-            );
-            assert_eq!(
-                before_exit["execution"]["phase"]["phase"], "running",
-                "the liveness check must not interrupt a closing terminal"
-            );
-            drop(session);
-            drain.finish()
-        })
-        .expect("save the mailbox and terminal exit before stopping IPC");
-        assert!(!fixture.socket().exists(), "clean quit removes the socket");
-
-        let database = rusqlite::Connection::open(fixture.directory.path().join("menda.db"))
-            .expect("open the saved fixture database");
-        let report: String = database
-            .query_row("SELECT task_report FROM tasks WHERE id=?1", [id], |row| {
-                row.get(0)
-            })
-            .expect("the queued mailbox report is saved");
-        let report: SavedStatus =
-            serde_json::from_str(&report).expect("decode the saved mailbox report");
-        assert_eq!(report.status, status);
-        let mut query = database.prepare(
-            "SELECT event_type FROM events WHERE workstream_id=?1
-             AND event_type IN ('TaskStatusReported','InteractiveInterrupted','InteractiveExited') ORDER BY sequence",
-        ).expect("query durable report and exit order");
-        let events = query
-            .query_map([id], |row| row.get::<_, String>(0))
-            .expect("read quit events")
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .expect("read durable event kinds");
-        assert_eq!(events, ["TaskStatusReported", "InteractiveExited"]);
-    }
 
     #[test]
     fn terminal_runs_and_closes_while_daemon_withholds_registration_reply() {
@@ -369,7 +243,6 @@ mod tests {
             settings: None,
             paths,
             id: "fixture".into(),
-            mailbox: None,
             reports,
             provider: Provider::Codex,
             exit_code: None,

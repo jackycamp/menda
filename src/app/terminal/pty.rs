@@ -150,19 +150,6 @@ impl Terminal {
             ..Default::default()
         };
         if let Some(session) = &session {
-            if let Some(mailbox) = &session.mailbox {
-                options
-                    .env
-                    .insert(crate::ipc::mailbox::KEY_ENV.into(), mailbox.key.clone());
-                options.env.insert(
-                    crate::ipc::mailbox::MAILBOX_ENV.into(),
-                    mailbox
-                        .path()
-                        .to_str()
-                        .context("Mailbox path is not UTF-8.")?
-                        .into(),
-                );
-            }
             options.env.insert(
                 crate::core::task_report::EXECUTION_ID_ENV.into(),
                 session.id.clone(),

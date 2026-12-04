@@ -200,61 +200,32 @@ async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
 
 /// Send an operation from an agent session and wait for Menda to acknowledge it.
 /// Menda can acknowledge a provider event without changing state.
-/// Return an error if the Menda desktop is unavailable.
 pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<()> {
-    let acknowledged = tokio::runtime::Builder::new_current_thread()
+    let request = new_request(operation);
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(send_agent_operation(socket, operation))?;
-    if !acknowledged {
-        bail!("Menda desktop is unavailable. Open Menda to send reports. Nothing was saved.");
-    }
-    Ok(())
+        .block_on(send_report(socket, &request))
 }
 
-/// Return false only when the Menda socket is unavailable before delivery.
-async fn send_agent_operation(socket: &Path, operation: Operation) -> Result<bool> {
-    let request = new_request(operation);
-    match deliver(socket, &request).await? {
-        Delivery::Denied => match std::env::var_os(super::mailbox::MAILBOX_ENV) {
-            Some(path) => {
-                let key =
-                    std::env::var(super::mailbox::KEY_ENV).context("missing report mailbox key")?;
-                super::mailbox::send(&path, &key, &request).await
-            }
-            None => Ok(false),
-        },
-        Delivery::Offline => Ok(false),
-        Delivery::Saved => Ok(true),
+fn report_connection_error(error: io::Error) -> anyhow::Error {
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => anyhow::anyhow!(
+            "Menda desktop is unavailable. Open Menda to send reports. Nothing was saved."
+        ),
+        io::ErrorKind::PermissionDenied => {
+            anyhow::anyhow!("Permission denied connecting to the Menda socket. Nothing was saved.")
+        }
+        _ => anyhow::Error::new(error).context("connecting to the Menda socket"),
     }
 }
 
-pub(super) enum Delivery {
-    Saved,
-    Offline,
-    Denied,
-}
-
-/// A connect failure is safe to retry through another transport. After connect,
-/// any failure can mean that Menda committed the request and lost its reply.
-pub(super) async fn deliver(socket: &Path, request: &Request) -> Result<Delivery> {
+async fn send_report(socket: &Path, request: &Request) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let stream = match UnixStream::connect(socket).await {
-            Ok(stream) => stream,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) =>
-            {
-                return Ok(Delivery::Offline);
-            }
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                return Ok(Delivery::Denied);
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let stream = UnixStream::connect(socket)
+            .await
+            .map_err(report_connection_error)?;
         match exchange_on(stream, request).await?.body {
             ResponseBody::Error { code, .. }
                 if code == "registration_pending" && Instant::now() < deadline =>
@@ -263,10 +234,26 @@ pub(super) async fn deliver(socket: &Path, request: &Request) -> Result<Delivery
                 continue;
             }
             ResponseBody::Error { message, .. } => bail!("{message}"),
-            ResponseBody::Mutation { .. } | ResponseBody::SessionEventIgnored => {
-                return Ok(Delivery::Saved);
-            }
+            ResponseBody::Mutation { .. } | ResponseBody::SessionEventIgnored => return Ok(()),
             _ => bail!("unexpected report response"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_distinguish_socket_permission_from_an_offline_desktop() {
+        let denied = report_connection_error(io::ErrorKind::PermissionDenied.into()).to_string();
+        assert_eq!(
+            denied,
+            "Permission denied connecting to the Menda socket. Nothing was saved."
+        );
+        for kind in [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused] {
+            let offline = report_connection_error(kind.into()).to_string();
+            assert!(offline.contains("Open Menda to send reports"), "{offline}");
         }
     }
 }
