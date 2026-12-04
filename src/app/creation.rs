@@ -381,33 +381,16 @@ impl Form {
 }
 
 pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Saved> {
-    let (cell, needs_title_support) = match &submission.operation {
+    let cell = match &submission.operation {
         Operation::RegisterProject {
             hex: Some(cell), ..
-        } => (Some(*cell), false),
-        Operation::CreateTerritoryTask {
-            hex: Some(cell),
-            title,
-            ..
-        } => (Some(*cell), title.trim().is_empty()),
-        Operation::RenameTodo { .. } => (None, true),
+        }
+        | Operation::CreateTerritoryTask {
+            hex: Some(cell), ..
+        } => Some(*cell),
+        Operation::RenameTodo { .. } => None,
         _ => bail!("Select an exact map hex before saving."),
     };
-    let ResponseBody::Config {
-        desktop_task_placement,
-        desktop_task_titles,
-        ..
-    } = client::request(paths, Operation::GetConfig).await?
-    else {
-        bail!("unexpected reply when checking desktop task support");
-    };
-    if cell.is_some() && !desktop_task_placement {
-        bail!("Restart mendad with the new build before creating projects or tasks.");
-    }
-    if needs_title_support && !desktop_task_titles {
-        bail!("Restart mendad with the new build to generate or rename task titles.");
-    }
-
     let reply = client::exchange_body(paths, submission).await?;
     let (cell, project, task, cursor) = match (cell, &submission.operation, reply) {
         (
@@ -438,14 +421,13 @@ pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Saved
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use tokio::io::{AsyncWriteExt, BufReader};
+    use tokio::io::BufReader;
     use tokio::net::{UnixListener, unix::OwnedWriteHalf};
     use tokio::time::{Duration, timeout};
 
     use super::*;
-    use crate::config::Config;
     use crate::ipc::protocol::MAX_REQUEST;
-    use crate::ipc::{Change, Response, VERSION, read_frame, write_response};
+    use crate::ipc::{Change, Response, read_frame, write_response};
 
     #[test]
     fn clearing_the_prefilled_name_keeps_the_original_suggestion() {
@@ -490,87 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn an_old_daemon_cannot_receive_exact_task_or_project_requests() {
-        let cell = Some((3, 5));
-        verify_old_daemon_rejects(
-            Operation::RegisterProject {
-                repo_path: "/fixture".into(),
-                name: None,
-                hex: cell,
-            },
-            false,
-        );
-        verify_old_daemon_rejects(
-            Operation::CreateTerritoryTask {
-                project_id: "fixture-project".into(),
-                title: "Read the map".into(),
-                objective: String::new(),
-                hex: cell,
-            },
-            false,
-        );
-    }
-
-    #[test]
-    fn a_daemon_without_task_title_support_cannot_receive_blank_or_rename_requests() {
-        for operation in [
-            Operation::CreateTerritoryTask {
-                project_id: "fixture-project".into(),
-                title: String::new(),
-                objective: String::new(),
-                hex: Some((3, 5)),
-            },
-            Operation::RenameTodo {
-                id: "fixture-task".into(),
-                expected_revision: 1,
-                title: "Read the map".into(),
-            },
-        ] {
-            verify_old_daemon_rejects(operation, true);
-        }
-    }
-
-    fn verify_old_daemon_rejects(operation: Operation, desktop_task_placement: bool) {
-        let temp = tempfile::tempdir().expect("private data directory");
-        let paths = AppPaths::prepare(&temp.path().join("data")).expect("prepare data");
-        let submission = client::new_request(operation);
-        runtime().expect("fixture runtime").block_on(async {
-            let listener = UnixListener::bind(paths.socket()).expect("fixture listener");
-            let server = async {
-                let (request, mut writer) = receive_request(&listener).await;
-                assert!(matches!(request.operation, Operation::GetConfig));
-                let mut config = json!({
-                    "version": VERSION,
-                    "request_id": request.request_id,
-                    "kind": "config",
-                    "config": Config::defaults(&paths.root),
-                    "kitty_hex_layout": true,
-                    "kitty_project_placement": true,
-                });
-                if desktop_task_placement {
-                    config["desktop_task_placement"] = json!(true);
-                }
-                let mut reply = serde_json::to_vec(&config).expect("old config response");
-                reply.push(b'\n');
-                writer.write_all(&reply).await.expect("send old config");
-            };
-            let (result, ()) = timeout(Duration::from_secs(5), async {
-                tokio::join!(save(&paths, &submission), server)
-            })
-            .await
-            .expect("the form must stop after the capability request");
-            let Err(error) = result else {
-                panic!("old daemon cannot create an exact task");
-            };
-            assert!(
-                error.to_string().contains("Restart mendad"),
-                "unexpected form error: {error:#}"
-            );
-        });
-    }
-
-    #[test]
-    fn exact_acknowledgements_complete_without_a_layout_request() {
+    fn exact_acknowledgements_complete_without_an_extra_request() {
         let cell = (3, 5);
         let project = Project {
             id: "fixture-project".into(),
@@ -625,23 +527,6 @@ mod tests {
             let created = runtime().expect("fixture runtime").block_on(async {
                 let listener = UnixListener::bind(paths.socket()).expect("fixture listener");
                 let server = async {
-                    let (config, mut writer) = receive_request(&listener).await;
-                    assert!(matches!(config.operation, Operation::GetConfig));
-                    write_response(
-                        &mut writer,
-                        &Response::new(
-                            config.request_id,
-                            ResponseBody::Config {
-                                config: Box::new(Config::defaults(&paths.root)),
-                                kitty_hex_layout: true,
-                                kitty_project_placement: true,
-                                desktop_task_placement: true,
-                                desktop_task_titles: false,
-                            },
-                        ),
-                    )
-                    .await
-                    .expect("reply to capability request");
                     let (request, mut writer) = receive_request(&listener).await;
                     assert_eq!(
                         request.request_id, submission.request_id,

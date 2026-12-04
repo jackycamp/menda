@@ -1,12 +1,13 @@
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub use menda::PROTOCOL_VERSION;
+pub(super) use crate::PROTOCOL_VERSION;
+use crate::{paths::AppPaths, service::LocalService};
 use serde_json::{Value, json};
 
 pub struct Client {
@@ -38,7 +39,8 @@ impl Client {
 
 pub struct Daemon {
     pub directory: tempfile::TempDir,
-    children: Vec<Child>,
+    service: Option<LocalService>,
+    crash_worker: Option<Child>,
 }
 
 impl Daemon {
@@ -72,7 +74,8 @@ impl Daemon {
         );
         Self {
             directory,
-            children: vec![],
+            service: None,
+            crash_worker: None,
         }
     }
     pub fn repo_path(&self) -> String {
@@ -87,39 +90,22 @@ impl Daemon {
     pub fn socket(&self) -> PathBuf {
         self.directory.path().join("run/menda.sock")
     }
-    pub fn start(&mut self) {
-        let log = File::create(
-            self.directory
-                .path()
-                .join(format!("test-daemon-{}.log", self.children.len())),
-        )
-        .expect("test log");
-        self.children.push(
-            Command::new(env!("CARGO_BIN_EXE_mendad"))
-                .arg("--data-dir")
-                .arg(self.directory.path())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(log)
-                .spawn()
-                .expect("start test daemon"),
-        );
+    pub fn paths(&self) -> AppPaths {
+        AppPaths::prepare(self.directory.path()).expect("fixture data directory")
     }
-    pub fn expect_redundant_start_exit(&mut self) {
-        let child = self.children.last_mut().expect("redundant daemon");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            if let Some(status) = child.try_wait().expect("inspect redundant daemon") {
-                assert!(!status.success(), "second daemon must refuse ownership");
-                self.children.pop();
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "second daemon did not refuse ownership"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    pub fn start(&mut self) {
+        self.service = Some(LocalService::start(self.paths()).expect("open fixture service"));
+    }
+    pub fn start_crash_worker(&mut self) {
+        self.start_worker_with_stderr(Stdio::inherit());
+    }
+    pub fn start_worker_with_stderr(&mut self, stderr: Stdio) {
+        self.crash_worker = Some(
+            service_child(self.directory.path())
+                .stderr(stderr)
+                .spawn()
+                .expect("start test-owned service process"),
+        );
     }
     pub fn client(&self) -> Client {
         self.client_with_timeout(Duration::from_secs(3))
@@ -154,35 +140,22 @@ impl Daemon {
         }
     }
     pub fn crash(&mut self) {
-        let mut child = self.children.pop().expect("owned daemon process");
-        child.kill().expect("kill test-owned daemon");
-        child.wait().expect("reap test-owned daemon");
-        assert!(
-            self.socket().exists(),
-            "crash fixture leaves a stale socket"
-        );
+        let mut child = self.crash_worker.take().expect("owned service process");
+        child.kill().expect("kill test-owned service");
+        child.wait().expect("reap test-owned service");
+        assert!(self.socket().exists(), "crash leaves a stale socket");
     }
     pub fn stop(&mut self) {
-        let response = self.client().call(&request("shutdown", "stop"));
-        assert_eq!(response["kind"], "stopping");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while self.socket().exists() {
-            assert!(
-                Instant::now() < deadline,
-                "daemon did not remove socket on clean shutdown"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        for child in &mut self.children {
-            let _ = child.wait();
-        }
-        self.children.clear();
+        let mut service = self.service.take().expect("running fixture service");
+        service
+            .quiesce_liveness()
+            .expect("pause live fixture service");
+        service.stop().expect("clean service shutdown");
+        assert!(!self.socket().exists(), "clean shutdown removes the socket");
     }
     pub fn cli(&self, value: &Value) -> Child {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_menda"))
-            .arg("--data-dir")
-            .arg(self.directory.path())
-            .arg("ipc")
+        let path = self.directory.path().to_str().expect("UTF-8 fixture path");
+        let mut child = frontend_child(["--data-dir", path, "ipc"])
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("WAYLAND_SOCKET")
@@ -199,29 +172,74 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        if let Ok(stream) = UnixStream::connect(self.socket()) {
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-            let mut client = Client {
-                reader: BufReader::new(stream),
-            };
-            let mut bytes = request("shutdown", "cleanup").to_string().into_bytes();
-            bytes.push(b'\n');
-            let _ = client.reader.get_mut().write_all(&bytes);
-            let mut line = String::new();
-            let _ = client.reader.read_line(&mut line);
+        if let Some(service) = self.service.take() {
+            let _ = service.stop();
         }
-        for child in &mut self.children {
+        if let Some(mut child) = self.crash_worker.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
-        // Automatic startup children have their own process group; give them time
-        // to release the private socket before the test directory is removed.
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while self.socket().exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
     }
+}
+
+// Only this test binary can start a service without the desktop. Close its
+// stdin for clean shutdown or kill this fixture process to model a crash.
+pub(super) fn service_child(root: &Path) -> Command {
+    let mut child = fixture_child("service_fixture");
+    child
+        .env("MENDA_TEST_SERVICE_DIR", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+    child
+}
+
+#[test]
+#[ignore = "subprocess fixture"]
+fn service_fixture() {
+    let Some(root) = std::env::var_os("MENDA_TEST_SERVICE_DIR") else {
+        return;
+    };
+    let paths = AppPaths::prepare(Path::new(&root)).expect("fixture data directory");
+    let service = LocalService::start(paths).expect("start test-owned service");
+    std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).expect("wait for fixture parent");
+    service.stop().expect("close test-owned service");
+}
+
+pub(super) fn frontend_child<'a>(args: impl IntoIterator<Item = &'a str>) -> Command {
+    let mut child = fixture_child("frontend_fixture");
+    let args = args.into_iter().collect::<Vec<_>>();
+    child.env(
+        "MENDA_TEST_FRONTEND_ARGS",
+        serde_json::to_string(&args).expect("fixture arguments"),
+    );
+    child
+}
+
+fn fixture_child(test: &str) -> Command {
+    let mut child = Command::new(std::env::current_exe().expect("fixture test binary"));
+    child.args([
+        "--exact",
+        &format!("service::tests::support::{test}"),
+        "--ignored",
+        "--nocapture",
+    ]);
+    child
+}
+
+#[test]
+#[ignore = "subprocess fixture"]
+fn frontend_fixture() {
+    let Ok(args) = std::env::var("MENDA_TEST_FRONTEND_ARGS") else {
+        return;
+    };
+    let args: Vec<String> = serde_json::from_str(&args).expect("fixture arguments");
+    let success = crate::frontend(args) == std::process::ExitCode::SUCCESS;
+    std::process::exit(if success { 0 } else { 1 });
+}
+
+pub(super) fn frontend_stdout(stdout: &[u8]) -> &[u8] {
+    // The test harness prints one banner before it calls the actual CLI entry point.
+    stdout.strip_prefix(b"\nrunning 1 test\n").unwrap_or(stdout)
 }
 
 pub fn request(kind: &str, id: &str) -> Value {

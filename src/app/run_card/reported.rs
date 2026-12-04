@@ -131,7 +131,7 @@ fn request(
         .spawn(move || {
             let result = super::super::runtime().and_then(|runtime| {
                 runtime.block_on(async {
-                    let ResponseBody::TaskOutputs { outputs, next } = client::request_existing(
+                    let ResponseBody::TaskOutputs { outputs, next } = client::request(
                         &paths,
                         Operation::GetTaskOutputs {
                             id,

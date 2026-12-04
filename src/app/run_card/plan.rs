@@ -239,7 +239,7 @@ fn load(ctx: egui::Context, id: String, paths: AppPaths) -> Result<mpsc::Receive
             let result = crate::app::runtime().and_then(|runtime| {
                 runtime.block_on(async {
                     let ResponseBody::TaskPlan { graph } =
-                        client::request_existing(&paths, Operation::GetTaskPlan { id }).await?
+                        client::request(&paths, Operation::GetTaskPlan { id }).await?
                     else {
                         bail!("Expected latest task plan")
                     };

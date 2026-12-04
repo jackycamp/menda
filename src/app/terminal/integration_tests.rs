@@ -1,7 +1,6 @@
 //! Exercise the desktop terminal against a real daemon and local test programs.
 
 use std::os::unix::fs::PermissionsExt;
-use std::thread::JoinHandle;
 
 use rustix::process::{Pid, test_kill_process};
 
@@ -13,7 +12,7 @@ struct Fixture {
     repo: PathBuf,
     paths: AppPaths,
     rt: tokio::runtime::Runtime,
-    daemon: Option<JoinHandle<Result<()>>>,
+    daemon: Option<LocalService>,
 }
 
 impl Fixture {
@@ -35,7 +34,7 @@ impl Fixture {
             ),
         )
         .expect("fixture agent commands");
-        let daemon = fixture_daemon(paths.clone());
+        let daemon = fixture_service(paths.clone());
         Self {
             _directory: directory,
             repo,
@@ -94,18 +93,14 @@ impl Fixture {
 
     /// Stop the daemon, change its database directly, and start it again.
     fn restart_with(&mut self, seed: impl FnOnce(&rusqlite::Connection)) {
-        self.request(Operation::Shutdown);
-        if let Some(daemon) = self.daemon.take() {
-            daemon
-                .join()
-                .expect("fixture daemon thread")
-                .expect("fixture daemon stopped cleanly");
+        if let Some(service) = self.daemon.take() {
+            service.stop().expect("stop isolated local service");
         }
         let connection =
             rusqlite::Connection::open(self.paths.root.join("menda.db")).expect("fixture database");
         seed(&connection);
         drop(connection);
-        self.daemon = Some(fixture_daemon(self.paths.clone()));
+        self.daemon = Some(fixture_service(self.paths.clone()));
     }
 
     fn registered(&self, task_id: &str, execution_id: &str) -> bool {
@@ -133,14 +128,8 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        // On an assertion failure, clean up the daemon without replacing the original failure.
-        let reply = self
-            .rt
-            .block_on(client::request(&self.paths, Operation::Shutdown));
-        if reply.is_ok()
-            && let Some(daemon) = self.daemon.take()
-        {
-            let _ = daemon.join();
+        if let Some(service) = self.daemon.take() {
+            let _ = service.stop();
         }
     }
 }
@@ -155,13 +144,6 @@ session=
 if [ "$1" = --resume ]; then session=$2; fi
 if [ "$2" = resume ]; then session=$3; fi
 if [ -z "$session" ]; then
-    if [ -f .sandbox-probe ]; then
-        frontend=$(cat .sandbox-probe)
-        codex sandbox -c 'sandbox_mode="workspace-write"' -- /bin/sh -c '
-            /usr/bin/python3 -c "import os,socket;socket.socket(socket.AF_UNIX).connect(os.environ[\"MENDA_SOCKET\"])" && exit 12
-            exec "$1" task blocked "Sandbox report delivered"
-        ' sh "$frontend" || exit 13
-    fi
     stty -echo
     printf '%s\n' "$$" >> "$agent-manual.pid"
     printf '%s\n' "$PWD" > "$agent-manual.cwd"
@@ -350,6 +332,82 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
             .iter()
             .all(|run| run.interactive() && run.phase.stopped() && run.process.is_some())
     );
+}
+
+#[test]
+fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
+    use crate::core::task_report::Status;
+
+    let mut fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Save on quit");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Save on quit");
+    wait_card(&ctx, &mut app, "Open Codex");
+
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(&ctx, &mut app, "opening Codex", |app| {
+        manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
+    });
+    let codex = fixture.pid("codex-manual");
+    let execution_id = fixture.saved(&task.id).sessions[0].id.clone();
+    wait_for(&ctx, &mut app, "registered Codex process", |_| {
+        fixture.registered(&task.id, &execution_id)
+    });
+    let status = Status::Update("Preserve acknowledged status on quit".into());
+    client::send_from_session(
+        &fixture.paths.socket(),
+        Operation::ReportTask {
+            execution_id,
+            report: status.clone().into(),
+        },
+    )
+    .expect("send a direct task report while the terminal is open");
+    click(&ctx, &mut app, "Hide");
+    assert!(test_kill_process(codex).is_ok(), "Hide keeps Codex alive");
+    let card = frame(&ctx, &mut app, Vec::new());
+    click_before_next_frame(&ctx, &mut app, text_position(&card, "Open Claude Code"));
+    // The click queues a launch. Quit before the next frame can start its PTY.
+    let mut shut_down = Ok(());
+    eframe::App::on_exit(&mut NativeApp {
+        app,
+        service: &mut fixture.daemon,
+        shut_down: &mut shut_down,
+    });
+    shut_down.expect("drain final terminal reports and stop the service");
+    assert!(!fixture.paths.socket().exists(), "Quit removes the socket");
+    assert_eq!(test_kill_process(codex), Err(rustix::io::Errno::SRCH));
+    assert!(!fixture.repo.join("claude-manual.pid").exists());
+
+    fixture.restart_with(|database| {
+        let mut query = database.prepare(
+            "SELECT event_type FROM events WHERE workstream_id=?1
+             AND event_type IN ('TaskStatusReported','InteractiveInterrupted','InteractiveExited') ORDER BY sequence",
+        ).expect("query report and exit order");
+        let events = query.query_map([&task.id], |row| row.get::<_, String>(0))
+            .expect("read the quit events")
+            .collect::<rusqlite::Result<Vec<_>>>().expect("read durable event kinds");
+        assert_eq!(events, ["TaskStatusReported", "InteractiveExited", "InteractiveExited"]);
+    });
+    assert_eq!(
+        fixture
+            .saved(&task.id)
+            .task_report
+            .expect("saved task report")
+            .status,
+        status
+    );
+    let ResponseBody::Executions { executions, .. } = fixture.request(Operation::GetExecutions {
+        id: task.id,
+        after: None,
+    }) else {
+        panic!("expected saved session history");
+    };
+    assert_eq!(executions.len(), 2);
+    assert!(executions.iter().all(|execution| matches!(
+        execution.phase,
+        crate::core::execution::Phase::Finished { stopped: true, .. }
+    )));
 }
 
 #[test]
@@ -758,34 +816,5 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
         fs::read_to_string(worktree.join(".fixture-editor-pid")).expect("saved process"),
         initial,
         "the stale path did not start an editor"
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore = "requires codex sandbox and a built menda binary"]
-fn real_workspace_sandbox_delivers_an_interactive_report() {
-    let fixture = Fixture::new();
-    let exe = std::env::current_exe().unwrap();
-    let frontend = exe.parent().unwrap().parent().unwrap().join("menda");
-    fs::write(
-        fixture.repo.join(".sandbox-probe"),
-        frontend.to_str().unwrap(),
-    )
-    .unwrap();
-    let task = fixture.task(fixture.project(), "Probe status");
-    let ctx = UiContext::default();
-    let mut app = fixture.app(&ctx);
-    click(&ctx, &mut app, "Probe status");
-    click(&ctx, &mut app, "Open Codex");
-    wait_for(
-        &ctx,
-        &mut app,
-        "sandboxed provider reported through CLI",
-        |app| manual_contains(app, &task.id, Provider::Codex, "manual codex READY"),
-    );
-    assert_eq!(
-        fixture.saved(&task.id).task_report.unwrap().status,
-        crate::core::task_report::Status::Blocked("Sandbox report delivered".into())
     );
 }

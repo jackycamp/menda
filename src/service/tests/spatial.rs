@@ -1,7 +1,5 @@
-#[allow(dead_code)] // Each integration binary uses a different subset of the shared harness.
-mod support;
+use super::support::{Daemon, PROTOCOL_VERSION, create, request};
 use serde_json::json;
-use support::{Daemon, PROTOCOL_VERSION, create, request};
 
 #[test]
 fn layout_events_reach_another_client_and_survive_restart_without_touching_task_revisions() {

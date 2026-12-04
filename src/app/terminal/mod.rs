@@ -19,6 +19,7 @@ use eframe::egui::{self, Color32, Context, Key, Modifiers, RichText, Ui, Vec2, v
 
 use self::launch::Launch;
 use self::pty::Terminal;
+use self::reporting::{ReportDrain, ReportTicket};
 use crate::core::settings::Provider;
 use crate::paths::AppPaths;
 
@@ -51,10 +52,10 @@ impl Target {
         }
     }
 
-    fn prepare(self, task: String, paths: AppPaths) -> Result<Launch> {
+    fn prepare(self, task: String, paths: AppPaths, reports: ReportTicket) -> Result<Launch> {
         match self {
-            Self::Resume(session) => Launch::resume(task, session, paths),
-            Self::Manual(provider) => Launch::manual(task, provider, paths),
+            Self::Resume(session) => Launch::resume(task, session, paths, reports),
+            Self::Manual(provider) => Launch::manual(task, provider, paths, reports),
             Self::File(output) => Launch::file(task, output, paths),
         }
     }
@@ -93,14 +94,31 @@ struct SlotKey {
     target: Target,
 }
 
-#[derive(Default)]
 pub(super) struct Sessions {
     slots: HashMap<SlotKey, Slot>,
     shown: Option<SlotKey>,
     focus: bool,
+    reports: Option<ReportDrain>,
+}
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Self {
+            slots: HashMap::new(),
+            shown: None,
+            focus: false,
+            reports: Some(ReportDrain::new()),
+        }
+    }
 }
 
 impl Sessions {
+    pub(super) fn close(&mut self) -> Result<()> {
+        self.slots.clear();
+        self.shown = None;
+        self.reports.take().map_or(Ok(()), ReportDrain::finish)
+    }
+
     pub(super) fn sync(
         &mut self,
         ctx: &Context,
@@ -471,13 +489,16 @@ impl Sessions {
     }
 
     fn start(&mut self, ctx: &Context, key: SlotKey, title: String, paths: AppPaths) {
+        let Some(reports) = self.reports.as_ref().map(ReportDrain::ticket) else {
+            return;
+        };
         let lookup = key.clone();
         let (send, result) = mpsc::channel();
         let ctx = ctx.clone();
         let spawn = std::thread::Builder::new()
             .name("menda-terminal-lookup".into())
             .spawn(move || {
-                let _ = send.send(lookup.target.prepare(lookup.task, paths));
+                let _ = send.send(lookup.target.prepare(lookup.task, paths, reports));
                 ctx.request_repaint();
             });
         let slot = match spawn {

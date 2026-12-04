@@ -284,7 +284,7 @@ impl Drop for Tombstone {
             && let Err(error) = std::fs::rename(&self.moved, &self.original)
         {
             eprintln!(
-                "mendad: could not restore {} to {}: {error}",
+                "menda: could not restore {} to {}: {error}",
                 self.moved.display(),
                 self.original.display()
             );
@@ -295,7 +295,7 @@ impl Drop for Tombstone {
 fn remove_tombstone(path: &Path) {
     if let Err(error) = std::fs::remove_dir_all(path) {
         eprintln!(
-            "mendad: could not remove purged artifacts {}: {error}",
+            "menda: could not remove purged artifacts {}: {error}",
             path.display()
         );
     }
@@ -323,7 +323,7 @@ pub(super) fn sweep_purged(connection: &rusqlite::Connection, root: &Path) {
         };
         let path = entry.path();
         let Some(id) = tombstone_task(name) else {
-            eprintln!("mendad: kept unrecognized tombstone {}", path.display());
+            eprintln!("menda: kept unrecognized tombstone {}", path.display());
             continue;
         };
         let task = connection.query_row(
@@ -337,14 +337,14 @@ pub(super) fn sweep_purged(connection: &rusqlite::Connection, root: &Path) {
             (Ok(true), Ok(original)) if !original.exists() => {
                 if let Err(error) = std::fs::rename(&path, &original) {
                     eprintln!(
-                        "mendad: could not restore {} to {}: {error}",
+                        "menda: could not restore {} to {}: {error}",
                         path.display(),
                         original.display()
                     );
                 }
             }
             _ => eprintln!(
-                "mendad: kept tombstone {} because its task state is uncertain",
+                "menda: kept tombstone {} because its task state is uncertain",
                 path.display()
             ),
         }

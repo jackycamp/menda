@@ -8,14 +8,14 @@ use anyhow::{Context, Result};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::ipc::{Request, Response};
+use crate::ipc::{Fault, Request, Response};
 use store::Store;
 
 /// Bounds queued database work even when many clients connect together.
 const DATABASE_QUEUE: usize = 32;
 
 enum Job {
-    ReconcileInteractive(oneshot::Sender<Result<bool, crate::ipc::Fault>>),
+    ReconcileInteractive(oneshot::Sender<Result<bool, Fault>>),
     Request(Request, oneshot::Sender<Response>),
 }
 
@@ -57,14 +57,15 @@ impl Database {
         Ok((Self { sender }, worker))
     }
 
-    pub(crate) async fn reconcile_interactive(&self) -> Result<bool> {
+    /// A job fault can be retried. A channel error means the worker is gone.
+    pub(crate) async fn reconcile_interactive(&self) -> Result<Result<bool, Fault>> {
         let (tx, rx) = oneshot::channel();
         self.sender
             .send(Job::ReconcileInteractive(tx))
             .await
             .context("database worker unavailable")?;
-        rx.await?
-            .map_err(|fault| anyhow::anyhow!("{}", fault.message))
+        rx.await
+            .context("database worker stopped before reconciliation completed")
     }
 
     pub(crate) async fn request(&self, request: Request) -> Result<Response> {

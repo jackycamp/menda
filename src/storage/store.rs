@@ -54,9 +54,7 @@ impl Store {
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version > SCHEMA_VERSION {
-            bail!(
-                "unsupported database schema {version}; this daemon supports schema {SCHEMA_VERSION}"
-            );
+            bail!("unsupported database schema {version}; Menda supports schema {SCHEMA_VERSION}");
         }
         if version != 0 {
             let saved_mode: Option<String> = connection

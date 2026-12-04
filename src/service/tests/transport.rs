@@ -1,13 +1,12 @@
-mod support;
-
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use super::support::{Daemon, PROTOCOL_VERSION, create, frontend_stdout, request, service_child};
+use fs2::FileExt;
 use serde_json::{Value, json};
-use support::{Daemon, PROTOCOL_VERSION, create, request};
 
 #[test]
 fn todo_survives_disconnect_restart_and_duplicate_retry_without_execution() {
@@ -189,6 +188,7 @@ fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
 #[test]
 fn ipc_works_without_a_display() {
     let mut daemon = Daemon::new();
+    daemon.start();
     let output = daemon
         .cli(&request("ping", "without-display"))
         .wait_with_output()
@@ -198,16 +198,22 @@ fn ipc_works_without_a_display() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let value: Value = serde_json::from_slice(&output.stdout).expect("JSON reply");
+    let value: Value = serde_json::from_slice(frontend_stdout(&output.stdout)).expect("JSON reply");
     assert_eq!(value["kind"], "pong");
     assert_eq!(value["request_id"], "without-display");
+    assert_eq!(
+        value["pid"],
+        std::process::id(),
+        "the listener runs inside its owner"
+    );
     assert!(value.get("mode").is_none(), "{value}");
     daemon.stop();
 }
 
 #[test]
-fn concurrent_automatic_startup_has_one_authoritative_daemon() {
+fn concurrent_clients_have_one_authoritative_service() {
     let mut daemon = Daemon::new();
+    daemon.start();
     let clients: Vec<_> = (0..8)
         .map(|i| daemon.cli(&request("ping", &format!("ping-{i}"))))
         .collect();
@@ -219,7 +225,8 @@ fn concurrent_automatic_startup_has_one_authoritative_daemon() {
             "client failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let value: Value = serde_json::from_slice(&output.stdout).expect("JSON reply");
+        let value: Value =
+            serde_json::from_slice(frontend_stdout(&output.stdout)).expect("JSON reply");
         assert_eq!(value["kind"], "pong");
         pids.push(value["pid"].clone());
     }
@@ -241,15 +248,69 @@ fn concurrent_automatic_startup_has_one_authoritative_daemon() {
         .wait_with_output()
         .expect("CLI list");
     assert!(list.status.success());
-    let list: Value = serde_json::from_slice(&list.stdout).expect("list JSON");
+    let list: Value = serde_json::from_slice(frontend_stdout(&list.stdout)).expect("list JSON");
     assert_eq!(list["todos"].as_array().expect("Todos").len(), 1);
-    daemon.start(); // A second daemon must fail without unlinking the owner's socket.
-    daemon.expect_redundant_start_exit();
+    let second = service_child(daemon.directory.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("try a second process");
+    assert!(
+        !second.status.success(),
+        "second process must refuse ownership"
+    );
+    assert!(String::from_utf8_lossy(&second.stderr).contains("cannot lock"));
     assert_eq!(
         daemon.client().call(&request("ping", "still-owned"))["pid"],
         pids[0]
     );
     daemon.stop();
+}
+
+#[test]
+fn ipc_shutdown_cannot_stop_the_desktop_service() {
+    let mut fixture = Daemon::new();
+    fixture.start();
+    let mut client = fixture.client();
+    let reply = client.call(&request("shutdown", "do-not-stop"));
+    assert_eq!(reply["code"], "desktop_owns_service");
+    assert_eq!(reply["message"], "Quit Menda to stop its local service.");
+    assert_eq!(
+        client.call(&request("ping", "still-running"))["kind"],
+        "pong"
+    );
+    fixture.stop();
+}
+
+#[test]
+fn legacy_owner_fences_startup_before_database_and_socket_changes() {
+    let mut fixture = Daemon::new();
+    let paths = fixture.paths();
+    let lock = paths.root.join("run/mendad.lock");
+    let legacy_lock = crate::paths::private_file(&lock).expect("open the legacy lock file");
+    FileExt::try_lock_exclusive(&legacy_lock).expect("act as the legacy owner");
+    let old_socket = UnixListener::bind(paths.socket()).expect("old service socket");
+    let inode = |path: &std::path::Path| fs::metadata(path).expect("owner file exists").ino();
+    let lock_inode = inode(&lock);
+    let socket_inode = inode(&paths.socket());
+
+    let Err(error) = crate::service::LocalService::start(paths.clone()) else {
+        panic!("opened the desktop service while the legacy owner held the lock");
+    };
+    assert!(format!("{error:#}").contains("older mendad"));
+    assert!(!paths.root.join("menda.db").exists());
+    assert_eq!(inode(&lock), lock_inode);
+    assert_eq!(inode(&paths.socket()), socket_inode);
+
+    drop(old_socket);
+    FileExt::unlock(&legacy_lock).expect("release the fixture's legacy lock");
+    drop(legacy_lock);
+    fixture.start();
+    assert_eq!(inode(&lock), lock_inode);
+    assert_eq!(
+        fixture.client().call(&request("ping", "after-legacy"))["kind"],
+        "pong"
+    );
+    fixture.stop();
 }
 
 #[test]
@@ -308,7 +369,7 @@ fn stale_socket_is_replaced_only_after_ownership_and_permissions_are_private() {
         daemon.client().call(&request("ping", "ping"))["kind"],
         "pong"
     );
-    for directory in ["", "run", "logs", "artifacts", "worktrees"] {
+    for directory in ["", "run", "artifacts", "worktrees"] {
         assert_eq!(
             fs::metadata(daemon.directory.path().join(directory))
                 .expect("directory metadata")
@@ -319,7 +380,6 @@ fn stale_socket_is_replaced_only_after_ownership_and_permissions_are_private() {
     }
     for file in [
         "run/menda.sock",
-        "run/mendad.pid",
         "run/mendad.lock",
         "menda.db",
         "menda.db-wal",
@@ -361,14 +421,16 @@ fn database_write_wait_does_not_block_async_ping_service() {
         .expect("hold write lock");
     let mut writer = daemon.client();
     writer.send(&create(&daemon, "waiting"));
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // Let the liveness check queue behind the blocked write. Neither job may
+    // prevent the socket listener from accepting the next ping connection.
+    std::thread::sleep(crate::service::LIVENESS_INTERVAL + Duration::from_millis(100));
     let start = Instant::now();
     assert_eq!(
         daemon.client().call(&request("ping", "responsive"))["kind"],
         "pong"
     );
     assert!(
-        start.elapsed() < std::time::Duration::from_secs(1),
+        start.elapsed() < Duration::from_secs(1),
         "SQLite blocked the async runtime"
     );
     external
@@ -377,6 +439,91 @@ fn database_write_wait_does_not_block_async_ping_service() {
     let response = writer.receive();
     assert_eq!(response["kind"], "mutation", "{response}");
     daemon.stop();
+}
+
+#[test]
+fn sqlite_liveness_fault_keeps_the_same_listener_and_recovers() {
+    use std::process::{Command, Stdio};
+
+    let mut fixture = Daemon::new();
+    let log = fixture.directory.path().join("liveness.log");
+    fixture.start_worker_with_stderr(Stdio::from(
+        fs::File::create(&log).expect("create test log"),
+    ));
+    let mut client = fixture.client();
+    let owner = client.call(&request("ping", "before-maintenance"))["pid"].clone();
+    let saved = client.call(&create(&fixture, "liveness-task"));
+    let id = &saved["change"]["todo"]["id"];
+    let mut terminal_owner = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("start test-owned terminal owner");
+    let launch = client.call(&json!({
+        "version": PROTOCOL_VERSION,
+        "request_id": "before-fault",
+        "kind": "start_interactive",
+        "id": id,
+        "provider": "codex",
+        "owner_pid": terminal_owner.id(),
+    }));
+    assert_eq!(launch["kind"], "interactive_launch", "{launch}");
+    let external = rusqlite::Connection::open(fixture.directory.path().join("menda.db"))
+        .expect("open fixture database externally");
+    external
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("hold the SQLite writer lock");
+    drop(terminal_owner.stdin.take());
+    assert!(
+        terminal_owner
+            .wait()
+            .expect("reap fixture terminal owner")
+            .success()
+    );
+
+    let deadline = Instant::now() + crate::service::LIVENESS_INTERVAL * 2;
+    loop {
+        let log = fs::read_to_string(&log).expect("read service diagnostic");
+        if log.contains("session liveness check failed: database is locked") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the liveness job must hit SQLITE_BUSY: {log}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        fixture.client().call(&request("ping", "after-fault"))["pid"],
+        owner
+    );
+    external
+        .execute_batch("ROLLBACK")
+        .expect("release the SQLite writer lock");
+
+    let deadline = Instant::now() + crate::service::LIVENESS_INTERVAL * 2;
+    let execution = loop {
+        let reply = client.call(&json!({
+            "version": PROTOCOL_VERSION,
+            "request_id": "after-retry",
+            "kind": "get_execution",
+            "id": id,
+            "execution_id": launch["execution_id"],
+        }));
+        if reply["execution"]["phase"]["phase"] == "interrupted" {
+            break reply;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the same service must retry liveness: {reply}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(execution["execution"]["phase"]["stopped"], true);
+    assert_eq!(
+        fixture.client().call(&request("ping", "after-retry-owner"))["pid"],
+        owner
+    );
 }
 
 #[test]
@@ -395,7 +542,7 @@ fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
         writeln!(
             stream,
             "{}",
-            json!({"version":request["version"].as_u64().expect("client protocol")+1,"request_id":request["request_id"],"kind":"pong","pid":123})
+            json!({"version":12,"request_id":request["request_id"],"kind":"pong","pid":123})
         )
         .expect("incompatible reply");
     });
@@ -409,12 +556,16 @@ fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
     let version = request("ping", "current-protocol")["version"]
         .as_u64()
         .expect("test protocol");
-    assert!(error.contains(&format!(
-        "incompatible daemon protocol (client {version}, daemon {})",
-        version + 1
-    )));
-    assert!(error.contains("Restart mendad"));
-    assert!(error.contains("Build both binaries first"));
+    assert!(
+        error.contains(&format!(
+            "incompatible Menda protocol (client {version}, service 12)"
+        )),
+        "{error}"
+    );
+    assert!(
+        error.contains("Quit the older Menda or mendad process"),
+        "{error}"
+    );
     assert!(
         !daemon.directory.path().join("menda.db").exists(),
         "client must not start a second writer"
@@ -425,13 +576,13 @@ fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
 #[test]
 fn disconnected_save_can_be_retried_without_duplicate_and_restart_after_crash_is_fenced() {
     let mut daemon = Daemon::new();
-    daemon.start();
+    daemon.start_crash_worker();
     let mut client = daemon.client();
     client.send(&create(&daemon, "lost-reply"));
     drop(client);
     let saved = daemon.client().call(&create(&daemon, "lost-reply"));
     assert_eq!(saved["kind"], "mutation");
-    // Kill the daemon process owned by this test, retaining its socket and PID file.
+    // Kill only the process the fixture owns and retain its stale socket.
     daemon.crash();
     daemon.start();
     assert_eq!(daemon.client().call(&create(&daemon, "lost-reply")), saved);
@@ -443,6 +594,42 @@ fn disconnected_save_can_be_retried_without_duplicate_and_restart_after_crash_is
 }
 
 #[test]
+fn restart_recovers_an_interactive_launch_whose_owner_crashed() {
+    let mut fixture = Daemon::new();
+    fixture.start_crash_worker();
+    let mut client = fixture.client();
+    let owner = client.call(&request("ping", "owner"))["pid"].clone();
+    let saved = client.call(&create(&fixture, "task-before-crash"));
+    let id = &saved["change"]["todo"]["id"];
+    let launch = client.call(&json!({
+        "version": PROTOCOL_VERSION,
+        "request_id": "launch-before-crash",
+        "kind": "start_interactive",
+        "id": id,
+        "provider": "codex",
+        "owner_pid": owner,
+    }));
+    assert_eq!(launch["kind"], "interactive_launch", "{launch}");
+    drop(client);
+
+    fixture.crash();
+    fixture.start();
+    let reply = fixture.client().call(&json!({
+        "version": PROTOCOL_VERSION,
+        "request_id": "run-after-crash",
+        "kind": "get_execution",
+        "id": id,
+        "execution_id": launch["execution_id"],
+    }));
+    assert_eq!(
+        reply["execution"]["phase"]["phase"], "interrupted",
+        "{reply}"
+    );
+    assert_eq!(reply["execution"]["phase"]["stopped"], true, "{reply}");
+    fixture.stop();
+}
+
+#[test]
 fn insecure_directories_and_symlink_database_are_rejected_before_services_start() {
     for symlink_database in [false, true] {
         let daemon = Daemon::new();
@@ -451,13 +638,10 @@ fn insecure_directories_and_symlink_database_are_rejected_before_services_start(
             fs::write(outside.path(), b"untouched").expect("fixture content");
             std::os::unix::fs::symlink(outside.path(), daemon.directory.path().join("menda.db"))
                 .expect("database symlink");
-            let output = std::process::Command::new(env!("CARGO_BIN_EXE_mendad"))
-                .arg("--data-dir")
-                .arg(daemon.directory.path())
-                .output()
-                .expect("reject symlink");
-            assert!(!output.status.success());
-            assert!(String::from_utf8_lossy(&output.stderr).contains("regular file"));
+            let Err(error) = crate::service::LocalService::start(daemon.paths()) else {
+                panic!("service accepted a symlink database");
+            };
+            assert!(format!("{error:#}").contains("regular file"));
             assert_eq!(
                 fs::read(outside.path()).expect("preserved file"),
                 b"untouched"
@@ -465,13 +649,9 @@ fn insecure_directories_and_symlink_database_are_rejected_before_services_start(
         } else {
             fs::set_permissions(daemon.directory.path(), fs::Permissions::from_mode(0o755))
                 .expect("insecure directory");
-            let output = std::process::Command::new(env!("CARGO_BIN_EXE_mendad"))
-                .arg("--data-dir")
-                .arg(daemon.directory.path())
-                .output()
-                .expect("reject permissions");
-            assert!(!output.status.success());
-            assert!(String::from_utf8_lossy(&output.stderr).contains("no group or other access"));
+            let error = crate::paths::AppPaths::prepare(daemon.directory.path())
+                .expect_err("reject insecure permissions");
+            assert!(error.to_string().contains("no group or other access"));
             assert!(!daemon.directory.path().join("menda.db").exists());
         }
         assert!(!daemon.socket().exists());

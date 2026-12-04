@@ -173,6 +173,11 @@ fn click(ctx: &UiContext, app: &mut App, label: &str) {
 }
 
 fn click_at(ctx: &UiContext, app: &mut App, pos: Pos2) {
+    click_before_next_frame(ctx, app, pos);
+    frame(ctx, app, Vec::new());
+}
+
+fn click_before_next_frame(ctx: &UiContext, app: &mut App, pos: Pos2) {
     frame(ctx, app, vec![Event::PointerMoved(pos)]);
     for pressed in [true, false] {
         frame(
@@ -186,7 +191,6 @@ fn click_at(ctx: &UiContext, app: &mut App, pos: Pos2) {
             }],
         );
     }
-    frame(ctx, app, Vec::new());
 }
 
 fn drag(ctx: &UiContext, app: &mut App, from: Pos2, to: Pos2) {
@@ -323,14 +327,14 @@ fn task_card_starts_on_overview_and_shows_each_section_in_its_tab() {
     open_task_menu(&ctx, &mut app);
     assert_eq!(selected_tab(&ctx, &mut app), OVERVIEW);
     let overview = frame(&ctx, &mut app, Vec::new());
-    assert!(find_text(&overview, "Waiting for the daemon.").is_some());
+    assert!(find_text(&overview, "Waiting for saved task data.").is_some());
     assert!(find_text(&overview, "Delete").is_none());
 
     for (tab, shown, hidden) in [
         (MONITORING, "No sessions or plan yet.", "Delete"),
         (OUTPUTS, "No outputs yet.", "Delete"),
         (SETTINGS, "Delete", "No outputs yet."),
-        (OVERVIEW, "Waiting for the daemon.", "Delete"),
+        (OVERVIEW, "Waiting for saved task data.", "Delete"),
     ] {
         click_tab(&ctx, &mut app, tab);
         assert_eq!(selected_tab(&ctx, &mut app), tab);
@@ -344,7 +348,7 @@ fn task_card_starts_on_overview_and_shows_each_section_in_its_tab() {
             "{tab:?} hides {hidden:?}"
         );
         assert!(
-            find_text(&output, "Waiting for the daemon.").is_some(),
+            find_text(&output, "Waiting for saved task data.").is_some(),
             "{tab:?} keeps the daemon status visible"
         );
         for label in [
@@ -889,19 +893,8 @@ fn fixture_repository(repo: &Path) {
     ]);
 }
 
-fn fixture_daemon(paths: AppPaths) -> std::thread::JoinHandle<Result<()>> {
-    let socket = paths.socket();
-    let daemon = std::thread::spawn(move || {
-        runtime()
-            .expect("daemon runtime")
-            .block_on(crate::daemon::run(paths))
-    });
-    let until = Instant::now() + Duration::from_secs(5);
-    while !socket.exists() {
-        assert!(Instant::now() < until, "isolated daemon did not start");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    daemon
+fn fixture_service(paths: AppPaths) -> LocalService {
+    LocalService::start(paths).expect("start isolated local service")
 }
 
 fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> bool) {
@@ -967,7 +960,7 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     let repo = dir.path().join("Observatory");
     fixture_repository(&repo);
     let paths = AppPaths::prepare(&dir.path().join("data")).expect("prepare fixture data");
-    let daemon = fixture_daemon(paths.clone());
+    let daemon = fixture_service(paths.clone());
     let runtime = runtime().expect("client runtime");
     let world = runtime.block_on(load(&paths)).expect("load empty map");
     let ctx = UiContext::default();
@@ -1102,13 +1095,7 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     assert!(task.objective.is_empty(), "no objective was given");
 
     drop(app);
-    runtime
-        .block_on(client::request(&paths, Operation::Shutdown))
-        .expect("stop only the fixture daemon");
-    daemon
-        .join()
-        .expect("join fixture daemon")
-        .expect("fixture daemon result");
+    daemon.stop().expect("stop isolated local service");
 }
 
 #[test]
@@ -1167,7 +1154,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     let repo = dir.path().join("Observatory");
     fixture_repository(&repo);
     let paths = AppPaths::prepare(&dir.path().join("data")).expect("prepare fixture data");
-    let daemon = fixture_daemon(paths.clone());
+    let daemon = fixture_service(paths.clone());
     let runtime = runtime().expect("client runtime");
     let request = |operation| {
         runtime
@@ -1238,11 +1225,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     assert_eq!(app.map.world.reserves.get(&(0, 1)), Some(&0));
     assert_eq!(task_at(&app, (1, 0)).as_deref(), Some(survivor.id.as_str()));
 
-    request(Operation::Shutdown);
-    daemon
-        .join()
-        .expect("join fixture daemon")
-        .expect("fixture daemon result");
+    daemon.stop().expect("stop isolated local service");
     wait_for_link(&mut app, false);
     assert_eq!(
         app.map.world.tasks.len(),
@@ -1267,7 +1250,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
         drop(database);
         worker.await.expect("close isolated store");
     });
-    let daemon = fixture_daemon(paths.clone());
+    let daemon = fixture_service(paths.clone());
     wait_for(&ctx, &mut app, "deletion in reconnect snapshot", |app| {
         app.map.world.tiles[&(0, 0)].task.is_none()
     });
@@ -1277,11 +1260,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     assert_eq!(task_at(&app, (1, 0)).as_deref(), Some(survivor.id.as_str()));
 
     drop(app);
-    request(Operation::Shutdown);
-    daemon
-        .join()
-        .expect("join fixture daemon")
-        .expect("fixture daemon result");
+    daemon.stop().expect("stop isolated local service");
 }
 
 #[test]
@@ -1290,7 +1269,7 @@ fn task_menu_deletes_a_task_or_all_of_its_data() {
     let repo = dir.path().join("Observatory");
     fixture_repository(&repo);
     let paths = AppPaths::prepare(&dir.path().join("data")).expect("prepare fixture data");
-    let daemon = fixture_daemon(paths.clone());
+    let daemon = fixture_service(paths.clone());
     let runtime = runtime().expect("client runtime");
     let request = |operation| {
         runtime
@@ -1398,11 +1377,7 @@ fn task_menu_deletes_a_task_or_all_of_its_data() {
     assert!(repo.join(".git").exists(), "the repository stays");
 
     drop(app);
-    request(Operation::Shutdown);
-    daemon
-        .join()
-        .expect("join fixture daemon")
-        .expect("fixture daemon result");
+    daemon.stop().expect("stop isolated local service");
 }
 
 #[path = "terminal/integration_tests.rs"]

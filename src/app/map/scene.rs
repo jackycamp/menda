@@ -1,4 +1,4 @@
-//! Desktop scene data from a daemon snapshot or caller-supplied territories.
+//! Desktop scene data from a local service snapshot or caller-supplied territories.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

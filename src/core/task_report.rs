@@ -1,4 +1,4 @@
-//! Provider-neutral task reports that agent sessions send to the daemon.
+//! Provider-neutral task reports that agent sessions send to the desktop.
 
 use serde::{Deserialize, Serialize};
 
@@ -10,7 +10,7 @@ const MAX_MESSAGE_BYTES: usize = 512;
 /// Byte limit for a plan document read by the CLI.
 pub(crate) const MAX_RECORD_BYTES: usize = 4096;
 
-/// Supplied by the daemon to the provider and its commands.
+/// Supplied by the desktop to the provider and its commands.
 pub(crate) const SOCKET_ENV: &str = "MENDA_SOCKET";
 pub(crate) const EXECUTION_ID_ENV: &str = "MENDA_EXECUTION_ID";
 
