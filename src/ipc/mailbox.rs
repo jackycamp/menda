@@ -46,6 +46,10 @@ pub(crate) struct Mailbox {
 #[cfg(any(feature = "desktop", test))]
 impl Mailbox {
     pub(crate) fn start(socket: PathBuf, execution_id: String) -> Result<Self> {
+        Self::start_polling(socket, execution_id, POLL)
+    }
+
+    fn start_polling(socket: PathBuf, execution_id: String, poll: Duration) -> Result<Self> {
         let root = tempfile::Builder::new().prefix("menda-report-").tempdir()?;
         std::fs::set_permissions(
             root.path(),
@@ -64,7 +68,7 @@ impl Mailbox {
             .spawn(move || {
                 let _root = root;
                 loop {
-                    let finished = match stop.recv_timeout(POLL) {
+                    let finished = match stop.recv_timeout(poll) {
                         Ok(()) => true,
                         Err(mpsc::RecvTimeoutError::Timeout) => false,
                         Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
@@ -96,6 +100,22 @@ impl Mailbox {
         self.worker
             .join()
             .map_err(|_| anyhow::anyhow!("Menda report mailbox worker panicked"))?
+    }
+
+    #[cfg(all(test, feature = "desktop"))]
+    pub(crate) fn finish_only_for_test(socket: PathBuf, execution_id: String) -> Result<Self> {
+        Self::start_polling(socket, execution_id, Duration::from_secs(3600))
+    }
+
+    #[cfg(all(test, feature = "desktop"))]
+    pub(crate) fn queue_for_test(&self, request: &Request) -> Result<()> {
+        let dir = File::open(&self.path)?;
+        publish_signed(
+            &dir,
+            &format!("{}.request", request.request_id),
+            request,
+            &self.key,
+        )
     }
 }
 

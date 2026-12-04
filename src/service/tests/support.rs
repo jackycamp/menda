@@ -97,8 +97,12 @@ impl Daemon {
         self.service = Some(LocalService::start(self.paths()).expect("open fixture service"));
     }
     pub fn start_crash_worker(&mut self) {
+        self.start_worker_with_stderr(Stdio::inherit());
+    }
+    pub fn start_worker_with_stderr(&mut self, stderr: Stdio) {
         self.crash_worker = Some(
             service_child(self.directory.path())
+                .stderr(stderr)
                 .spawn()
                 .expect("start test-owned service process"),
         );
@@ -142,11 +146,11 @@ impl Daemon {
         assert!(self.socket().exists(), "crash leaves a stale socket");
     }
     pub fn stop(&mut self) {
-        self.service
-            .take()
-            .expect("running fixture service")
-            .stop()
-            .expect("clean service shutdown");
+        let mut service = self.service.take().expect("running fixture service");
+        service
+            .quiesce_liveness()
+            .expect("pause live fixture service");
+        service.stop().expect("clean service shutdown");
         assert!(!self.socket().exists(), "clean shutdown removes the socket");
     }
     pub fn cli(&self, value: &Value) -> Child {

@@ -21,10 +21,11 @@ use crate::storage::Database;
 const MAX_CLIENTS: usize = 64;
 /// Notifications carry no state. Lagging subscribers replay durable database events.
 const NOTIFICATION_QUEUE: usize = 16;
-const LIVENESS_INTERVAL: Duration = Duration::from_secs(3);
+pub(crate) const LIVENESS_INTERVAL: Duration = Duration::from_secs(3);
 
 pub(crate) struct LocalService {
     shutdown: oneshot::Sender<()>,
+    pause_liveness: Option<oneshot::Sender<mpsc::SyncSender<()>>>,
     thread: JoinHandle<Result<()>>,
 }
 
@@ -33,19 +34,38 @@ impl LocalService {
     pub(crate) fn start(paths: AppPaths) -> Result<Self> {
         let (ready, startup) = mpsc::sync_channel(1);
         let (shutdown, stop) = oneshot::channel();
+        let (pause_liveness, pause) = oneshot::channel();
         let thread = thread::Builder::new()
             .name("menda-local-service".into())
             .spawn(move || {
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?
-                    .block_on(run(paths, ready, stop))
+                    .block_on(run(paths, ready, stop, pause))
             })?;
         if startup.recv().is_err() {
             join_service(thread)?;
             bail!("Menda service stopped before startup completed");
         }
-        Ok(Self { shutdown, thread })
+        Ok(Self {
+            shutdown,
+            pause_liveness: Some(pause_liveness),
+            thread,
+        })
+    }
+
+    /// Finish an in-flight liveness check and prevent new checks. Keep IPC open.
+    pub(crate) fn quiesce_liveness(&mut self) -> Result<()> {
+        if let Some(pause) = self.pause_liveness.take() {
+            let (ready, paused) = mpsc::sync_channel(1);
+            pause.send(ready).map_err(|_| {
+                anyhow::anyhow!("Menda service stopped before pausing liveness checks")
+            })?;
+            paused
+                .recv()
+                .context("Menda service did not finish its liveness check")?;
+        }
+        Ok(())
     }
 
     /// Disconnect clients and finish queued database work before releasing the lock.
@@ -65,11 +85,12 @@ async fn run(
     paths: AppPaths,
     ready: mpsc::SyncSender<()>,
     stop: oneshot::Receiver<()>,
+    pause: oneshot::Receiver<mpsc::SyncSender<()>>,
 ) -> Result<()> {
     // Lock before opening SQLite, removing sockets, or starting runtime services.
     let _owner = paths.lock()?;
     let (database, worker) = Database::start(paths.root.join("menda.db")).await?;
-    let result = serve(&paths, &database, ready, stop).await;
+    let result = serve(&paths, &database, ready, stop, pause).await;
     drop(database);
     worker.await.context("joining the Menda database worker")?;
     result
@@ -80,6 +101,7 @@ async fn serve(
     database: &Database,
     ready: mpsc::SyncSender<()>,
     mut stop: oneshot::Receiver<()>,
+    pause: oneshot::Receiver<mpsc::SyncSender<()>>,
 ) -> Result<()> {
     let listener = UnixListener::bind(paths.socket()).context("binding the Menda socket")?;
     std::fs::set_permissions(paths.socket(), std::fs::Permissions::from_mode(0o600))?;
@@ -88,7 +110,7 @@ async fn serve(
     let mut clients = JoinSet::new();
     // Poll the database check alongside socket I/O. Waiting for SQLite must not
     // stop the listener from accepting clients, even during reconciliation.
-    let liveness = reconcile_sessions(database, &changes);
+    let liveness = reconcile_sessions(database, &changes, pause);
     tokio::pin!(liveness);
     ready
         .send(())
@@ -127,12 +149,27 @@ async fn serve(
     result
 }
 
-async fn reconcile_sessions(database: &Database, changes: &broadcast::Sender<()>) -> Result<()> {
+async fn reconcile_sessions(
+    database: &Database,
+    changes: &broadcast::Sender<()>,
+    mut pause: oneshot::Receiver<mpsc::SyncSender<()>>,
+) -> Result<()> {
     let mut interval = tokio::time::interval(LIVENESS_INTERVAL);
     loop {
-        interval.tick().await;
-        if database.reconcile_interactive().await? {
-            let _ = changes.send(());
+        tokio::select! {
+            biased;
+            paused = &mut pause => {
+                // We reach this branch only after the previous database job finishes.
+                if let Ok(ready) = paused {
+                    let _ = ready.send(());
+                }
+                return std::future::pending().await;
+            }
+            _ = interval.tick() => match database.reconcile_interactive().await? {
+                Ok(true) => { let _ = changes.send(()); }
+                Ok(false) => {}
+                Err(fault) => eprintln!("menda: session liveness check failed: {}", fault.message),
+            },
         }
     }
 }
@@ -263,4 +300,4 @@ async fn connection(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

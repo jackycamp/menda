@@ -201,6 +201,11 @@ fn ipc_works_without_a_display() {
     let value: Value = serde_json::from_slice(frontend_stdout(&output.stdout)).expect("JSON reply");
     assert_eq!(value["kind"], "pong");
     assert_eq!(value["request_id"], "without-display");
+    assert_eq!(
+        value["pid"],
+        std::process::id(),
+        "the listener runs inside its owner"
+    );
     assert!(value.get("mode").is_none(), "{value}");
     daemon.stop();
 }
@@ -297,6 +302,7 @@ fn legacy_owner_fences_startup_before_database_and_socket_changes() {
     assert_eq!(inode(&paths.socket()), socket_inode);
 
     drop(old_socket);
+    FileExt::unlock(&legacy_lock).expect("release the fixture's legacy lock");
     drop(legacy_lock);
     fixture.start();
     assert_eq!(inode(&lock), lock_inode);
@@ -433,6 +439,91 @@ fn database_write_wait_does_not_block_async_ping_service() {
     let response = writer.receive();
     assert_eq!(response["kind"], "mutation", "{response}");
     daemon.stop();
+}
+
+#[test]
+fn sqlite_liveness_fault_keeps_the_same_listener_and_recovers() {
+    use std::process::{Command, Stdio};
+
+    let mut fixture = Daemon::new();
+    let log = fixture.directory.path().join("liveness.log");
+    fixture.start_worker_with_stderr(Stdio::from(
+        fs::File::create(&log).expect("create test log"),
+    ));
+    let mut client = fixture.client();
+    let owner = client.call(&request("ping", "before-maintenance"))["pid"].clone();
+    let saved = client.call(&create(&fixture, "liveness-task"));
+    let id = &saved["change"]["todo"]["id"];
+    let mut terminal_owner = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("start test-owned terminal owner");
+    let launch = client.call(&json!({
+        "version": PROTOCOL_VERSION,
+        "request_id": "before-fault",
+        "kind": "start_interactive",
+        "id": id,
+        "provider": "codex",
+        "owner_pid": terminal_owner.id(),
+    }));
+    assert_eq!(launch["kind"], "interactive_launch", "{launch}");
+    let external = rusqlite::Connection::open(fixture.directory.path().join("menda.db"))
+        .expect("open fixture database externally");
+    external
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("hold the SQLite writer lock");
+    drop(terminal_owner.stdin.take());
+    assert!(
+        terminal_owner
+            .wait()
+            .expect("reap fixture terminal owner")
+            .success()
+    );
+
+    let deadline = Instant::now() + crate::service::LIVENESS_INTERVAL * 2;
+    loop {
+        let log = fs::read_to_string(&log).expect("read service diagnostic");
+        if log.contains("session liveness check failed: database is locked") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the liveness job must hit SQLITE_BUSY: {log}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        fixture.client().call(&request("ping", "after-fault"))["pid"],
+        owner
+    );
+    external
+        .execute_batch("ROLLBACK")
+        .expect("release the SQLite writer lock");
+
+    let deadline = Instant::now() + crate::service::LIVENESS_INTERVAL * 2;
+    let execution = loop {
+        let reply = client.call(&json!({
+            "version": PROTOCOL_VERSION,
+            "request_id": "after-retry",
+            "kind": "get_execution",
+            "id": id,
+            "execution_id": launch["execution_id"],
+        }));
+        if reply["execution"]["phase"]["phase"] == "interrupted" {
+            break reply;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the same service must retry liveness: {reply}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(execution["execution"]["phase"]["stopped"], true);
+    assert_eq!(
+        fixture.client().call(&request("ping", "after-retry-owner"))["pid"],
+        owner
+    );
 }
 
 #[test]

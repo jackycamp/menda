@@ -266,13 +266,24 @@ impl eframe::App for NativeApp<'_> {
 
     fn on_exit(&mut self) {
         // On macOS, Quit runs this callback and does not return from the event loop.
-        let reports = self.app.terminals.close();
-        let stopped = self.service.take().map_or(Ok(()), LocalService::stop);
-        *self.shut_down = reports.and(stopped);
+        *self.shut_down = shut_down_window(self.service, || self.app.terminals.close());
         if let Err(error) = self.shut_down {
             eprintln!("menda: shutdown did not finish cleanly: {error:#}");
         }
     }
+}
+
+fn shut_down_window(
+    service: &mut Option<LocalService>,
+    close_terminals: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    // Do not mark closing terminals as interrupted while their final reports are pending.
+    let paused = service
+        .as_mut()
+        .map_or(Ok(()), LocalService::quiesce_liveness);
+    let reports = close_terminals();
+    let stopped = service.take().map_or(Ok(()), LocalService::stop);
+    paused.and(reports).and(stopped)
 }
 
 #[cfg(test)]

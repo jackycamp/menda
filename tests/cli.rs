@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn offline_task_reports_fail_without_output_or_application_data() {
     let directory = tempfile::tempdir().expect("isolated HOME");
+    let mailbox = tempfile::tempdir().expect("isolated, configured fallback mailbox");
     let run = "01900000-0000-7000-8000-000000000002";
     let socket = directory.path().join("missing.sock");
     let command = || {
@@ -19,6 +20,8 @@ fn offline_task_reports_fail_without_output_or_application_data() {
     };
     for kind in ["update", "blocked"] {
         let result = command()
+            .env("MENDA_REPORT_MAILBOX", mailbox.path())
+            .env("MENDA_REPORT_KEY", "isolated-mailbox-key")
             .args(["task", kind, "Should the choice be \"Ω\" or $default?"])
             .output()
             .expect("run task report command");
@@ -30,6 +33,11 @@ fn offline_task_reports_fail_without_output_or_application_data() {
             result.stderr
         );
     }
+    assert_eq!(
+        mailbox.path().read_dir().expect("inspect mailbox").count(),
+        0,
+        "an offline desktop must not queue any fallback reports"
+    );
     let result = command()
         .env_remove("MENDA_SOCKET")
         .args(["task", "update", "A result."])
