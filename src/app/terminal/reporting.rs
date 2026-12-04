@@ -4,12 +4,28 @@ use crate::ipc::{Operation, Request, ResponseBody, client};
 use crate::paths::AppPaths;
 use anyhow::Result;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(15);
 
-pub(super) type ReportTicket = mpsc::SyncSender<anyhow::Error>;
+#[derive(Clone)]
+pub(super) struct ReportTicket {
+    errors: mpsc::SyncSender<anyhow::Error>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl ReportTicket {
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn failed(&self, error: anyhow::Error) {
+        eprintln!("menda: terminal report failed: {error:#}");
+        let _ = self.errors.try_send(error);
+    }
+}
 
 /// Each pending launch and reporter holds a sender until it finishes writing.
 pub(super) struct ReportDrain {
@@ -19,7 +35,11 @@ pub(super) struct ReportDrain {
 
 impl ReportDrain {
     pub(super) fn new() -> Self {
-        let (ticket, finished) = mpsc::sync_channel(1);
+        let (errors, finished) = mpsc::sync_channel(1);
+        let ticket = ReportTicket {
+            errors,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
         Self { ticket, finished }
     }
 
@@ -28,14 +48,21 @@ impl ReportDrain {
     }
 
     pub(super) fn finish(self) -> Result<()> {
+        self.finish_within(SHUTDOWN_WAIT)
+    }
+
+    fn finish_within(self, wait: Duration) -> Result<()> {
+        let cancelled = Arc::clone(&self.ticket.cancelled);
         drop(self.ticket);
-        let deadline = Instant::now() + SHUTDOWN_WAIT;
+        let deadline = Instant::now() + wait;
         let mut first_error = None;
         loop {
-            match self
-                .finished
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            {
+            let received = deadline
+                .checked_duration_since(Instant::now())
+                .map_or(Err(mpsc::RecvTimeoutError::Timeout), |remaining| {
+                    self.finished.recv_timeout(remaining)
+                });
+            match received {
                 Ok(error) => {
                     first_error.get_or_insert(error);
                 }
@@ -43,6 +70,7 @@ impl ReportDrain {
                     return first_error.map_or(Ok(()), Err);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    cancelled.store(true, Ordering::Relaxed);
                     anyhow::bail!("Menda timed out while saving final terminal reports")
                 }
             }
@@ -81,28 +109,15 @@ impl Reporter {
         std::thread::Builder::new()
             .name("menda-terminal-reports".into())
             .spawn(move || {
-                let fail = |error| {
-                    eprintln!("menda: terminal report failed: {error:#}");
-                    let _ = ticket.try_send(error);
-                };
                 for () in rx {
-                    loop {
-                        let next = queue.lock().expect("terminal report queue").pop_front();
-                        let Some(PendingReport { operation, mailbox }) = next else {
-                            break;
-                        };
-                        if let Some(mailbox) = mailbox
-                            && let Err(error) = mailbox.finish()
-                        {
-                            fail(error);
-                        }
-                        if let Err(error) = deliver(
-                            &client::new_request(operation),
-                            |request| runtime.block_on(client::exchange_raw(&paths, request)),
-                            std::thread::sleep,
-                        ) {
-                            fail(error);
-                        }
+                    process_pending(
+                        &queue,
+                        &ticket,
+                        |request| runtime.block_on(client::exchange_raw(&paths, request)),
+                        std::thread::sleep,
+                    );
+                    if ticket.cancelled() {
+                        break;
                     }
                 }
             })?;
@@ -121,15 +136,44 @@ impl Reporter {
     }
 }
 
+fn process_pending(
+    queue: &Mutex<VecDeque<PendingReport>>,
+    ticket: &ReportTicket,
+    mut exchange: impl FnMut(&Request) -> Result<ResponseBody>,
+    mut wait: impl FnMut(Duration),
+) {
+    while !ticket.cancelled() {
+        let Some(PendingReport { operation, mailbox }) =
+            queue.lock().expect("terminal report queue").pop_front()
+        else {
+            return;
+        };
+        if let Some(mailbox) = mailbox
+            && let Err(error) = mailbox.finish()
+        {
+            ticket.failed(error);
+        }
+        if let Err(error) = deliver(
+            &client::new_request(operation),
+            &mut exchange,
+            &mut wait,
+            || ticket.cancelled(),
+        ) {
+            ticket.failed(error);
+        }
+    }
+}
+
 // Keep one request ID across lost replies, including a service reconnect. A terminal
 // exit can still correct a provisional interrupted status after reconnection.
 fn deliver(
     request: &Request,
     mut exchange: impl FnMut(&Request) -> Result<ResponseBody>,
     mut wait: impl FnMut(Duration),
+    cancelled: impl Fn() -> bool,
 ) -> Result<()> {
     let mut delay = Duration::from_millis(200);
-    loop {
+    while !cancelled() {
         match exchange(request) {
             Ok(ResponseBody::Error { code, message })
                 if code != "storage_error" && code != "registration_pending" =>
@@ -143,6 +187,7 @@ fn deliver(
             Ok(_) => return Ok(()),
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -225,10 +270,60 @@ mod tests {
                     }
                 },
                 |delay| elapsed += delay,
+                || false,
             )
             .expect("terminal report delivered after retries");
             assert!(elapsed > Duration::from_secs(30));
             assert_eq!(attempts, 15);
         }
+    }
+
+    #[test]
+    fn shutdown_timeout_cancels_retries_and_does_not_send_the_next_operation() {
+        let mut drain = Some(ReportDrain::new());
+        let ticket = drain.as_ref().expect("live report drain").ticket();
+        let start = Operation::InteractiveStarted {
+            execution_id: "run".into(),
+            pid: 42,
+        };
+        let exit = Operation::InteractiveExited {
+            execution_id: "run".into(),
+            exit_code: Some(0),
+        };
+        let queue = Mutex::new(VecDeque::from([start.clone(), exit.clone()].map(
+            |operation| PendingReport {
+                operation,
+                mailbox: None,
+            },
+        )));
+        let mut operations = Vec::new();
+
+        process_pending(
+            &queue,
+            &ticket,
+            |request| {
+                operations.push(request.operation.clone());
+                anyhow::bail!("fixture service unavailable");
+            },
+            |_| {
+                let error = drain
+                    .take()
+                    .expect("one retry wait before cancellation")
+                    .finish_within(Duration::ZERO)
+                    .expect_err("a blocked writer must time out");
+                assert!(error.to_string().contains("timed out"));
+            },
+        );
+
+        assert_eq!(operations, [start]);
+        assert_eq!(
+            queue
+                .into_inner()
+                .expect("report queue")
+                .pop_front()
+                .expect("undelivered exit")
+                .operation,
+            exit
+        );
     }
 }
