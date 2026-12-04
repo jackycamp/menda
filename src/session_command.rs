@@ -1,4 +1,4 @@
-//! Report an interactive provider signal to its owning daemon.
+//! Report an interactive provider signal to the Menda desktop.
 use crate::core::execution::Attention;
 use crate::core::task_report::{EXECUTION_ID_ENV, SOCKET_ENV};
 use crate::ipc::{Operation, client};

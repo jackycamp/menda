@@ -1,8 +1,5 @@
 use std::io::{self, BufRead, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -30,12 +27,12 @@ pub(crate) fn command(root: PathBuf) -> Result<()> {
     request
         .validate()
         .map_err(|error| anyhow::anyhow!("{}: {}", error.code, error.message))?;
-    let paths = AppPaths::prepare(&root)?;
+    let paths = AppPaths::client(&root)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let mut stream = connect_or_start(&paths).await?;
+        let mut stream = connect(&paths).await?;
         timeout(IO_TIMEOUT, stream.write_all(&frame)).await??;
         let mut reader = BufReader::new(stream);
         loop {
@@ -44,12 +41,12 @@ pub(crate) fn command(root: PathBuf) -> Result<()> {
             } else {
                 timeout(IO_TIMEOUT, read_frame(&mut reader, MAX_RESPONSE)).await??
             };
-            let frame = frame.context("daemon disconnected; reconnect with the last durable cursor and retry mutations with the same request_id")?;
+            let frame = frame.context("Menda disconnected; reconnect with the last durable cursor and retry mutations with the same request_id")?;
             let response: Response = serde_json::from_slice(&frame)?;
-            if response.version != VERSION || response.request_id != request.request_id { bail!("daemon protocol or request ID mismatch"); }
+            if response.version != VERSION || response.request_id != request.request_id { bail!("Menda protocol or request ID mismatch"); }
             io::stdout().lock().write_all(&frame)?;
             io::stdout().lock().flush()?;
-            if matches!(response.body, ResponseBody::Error { .. }) { bail!("daemon rejected the request; see JSON error response"); }
+            if matches!(response.body, ResponseBody::Error { .. }) { bail!("Menda rejected the request; see JSON error response"); }
             if !matches!(request.operation, Operation::Subscribe { .. }) { return Ok(()); }
         }
     })
@@ -67,84 +64,37 @@ async fn handshake(mut stream: UnixStream) -> Result<UnixStream> {
     let mut reader = BufReader::new(stream);
     let frame = timeout(IO_TIMEOUT, read_frame(&mut reader, MAX_RESPONSE))
         .await??
-        .context("daemon closed during handshake")?;
+        .context("Menda closed during handshake")?;
     let response: Response = serde_json::from_slice(&frame)?;
     anyhow::ensure!(
         response.version == VERSION,
-        "Restart mendad: incompatible daemon protocol (client {VERSION}, daemon {}). Build both binaries first. No second daemon was started.",
+        "incompatible Menda protocol (client {VERSION}, service {}). Quit the older Menda or mendad process and open the desktop with the same version as this client.",
         response.version
     );
     match response.body {
         ResponseBody::Pong { .. } if response.request_id == request.request_id => {
             Ok(reader.into_inner())
         }
-        _ => bail!(
-            "incompatible daemon handshake; restart the existing mendad after building both binaries; no second daemon was started"
-        ),
+        _ => bail!("unexpected handshake from the Menda service"),
     }
 }
 
-pub(crate) async fn connect_or_start(paths: &AppPaths) -> Result<UnixStream> {
+async fn connect(paths: &AppPaths) -> Result<UnixStream> {
     match UnixStream::connect(paths.socket()).await {
-        Ok(stream) => return handshake(stream).await,
+        Ok(stream) => handshake(stream).await,
         Err(error)
             if matches!(
                 error.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) => {}
-        Err(error) => return Err(error.into()),
-    }
-    spawn_daemon(paths)?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match UnixStream::connect(paths.socket()).await {
-            Ok(stream) => return handshake(stream).await,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) && Instant::now() < deadline =>
-            {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "daemon did not become ready; inspect {}",
-                        paths.root.join("logs/mendad.log").display()
-                    )
-                });
-            }
-        }
-    }
-}
-
-fn spawn_daemon(paths: &AppPaths) -> Result<()> {
-    let executable = std::env::current_exe()?.with_file_name("mendad");
-    let log_path = paths.root.join("logs/mendad.log");
-    drop(crate::paths::private_file(&log_path)?);
-    let log = std::fs::OpenOptions::new()
-        .append(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(&log_path)?;
-    let mut child = Command::new(&executable)
-        .arg("--data-dir")
-        .arg(&paths.root)
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(log))
-        .spawn()
-        .with_context(|| {
-            format!(
-                "starting {}; build/install both menda and mendad",
-                executable.display()
+            ) =>
+        {
+            bail!(
+                "Menda is not listening at {}. Open the Menda desktop for this data directory.",
+                paths.socket().display()
             )
-        })?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+        }
+        Err(error) => Err(error).context("connecting to the Menda desktop"),
+    }
 }
 
 pub(crate) fn data_directory(args: &[String]) -> Result<(PathBuf, &[String])> {
@@ -161,11 +111,6 @@ pub(crate) fn data_directory(args: &[String]) -> Result<(PathBuf, &[String])> {
     Ok((PathBuf::from(home).join(".menda"), args))
 }
 
-#[cfg(feature = "desktop")]
-async fn exchange(paths: &AppPaths, request: &Request) -> Result<Response> {
-    exchange_on(connect_or_start(paths).await?, request).await
-}
-
 async fn exchange_on(mut stream: UnixStream, request: &Request) -> Result<Response> {
     send(&mut stream, request).await?;
     let frame = timeout(
@@ -173,11 +118,11 @@ async fn exchange_on(mut stream: UnixStream, request: &Request) -> Result<Respon
         read_frame(&mut BufReader::new(stream), MAX_RESPONSE),
     )
     .await??
-    .context("daemon disconnected before reply")?;
+    .context("Menda disconnected before reply")?;
     let response: Response = serde_json::from_slice(&frame)?;
     anyhow::ensure!(
         response.version == VERSION && response.request_id == request.request_id,
-        "daemon response version or request ID mismatch"
+        "Menda response version or request ID mismatch"
     );
     Ok(response)
 }
@@ -198,31 +143,18 @@ pub(crate) async fn request(paths: &AppPaths, operation: Operation) -> Result<Re
 
 #[cfg(feature = "desktop")]
 pub(crate) async fn exchange_body(paths: &AppPaths, request: &Request) -> Result<ResponseBody> {
-    match exchange(paths, request).await?.body {
-        ResponseBody::Error { message, .. } => bail!("{message}"),
-        body => Ok(body),
-    }
-}
-
-/// Read from an existing daemon without creating one from a background viewer.
-#[cfg(feature = "desktop")]
-pub(crate) async fn request_existing(
-    paths: &AppPaths,
-    operation: Operation,
-) -> Result<ResponseBody> {
-    match exchange_existing(paths, &new_request(operation)).await? {
+    match exchange_raw(paths, request).await? {
         ResponseBody::Error { message, .. } => bail!("{message}"),
         body => Ok(body),
     }
 }
 
 #[cfg(feature = "desktop")]
-pub(crate) async fn exchange_existing(paths: &AppPaths, request: &Request) -> Result<ResponseBody> {
-    let stream = handshake(UnixStream::connect(paths.socket()).await?).await?;
-    Ok(exchange_on(stream, request).await?.body)
+pub(crate) async fn exchange_raw(paths: &AppPaths, request: &Request) -> Result<ResponseBody> {
+    Ok(exchange_on(connect(paths).await?, request).await?.body)
 }
 
-/// Read a daemon snapshot followed by its ordered event stream.
+/// Read the saved snapshot followed by its ordered event stream.
 #[cfg(feature = "desktop")]
 pub(crate) struct Subscription {
     reader: BufReader<UnixStream>,
@@ -231,9 +163,9 @@ pub(crate) struct Subscription {
 
 #[cfg(feature = "desktop")]
 impl Subscription {
-    /// Connect without starting a new daemon when an idle feed loses its connection.
+    /// Subscribe to the running desktop service.
     pub(crate) async fn open(paths: &AppPaths) -> Result<Self> {
-        let mut stream = handshake(UnixStream::connect(paths.socket()).await?).await?;
+        let mut stream = connect(paths).await?;
         let request = new_request(Operation::Subscribe { after: None });
         send(&mut stream, &request).await?;
         Ok(Self {
@@ -245,11 +177,11 @@ impl Subscription {
     pub(crate) async fn next(&mut self) -> Result<ResponseBody> {
         let frame = read_frame(&mut self.reader, MAX_RESPONSE)
             .await?
-            .context("daemon closed the subscription")?;
+            .context("Menda closed the subscription")?;
         let reply: Response = serde_json::from_slice(&frame)?;
         anyhow::ensure!(
             reply.version == VERSION && reply.request_id == self.request_id,
-            "daemon response version or request ID mismatch"
+            "Menda response version or request ID mismatch"
         );
         match reply.body {
             ResponseBody::Error { message, .. } => bail!("{message}"),
@@ -266,21 +198,21 @@ async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
     Ok(())
 }
 
-/// Send an operation from an agent session and wait for the daemon to acknowledge it.
-/// The daemon can acknowledge a provider event without changing state.
-/// Return an error if the daemon is unavailable.
+/// Send an operation from an agent session and wait for Menda to acknowledge it.
+/// Menda can acknowledge a provider event without changing state.
+/// Return an error if the Menda desktop is unavailable.
 pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<()> {
     let acknowledged = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(send_agent_operation(socket, operation))?;
     if !acknowledged {
-        bail!("Menda daemon is unavailable; nothing was saved");
+        bail!("Menda desktop is unavailable. Open Menda to send reports. Nothing was saved.");
     }
     Ok(())
 }
 
-/// Return false only when the daemon socket is unavailable before delivery.
+/// Return false only when the Menda socket is unavailable before delivery.
 async fn send_agent_operation(socket: &Path, operation: Operation) -> Result<bool> {
     let request = new_request(operation);
     match deliver(socket, &request).await? {
@@ -304,7 +236,7 @@ pub(super) enum Delivery {
 }
 
 /// A connect failure is safe to retry through another transport. After connect,
-/// any failure can mean that the daemon committed the request and lost its reply.
+/// any failure can mean that Menda committed the request and lost its reply.
 pub(super) async fn deliver(socket: &Path, request: &Request) -> Result<Delivery> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {

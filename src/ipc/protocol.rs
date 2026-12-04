@@ -1,13 +1,16 @@
 use serde::{Deserialize, Serialize};
 
-/// Version of the IPC protocol that the client and the daemon must share.
-pub const VERSION: u32 = 12;
+/// Version of the IPC protocol that the client and the desktop must share.
+pub const VERSION: u32 = 13;
 /// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
+#[cfg(any(feature = "desktop", test))]
 pub(crate) const EVENT_BATCH: usize = 64;
 
-pub(crate) use crate::core::models::{Project, Todo, TodoDraft, TodoStatus};
+#[cfg(any(feature = "desktop", test))]
+pub(crate) use crate::core::models::TodoStatus;
+pub(crate) use crate::core::models::{Project, Todo, TodoDraft};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Cursor {
@@ -161,6 +164,7 @@ pub(crate) enum Operation {
 }
 
 impl Operation {
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn is_mutation(&self) -> bool {
         matches!(
             self,
@@ -195,7 +199,7 @@ impl Request {
             return Err(Fault::new(
                 "incompatible_version",
                 format!(
-                    "protocol {} is unsupported; this daemon requires {VERSION}",
+                    "protocol {} is unsupported; Menda requires {VERSION}",
                     self.version
                 ),
             ));
@@ -221,6 +225,7 @@ pub(crate) struct Response {
     pub(crate) body: ResponseBody,
 }
 
+#[cfg(any(feature = "desktop", test))]
 impl Response {
     pub(crate) fn new(request_id: String, body: ResponseBody) -> Self {
         Self {
@@ -319,7 +324,6 @@ pub(crate) enum ResponseBody {
         cursor: Cursor,
         more: bool,
     },
-    Stopping,
     Error {
         code: String,
         message: String,
@@ -350,6 +354,7 @@ impl From<Fault> for ResponseBody {
     }
 }
 
+#[cfg(any(feature = "desktop", test))]
 impl From<rusqlite::Error> for Fault {
     fn from(error: rusqlite::Error) -> Self {
         Self::new("storage_error", error.to_string())

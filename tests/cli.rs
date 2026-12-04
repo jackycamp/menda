@@ -25,7 +25,7 @@ fn offline_task_reports_fail_without_output_or_application_data() {
         assert!(!result.status.success(), "{kind}");
         assert!(result.stdout.is_empty(), "no stdout record for {kind}");
         assert!(
-            String::from_utf8_lossy(&result.stderr).contains("Menda daemon is unavailable"),
+            String::from_utf8_lossy(&result.stderr).contains("Menda desktop is unavailable"),
             "{:?}",
             result.stderr
         );
@@ -46,7 +46,7 @@ fn offline_task_reports_fail_without_output_or_application_data() {
         assert!(!result.status.success());
         assert!(result.stdout.is_empty());
         assert!(
-            !String::from_utf8_lossy(&result.stderr).contains("daemon is unavailable"),
+            !String::from_utf8_lossy(&result.stderr).contains("desktop is unavailable"),
             "validation happens before delivery"
         );
     }
@@ -152,36 +152,38 @@ fn old_demo_flags_are_unlisted_and_do_not_open_the_desktop() {
 }
 
 #[test]
-fn invalid_daemon_args_do_not_start_it() {
-    let directory = tempfile::tempdir().expect("isolated data directory");
-    let data = directory.path().join("data");
-    for flag in ["--unknown", "--fixture-execution"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_mendad"))
-            .arg("--data-dir")
-            .arg(&data)
-            .arg(flag)
-            .current_dir(directory.path())
-            .env_remove("HOME")
-            .output()
-            .expect("run daemon with invalid arguments");
-        assert!(!output.status.success(), "{flag}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("usage: mendad"),
-            "{flag}"
-        );
-        assert!(!data.exists(), "no application state should be created");
-    }
-    let help = Command::new(env!("CARGO_BIN_EXE_mendad"))
-        .arg("--help")
-        .output()
-        .expect("daemon help");
-    assert!(help.status.success());
-    let help = String::from_utf8_lossy(&help.stdout);
-    assert!(!help.contains("--fixture-execution") && !help.contains("Run starts"));
+fn ipc_does_not_start_a_service() {
+    let directory = tempfile::Builder::new()
+        .prefix("menda-cli-")
+        .tempdir_in("/tmp")
+        .expect("isolated data directory");
+    let root = directory.path().join("data");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_menda"))
+        .arg("--data-dir")
+        .arg(&root)
+        .arg("ipc")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run IPC without a desktop");
+    writeln!(
+        child.stdin.take().expect("IPC stdin"),
+        "{{\"version\":{},\"request_id\":\"offline\",\"kind\":\"ping\"}}",
+        menda::PROTOCOL_VERSION
+    )
+    .expect("write a valid request");
+    let output = child.wait_with_output().expect("receive IPC error");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Open the Menda desktop"));
+    assert!(!root.exists(), "client created application state");
 }
 
 #[test]
-fn config_validate_reports_path_and_line_without_starting_a_daemon() {
+fn config_validate_reports_path_and_line_without_starting_a_service() {
     let directory = tempfile::tempdir().expect("isolated config");
     let path = directory.path().join("menda.conf");
     std::fs::write(&path, "# heading\nstep_timeout_seconds 0\n").expect("invalid config");
@@ -306,9 +308,9 @@ fn task_set_workflow_reads_one_bounded_strict_document() {
             .expect("send the plan document");
         child.wait_with_output().expect("read the plan result")
     };
-    // A valid document reaches delivery. The daemon tests cover the saved plan.
+    // A valid document reaches delivery. The service tests cover the saved plan.
     let unavailable = |result: &Output| {
-        String::from_utf8_lossy(&result.stderr).contains("Menda daemon is unavailable")
+        String::from_utf8_lossy(&result.stderr).contains("Menda desktop is unavailable")
     };
     for valid in [
         r#"{"steps":[{"id":"check","name":"Ω Review","depends_on":["run"]},{"id":"run","name":"Run checks"}]}"#,

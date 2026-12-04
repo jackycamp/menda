@@ -20,14 +20,27 @@ use self::terminal::Sessions;
 use crate::core::layout::{HexCell, in_bounds};
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::paths::AppPaths;
+use crate::service::LocalService;
 
 pub(super) fn run(root: PathBuf) -> Result<()> {
     let paths = AppPaths::prepare(&root)?;
-    let world = runtime()?.block_on(load(&paths))?;
-    run_window(Box::new(move |cc| {
-        let saved = SavedMap::new(paths, &cc.egui_ctx)?;
-        Ok(Box::new(App::new(Map::from_world(world), saved)))
-    }))
+    let mut service = Some(LocalService::start(paths.clone())?);
+    let mut shut_down = Ok(());
+    let window = runtime()
+        .and_then(|rt| rt.block_on(load(&paths)))
+        .and_then(|world| {
+            run_window(Box::new(|cc| {
+                let saved = SavedMap::new(paths, &cc.egui_ctx)?;
+                Ok(Box::new(NativeApp {
+                    app: App::new(Map::from_world(world), saved),
+                    service: &mut service,
+                    shut_down: &mut shut_down,
+                }))
+            }))
+        });
+    // Startup errors can return before the window receives its exit callback.
+    let stopped = service.map_or(Ok(()), LocalService::stop);
+    window.and(shut_down).and(stopped)
 }
 
 fn install_icon_font(ctx: &UiContext) {
@@ -240,9 +253,25 @@ impl App {
     }
 }
 
-impl eframe::App for App {
+struct NativeApp<'a> {
+    app: App,
+    service: &'a mut Option<LocalService>,
+    shut_down: &'a mut Result<()>,
+}
+
+impl eframe::App for NativeApp<'_> {
     fn update(&mut self, ctx: &UiContext, _: &mut eframe::Frame) {
-        self.draw(ctx);
+        self.app.draw(ctx);
+    }
+
+    fn on_exit(&mut self) {
+        // On macOS, Quit runs this callback and does not return from the event loop.
+        let reports = self.app.terminals.close();
+        let stopped = self.service.take().map_or(Ok(()), LocalService::stop);
+        *self.shut_down = reports.and(stopped);
+        if let Err(error) = self.shut_down {
+            eprintln!("menda: shutdown did not finish cleanly: {error:#}");
+        }
     }
 }
 

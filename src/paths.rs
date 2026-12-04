@@ -1,11 +1,15 @@
-//! Private application paths and OS-level daemon ownership.
+//! Private application paths and exclusive data-directory ownership.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::fs;
+#[cfg(any(feature = "desktop", test))]
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::MetadataExt;
+#[cfg(any(feature = "desktop", test))]
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+#[cfg(any(feature = "desktop", test))]
 use fs2::FileExt;
 
 #[derive(Clone, Debug)]
@@ -14,17 +18,15 @@ pub(crate) struct AppPaths {
 }
 
 impl AppPaths {
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn prepare(root: &Path) -> Result<Self> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(root)
             .with_context(|| format!("creating {}", root.display()))?;
-        private_metadata(root, true)?;
-        let paths = Self {
-            root: root.canonicalize()?,
-        };
-        for directory in ["run", "logs", "artifacts", "worktrees"] {
+        let paths = Self::existing(root)?;
+        for directory in ["run", "artifacts", "worktrees"] {
             let path = paths.root.join(directory);
             fs::DirBuilder::new()
                 .mode(0o700)
@@ -41,14 +43,45 @@ impl AppPaths {
         Ok(paths)
     }
 
+    fn existing(root: &Path) -> Result<Self> {
+        private_metadata(root, true)?;
+        Ok(Self {
+            root: root.canonicalize()?,
+        })
+    }
+
+    pub(crate) fn client(root: &Path) -> Result<Self> {
+        let paths = Self::existing(root).with_context(|| {
+            format!(
+                "cannot access {}. Open the Menda desktop for this data directory",
+                root.display()
+            )
+        })?;
+        // The socket may not be published yet. Do not create application state here.
+        match private_metadata(&paths.root.join("run"), true) {
+            Ok(()) => {}
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(paths)
+    }
+
     pub(crate) fn socket(&self) -> PathBuf {
         self.root.join("run/menda.sock")
     }
 
-    pub(crate) fn lock(&self) -> Result<DaemonGuard> {
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn lock(&self) -> Result<DataDirectoryLock> {
+        // Older mendad processes acquire this same persistent lock file.
         let lock = private_file(&self.root.join("run/mendad.lock"))?;
         lock.try_lock_exclusive()
-            .context("another daemon owns this data directory")?;
+            .with_context(|| format!(
+                "cannot lock {}. If another Menda window or an older mendad is running, close it and try again",
+                self.root.display()
+            ))?;
         let socket = self.socket();
         match fs::symlink_metadata(&socket) {
             Ok(meta) if meta.file_type().is_socket() => fs::remove_file(&socket)?,
@@ -56,14 +89,9 @@ impl AppPaths {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        let pid_path = self.root.join("run/mendad.pid");
-        let mut pid = private_file(&pid_path)?;
-        pid.set_len(0)?;
-        writeln!(pid, "{}", std::process::id())?;
-        Ok(DaemonGuard {
+        Ok(DataDirectoryLock {
             _lock: lock,
             socket,
-            pid_path,
         })
     }
 }
@@ -93,6 +121,7 @@ fn private_metadata(path: &Path, directory: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "desktop", test))]
 pub(crate) fn private_file(path: &Path) -> Result<File> {
     if fs::symlink_metadata(path).is_ok() {
         private_metadata(path, false)?;
@@ -109,17 +138,17 @@ pub(crate) fn private_file(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+#[cfg(any(feature = "desktop", test))]
 #[derive(Debug)]
-pub(crate) struct DaemonGuard {
+pub(crate) struct DataDirectoryLock {
     _lock: File,
     socket: PathBuf,
-    pid_path: PathBuf,
 }
 
-impl Drop for DaemonGuard {
+#[cfg(any(feature = "desktop", test))]
+impl Drop for DataDirectoryLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.socket);
-        let _ = fs::remove_file(&self.pid_path);
         // The persistent lock file must not be unlinked: its inode fences writers.
     }
 }

@@ -36,11 +36,12 @@ enum Reply {
 }
 
 #[cfg(any(feature = "desktop", test))]
-/// Dropping the handle stops the receiver after its current request.
+/// Dropping the handle stops the receiver. Finishing it accepts a final batch.
 pub(crate) struct Mailbox {
     path: PathBuf,
     pub(crate) key: String,
-    _owner: mpsc::Sender<()>,
+    owner: mpsc::Sender<()>,
+    worker: std::thread::JoinHandle<Result<()>>,
 }
 #[cfg(any(feature = "desktop", test))]
 impl Mailbox {
@@ -58,27 +59,43 @@ impl Mailbox {
         let key = uuid::Uuid::new_v4().simple().to_string();
         let receiver_key = key.clone();
         let (owner, stop) = mpsc::channel();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("menda-report-mailbox".into())
             .spawn(move || {
-                while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(POLL) {
+                let _root = root;
+                loop {
+                    let finished = match stop.recv_timeout(POLL) {
+                        Ok(()) => true,
+                        Err(mpsc::RecvTimeoutError::Timeout) => false,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                    };
                     if let Err(error) =
                         drain(&directory, &socket, &execution_id, &receiver_key, &runtime)
                     {
                         eprintln!("menda: report mailbox: {error:#}");
-                        break;
+                        return Err(error);
+                    }
+                    if finished {
+                        return Ok(());
                     }
                 }
-                drop(root);
             })?;
         Ok(Self {
             path,
             key,
-            _owner: owner,
+            owner,
+            worker,
         })
     }
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn finish(self) -> Result<()> {
+        let _ = self.owner.send(());
+        self.worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("Menda report mailbox worker panicked"))?
     }
 }
 
@@ -227,6 +244,73 @@ pub(super) async fn send(path: &OsStr, key: &str, request: &Request) -> Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finish_forwards_published_requests_before_the_mailbox_closes() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixListener;
+
+        let root = tempfile::tempdir_in("/tmp").expect("short isolated socket path");
+        let socket = root.path().join("menda.sock");
+        let listener = UnixListener::bind(&socket).expect("bind fixture report receiver");
+        // An accepted connection can queue its report while the test finishes the mailbox.
+        let peer = std::thread::spawn(move || {
+            listener.set_nonblocking(true).expect("bound receiver wait");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "the last report was not forwarded"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("could not accept the forwarded report: {error}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .expect("bound report read");
+            let mut frame = String::new();
+            BufReader::new(&stream)
+                .read_line(&mut frame)
+                .expect("read the report");
+            let request: Request = serde_json::from_str(&frame).expect("decode the report");
+            let reply = crate::ipc::Response::new(
+                request.request_id.clone(),
+                crate::ipc::ResponseBody::SessionEventIgnored,
+            );
+            writeln!(
+                stream,
+                "{}",
+                serde_json::to_string(&reply).expect("encode the reply")
+            )
+            .expect("acknowledge the report");
+            request
+        });
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let mailbox = Mailbox::start(socket, id.clone()).expect("start the isolated mailbox");
+        let request = client::new_request(Operation::ReportTask {
+            execution_id: id,
+            report: crate::core::task_report::Status::Update("Final report".into()).into(),
+        });
+        let dir = File::open(mailbox.path()).expect("open the report directory");
+        publish_signed(
+            &dir,
+            &format!("{}.request", request.request_id),
+            &request,
+            &mailbox.key,
+        )
+        .expect("publish a complete report before quit");
+        mailbox.finish().expect("drain the isolated mailbox");
+        let forwarded = peer.join().expect("report receiver finished");
+        assert_eq!(forwarded.request_id, request.request_id);
+        assert_eq!(forwarded.operation, request.operation);
+    }
+
     #[test]
     fn relay_only_forwards_its_own_reports() {
         let root = tempfile::tempdir().unwrap();
@@ -277,5 +361,6 @@ mod tests {
                 ))
                 .unwrap()
         );
+        mailbox.finish().expect("finish the isolated mailbox");
     }
 }

@@ -1,19 +1,23 @@
-//! Entry points for the desktop app, headless commands, and local daemon.
+//! Entry points for the Menda desktop and its command-line clients.
 
 #[cfg(feature = "desktop")]
 mod app;
 #[cfg(feature = "desktop")]
 pub use app::map;
+#[cfg(any(feature = "desktop", test))]
 mod checkout;
 mod config;
 mod core;
-mod daemon;
+#[cfg(any(feature = "desktop", test))]
 mod git;
 mod git_command;
 mod ipc;
+#[cfg(any(feature = "desktop", test))]
+mod service;
 pub use ipc::VERSION as PROTOCOL_VERSION;
 mod paths;
 mod session_command;
+#[cfg(any(feature = "desktop", test))]
 mod storage;
 mod task_command;
 mod worktrees;
@@ -35,11 +39,9 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
             #[cfg(feature = "desktop")]
             println!("Run menda without a command to open the saved desktop map.");
             #[cfg(not(feature = "desktop"))]
+            println!("This build provides command-line clients for the Menda desktop.");
             println!(
-                "This build does not include the desktop app. Headless commands remain available."
-            );
-            println!(
-                "IPC reads a versioned JSON request from stdin and starts the daemon if needed."
+                "IPC reads a versioned JSON request from stdin. Open the Menda desktop before sending requests."
             );
             ExitCode::SUCCESS
         }
@@ -83,28 +85,6 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
 #[cfg(not(feature = "desktop"))]
 fn desktop_unavailable() -> anyhow::Result<()> {
     anyhow::bail!("this build does not include the desktop app; use ipc or config validate")
-}
-
-/// Run the local daemon, which records tasks and the interactive sessions that the desktop opens.
-/// It uses the default data directory or the one that `--data-dir` selects.
-pub fn daemon(args: impl IntoIterator<Item = String>) -> ExitCode {
-    let args: Vec<_> = args.into_iter().collect();
-    if args == ["--help"] || args == ["-h"] {
-        println!(
-            "Usage: mendad [--data-dir ABSOLUTE_PATH]\n\nForeground local Todo daemon; default data directory: ~/.menda.\nIt records tasks and the interactive sessions that the desktop opens. Use Ctrl-C or an IPC shutdown request to stop."
-        );
-        return ExitCode::SUCCESS;
-    }
-    let result = (|| {
-        let (root, rest) = ipc::data_directory(&args)?;
-        anyhow::ensure!(rest.is_empty(), "usage: mendad [--data-dir ABSOLUTE_PATH]");
-        let paths = paths::AppPaths::prepare(&root)?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        runtime.block_on(daemon::run(paths))
-    })();
-    report("mendad", result)
 }
 
 fn report(command: &str, result: anyhow::Result<()>) -> ExitCode {

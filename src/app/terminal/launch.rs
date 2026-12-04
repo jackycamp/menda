@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use super::reporting::{ReportTicket, Reporter};
 use crate::core::settings::Provider;
 use crate::core::task_output::Output;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -17,20 +18,31 @@ pub(super) struct Launch {
 }
 
 impl Launch {
-    pub(super) fn manual(id: String, provider: Provider, paths: AppPaths) -> Result<Self> {
-        Self::interactive(id, provider, None, paths)
+    pub(super) fn manual(
+        id: String,
+        provider: Provider,
+        paths: AppPaths,
+        reports: ReportTicket,
+    ) -> Result<Self> {
+        Self::interactive(id, provider, None, paths, reports)
     }
-    /// Resume a closed session. The daemon uses the provider saved with that session.
-    pub(super) fn resume(id: String, execution_id: String, paths: AppPaths) -> Result<Self> {
-        Self::interactive(id, Provider::Codex, Some(execution_id), paths)
+    /// Resume a closed session. Menda uses the provider saved with that session.
+    pub(super) fn resume(
+        id: String,
+        execution_id: String,
+        paths: AppPaths,
+        reports: ReportTicket,
+    ) -> Result<Self> {
+        Self::interactive(id, Provider::Codex, Some(execution_id), paths, reports)
     }
     fn interactive(
         id: String,
         provider: Provider,
         parent_execution_id: Option<String>,
         paths: AppPaths,
+        reports: ReportTicket,
     ) -> Result<Self> {
-        let reports = super::reporting::Reporter::start(paths.clone())?;
+        let reports = Reporter::start(paths.clone(), reports)?;
         let resume = parent_execution_id.is_some();
         let ResponseBody::InteractiveLaunch {
             provider,
@@ -38,7 +50,7 @@ impl Launch {
             session_id,
             directory,
             command,
-        } = crate::app::runtime()?.block_on(client::request_existing(
+        } = crate::app::runtime()?.block_on(client::request(
             &paths,
             Operation::StartInteractive {
                 id,
@@ -105,7 +117,7 @@ impl Launch {
 
     pub(super) fn file(id: String, output_id: i64, paths: AppPaths) -> Result<Self> {
         let ResponseBody::TaskOutput { output } = crate::app::runtime()?.block_on(
-            client::request_existing(&paths, Operation::GetTaskOutput { id, output_id }),
+            client::request(&paths, Operation::GetTaskOutput { id, output_id }),
         )?
         else {
             bail!("Expected the saved task output.");
@@ -147,7 +159,7 @@ pub(super) struct InteractiveSession {
     pub(super) id: String,
     pub(super) provider: Provider,
     pub(super) mailbox: Option<crate::ipc::mailbox::Mailbox>,
-    reports: super::reporting::Reporter,
+    reports: Reporter,
     pub(super) exit_code: Option<i32>,
 }
 impl InteractiveSession {
@@ -168,10 +180,13 @@ impl InteractiveSession {
 }
 impl Drop for InteractiveSession {
     fn drop(&mut self) {
-        self.reports.send(Operation::InteractiveExited {
-            execution_id: self.id.clone(),
-            exit_code: self.exit_code,
-        });
+        self.reports.send_with_mailbox(
+            Operation::InteractiveExited {
+                execution_id: self.id.clone(),
+                exit_code: self.exit_code,
+            },
+            self.mailbox.take(),
+        );
     }
 }
 
@@ -216,7 +231,7 @@ mod tests {
                                 Operation::InteractiveExited { .. }
                             ));
                         }
-                        ResponseBody::Stopping
+                        ResponseBody::SessionEventIgnored
                     };
                     writeln!(
                         stream.get_mut(),
@@ -227,7 +242,11 @@ mod tests {
                 }
             }
         });
-        let reports = super::super::reporting::Reporter::start(paths.clone()).unwrap();
+        let reports = Reporter::start(
+            paths.clone(),
+            super::super::reporting::ReportDrain::new().ticket(),
+        )
+        .unwrap();
         let session = InteractiveSession {
             settings: None,
             paths,

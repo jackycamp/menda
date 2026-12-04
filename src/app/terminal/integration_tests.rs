@@ -1,7 +1,6 @@
 //! Exercise the desktop terminal against a real daemon and local test programs.
 
 use std::os::unix::fs::PermissionsExt;
-use std::thread::JoinHandle;
 
 use rustix::process::{Pid, test_kill_process};
 
@@ -13,7 +12,7 @@ struct Fixture {
     repo: PathBuf,
     paths: AppPaths,
     rt: tokio::runtime::Runtime,
-    daemon: Option<JoinHandle<Result<()>>>,
+    daemon: Option<LocalService>,
 }
 
 impl Fixture {
@@ -35,7 +34,7 @@ impl Fixture {
             ),
         )
         .expect("fixture agent commands");
-        let daemon = fixture_daemon(paths.clone());
+        let daemon = fixture_service(paths.clone());
         Self {
             _directory: directory,
             repo,
@@ -94,18 +93,14 @@ impl Fixture {
 
     /// Stop the daemon, change its database directly, and start it again.
     fn restart_with(&mut self, seed: impl FnOnce(&rusqlite::Connection)) {
-        self.request(Operation::Shutdown);
-        if let Some(daemon) = self.daemon.take() {
-            daemon
-                .join()
-                .expect("fixture daemon thread")
-                .expect("fixture daemon stopped cleanly");
+        if let Some(service) = self.daemon.take() {
+            service.stop().expect("stop isolated local service");
         }
         let connection =
             rusqlite::Connection::open(self.paths.root.join("menda.db")).expect("fixture database");
         seed(&connection);
         drop(connection);
-        self.daemon = Some(fixture_daemon(self.paths.clone()));
+        self.daemon = Some(fixture_service(self.paths.clone()));
     }
 
     fn registered(&self, task_id: &str, execution_id: &str) -> bool {
@@ -133,14 +128,8 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        // On an assertion failure, clean up the daemon without replacing the original failure.
-        let reply = self
-            .rt
-            .block_on(client::request(&self.paths, Operation::Shutdown));
-        if reply.is_ok()
-            && let Some(daemon) = self.daemon.take()
-        {
-            let _ = daemon.join();
+        if let Some(service) = self.daemon.take() {
+            let _ = service.stop();
         }
     }
 }
@@ -350,6 +339,59 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
             .iter()
             .all(|run| run.interactive() && run.phase.stopped() && run.process.is_some())
     );
+}
+
+#[test]
+fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
+    let mut fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Save on quit");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Save on quit");
+    wait_card(&ctx, &mut app, "Open Codex");
+
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(&ctx, &mut app, "opening Codex", |app| {
+        manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
+    });
+    let codex = fixture.pid("codex-manual");
+    click(&ctx, &mut app, "Hide");
+    assert!(test_kill_process(codex).is_ok(), "Hide keeps Codex alive");
+    let card = frame(&ctx, &mut app, Vec::new());
+    click_before_next_frame(&ctx, &mut app, text_position(&card, "Open Claude Code"));
+    // The click queues a launch. Quit before the next frame can start its PTY.
+    let mut shut_down = Ok(());
+    eframe::App::on_exit(&mut NativeApp {
+        app,
+        service: &mut fixture.daemon,
+        shut_down: &mut shut_down,
+    });
+    shut_down.expect("drain final terminal reports and stop the service");
+    assert!(!fixture.paths.socket().exists(), "Quit removes the socket");
+    assert_eq!(test_kill_process(codex), Err(rustix::io::Errno::SRCH));
+    assert!(!fixture.repo.join("claude-manual.pid").exists());
+
+    fixture.restart_with(|database| {
+        let exits: i64 = database
+            .query_row(
+                "SELECT count(*) FROM events WHERE workstream_id=?1 AND event_type='InteractiveExited'",
+                [&task.id],
+                |row| row.get(0),
+            )
+            .expect("read exit events after a clean shutdown");
+        assert_eq!(exits, 2, "both exits must be saved before restart can reconcile them");
+    });
+    let ResponseBody::Executions { executions, .. } = fixture.request(Operation::GetExecutions {
+        id: task.id,
+        after: None,
+    }) else {
+        panic!("expected saved session history");
+    };
+    assert_eq!(executions.len(), 2);
+    assert!(executions.iter().all(|execution| matches!(
+        execution.phase,
+        crate::core::execution::Phase::Finished { stopped: true, .. }
+    )));
 }
 
 #[test]

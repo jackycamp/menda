@@ -1,4 +1,4 @@
-//! Interactive executions are owned by a desktop PTY. The daemon only observes their lifetime.
+//! Interactive executions are owned by a desktop PTY. The local service only observes their lifetime.
 use super::{load, persist, task_workspace, timestamp, todo};
 use crate::core::execution::{Execution, Kind, Lead, Phase, ProcessIdentity, Spec};
 use crate::core::settings::Provider;

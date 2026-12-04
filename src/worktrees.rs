@@ -3,14 +3,23 @@
 #[cfg(test)]
 pub(crate) mod test_fixture;
 
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(any(feature = "desktop", test))]
+use std::fs::OpenOptions;
+#[cfg(any(feature = "desktop", test))]
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
+#[cfg(any(feature = "desktop", test))]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+#[cfg(any(feature = "desktop", test))]
 use serde::{Deserialize, Serialize};
 
-use crate::core::workspace::{Identity, Managed, Owned};
+use crate::core::workspace::Identity;
+#[cfg(any(feature = "desktop", test))]
+use crate::core::workspace::{Managed, Owned};
+#[cfg(any(feature = "desktop", test))]
 use crate::git_command as git;
 use crate::ipc::Fault;
 
@@ -30,6 +39,7 @@ pub(crate) fn identity(path: &Path) -> Result<Identity, Fault> {
     })
 }
 
+#[cfg(any(feature = "desktop", test))]
 pub(crate) fn repository(source: &Path) -> Result<Identity, Fault> {
     identity(Path::new(&git::text(
         source,
@@ -37,6 +47,7 @@ pub(crate) fn repository(source: &Path) -> Result<Identity, Fault> {
     )?))
 }
 
+#[cfg(any(feature = "desktop", test))]
 pub(crate) fn commit(source: &Path, base: &str) -> Result<String, Fault> {
     git::text(
         source,
@@ -49,16 +60,20 @@ pub(crate) fn commit(source: &Path, base: &str) -> Result<String, Fault> {
     )
 }
 
+#[cfg(any(feature = "desktop", test))]
 fn token_ref(managed: &Managed) -> String {
     format!("refs/menda/ownership/{}", managed.token)
 }
+#[cfg(any(feature = "desktop", test))]
 fn branch_ref(managed: &Managed) -> String {
     format!("refs/heads/{}", managed.branch)
 }
+#[cfg(any(feature = "desktop", test))]
 fn lock_reason(managed: &Managed) -> String {
     format!("menda:{}:{}", managed.owner, managed.token)
 }
 
+#[cfg(any(feature = "desktop", test))]
 /// Inspect provenance and native Git identity. This function never changes Git or files.
 pub(crate) fn reconcile(managed: &Managed) -> Result<Owned, Fault> {
     let owned = inspect_ownership(managed)?;
@@ -85,6 +100,7 @@ pub(crate) fn reconcile(managed: &Managed) -> Result<Owned, Fault> {
     Ok(owned)
 }
 
+#[cfg(any(feature = "desktop", test))]
 #[derive(Debug, Deserialize, Serialize)]
 struct Completion {
     token: String,
@@ -92,6 +108,7 @@ struct Completion {
     owned: Owned,
 }
 
+#[cfg(any(feature = "desktop", test))]
 fn inspect_ownership(managed: &Managed) -> Result<Owned, Fault> {
     if repository(&managed.source)? != managed.repository {
         return Err(fault(
@@ -168,6 +185,7 @@ fn inspect_ownership(managed: &Managed) -> Result<Owned, Fault> {
     })
 }
 
+#[cfg(any(feature = "desktop", test))]
 fn private_directory(path: &Path) -> Result<(), Fault> {
     let metadata = fs::symlink_metadata(path).map_err(io)?;
     if !metadata.is_dir()
@@ -181,6 +199,7 @@ fn private_directory(path: &Path) -> Result<(), Fault> {
     }
     Ok(())
 }
+#[cfg(any(feature = "desktop", test))]
 fn metadata_text(path: &Path) -> Result<String, Fault> {
     let mut file = OpenOptions::new()
         .read(true)

@@ -180,7 +180,7 @@ impl Card {
         let pending = self.command.is_some();
         let ready = connected && !pending;
         if !connected {
-            ui.label("Waiting for the daemon.");
+            ui.label("Waiting for saved task data.");
         }
         if let Some(error) = self.errors.get(id) {
             ui.colored_label(egui::Color32::LIGHT_RED, error);

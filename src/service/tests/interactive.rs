@@ -1,15 +1,12 @@
 //! Exercise interactive sessions and agent reports through the daemon and the report CLI.
 
-#[allow(dead_code)] // Each integration binary uses a different subset of the shared harness.
-mod support;
-
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use super::support::{Daemon, PROTOCOL_VERSION, frontend_child, frontend_stdout, request};
 use serde_json::{Value, json};
-use support::{Daemon, PROTOCOL_VERSION, request};
 
 /// A run ID that no task owns.
 const FOREIGN_RUN: &str = "00000000-0000-0000-0000-000000000000";
@@ -131,10 +128,8 @@ fn report_in(
     cwd: Option<&Path>,
 ) -> Output {
     use std::io::Write;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_menda"));
+    let mut command = frontend_child(std::iter::once("task").chain(args.iter().copied()));
     command
-        .arg("task")
-        .args(args)
         .env("MENDA_EXECUTION_ID", execution_id)
         .env("MENDA_SOCKET", daemon.socket())
         .env_remove("MENDA_REPORT_MAILBOX")
@@ -161,13 +156,16 @@ fn report(daemon: &Daemon, execution_id: &str, args: &[&str]) {
         "{args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.stdout.is_empty(), "{args:?} wrote to stdout");
+    assert!(
+        frontend_stdout(&output.stdout).is_empty(),
+        "{args:?} wrote to stdout"
+    );
 }
 
 fn rejected(output: &Output, case: &str) {
     assert!(!output.status.success(), "{case} was accepted");
     assert!(
-        output.stdout.is_empty(),
+        frontend_stdout(&output.stdout).is_empty(),
         "{case}: rejections cannot fall back to stdout"
     );
 }
@@ -422,7 +420,11 @@ fn output_reports_save_paged_task_results_from_the_actual_worktree() {
     daemon.stop();
 }
 
-fn workflow_events(subscriber: &mut support::Client, task: &Value, count: usize) -> Vec<i64> {
+fn workflow_events(
+    subscriber: &mut super::support::Client,
+    task: &Value,
+    count: usize,
+) -> Vec<i64> {
     let mut ids = Vec::new();
     while ids.len() < count {
         let response = subscriber.receive();
@@ -689,7 +691,7 @@ fn session_history_is_paged_and_exact_records_stay_readable() {
         close_session(&daemon, &session, &format!("session-{index}"));
         history.push(Value::String(session));
     }
-    let snapshot = daemon.client().call(&support::request("snapshot", "after"));
+    let snapshot = daemon.client().call(&request("snapshot", "after"));
     let saved = snapshot["todos"]
         .as_array()
         .expect("saved tasks")
@@ -741,8 +743,7 @@ fn early_interactive_report_waits_for_process_registration() {
     let task = create(&daemon, "Register the terminal", [0, 0]);
     let launch=daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"start_interactive","request_id":"launch","id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
     let id = launch["execution_id"].as_str().unwrap();
-    let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_menda"))
-        .args(["task", "update", "Ready"])
+    let mut cli = frontend_child(["task", "update", "Ready"])
         .env("MENDA_EXECUTION_ID", id)
         .env(
             "MENDA_SOCKET",
@@ -792,8 +793,7 @@ fn provider_hook_command_updates_the_interactive_session() {
         .expect("interactive execution");
     daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"interactive_started","request_id":"registered","execution_id":id,"pid":std::process::id()}));
     for state in ["working", "waiting", "idle"] {
-        let reply = std::process::Command::new(env!("CARGO_BIN_EXE_menda"))
-            .args(["session", "event", state])
+        let reply = frontend_child(["session", "event", state])
             .env("MENDA_EXECUTION_ID", id)
             .env(
                 "MENDA_SOCKET",
@@ -802,24 +802,23 @@ fn provider_hook_command_updates_the_interactive_session() {
             .output()
             .unwrap();
         assert!(reply.status.success(), "{:?}", reply.stderr);
-        assert!(reply.stdout.is_empty());
+        assert!(frontend_stdout(&reply.stdout).is_empty());
         assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], state);
     }
     let lead = uuid::Uuid::new_v4().to_string();
     let background = uuid::Uuid::new_v4().to_string();
     let signal = |args: &[&str], stdin: &str, expected: &str| {
         use std::io::Write;
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_menda"))
-            .args(["session", "event"])
-            .args(args)
-            .env("MENDA_EXECUTION_ID", id)
-            .env(
-                "MENDA_SOCKET",
-                daemon.directory.path().join("run/menda.sock"),
-            )
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child =
+            frontend_child(["session", "event"].into_iter().chain(args.iter().copied()))
+                .env("MENDA_EXECUTION_ID", id)
+                .env(
+                    "MENDA_SOCKET",
+                    daemon.directory.path().join("run/menda.sock"),
+                )
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
         child
             .stdin
             .take()

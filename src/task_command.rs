@@ -1,4 +1,4 @@
-//! Agent-facing report commands. Each report goes to the session's daemon or fails.
+//! Agent-facing report commands. Each report goes to the Menda desktop or fails.
 
 use std::io::Read;
 use std::num::NonZeroU32;

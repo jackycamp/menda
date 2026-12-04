@@ -1,11 +1,15 @@
 use std::io;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+#[cfg(any(feature = "desktop", test))]
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+#[cfg(any(feature = "desktop", test))]
 use super::protocol::{MAX_RESPONSE, Response};
 
 pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(any(feature = "desktop", test))]
 pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) async fn read_frame<R: AsyncBufRead + Unpin>(
@@ -41,6 +45,7 @@ pub(crate) async fn read_frame<R: AsyncBufRead + Unpin>(
     }
 }
 
+#[cfg(any(feature = "desktop", test))]
 pub(crate) async fn write_response<W: AsyncWrite + Unpin>(
     writer: &mut W,
     response: &Response,

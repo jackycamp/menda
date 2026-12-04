@@ -402,10 +402,10 @@ pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Saved
         bail!("unexpected reply when checking desktop task support");
     };
     if cell.is_some() && !desktop_task_placement {
-        bail!("Restart mendad with the new build before creating projects or tasks.");
+        bail!("Restart Menda with the new build before creating projects or tasks.");
     }
     if needs_title_support && !desktop_task_titles {
-        bail!("Restart mendad with the new build to generate or rename task titles.");
+        bail!("Restart Menda with the new build to generate or rename task titles.");
     }
 
     let reply = client::exchange_body(paths, submission).await?;
@@ -563,7 +563,7 @@ mod tests {
                 panic!("old daemon cannot create an exact task");
             };
             assert!(
-                error.to_string().contains("Restart mendad"),
+                error.to_string().contains("Restart Menda"),
                 "unexpected form error: {error:#}"
             );
         });
