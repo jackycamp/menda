@@ -236,7 +236,7 @@ impl Sessions {
         }
     }
 
-    pub(super) fn task_button(
+    pub(super) fn resume_button(
         &mut self,
         ui: &mut Ui,
         task: &str,
@@ -281,39 +281,38 @@ impl Sessions {
             .slots
             .iter()
             .filter_map(|(key, slot)| {
-                let Target::Resume(run) = &key.target else {
+                let Target::Resume(session) = &key.target else {
                     return None;
                 };
-                (key.task == task
-                    && matches!(slot, Slot::Open(session) if !session.terminal.ended()))
-                .then_some((run, key))
+                (key.task == task && matches!(slot, Slot::Open(open) if !open.terminal.ended()))
+                    .then_some((session, key))
             })
             .collect();
         if live.is_empty() {
             return false;
         }
-        live.sort_unstable_by_key(|(run, _)| *run);
+        live.sort_unstable_by_key(|(session, _)| *session);
         let mut show = None;
         let mut close = None;
         egui::CollapsingHeader::new("Earlier terminals")
             .id_salt(task)
             .default_open(true)
             .show(ui, |ui| {
-                for (run, key) in live {
-                    ui.push_id(run, |ui| {
-                        let short_id: String = run.chars().take(8).collect();
+                for (session, key) in live {
+                    ui.push_id(session, |ui| {
+                        let short_id: String = session.chars().take(8).collect();
                         ui.label(format!("Session {short_id}"));
                         ui.horizontal(|ui| {
                             if ui
                                 .button("Show earlier terminal")
-                                .on_hover_text(run)
+                                .on_hover_text(session)
                                 .clicked()
                             {
                                 show = Some(key.clone());
                             }
                             if ui
                                 .button("Close earlier terminal")
-                                .on_hover_text(run)
+                                .on_hover_text(session)
                                 .clicked()
                             {
                                 close = Some(key.clone());

@@ -75,11 +75,7 @@ async fn handshake(mut stream: UnixStream) -> Result<UnixStream> {
         response.version
     );
     match response.body {
-        ResponseBody::Pong { mode, .. }
-            if mode == crate::core::models::ExecutionMode::Preparation
-                && response.version == VERSION
-                && response.request_id == request.request_id =>
-        {
+        ResponseBody::Pong { .. } if response.request_id == request.request_id => {
             Ok(reader.into_inner())
         }
         _ => bail!(

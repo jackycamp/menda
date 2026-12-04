@@ -294,7 +294,6 @@ pub(crate) enum ResponseBody {
     },
     Pong {
         pid: u32,
-        mode: crate::core::models::ExecutionMode,
     },
     Mutation {
         change: Box<Change>,

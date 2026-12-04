@@ -200,7 +200,8 @@ fn ipc_works_without_a_display() {
     );
     let value: Value = serde_json::from_slice(&output.stdout).expect("JSON reply");
     assert_eq!(value["kind"], "pong");
-    assert_eq!(value["mode"], "preparation");
+    assert_eq!(value["request_id"], "without-display");
+    assert!(value.get("mode").is_none(), "{value}");
     daemon.stop();
 }
 
@@ -394,7 +395,7 @@ fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
         writeln!(
             stream,
             "{}",
-            json!({"version":request["version"].as_u64().expect("client protocol")+1,"request_id":request["request_id"],"mode":"preparation","kind":"pong","pid":123})
+            json!({"version":request["version"].as_u64().expect("client protocol")+1,"request_id":request["request_id"],"kind":"pong","pid":123})
         )
         .expect("incompatible reply");
     });

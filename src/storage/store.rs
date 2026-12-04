@@ -48,7 +48,6 @@ pub(super) struct Store {
 
 impl Store {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        let mode = ExecutionMode::Preparation;
         drop(crate::paths::private_file(path)?);
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
@@ -239,7 +238,7 @@ impl Store {
         connection.execute(
             "INSERT INTO metadata(key,value) VALUES('execution_mode',?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
-            [serde_json::to_string(&mode)?],
+            [serde_json::to_string(&ExecutionMode::Preparation)?],
         )?;
         let config =
             crate::config::Config::load_or_create(path.parent().unwrap_or(Path::new(".")))?;

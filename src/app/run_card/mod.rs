@@ -289,7 +289,7 @@ fn monitoring(
             };
             let short_id: String = session.id.chars().take(8).collect();
             let label = format!("Resume {provider} session {short_id}");
-            terminals.task_button(ui, id, &session.id, paths, title, &label);
+            terminals.resume_button(ui, id, &session.id, paths, title, &label);
             drawn = true;
         }
     }

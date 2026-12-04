@@ -476,7 +476,6 @@ mod tests {
             ping.request_id,
             ResponseBody::Pong {
                 pid: std::process::id(),
-                mode: crate::core::models::ExecutionMode::Preparation,
             },
         );
         write_response(&mut writer, &pong)

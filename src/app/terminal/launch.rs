@@ -200,10 +200,7 @@ mod tests {
                     stream.read_line(&mut line).unwrap();
                     let request: Request = serde_json::from_str(&line).unwrap();
                     let reply = if handshake {
-                        ResponseBody::Pong {
-                            pid: 1,
-                            mode: crate::core::models::ExecutionMode::Preparation,
-                        }
+                        ResponseBody::Pong { pid: 1 }
                     } else {
                         if index == 0 {
                             assert!(matches!(

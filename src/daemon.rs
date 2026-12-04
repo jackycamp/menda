@@ -64,7 +64,6 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
     // Disconnect clients, then drain any already accepted database work before
     // releasing ownership.
     drop(listener);
-    let _ = stop_sender.send(true);
     clients.abort_all();
     while clients.join_next().await.is_some() {}
     drop(database);
@@ -132,7 +131,6 @@ async fn connection(
                         request.request_id,
                         ResponseBody::Pong {
                             pid: std::process::id(),
-                            mode: crate::core::models::ExecutionMode::Preparation,
                         },
                     ),
                 )

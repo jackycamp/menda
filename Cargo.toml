@@ -3,13 +3,13 @@ name = "menda"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Desktop map and local supervision for coding workstreams"
+description = "Desktop map and interactive agent sessions for coding workstreams"
 license = "MIT"
 default-run = "menda"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:alacritty_terminal", "dep:eframe", "dep:egui-phosphor"]
+desktop = ["dep:alacritty_terminal", "dep:eframe", "dep:egui-phosphor", "dep:tempfile"]
 
 [[example]]
 name = "simple_map"
@@ -33,10 +33,12 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 rustix = { version = "1", features = ["process", "fs", "event"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = { version = "3", optional = true }
 tokio = { version = "1", features = ["rt", "net", "io-util", "signal", "sync", "time", "macros"] }
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 
+[dev-dependencies]
 tempfile = "3"
 
 [lints.rust]
