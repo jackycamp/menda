@@ -1,4 +1,4 @@
-//! Tabs for the selected task: prompt and run controls, sessions and plan, outputs, and deletion.
+//! Tabs for the selected task: launchers, sessions and plan, outputs, and deletion.
 
 mod plan;
 mod reported;
@@ -10,7 +10,6 @@ use anyhow::{Result, bail};
 use eframe::egui::{self, Ui};
 use egui_phosphor::regular;
 
-use crate::core::execution::{Kind, Summary};
 use crate::core::settings::Provider;
 use crate::ipc::{Operation, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
@@ -21,7 +20,6 @@ use super::terminal::Sessions;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct State {
     pub revision: i64,
-    pub latest: Option<Summary>,
     pub latest_step_event_id: Option<i64>,
     pub latest_workflow_id: Option<i64>,
     pub sessions: Vec<crate::core::execution::SessionStatus>,
@@ -36,29 +34,13 @@ impl State {
             latest_workflow_id: task.latest_workflow_id,
             sessions: task.sessions.clone(),
             latest_output_id: task.latest_output_id,
-            latest: task
-                .latest_run
-                .clone()
-                .or_else(|| task.execution.as_ref().and_then(Summary::from_run)),
         }
     }
 }
 
-#[derive(Default)]
-struct Draft {
-    prompt: String,
-    error: Option<String>,
-}
-
-enum Reply {
-    Saved(State),
-    Deleted,
-}
-
 struct Command {
     task_id: String,
-    clear_prompt: bool,
-    reply: mpsc::Receiver<Result<Reply>>,
+    reply: mpsc::Receiver<Result<()>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,7 +81,7 @@ impl Tab {
 
 #[derive(Default)]
 pub(super) struct Card {
-    drafts: HashMap<String, Draft>,
+    errors: HashMap<String, String>,
     state: Option<(String, State)>,
     command: Option<Command>,
     reported: Option<reported::Results>,
@@ -116,13 +98,13 @@ impl Card {
             Ok(reply) => reply,
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(anyhow::anyhow!("Run command worker stopped."))
+                Err(anyhow::anyhow!("Task deletion worker stopped."))
             }
         };
         let command = self.command.take()?;
         match reply {
-            Ok(Reply::Deleted) => {
-                self.drafts.remove(&command.task_id);
+            Ok(()) => {
+                self.errors.remove(&command.task_id);
                 if self
                     .state
                     .as_ref()
@@ -130,25 +112,13 @@ impl Card {
                 {
                     self.state = None;
                 }
-                return Some(command.task_id);
-            }
-            Ok(Reply::Saved(state)) => {
-                let draft = self.drafts.entry(command.task_id.clone()).or_default();
-                draft.error = None;
-                if command.clear_prompt {
-                    draft.prompt.clear();
-                }
-                if self.state.as_ref().is_none_or(|(id, prior)| {
-                    id != &command.task_id || state.revision >= prior.revision
-                }) {
-                    self.state = Some((command.task_id, state));
-                }
+                Some(command.task_id)
             }
             Err(error) => {
-                self.drafts.entry(command.task_id).or_default().error = Some(format!("{error:#}"));
+                self.errors.insert(command.task_id, format!("{error:#}"));
+                None
             }
         }
-        None
     }
 
     pub fn deselect(&mut self) {
@@ -207,19 +177,17 @@ impl Card {
             .as_ref()
             .filter(|(selected, _)| selected == id)
             .map(|(_, state)| state);
-        let latest = state.and_then(|state| state.latest.as_ref());
         let pending = self.command.is_some();
-        let selected = Selected {
-            id,
-            title,
-            state,
-            connected,
-            pending,
-            ready: connected && !pending && latest.is_none_or(|run| run.phase.stopped()),
-            paths,
-        };
-        let draft = self.drafts.entry(id.to_owned()).or_default();
-        status_strip(ui, connected, latest.is_some(), pending, draft);
+        let ready = connected && !pending;
+        if !connected {
+            ui.label("Waiting for the daemon.");
+        }
+        if let Some(error) = self.errors.get(id) {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+        if pending {
+            ui.spinner();
+        }
         if state.and_then(|state| state.latest_output_id).is_none()
             || self
                 .reported
@@ -237,13 +205,23 @@ impl Card {
             });
             self.plan.sync(ui.ctx(), id, markers, paths);
         }
+        let selected = Selected {
+            id,
+            title,
+            state,
+            connected,
+            paths,
+        };
         let operation = match chosen {
             Tab::Overview => {
-                let launchers = self
+                let command_for_task = self
                     .command
                     .as_ref()
-                    .is_none_or(|command| command.task_id != id);
-                overview(ui, &selected, draft, launchers, terminals)
+                    .is_some_and(|command| command.task_id == id);
+                if state.is_some() && !command_for_task {
+                    terminals.manual_buttons(ui, id, paths, title);
+                }
+                None
             }
             Tab::Monitoring => {
                 monitoring(ui, &selected, &mut self.plan, terminals);
@@ -254,16 +232,18 @@ impl Card {
                 None
             }
             Tab::Settings => {
-                let revision = state.map(|state| state.revision).filter(|_| selected.ready);
+                let revision = state.map(|state| state.revision).filter(|_| ready);
                 delete_controls(ui, &mut self.confirm_delete, id, revision)
             }
         };
         self.plan.show_expanded(ui.ctx(), id);
         if let Some(operation) = operation {
-            draft.error = None;
+            self.errors.remove(id);
             match start_command(ui.ctx().clone(), id.to_owned(), paths.clone(), operation) {
                 Ok(command) => self.command = Some(command),
-                Err(error) => draft.error = Some(error.to_string()),
+                Err(error) => {
+                    self.errors.insert(id.to_owned(), error.to_string());
+                }
             }
         }
     }
@@ -274,69 +254,7 @@ struct Selected<'card> {
     title: &'card str,
     state: Option<&'card State>,
     connected: bool,
-    pending: bool,
-    /// The task is connected, has no pending command, and has no active run.
-    ready: bool,
     paths: &'card AppPaths,
-}
-
-impl Selected<'_> {
-    fn latest(&self) -> Option<&Summary> {
-        self.state.and_then(|state| state.latest.as_ref())
-    }
-}
-
-fn overview(
-    ui: &mut Ui,
-    task: &Selected<'_>,
-    draft: &mut Draft,
-    launchers: bool,
-    terminals: &mut Sessions,
-) -> Option<Operation> {
-    let latest = task.latest();
-    if task.state.is_some() && launchers {
-        terminals.manual_buttons(ui, task.id, task.paths, task.title, latest.is_none());
-        ui.separator();
-    }
-    ui.label("Prompt");
-    ui.add_enabled(
-        !task.pending,
-        egui::TextEdit::multiline(&mut draft.prompt)
-            .desired_rows(3)
-            .desired_width(f32::INFINITY)
-            .hint_text("Enter a prompt for Codex"),
-    );
-    let mut operation = None;
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(
-                task.ready && !draft.prompt.trim().is_empty(),
-                egui::Button::new("Run"),
-            )
-            .clicked()
-            && let Some(state) = task.state
-        {
-            operation = Some(Operation::Run {
-                id: task.id.to_owned(),
-                expected_revision: state.revision,
-                prompt: draft.prompt.clone(),
-            });
-        }
-        if let Some(run) = latest.filter(|run| run.phase.active())
-            && ui
-                .add_enabled(
-                    task.connected && !task.pending && !run.cancellation_requested,
-                    egui::Button::new("Stop"),
-                )
-                .clicked()
-        {
-            operation = Some(Operation::Stop {
-                id: task.id.to_owned(),
-                execution_id: run.id.clone(),
-            });
-        }
-    });
-    operation
 }
 
 fn monitoring(
@@ -351,32 +269,19 @@ fn monitoring(
         .state
         .map_or(&[][..], |state| state.sessions.as_slice());
     for session in sessions {
-        if task.connected
-            && session.kind == Kind::Interactive
-            && !session.active
-            && session.resumable
-        {
+        if task.connected && !session.active && session.resumable {
             let provider = match session.provider {
                 Provider::Codex => "Codex",
                 Provider::Claude => "Claude Code",
             };
             let short_id: String = session.id.chars().take(8).collect();
             let label = format!("Resume {provider} session {short_id}");
-            terminals.task_button(ui, id, &session.id, paths, title, &label);
+            terminals.resume_button(ui, id, &session.id, paths, title, &label);
             drawn = true;
         }
     }
     drawn |= plan.show(ui, id);
-    let latest = task.latest();
-    if task.connected
-        && let Some(run) = latest
-        && run.phase.stopped()
-        && run.session_id.is_some()
-    {
-        terminals.task_button(ui, id, &run.id, paths, title, "Open agent session");
-        drawn = true;
-    }
-    drawn |= terminals.earlier_buttons(ui, id, latest.map(|run| run.id.as_str()));
+    drawn |= terminals.earlier_buttons(ui, id);
     if !drawn {
         ui.label("No sessions or plan yet.");
     }
@@ -398,22 +303,6 @@ fn outputs(
     }
 }
 
-fn status_strip(ui: &mut Ui, connected: bool, has_run: bool, pending: bool, draft: &Draft) {
-    if !connected {
-        if has_run {
-            ui.label("Daemon connection interrupted. The displayed run state may be out of date.");
-        } else {
-            ui.label("Waiting for the daemon.");
-        }
-    }
-    if let Some(error) = &draft.error {
-        ui.colored_label(egui::Color32::LIGHT_RED, error);
-    }
-    if pending {
-        ui.spinner();
-    }
-}
-
 fn delete_controls(
     ui: &mut Ui,
     confirm: &mut Option<String>,
@@ -423,7 +312,6 @@ fn delete_controls(
     if confirm.as_deref() != Some(id) {
         if ui
             .add_enabled(revision.is_some(), egui::Button::new("Delete"))
-            .on_disabled_hover_text("Stop the task before you delete it.")
             .clicked()
         {
             *confirm = Some(id.to_owned());
@@ -471,28 +359,20 @@ fn start_command(
     paths: AppPaths,
     operation: Operation,
 ) -> Result<Command> {
-    let clear_prompt = matches!(operation, Operation::Run { .. });
     let (send, reply) = mpsc::channel();
     std::thread::Builder::new()
-        .name("menda-run-command".into())
+        .name("menda-task-delete".into())
         .spawn(move || {
             let result = super::runtime().and_then(|runtime| {
                 runtime.block_on(async {
                     match client::request(&paths, operation).await? {
-                        ResponseBody::Mutation { change, .. } => {
-                            Ok(Reply::Saved(State::saved(&change.todo)))
-                        }
-                        ResponseBody::Deleted { .. } => Ok(Reply::Deleted),
-                        _ => bail!("Expected a saved run state or a deletion."),
+                        ResponseBody::Deleted { .. } => Ok(()),
+                        _ => bail!("Expected a task deletion reply."),
                     }
                 })
             });
             let _ = send.send(result);
             ctx.request_repaint();
         })?;
-    Ok(Command {
-        task_id,
-        clear_prompt,
-        reply,
-    })
+    Ok(Command { task_id, reply })
 }

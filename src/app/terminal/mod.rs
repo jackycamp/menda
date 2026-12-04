@@ -2,6 +2,7 @@
 
 mod files;
 mod hooks;
+mod instructions;
 mod io;
 mod keys;
 mod launch;
@@ -25,7 +26,7 @@ const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Target {
-    Run(String),
+    Resume(String),
     Manual(Provider),
     File(i64),
 }
@@ -33,8 +34,8 @@ enum Target {
 impl Target {
     fn open_label(&self, provider: Option<Provider>) -> &'static str {
         match self {
-            Self::Run(_) if provider == Some(Provider::Claude) => "Claude Code · session open",
-            Self::Run(_) => "Codex · session open",
+            Self::Resume(_) if provider == Some(Provider::Claude) => "Claude Code · session open",
+            Self::Resume(_) => "Codex · session open",
             Self::Manual(Provider::Codex) => "Codex · manual session open",
             Self::Manual(Provider::Claude) => "Claude Code · manual session open",
             Self::File(_) => "Neovim · editor open",
@@ -43,7 +44,7 @@ impl Target {
 
     fn preparing_label(&self) -> &'static str {
         match self {
-            Self::Run(_) => "Opening agent session…",
+            Self::Resume(_) => "Resuming session…",
             Self::Manual(Provider::Codex) => "Opening Codex…",
             Self::Manual(Provider::Claude) => "Opening Claude Code…",
             Self::File(_) => "Opening Neovim…",
@@ -52,7 +53,7 @@ impl Target {
 
     fn prepare(self, task: String, paths: AppPaths) -> Result<Launch> {
         match self {
-            Self::Run(run) => Launch::prepare(task, run, paths),
+            Self::Resume(session) => Launch::resume(task, session, paths),
             Self::Manual(provider) => Launch::manual(task, provider, paths),
             Self::File(output) => Launch::file(task, output, paths),
         }
@@ -193,7 +194,6 @@ impl Sessions {
         task: &str,
         paths: &AppPaths,
         title: &str,
-        can_launch: bool,
     ) {
         let choices = [
             (Provider::Codex, "Open Codex", "Codex"),
@@ -201,7 +201,6 @@ impl Sessions {
         ];
         let mut error = [None, None];
         let mut launch = None;
-        let mut show = None;
         ui.horizontal_wrapped(|ui| {
             for (index, (provider, button, name)) in choices.into_iter().enumerate() {
                 let key = SlotKey {
@@ -209,14 +208,6 @@ impl Sessions {
                     target: Target::Manual(provider),
                 };
                 let slot = self.slots.get(&key);
-                if !can_launch {
-                    if matches!(slot, Some(Slot::Open(session)) if !session.terminal.ended())
-                        && ui.button(format!("Show {name} terminal")).clicked()
-                    {
-                        show = Some(key);
-                    }
-                    continue;
-                }
                 let opening = matches!(slot, Some(Slot::Opening(_)));
                 if let Some(Slot::Failed { message, .. }) = slot {
                     error[index] = Some(message);
@@ -240,26 +231,23 @@ impl Sessions {
                 ui.colored_label(Color32::LIGHT_RED, format!("{name}: {message}"));
             }
         }
-        if let Some(key) = show {
-            self.show(ui.ctx(), key);
-        }
         if let Some((key, name)) = launch {
             self.open(ui.ctx(), key, format!("{title} · {name}"), paths);
         }
     }
 
-    pub(super) fn task_button(
+    pub(super) fn resume_button(
         &mut self,
         ui: &mut Ui,
         task: &str,
-        run: &str,
+        session: &str,
         paths: &AppPaths,
         title: &str,
         label: &str,
     ) {
         let key = SlotKey {
             task: task.to_owned(),
-            target: Target::Run(run.to_owned()),
+            target: Target::Resume(session.to_owned()),
         };
         match self.slots.get(&key) {
             Some(Slot::Opening(_)) => {
@@ -287,50 +275,44 @@ impl Sessions {
         }
     }
 
-    pub(super) fn earlier_buttons(
-        &mut self,
-        ui: &mut Ui,
-        task: &str,
-        latest: Option<&str>,
-    ) -> bool {
+    /// List live resumed terminals. Each one outlives the closed session that it resumed.
+    pub(super) fn earlier_buttons(&mut self, ui: &mut Ui, task: &str) -> bool {
         let mut live: Vec<_> = self
             .slots
             .iter()
             .filter_map(|(key, slot)| {
-                let Target::Run(run) = &key.target else {
+                let Target::Resume(session) = &key.target else {
                     return None;
                 };
-                (key.task == task
-                    && Some(run.as_str()) != latest
-                    && matches!(slot, Slot::Open(session) if !session.terminal.ended()))
-                .then_some((run, key))
+                (key.task == task && matches!(slot, Slot::Open(open) if !open.terminal.ended()))
+                    .then_some((session, key))
             })
             .collect();
         if live.is_empty() {
             return false;
         }
-        live.sort_unstable_by_key(|(run, _)| *run);
+        live.sort_unstable_by_key(|(session, _)| *session);
         let mut show = None;
         let mut close = None;
         egui::CollapsingHeader::new("Earlier terminals")
             .id_salt(task)
             .default_open(true)
             .show(ui, |ui| {
-                for (run, key) in live {
-                    ui.push_id(run, |ui| {
-                        let short_id: String = run.chars().take(8).collect();
-                        ui.label(format!("Run {short_id}"));
+                for (session, key) in live {
+                    ui.push_id(session, |ui| {
+                        let short_id: String = session.chars().take(8).collect();
+                        ui.label(format!("Session {short_id}"));
                         ui.horizontal(|ui| {
                             if ui
                                 .button("Show earlier terminal")
-                                .on_hover_text(run)
+                                .on_hover_text(session)
                                 .clicked()
                             {
                                 show = Some(key.clone());
                             }
                             if ui
                                 .button("Close earlier terminal")
-                                .on_hover_text(run)
+                                .on_hover_text(session)
                                 .clicked()
                             {
                                 close = Some(key.clone());
@@ -514,8 +496,8 @@ impl Sessions {
     }
 
     #[cfg(test)]
-    pub(super) fn test_text(&self, task: &str, run: &str) -> Option<String> {
-        self.terminal_text(task, Target::Run(run.to_owned()))
+    pub(super) fn test_text(&self, task: &str, session: &str) -> Option<String> {
+        self.terminal_text(task, Target::Resume(session.to_owned()))
     }
 
     #[cfg(test)]

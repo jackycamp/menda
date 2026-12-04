@@ -1,4 +1,4 @@
-//! Single-owner local daemon for task records and supervised provider runs.
+//! Single-owner local daemon for task records and interactive session state.
 
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Notify, Semaphore, broadcast, watch};
+use tokio::sync::{Semaphore, broadcast, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -23,20 +23,11 @@ const NOTIFICATION_QUEUE: usize = 16;
 pub(crate) async fn run(paths: AppPaths) -> Result<()> {
     // Lock before opening SQLite, removing sockets, or starting runtime services.
     let _owner = paths.lock()?;
-    let mode = paths.mode;
-    let (database, worker) = Database::start(paths.root.join("menda.db"), mode).await?;
+    let (database, worker) = Database::start(paths.root.join("menda.db")).await?;
     let listener = UnixListener::bind(paths.socket())?;
     std::fs::set_permissions(paths.socket(), std::fs::Permissions::from_mode(0o600))?;
     let (changes, _) = broadcast::channel(NOTIFICATION_QUEUE);
-    let wake = Arc::new(Notify::new());
     let (stop_sender, mut stop_receiver) = watch::channel(false);
-    let supervisor = tokio::spawn(crate::supervision::run(
-        paths.socket(),
-        database.clone(),
-        wake.clone(),
-        changes.clone(),
-        stop_receiver.clone(),
-    ));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let capacity = Arc::new(Semaphore::new(MAX_CLIENTS));
     let mut clients = JoinSet::new();
@@ -51,10 +42,9 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
                             let database = database.clone();
                             let changes = changes.clone();
                             let stop = stop_sender.clone();
-                            let wake = wake.clone();
                             clients.spawn(async move {
                                 let _permit = permit;
-                                if let Err(error) = connection(stream, database, changes, stop, wake, mode).await {
+                                if let Err(error) = connection(stream, database, changes, stop).await {
                                     eprintln!("mendad: connection closed: {error:#}");
                                 }
                             });
@@ -72,21 +62,13 @@ pub(crate) async fn run(paths: AppPaths) -> Result<()> {
         }
     };
     // Disconnect clients, then drain any already accepted database work before
-    // releasing ownership. No work is dispatched on shutdown or subsequent start.
+    // releasing ownership.
     drop(listener);
-    let _ = stop_sender.send(true);
     clients.abort_all();
     while clients.join_next().await.is_some() {}
-    // A connection can already have sent a database job when shutdown begins.
-    // Enqueue this final job after both producers stop so it observes their writes.
-    let queued = match supervisor.await {
-        Ok(crate::supervision::Exit::Drained) => database.interrupt_queued_run().await,
-        Ok(crate::supervision::Exit::FinalizationFailed) => Ok(()),
-        Err(error) => Err(error.into()),
-    };
     drop(database);
     worker.await?;
-    result.and(queued)
+    result
 }
 
 async fn connection(
@@ -94,8 +76,6 @@ async fn connection(
     database: Database,
     changes: broadcast::Sender<()>,
     stop: watch::Sender<bool>,
-    wake: Arc<Notify>,
-    mode: crate::core::models::ExecutionMode,
 ) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
@@ -151,7 +131,6 @@ async fn connection(
                         request.request_id,
                         ResponseBody::Pong {
                             pid: std::process::id(),
-                            mode,
                         },
                     ),
                 )
@@ -165,63 +144,6 @@ async fn connection(
                 .await?;
                 let _ = stop.send(true);
                 return Ok(());
-            }
-            Operation::ReadPreview {
-                ref id,
-                ref execution_id,
-            } => {
-                let read = crate::ipc::Request {
-                    version: crate::ipc::VERSION,
-                    request_id: uuid::Uuid::new_v4().to_string(),
-                    operation: Operation::GetExecution {
-                        id: id.clone(),
-                        execution_id: execution_id.clone(),
-                    },
-                };
-                let record = database.request(read).await?;
-                let body = match record.body {
-                    ResponseBody::Execution { execution } if execution.interactive() => {
-                        Fault::new("preview", "Interactive output belongs to its terminal.").into()
-                    }
-                    ResponseBody::Execution { execution } => {
-                        match tokio::task::spawn_blocking(move || {
-                            crate::runner::preview::read(&execution)
-                        })
-                        .await
-                        {
-                            Ok(preview) => ResponseBody::Preview { preview },
-                            Err(error) => Fault::new("preview", error.to_string()).into(),
-                        }
-                    }
-                    other => other,
-                };
-                write_response(&mut writer, &Response::new(request.request_id, body)).await?;
-            }
-            Operation::ReadLog {
-                ref execution_id,
-                stream,
-                offset,
-                limit,
-            } => {
-                let body = match database
-                    .execution(Some(execution_id), crate::core::execution::Update::Inspect)
-                    .await
-                {
-                    Ok(Some(execution)) if execution.interactive() => {
-                        Fault::new("log", "Interactive output belongs to its terminal.").into()
-                    }
-                    Ok(Some(execution)) => match tokio::task::spawn_blocking(move || {
-                        crate::runner::log(&execution, stream, offset, limit)
-                    })
-                    .await
-                    {
-                        Ok(Ok(body)) => body,
-                        other => Fault::new("log", format!("log read failed: {other:?}")).into(),
-                    },
-                    Ok(None) => Fault::new("not_found", "execution missing").into(),
-                    Err(error) => Fault::new("execution", error.to_string()).into(),
-                };
-                write_response(&mut writer, &Response::new(request.request_id, body)).await?;
             }
             Operation::Subscribe { .. } => {
                 // Subscribe before taking a snapshot, so changes committed while
@@ -263,16 +185,6 @@ async fn connection(
                 // Wake replay for errors too; an unchanged cursor is harmless.
                 if mutation {
                     let _ = changes.send(());
-                }
-                if mutation
-                    && matches!(
-                        response.body,
-                        ResponseBody::Mutation { .. }
-                            | ResponseBody::Project { .. }
-                            | ResponseBody::Deleted { .. }
-                    )
-                {
-                    wake.notify_one();
                 }
                 write_response(&mut writer, &response).await?;
             }

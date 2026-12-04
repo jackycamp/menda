@@ -1451,7 +1451,6 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
- "unicode-segmentation",
  "url",
  "uuid",
 ]

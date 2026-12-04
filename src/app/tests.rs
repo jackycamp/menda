@@ -323,14 +323,14 @@ fn task_card_starts_on_overview_and_shows_each_section_in_its_tab() {
     open_task_menu(&ctx, &mut app);
     assert_eq!(selected_tab(&ctx, &mut app), OVERVIEW);
     let overview = frame(&ctx, &mut app, Vec::new());
-    assert!(find_text(&overview, "Prompt").is_some());
+    assert!(find_text(&overview, "Waiting for the daemon.").is_some());
     assert!(find_text(&overview, "Delete").is_none());
 
     for (tab, shown, hidden) in [
-        (MONITORING, "No sessions or plan yet.", "Prompt"),
+        (MONITORING, "No sessions or plan yet.", "Delete"),
         (OUTPUTS, "No outputs yet.", "Delete"),
-        (SETTINGS, "Delete", "Prompt"),
-        (OVERVIEW, "Prompt", "Delete"),
+        (SETTINGS, "Delete", "No outputs yet."),
+        (OVERVIEW, "Waiting for the daemon.", "Delete"),
     ] {
         click_tab(&ctx, &mut app, tab);
         assert_eq!(selected_tab(&ctx, &mut app), tab);
@@ -347,6 +347,18 @@ fn task_card_starts_on_overview_and_shows_each_section_in_its_tab() {
             find_text(&output, "Waiting for the daemon.").is_some(),
             "{tab:?} keeps the daemon status visible"
         );
+        for label in [
+            "Prompt",
+            "Enter a prompt for Codex",
+            "Run",
+            "Stop",
+            "Open agent session",
+        ] {
+            assert!(
+                find_text(&output, label).is_none(),
+                "{tab:?} hides {label:?}"
+            );
+        }
     }
 }
 
@@ -1241,10 +1253,9 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     // Delete through the real store while the feed has no connection. The next
     // snapshot, not a live deletion event, must remove this task from the map.
     runtime.block_on(async {
-        let (database, worker) =
-            crate::storage::Database::start(paths.root.join("menda.db"), paths.mode)
-                .await
-                .expect("open the isolated store offline");
+        let (database, worker) = crate::storage::Database::start(paths.root.join("menda.db"))
+            .await
+            .expect("open the isolated store offline");
         let reply = database
             .request(client::new_request(Operation::DeleteTodo {
                 id: anchor.id,

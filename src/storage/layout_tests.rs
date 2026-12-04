@@ -330,14 +330,28 @@ fn assert_legacy_snapshot(store: &mut Store, workspace: Identity, latest: Option
     else {
         panic!("expected snapshot with migrated tasks and placements");
     };
-    let mut first = serde_json::json!({
+    // Snapshots omit the saved run record. The explicit task read keeps it.
+    let first = serde_json::json!({
         "id": "z-task", "project_id": "project", "title": "First task",
         "objective": "First objective", "acceptance": "First proof", "status": "todo",
         "revision": 2, "created_at": 1, "updated_at": 2
     });
-    if let Some(execution) = latest {
-        first["execution"] = serde_json::to_value(execution).expect("saved execution");
-    }
+    let ResponseBody::Todo { todo } = store
+        .handle(&request(
+            "get-task",
+            Operation::GetTodo {
+                id: "z-task".into(),
+            },
+        ))
+        .expect("read migrated task")
+    else {
+        panic!("expected one task");
+    };
+    assert_eq!(
+        todo.execution.as_ref(),
+        latest,
+        "the saved run record survives"
+    );
     assert_eq!(
         serde_json::to_value(todos).expect("task records"),
         serde_json::json!([first, {
@@ -451,7 +465,6 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
                 fixture: true,
                 kind: Default::default(),
                 parent_execution_id: None,
-                scenario: None,
                 lead: None,
                 spec: Spec {
                     executable: "/unused/fixture".into(),

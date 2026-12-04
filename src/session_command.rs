@@ -61,12 +61,5 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         state,
         provider_session_id,
     };
-    ensure!(
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(client::send_agent_operation(Path::new(&socket), operation))?,
-        "Menda daemon is unavailable"
-    );
-    Ok(())
+    client::send_from_session(Path::new(&socket), operation)
 }

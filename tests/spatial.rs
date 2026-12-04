@@ -61,16 +61,3 @@ fn layout_events_reach_another_client_and_survive_restart_without_touching_task_
     assert_eq!(daemon.client().call(&unknown)["code"], "not_found");
     daemon.stop();
 }
-
-#[test]
-fn output_preview_rejects_unknown_or_unowned_execution_references() {
-    let mut daemon = Daemon::new();
-    daemon.start();
-    let saved = daemon.client().call(&create(&daemon, "save"));
-    let request = json!({"version":PROTOCOL_VERSION,"kind":"read_preview","request_id":"preview","id":saved["change"]["todo"]["id"],"execution_id":"not-recorded"});
-    assert_eq!(daemon.client().call(&request)["code"], "not_found");
-    let snapshot = daemon.client().call(&support::request("snapshot", "after"));
-    assert_eq!(snapshot["todos"][0], saved["change"]["todo"]);
-    assert_eq!(snapshot["cursor"], saved["cursor"], "preview is read only");
-    daemon.stop();
-}

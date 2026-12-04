@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::adapters::codex;
 use crate::core::settings::Provider;
 use crate::core::task_output::Output;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -21,7 +20,8 @@ impl Launch {
     pub(super) fn manual(id: String, provider: Provider, paths: AppPaths) -> Result<Self> {
         Self::interactive(id, provider, None, paths)
     }
-    pub(super) fn prepare(id: String, execution_id: String, paths: AppPaths) -> Result<Self> {
+    /// Resume a closed session. The daemon uses the provider saved with that session.
+    pub(super) fn resume(id: String, execution_id: String, paths: AppPaths) -> Result<Self> {
         Self::interactive(id, Provider::Codex, Some(execution_id), paths)
     }
     fn interactive(
@@ -69,12 +69,11 @@ impl Launch {
                 command.display()
             )
         })?;
-        let instructions =
-            crate::adapters::report_instructions(crate::core::execution::Kind::Interactive);
+        let instructions = super::instructions::report_instructions();
         let mut args = match provider {
             Provider::Codex => {
                 let mut args = session_id
-                    .map(codex::resume_arguments)
+                    .map(super::instructions::codex_resume_arguments)
                     .unwrap_or_else(|| vec!["--no-daemon".into()]);
                 args.extend([
                     "-c".into(),
@@ -201,10 +200,7 @@ mod tests {
                     stream.read_line(&mut line).unwrap();
                     let request: Request = serde_json::from_str(&line).unwrap();
                     let reply = if handshake {
-                        ResponseBody::Pong {
-                            pid: 1,
-                            mode: crate::core::models::ExecutionMode::Preparation,
-                        }
+                        ResponseBody::Pong { pid: 1 }
                     } else {
                         if index == 0 {
                             assert!(matches!(

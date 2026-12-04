@@ -53,7 +53,6 @@ pub(in crate::storage::store) fn start(
         kind: Kind::Interactive,
         parent_execution_id: parent.map(str::to_owned),
         fixture: false,
-        scenario: None,
         lead: Some(Lead {
             provider,
             workspace: workspace.clone(),
@@ -96,6 +95,22 @@ fn active(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
     }
     Ok(run)
 }
+/// Return an active interactive session whose terminal process the desktop has registered.
+/// Reports and provider signals use this gate.
+pub(in crate::storage::store) fn registered(
+    tx: &Transaction,
+    id: &str,
+) -> Result<Execution, Fault> {
+    let run = active(tx, id)?;
+    if run.phase == Phase::LaunchIntended {
+        return Err(Fault::new(
+            "registration_pending",
+            "The desktop is registering the terminal process.",
+        ));
+    }
+    Ok(run)
+}
+
 pub(in crate::storage::store) fn started(
     tx: &Transaction,
     db: &str,
@@ -217,13 +232,7 @@ pub(in crate::storage::store) fn attention(
     observed_at: Option<i64>,
 ) -> Result<ResponseBody, Fault> {
     use crate::core::execution::Attention;
-    let mut run = active(tx, id)?;
-    if run.phase == Phase::LaunchIntended {
-        return Err(Fault::new(
-            "registration_pending",
-            "The desktop is registering the terminal process.",
-        ));
-    }
+    let mut run = registered(tx, id)?;
     if let Some(id) = provider_session_id {
         uuid::Uuid::parse_str(id)
             .map_err(|_| Fault::new("validation", "Invalid provider session ID."))?;

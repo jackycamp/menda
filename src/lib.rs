@@ -1,6 +1,5 @@
 //! Entry points for the desktop app, headless commands, and local daemon.
 
-mod adapters;
 #[cfg(feature = "desktop")]
 mod app;
 #[cfg(feature = "desktop")]
@@ -9,24 +8,19 @@ mod checkout;
 mod config;
 mod core;
 mod daemon;
-mod fixture;
 mod git;
 mod git_command;
 mod ipc;
 pub use ipc::VERSION as PROTOCOL_VERSION;
 mod paths;
-mod runner;
 mod session_command;
 mod storage;
-mod supervision;
 mod task_command;
 mod worktrees;
 
 use std::process::ExitCode;
 
-use core::models::ExecutionMode;
-
-const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate]\n       menda --fixture-execution --data-dir ABSOLUTE_PATH ipc\n       menda task [update | blocked] MESSAGE\n       menda task output branch NAME | pr URL | file PATH [LINE]\n       menda task set-workflow < PLAN.json\n       menda task step ID started|done|failed|blocked\n       menda session event working|waiting|idle";
+const USAGE: &str = "usage: menda [--data-dir ABSOLUTE_PATH] [ipc | config validate]\n       menda task [update | blocked] MESSAGE\n       menda task output branch NAME | pr URL | file PATH [LINE]\n       menda task set-workflow < PLAN.json\n       menda task step ID started|done|failed|blocked\n       menda session event working|waiting|idle";
 
 /// Open the saved desktop map or handle a headless command.
 pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
@@ -52,10 +46,9 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
         _ => report(
             "menda",
             (|| -> anyhow::Result<()> {
-                let (mode, args) = ipc::client::mode_args(&args)?;
-                let (root, rest) = ipc::data_directory(args)?;
+                let (root, rest) = ipc::data_directory(&args)?;
                 match rest {
-                    [command] if command == "ipc" => ipc::command(root, mode),
+                    [command] if command == "ipc" => ipc::command(root),
                     [group, command] if group == "config" && command == "validate" => {
                         let config = if root.join("menda.conf").exists() {
                             config::Config::load(&root)?
@@ -63,15 +56,14 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
                             config::Config::defaults(&root)
                         };
                         println!(
-                            "{}: valid ({} / {} / {})",
+                            "{}: valid (codex: {} / claude: {})",
                             root.join("menda.conf").display(),
-                            config.default_agent,
-                            config.review_agent,
-                            config.lead_agent
+                            config.codex.command.display(),
+                            config.claude.command.display()
                         );
                         Ok(())
                     }
-                    [] if mode == ExecutionMode::Preparation => {
+                    [] => {
                         #[cfg(feature = "desktop")]
                         {
                             app::run(root)
@@ -81,7 +73,6 @@ pub fn frontend(args: impl IntoIterator<Item = String>) -> ExitCode {
                             desktop_unavailable()
                         }
                     }
-                    [] => anyhow::bail!("fixture mode requires the ipc command"),
                     _ => anyhow::bail!("{USAGE}"),
                 }
             })(),
@@ -94,26 +85,20 @@ fn desktop_unavailable() -> anyhow::Result<()> {
     anyhow::bail!("this build does not include the desktop app; use ipc or config validate")
 }
 
-/// Run the local Todo daemon using the default or explicitly selected data directory.
+/// Run the local daemon, which records tasks and the interactive sessions that the desktop opens.
+/// It uses the default data directory or the one that `--data-dir` selects.
 pub fn daemon(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
-    if args
-        .first()
-        .is_some_and(|arg| arg.starts_with("--fixture-child") || arg == "--fixture-descendant")
-    {
-        return report("fixture subprocess", fixture::run(&args));
-    }
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "Usage: mendad [--data-dir ABSOLUTE_PATH] | mendad --fixture-execution --data-dir ABSOLUTE_PATH\n\nForeground local Todo daemon; default data directory: ~/.menda.\nRun starts a supervised Codex session from a task prompt. Use Ctrl-C or an IPC shutdown request to stop."
+            "Usage: mendad [--data-dir ABSOLUTE_PATH]\n\nForeground local Todo daemon; default data directory: ~/.menda.\nIt records tasks and the interactive sessions that the desktop opens. Use Ctrl-C or an IPC shutdown request to stop."
         );
         return ExitCode::SUCCESS;
     }
     let result = (|| {
-        let (mode, args) = ipc::client::mode_args(&args)?;
-        let (root, rest) = ipc::data_directory(args)?;
+        let (root, rest) = ipc::data_directory(&args)?;
         anyhow::ensure!(rest.is_empty(), "usage: mendad [--data-dir ABSOLUTE_PATH]");
-        let paths = paths::AppPaths::with_mode(&root, mode)?;
+        let paths = paths::AppPaths::prepare(&root)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;

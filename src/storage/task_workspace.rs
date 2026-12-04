@@ -1,4 +1,4 @@
-//! Verify the task workspace used by background runs and manual terminals.
+//! Verify the task workspace that an interactive session opens in.
 
 use std::path::Path;
 

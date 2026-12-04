@@ -16,7 +16,7 @@ use super::{Operation, Request, Response, ResponseBody, VERSION};
 use crate::paths::AppPaths;
 
 /// Send one JSON request from stdin, or keep reading a subscription until disconnect.
-pub(crate) fn command(root: PathBuf, mode: crate::core::models::ExecutionMode) -> Result<()> {
+pub(crate) fn command(root: PathBuf) -> Result<()> {
     // Read outside the async runtime and bound input before opening application data.
     let mut frame = Vec::new();
     io::stdin()
@@ -30,7 +30,7 @@ pub(crate) fn command(root: PathBuf, mode: crate::core::models::ExecutionMode) -
     request
         .validate()
         .map_err(|error| anyhow::anyhow!("{}: {}", error.code, error.message))?;
-    let paths = AppPaths::with_mode(&root, mode)?;
+    let paths = AppPaths::prepare(&root)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -55,10 +55,7 @@ pub(crate) fn command(root: PathBuf, mode: crate::core::models::ExecutionMode) -
     })
 }
 
-async fn handshake(
-    mut stream: UnixStream,
-    mode: crate::core::models::ExecutionMode,
-) -> Result<UnixStream> {
+async fn handshake(mut stream: UnixStream) -> Result<UnixStream> {
     let request = Request {
         version: VERSION,
         request_id: uuid::Uuid::new_v4().to_string(),
@@ -78,17 +75,8 @@ async fn handshake(
         response.version
     );
     match response.body {
-        ResponseBody::Pong { mode: actual, .. }
-            if actual == mode
-                && response.version == VERSION
-                && response.request_id == request.request_id =>
-        {
+        ResponseBody::Pong { .. } if response.request_id == request.request_id => {
             Ok(reader.into_inner())
-        }
-        ResponseBody::Pong { mode: actual, .. } if actual != mode => {
-            bail!(
-                "daemon execution mode differs from the client; use the matching mode and data directory; no second daemon was started"
-            )
         }
         _ => bail!(
             "incompatible daemon handshake; restart the existing mendad after building both binaries; no second daemon was started"
@@ -98,7 +86,7 @@ async fn handshake(
 
 pub(crate) async fn connect_or_start(paths: &AppPaths) -> Result<UnixStream> {
     match UnixStream::connect(paths.socket()).await {
-        Ok(stream) => return handshake(stream, paths.mode).await,
+        Ok(stream) => return handshake(stream).await,
         Err(error)
             if matches!(
                 error.kind(),
@@ -110,7 +98,7 @@ pub(crate) async fn connect_or_start(paths: &AppPaths) -> Result<UnixStream> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match UnixStream::connect(paths.socket()).await {
-            Ok(stream) => return handshake(stream, paths.mode).await,
+            Ok(stream) => return handshake(stream).await,
             Err(error)
                 if matches!(
                     error.kind(),
@@ -139,11 +127,7 @@ fn spawn_daemon(paths: &AppPaths) -> Result<()> {
         .append(true)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(&log_path)?;
-    let mut command = Command::new(&executable);
-    if paths.mode == crate::core::models::ExecutionMode::FixtureExecution {
-        command.arg("--fixture-execution");
-    }
-    let mut child = command
+    let mut child = Command::new(&executable)
         .arg("--data-dir")
         .arg(&paths.root)
         .process_group(0)
@@ -234,7 +218,7 @@ pub(crate) async fn request_existing(
 
 #[cfg(feature = "desktop")]
 pub(crate) async fn exchange_existing(paths: &AppPaths, request: &Request) -> Result<ResponseBody> {
-    let stream = handshake(UnixStream::connect(paths.socket()).await?, paths.mode).await?;
+    let stream = handshake(UnixStream::connect(paths.socket()).await?).await?;
     Ok(exchange_on(stream, request).await?.body)
 }
 
@@ -249,7 +233,7 @@ pub(crate) struct Subscription {
 impl Subscription {
     /// Connect without starting a new daemon when an idle feed loses its connection.
     pub(crate) async fn open(paths: &AppPaths) -> Result<Self> {
-        let mut stream = handshake(UnixStream::connect(paths.socket()).await?, paths.mode).await?;
+        let mut stream = handshake(UnixStream::connect(paths.socket()).await?).await?;
         let request = new_request(Operation::Subscribe { after: None });
         send(&mut stream, &request).await?;
         Ok(Self {
@@ -282,25 +266,22 @@ async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn mode_args(
-    args: &[String],
-) -> Result<(crate::core::models::ExecutionMode, &[String])> {
-    if args.first().is_some_and(|arg| arg == "--fixture-execution") {
-        anyhow::ensure!(
-            args.get(1).is_some_and(|arg| arg == "--data-dir"),
-            "fixture mode requires an explicit --data-dir path"
-        );
-        Ok((
-            crate::core::models::ExecutionMode::FixtureExecution,
-            &args[1..],
-        ))
-    } else {
-        Ok((crate::core::models::ExecutionMode::Preparation, args))
+/// Send an operation from an agent session and wait for the daemon to acknowledge it.
+/// The daemon can acknowledge a provider event without changing state.
+/// Return an error if the daemon is unavailable.
+pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<()> {
+    let acknowledged = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(send_agent_operation(socket, operation))?;
+    if !acknowledged {
+        bail!("Menda daemon is unavailable; nothing was saved");
     }
+    Ok(())
 }
 
 /// Return false only when the daemon socket is unavailable before delivery.
-pub(crate) async fn send_agent_operation(socket: &Path, operation: Operation) -> Result<bool> {
+async fn send_agent_operation(socket: &Path, operation: Operation) -> Result<bool> {
     let request = new_request(operation);
     match deliver(socket, &request).await? {
         Delivery::Denied => match std::env::var_os(super::mailbox::MAILBOX_ENV) {

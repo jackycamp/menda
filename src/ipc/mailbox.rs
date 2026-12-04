@@ -2,20 +2,28 @@
 //!
 //! The execution owner holds an open directory descriptor. It accepts only complete
 //! UUID-named report files and publishes replies relative to that descriptor.
-use std::ffi::{CStr, OsStr};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use rustix::fs::{AtFlags, Dir, Mode, OFlags, openat, renameat, unlinkat};
+use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
 use serde::{Deserialize, Serialize};
 
+use super::Request;
 use super::protocol::MAX_REQUEST;
-use super::{Operation, Request, client};
+
+// The receiving side runs only in the desktop, which owns interactive sessions.
+#[cfg(any(feature = "desktop", test))]
+use {
+    super::{Operation, client},
+    rustix::fs::Dir,
+    std::ffi::CStr,
+    std::path::{Path, PathBuf},
+    std::sync::mpsc,
+};
 
 pub(crate) const MAILBOX_ENV: &str = "MENDA_REPORT_MAILBOX";
 pub(crate) const KEY_ENV: &str = "MENDA_REPORT_KEY";
@@ -27,12 +35,14 @@ enum Reply {
     Error(String),
 }
 
+#[cfg(any(feature = "desktop", test))]
 /// Dropping the handle stops the receiver after its current request.
 pub(crate) struct Mailbox {
     path: PathBuf,
     pub(crate) key: String,
     _owner: mpsc::Sender<()>,
 }
+#[cfg(any(feature = "desktop", test))]
 impl Mailbox {
     pub(crate) fn start(socket: PathBuf, execution_id: String) -> Result<Self> {
         let root = tempfile::Builder::new().prefix("menda-report-").tempdir()?;
@@ -72,11 +82,13 @@ impl Mailbox {
     }
 }
 
+#[cfg(any(feature = "desktop", test))]
 fn request_id(name: &CStr) -> Option<uuid::Uuid> {
     let stem = name.to_str().ok()?.strip_suffix(".request")?;
     let id = uuid::Uuid::parse_str(stem).ok()?;
     (id.to_string() == stem).then_some(id)
 }
+#[cfg(any(feature = "desktop", test))]
 fn drain(
     dir: &File,
     socket: &Path,

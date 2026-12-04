@@ -11,7 +11,6 @@ use fs2::FileExt;
 #[derive(Clone, Debug)]
 pub(crate) struct AppPaths {
     pub(crate) root: PathBuf,
-    pub(crate) mode: crate::core::models::ExecutionMode,
 }
 
 impl AppPaths {
@@ -24,7 +23,6 @@ impl AppPaths {
         private_metadata(root, true)?;
         let paths = Self {
             root: root.canonicalize()?,
-            mode: crate::core::models::ExecutionMode::Preparation,
         };
         for directory in ["run", "logs", "artifacts", "worktrees"] {
             let path = paths.root.join(directory);
@@ -40,39 +38,6 @@ impl AppPaths {
                 })?;
             private_metadata(&path, true)?;
         }
-        Ok(paths)
-    }
-
-    pub(crate) fn with_mode(root: &Path, mode: crate::core::models::ExecutionMode) -> Result<Self> {
-        if mode != crate::core::models::ExecutionMode::Preparation {
-            let normal = PathBuf::from(
-                std::env::var_os("HOME")
-                    .context("HOME must be set for fixture isolation checks")?,
-            )
-            .join(".menda");
-            if root == normal
-                || root
-                    .canonicalize()
-                    .ok()
-                    .zip(normal.canonicalize().ok())
-                    .is_some_and(|(left, right)| left == right)
-            {
-                bail!("fixture mode cannot use the normal ~/.menda directory");
-            }
-        }
-        let mut paths = Self::prepare(root)?;
-        if mode != crate::core::models::ExecutionMode::Preparation {
-            let normal =
-                PathBuf::from(std::env::var_os("HOME").context("HOME must be set")?).join(".menda");
-            if normal
-                .canonicalize()
-                .ok()
-                .is_some_and(|normal| normal == paths.root)
-            {
-                bail!("fixture mode cannot use the normal ~/.menda directory");
-            }
-        }
-        paths.mode = mode;
         Ok(paths)
     }
 
@@ -159,6 +124,7 @@ impl Drop for DaemonGuard {
     }
 }
 
+#[cfg(feature = "desktop")]
 /// Find an executable without searching relative PATH entries.
 pub(crate) fn find_executable(path: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;

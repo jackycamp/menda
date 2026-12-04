@@ -34,17 +34,8 @@ pub(super) enum RunAppearance {
 impl Activity {
     pub fn saved(task: &Todo) -> Self {
         let mut activity = Self::saved_status(task);
-        let phase = task
-            .latest_run
-            .as_ref()
-            .map(|run| &run.phase)
-            .or_else(|| task.execution.as_ref().map(|run| &run.phase));
-        if phase.is_some() || task.has_started_run {
-            activity.run = match phase {
-                Some(execution::Phase::Running) => RunAppearance::Running,
-                _ if task.has_started_run => RunAppearance::Started,
-                _ => RunAppearance::Unstarted,
-            };
+        if task.has_started_run {
+            activity.run = RunAppearance::Started;
         }
         if let Some(session) = task.sessions.first().filter(|s| s.active) {
             use execution::Attention;
@@ -71,42 +62,17 @@ impl Activity {
                 ReportStatus::Blocked(message) => Self::new(Status::Blocked, Some(message.clone())),
             };
         }
-        if matches!(
-            task.status,
-            TodoStatus::Queued | TodoStatus::Running | TodoStatus::Cancelling
-        ) && !task
-            .execution
-            .as_ref()
-            .is_some_and(|run| run.lead.is_none() && run.phase.active())
-        {
-            return Self::new(Status::Blocked, None);
-        }
         match task.status {
             TodoStatus::Todo => Self::new(Status::Idle, None),
-            TodoStatus::Queued => Self::new(Status::Queued, None),
-            TodoStatus::Running => Self::new(Status::Running, None),
-            TodoStatus::Blocked => Self::blocked(task),
+            // No engine advances these retired run states, so they need attention.
+            TodoStatus::Queued
+            | TodoStatus::Running
+            | TodoStatus::Cancelling
+            | TodoStatus::Blocked => Self::new(Status::Blocked, None),
             TodoStatus::NeedsReview => Self::new(Status::Waiting, None),
             TodoStatus::Completed => Self::new(Status::Completed, None),
-            TodoStatus::Cancelling => Self::new(Status::Cancelling, None),
             TodoStatus::Cancelled => Self::new(Status::Stopped, None),
         }
-    }
-
-    fn blocked(task: &Todo) -> Self {
-        if let Some(run) = &task.execution
-            && run.lead.is_none()
-            && !run.cancellation_requested
-            && let execution::Phase::Finished {
-                success: false,
-                stopped: true,
-                reason,
-                ..
-            } = &run.phase
-        {
-            return Self::new(Status::Failed, Some(reason.clone()));
-        }
-        Self::new(Status::Blocked, None)
     }
 
     pub fn new(kind: Status, detail: Option<String>) -> Self {
@@ -369,42 +335,26 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_run_uses_any_prior_start_but_a_first_spawn_failure_stays_unstarted() {
+    fn a_recorded_process_shows_as_started_without_a_live_session() {
         let mut task: Todo = serde_json::from_value(serde_json::json!({
             "id": "task", "project_id": "project", "title": "Saved task",
             "objective": "", "acceptance": "", "status": "todo", "revision": 1,
-            "created_at": 0, "updated_at": 0,
-            "latest_run": {
-                "id": "run", "phase": {"phase": "launch_intended"},
-                "cancellation_requested": false, "provider": "codex", "directory": "/fixture"
-            }
+            "created_at": 0, "updated_at": 0
         }))
-        .expect("saved task with a projected lead run");
+        .expect("saved task");
         assert_eq!(Activity::saved(&task).run, RunAppearance::Unstarted);
-
-        let queued = task.latest_run.clone();
-        let run = task.latest_run.as_mut().expect("fixture lead run");
-        run.phase = execution::Phase::Finished {
-            success: false,
-            stopped: true,
-            reason: "spawn failed".into(),
-            exit_code: None,
-        };
-        let failed = Activity::saved(&task);
-        assert_eq!(
-            failed.kind,
-            Status::Idle,
-            "the lead run does not set task status"
-        );
-        assert_eq!(failed.run, RunAppearance::Unstarted);
-
-        task.latest_run = queued;
         task.has_started_run = true;
-        assert_eq!(Activity::saved(&task).run, RunAppearance::Started);
+        let started = Activity::saved(&task);
+        assert_eq!(
+            started.kind,
+            Status::Idle,
+            "a recorded process does not set task status"
+        );
+        assert_eq!(started.run, RunAppearance::Started);
     }
 
     #[test]
-    fn a_confirmed_failed_run_is_distinct_from_a_block_or_a_stop() {
+    fn retired_statuses_map_to_attention_and_a_saved_run_is_ignored() {
         let mut task: Todo = serde_json::from_value(serde_json::json!({
             "id": "test-task", "project_id": "test-project", "title": "Check status",
             "objective": "", "acceptance": "", "status": "blocked", "revision": 1,
@@ -415,20 +365,18 @@ mod tests {
                 "spec": {"executable": "/fixture", "arguments": [], "directory": "/fixture",
                     "prompt": "", "timeout_seconds": 1, "output_limit": 1,
                     "artifacts": "/fixture", "permission": "read-only"},
-                "phase": {"phase": "finished", "success": false, "stopped": true,
-                    "reason": "Verification failed", "exit_code": 1}
+                "phase": {"phase": "running"}
             }
         }))
-        .expect("fixture task with a stopped failed execution");
-        let failed = Activity::saved(&task);
-        assert_eq!(failed.kind, Status::Failed);
-        assert_eq!(failed.detail.as_deref(), Some("Verification failed"));
-
-        task.execution.as_mut().expect("fixture execution").phase = execution::Phase::Interrupted {
-            reason: "Lost connection".into(),
-            stopped: false,
-        };
+        .expect("task with a saved retired run");
         assert_eq!(Activity::saved(&task).kind, Status::Blocked);
+        assert_eq!(Activity::saved(&task).run, RunAppearance::Started);
+        task.status = TodoStatus::Running;
+        assert_eq!(
+            Activity::saved(&task).kind,
+            Status::Blocked,
+            "a saved running phase does not show live activity"
+        );
         task.status = TodoStatus::Cancelled;
         assert_eq!(Activity::saved(&task).kind, Status::Stopped);
         task.status = TodoStatus::NeedsReview;

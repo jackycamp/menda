@@ -138,3 +138,13 @@ fn global_provider_model_and_effort_apply_to_all_roles_with_optional_overrides()
         .is_err()
     );
 }
+
+#[test]
+fn a_default_file_from_before_the_retired_run_settings_still_parses_to_the_defaults() {
+    // Copied unchanged from the default file of commit f0c3fc1.
+    let previous = include_str!("fixtures/f0c3fc1-default.conf");
+    assert!(previous.contains("codex_run_sandbox") && previous.contains("step_timeout_seconds"));
+    let directory = Path::new("/fixture");
+    let config = parse(&directory.join("menda.conf"), previous).expect("previous defaults");
+    assert_eq!(config, Config::defaults(directory));
+}
