@@ -85,7 +85,8 @@ fn desktop_unavailable() -> anyhow::Result<()> {
     anyhow::bail!("this build does not include the desktop app; use ipc or config validate")
 }
 
-/// Run the local Todo daemon using the default or explicitly selected data directory.
+/// Run the local daemon, which records tasks and the interactive sessions that the desktop opens.
+/// It uses the default data directory or the one that `--data-dir` selects.
 pub fn daemon(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
     if args == ["--help"] || args == ["-h"] {

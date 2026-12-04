@@ -1,4 +1,5 @@
-//! Managed worktree creation and read-only reconciliation from durable ownership evidence.
+//! Read-only reconciliation of legacy managed worktrees from durable ownership evidence.
+//! Only tests create managed worktrees now.
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 #[cfg(test)]
