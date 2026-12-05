@@ -157,7 +157,11 @@ fn validate_config(root: PathBuf) -> Result<()> {
         crate::config::Config::default()
     };
     if !config.retired.is_empty() {
-        let keys = config.retired.iter().cloned().collect::<Vec<_>>();
+        let keys = config
+            .retired
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
         eprintln!("Menda ignores retired settings {}.", keys.join(", "));
     }
     println!(
