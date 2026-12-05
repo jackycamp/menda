@@ -328,7 +328,7 @@ fn terminal_panel_stays_in_the_corner_after_the_menu_moves() {
                 ..Default::default()
             },
             |ctx| {
-                crate::ui::terminal::panel::show(ctx, |ui| {
+                crate::ui::terminal::show_panel(ctx, |ui| {
                     ui.allocate_space(vec2(400.0, 200.0));
                 });
             },

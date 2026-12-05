@@ -1,23 +1,28 @@
+//! Terminal panel: one terminal per task slot, show/hide/close; find a program on PATH.
+
 mod files;
 mod io;
 mod keys;
+mod launch;
 mod open_file;
-pub(super) mod panel;
-pub(super) mod pty;
+mod pty;
+mod reporting;
 mod scroll;
 mod selection;
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use anyhow::Result;
-use eframe::egui::{self, Color32, Context, Key, Modifiers, RichText, Ui, Vec2, vec2};
+use eframe::egui::{self, Align2, Color32, Context, Key, Modifiers, RichText, Ui, Vec2, vec2};
 
+use self::launch::InteractiveSession;
 use self::pty::Terminal;
-use super::agents::{InteractiveSession, ReportDrain, ReportTicket};
-use super::executable::ProcessCommand;
+use self::reporting::{ReportDrain, ReportTicket};
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
+use crate::ui::{PANEL_GAP, panel_frame};
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
@@ -553,5 +558,42 @@ impl Sessions {
             Some(Slot::Open(session)) => Some(session.terminal.test_text()),
             _ => None,
         }
+    }
+}
+
+pub(super) fn show_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
+    egui::Area::new(egui::Id::new("task-command"))
+        .anchor(Align2::RIGHT_BOTTOM, [-PANEL_GAP, -PANEL_GAP])
+        .order(egui::Order::Foreground)
+        .movable(false)
+        .show(ctx, |ui| {
+            panel_frame().show(ui, contents);
+        });
+}
+
+#[derive(Debug)]
+struct ProcessCommand {
+    program: String,
+    args: Vec<String>,
+    cwd: PathBuf,
+}
+
+// Relative PATH entries are skipped, so the current folder cannot supply the program.
+fn find_executable(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let is_executable = |path: &Path| {
+        path.metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    };
+    if path.is_absolute() {
+        is_executable(path).then(|| path.to_owned())
+    } else {
+        std::env::var_os("PATH").and_then(|dirs| {
+            std::env::split_paths(&dirs)
+                .filter(|directory| directory.is_absolute())
+                .map(|directory| directory.join(path))
+                .find(|candidate| is_executable(candidate))
+        })
     }
 }

@@ -1,3 +1,5 @@
+//! Sends terminal reports to the daemon; waits for them on quit.
+
 use crate::app_data::AppData;
 use crate::ipc::{Operation, Request, ResponseBody, client};
 use anyhow::Result;
@@ -9,7 +11,7 @@ use std::time::{Duration, Instant};
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
-pub(crate) struct ReportTicket {
+pub(super) struct ReportTicket {
     errors: mpsc::SyncSender<anyhow::Error>,
     cancelled: Arc<AtomicBool>,
 }
@@ -26,13 +28,13 @@ impl ReportTicket {
 }
 
 // Each pending launch and reporter holds a sender until it finishes writing.
-pub(crate) struct ReportDrain {
+pub(super) struct ReportDrain {
     ticket: ReportTicket,
     finished: mpsc::Receiver<anyhow::Error>,
 }
 
 impl ReportDrain {
-    pub(crate) fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (errors, finished) = mpsc::sync_channel(1);
         let ticket = ReportTicket {
             errors,
@@ -41,11 +43,11 @@ impl ReportDrain {
         Self { ticket, finished }
     }
 
-    pub(crate) fn ticket(&self) -> ReportTicket {
+    pub(super) fn ticket(&self) -> ReportTicket {
         self.ticket.clone()
     }
 
-    pub(crate) fn finish(self) -> Result<()> {
+    pub(super) fn finish(self) -> Result<()> {
         self.finish_within(SHUTDOWN_WAIT)
     }
 

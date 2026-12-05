@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use super::{ProcessCommand, find_executable};
 use crate::app_data::AppData;
 use crate::core::task::output::{FileOutput, Output};
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::ui::executable::{ProcessCommand, find_executable};
 
 pub(super) fn prepare(id: String, output_id: i64, app_data: &AppData) -> Result<ProcessCommand> {
     let ResponseBody::TaskOutput { output } = crate::ui::runtime()?.block_on(client::request(

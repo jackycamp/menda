@@ -1,8 +1,6 @@
 //! Main entrypoint for what gets drawn on the map and all other components, as well as handler
 //! registration for user interactions. Also: native window setup, hex button, panel style.
 
-mod agents;
-mod executable;
 pub mod map;
 mod minimap;
 mod task_feed;
@@ -236,7 +234,7 @@ impl App {
         });
 
         if self.terminals.shown() {
-            terminal::panel::show(ctx, |ui| {
+            terminal::show_panel(ctx, |ui| {
                 self.terminals.pane(ui, self.terminals.panel_size(ctx));
             });
             return;
