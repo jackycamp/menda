@@ -34,7 +34,7 @@ fn mouse_points_use_logical_cells_and_stay_inside_the_grid() {
     }
 }
 
-fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Terminal {
+pub(super) fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Terminal {
     Terminal::start(
         ctx,
         "/bin/sh".into(),
@@ -44,8 +44,12 @@ fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Terminal {
     .expect("start local PTY fixture")
 }
 
-fn wait_for(terminal: &mut Terminal, description: &str, done: impl Fn(&Terminal) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+pub(super) fn wait_for(
+    terminal: &mut Terminal,
+    description: &str,
+    done: impl Fn(&Terminal) -> bool,
+) {
+    let deadline = Instant::now() + crate::app::TEST_DEADLINE;
     loop {
         terminal.update();
         if done(terminal) {
@@ -111,14 +115,20 @@ fn closing_a_pty_drains_output_written_during_hangup() {
         let mut probe = Command::new(std::env::current_exe().expect("test executable"))
             .args([
                 "--exact",
-                "app::terminal::pty::tests::closing_a_pty_drains_output_written_during_hangup",
+                concat!(
+                    module_path!(),
+                    "::closing_a_pty_drains_output_written_during_hangup"
+                )
+                .split_once("::")
+                .expect("crate-qualified test name")
+                .1,
             ])
             .env(PROBE, "1")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("start independent close probe");
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + crate::app::TEST_DEADLINE;
         while probe.try_wait().expect("close probe status").is_none() {
             if Instant::now() >= deadline {
                 probe.kill().expect("stop the test-owned close probe");

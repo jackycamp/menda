@@ -7,8 +7,8 @@ use eframe::egui::{
     self, DroppedFile, Event, FontId, Key, Modifiers, MouseWheelUnit, Pos2, RawInput, Rect, vec2,
 };
 
-use super::support::{start, wait_for};
 use crate::app::terminal::pty::Terminal;
+use crate::app::terminal::pty::tests::{shell, wait_for};
 
 fn frame(ctx: &egui::Context, terminal: &mut Terminal, mut input: RawInput) {
     input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(680.0, 400.0)));
@@ -37,12 +37,12 @@ fn modified_enter_sends_a_newline_without_submitting_the_draft() {
     ] {
         let directory = tempfile::tempdir().expect("private terminal workspace");
         let ctx = egui::Context::default();
-        let mut terminal = start(
+        let mut terminal = shell(
             &ctx,
             directory.path(),
             "stty raw -echo; printf READY; dd bs=1 count=13 of=input.bin 2>/dev/null; printf RECEIVED",
         );
-        wait_for(&mut terminal, |terminal| {
+        wait_for(&mut terminal, "the terminal fixture", |terminal| {
             terminal.test_text().contains("READY")
         });
         frame(
@@ -58,7 +58,7 @@ fn modified_enter_sends_a_newline_without_submitting_the_draft() {
             },
         );
         let input = directory.path().join("input.bin");
-        wait_for(&mut terminal, |_| {
+        wait_for(&mut terminal, "the terminal fixture", |_| {
             fs::read(&input).is_ok_and(|bytes| bytes.len() == 12)
         });
         assert_eq!(fs::read(&input).expect("draft bytes"), b"first\nsecond");
@@ -71,7 +71,7 @@ fn modified_enter_sends_a_newline_without_submitting_the_draft() {
                 ..Default::default()
             },
         );
-        wait_for(&mut terminal, |terminal| {
+        wait_for(&mut terminal, "the terminal fixture", |terminal| {
             terminal.test_text().contains("RECEIVED")
         });
         assert_eq!(
@@ -100,12 +100,12 @@ fn wheel(delta: f32, modifiers: Modifiers) -> RawInput {
 fn small_trackpad_movements_scroll_history_in_both_directions() {
     let directory = tempfile::tempdir().expect("private terminal workspace");
     let ctx = egui::Context::default();
-    let mut terminal = start(
+    let mut terminal = shell(
         &ctx,
         directory.path(),
         "n=0; while [ $n -lt 100 ]; do printf 'history row %s\n' $n; n=$((n+1)); done; printf READY; read -r line",
     );
-    wait_for(&mut terminal, |terminal| {
+    wait_for(&mut terminal, "the terminal fixture", |terminal| {
         terminal.test_text().contains("READY")
     });
     frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
@@ -125,12 +125,12 @@ fn small_trackpad_movements_scroll_history_in_both_directions() {
 fn leaving_the_terminal_discards_partial_trackpad_movement() {
     let directory = tempfile::tempdir().expect("private terminal workspace");
     let ctx = egui::Context::default();
-    let mut terminal = start(
+    let mut terminal = shell(
         &ctx,
         directory.path(),
         "n=0; while [ $n -lt 100 ]; do printf 'history row %s\\n' $n; n=$((n+1)); done; printf READY; read -r line",
     );
-    wait_for(&mut terminal, |terminal| {
+    wait_for(&mut terminal, "the terminal fixture", |terminal| {
         terminal.test_text().contains("READY")
     });
     frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
@@ -167,12 +167,12 @@ fn leaving_the_terminal_discards_partial_trackpad_movement() {
 fn finished_mouse_aware_sessions_keep_scrolling_local() {
     let directory = tempfile::tempdir().expect("private terminal workspace");
     let ctx = egui::Context::default();
-    let mut terminal = start(
+    let mut terminal = shell(
         &ctx,
         directory.path(),
         "n=0; while [ $n -lt 100 ]; do printf 'history row %s\\n' $n; n=$((n+1)); done; printf '\\033[?1000h\\033[?1006hREADY'",
     );
-    wait_for(&mut terminal, Terminal::ended);
+    wait_for(&mut terminal, "the terminal fixture", Terminal::ended);
     assert!(terminal.test_text().contains("READY"));
     assert!(terminal.grid.lock().mode().intersects(TermMode::MOUSE_MODE));
     frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
@@ -184,18 +184,18 @@ fn finished_mouse_aware_sessions_keep_scrolling_local() {
 fn a_mouse_aware_child_receives_wheel_reports_instead_of_history_keys() {
     let directory = tempfile::tempdir().expect("private terminal workspace");
     let ctx = egui::Context::default();
-    let mut terminal = start(
+    let mut terminal = shell(
         &ctx,
         directory.path(),
         r"stty raw -echo; printf '\033[?1049h\033[?1000h\033[?1006hREADY'; dd bs=1 of=input.bin 2>/dev/null",
     );
-    wait_for(&mut terminal, |terminal| {
+    wait_for(&mut terminal, "the terminal fixture", |terminal| {
         terminal.test_text().contains("READY")
     });
     frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
     frame(&ctx, &mut terminal, wheel(32.0, Modifiers::NONE));
     let input = directory.path().join("input.bin");
-    wait_for(&mut terminal, |_| {
+    wait_for(&mut terminal, "the terminal fixture", |_| {
         fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"M"))
     });
     let up = fs::read_to_string(&input).expect("upward mouse reports");
@@ -208,7 +208,7 @@ fn a_mouse_aware_child_receives_wheel_reports_instead_of_history_keys() {
     // Wait for a marker queued after all normal wheel reports, rather than
     // sampling while the child is still writing those reports byte by byte.
     terminal.write(b"BEFORE".to_vec());
-    wait_for(&mut terminal, |_| {
+    wait_for(&mut terminal, "the terminal fixture", |_| {
         fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"BEFORE"))
     });
     let before_shift = fs::read(&input).expect("mouse reports");
@@ -216,7 +216,7 @@ fn a_mouse_aware_child_receives_wheel_reports_instead_of_history_keys() {
     frame(&ctx, &mut terminal, wheel(64.0, Modifiers::SHIFT));
     // An input marker travels behind any incorrectly forwarded Shift+wheel bytes.
     terminal.write(b"MARKER".to_vec());
-    wait_for(&mut terminal, |_| {
+    wait_for(&mut terminal, "the terminal fixture", |_| {
         fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"MARKER"))
     });
     assert_eq!(
@@ -230,20 +230,20 @@ fn alternate_screen_scroll_uses_the_childs_cursor_key_mode() {
     for (mode, arrow) in [("l", b"\x1b[A"), ("h", b"\x1bOA")] {
         let directory = tempfile::tempdir().expect("private terminal workspace");
         let ctx = egui::Context::default();
-        let mut terminal = start(
+        let mut terminal = shell(
             &ctx,
             directory.path(),
             &format!(
                 "stty raw -echo; printf '\\033[?1049h\\033[?1{mode}READY'; dd bs=1 of=input.bin 2>/dev/null"
             ),
         );
-        wait_for(&mut terminal, |terminal| {
+        wait_for(&mut terminal, "the terminal fixture", |terminal| {
             terminal.test_text().contains("READY")
         });
         frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
         frame(&ctx, &mut terminal, wheel(32.0, Modifiers::NONE));
         let input = directory.path().join("input.bin");
-        wait_for(&mut terminal, |_| {
+        wait_for(&mut terminal, "the terminal fixture", |_| {
             fs::read(&input).is_ok_and(|bytes| bytes.len() >= 3)
         });
         let bytes = fs::read(input).expect("alternate scroll keys");
@@ -256,21 +256,21 @@ fn alternate_scroll_can_be_disabled_or_overridden_with_shift() {
     for (escape, modifiers) in [(r"\033[?1007l", Modifiers::NONE), ("", Modifiers::SHIFT)] {
         let directory = tempfile::tempdir().expect("private terminal workspace");
         let ctx = egui::Context::default();
-        let mut terminal = start(
+        let mut terminal = shell(
             &ctx,
             directory.path(),
             &format!(
                 "stty raw -echo; printf '\\033[?1049h{escape}READY'; dd bs=1 of=input.bin 2>/dev/null"
             ),
         );
-        wait_for(&mut terminal, |terminal| {
+        wait_for(&mut terminal, "the terminal fixture", |terminal| {
             terminal.test_text().contains("READY")
         });
         frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
         frame(&ctx, &mut terminal, wheel(64.0, modifiers));
         terminal.write(b"MARKER".to_vec());
         let input = directory.path().join("input.bin");
-        wait_for(&mut terminal, |_| {
+        wait_for(&mut terminal, "the terminal fixture", |_| {
             fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"MARKER"))
         });
         assert_eq!(
@@ -287,12 +287,12 @@ fn file_drops_paste_literal_paths_without_submitting_or_repeating() {
         let directory = tempfile::tempdir().expect("private terminal workspace");
         let ctx = egui::Context::default();
         let enable = if bracketed { r"\033[?2004h" } else { "" };
-        let mut terminal = start(
+        let mut terminal = shell(
             &ctx,
             directory.path(),
             &format!("stty raw -echo; printf '{enable}READY'; dd bs=1 of=input.bin 2>/dev/null"),
         );
-        wait_for(&mut terminal, |terminal| {
+        wait_for(&mut terminal, "the terminal fixture", |terminal| {
             terminal.test_text().contains("READY")
         });
         frame(&ctx, &mut terminal, RawInput::default());
@@ -329,7 +329,7 @@ fn file_drops_paste_literal_paths_without_submitting_or_repeating() {
             text.into_bytes()
         };
         let input = directory.path().join("input.bin");
-        wait_for(&mut terminal, |_| {
+        wait_for(&mut terminal, "the terminal fixture", |_| {
             fs::read(&input).is_ok_and(|bytes| bytes.len() == expected.len())
         });
         assert_eq!(fs::read(&input).expect("dropped path bytes"), expected);
@@ -346,7 +346,7 @@ fn file_drops_paste_literal_paths_without_submitting_or_repeating() {
             },
         );
         expected.push(b'\r');
-        wait_for(&mut terminal, |_| {
+        wait_for(&mut terminal, "the terminal fixture", |_| {
             fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"\r"))
         });
         assert_eq!(
@@ -360,12 +360,12 @@ fn file_drops_paste_literal_paths_without_submitting_or_repeating() {
 fn drops_outside_the_terminal_do_not_enter_the_pty() {
     let directory = tempfile::tempdir().expect("private terminal workspace");
     let ctx = egui::Context::default();
-    let mut terminal = start(
+    let mut terminal = shell(
         &ctx,
         directory.path(),
         "stty raw -echo; printf READY; dd bs=1 of=input.bin 2>/dev/null",
     );
-    wait_for(&mut terminal, |terminal| {
+    wait_for(&mut terminal, "the terminal fixture", |terminal| {
         terminal.test_text().contains("READY")
     });
     frame(&ctx, &mut terminal, RawInput::default());
@@ -390,7 +390,7 @@ fn drops_outside_the_terminal_do_not_enter_the_pty() {
         },
     );
     let input = directory.path().join("input.bin");
-    wait_for(&mut terminal, |_| {
+    wait_for(&mut terminal, "the terminal fixture", |_| {
         fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"MARKER"))
     });
     assert_eq!(

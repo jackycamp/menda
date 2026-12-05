@@ -232,7 +232,7 @@ pub(super) fn fixture_service(paths: AppPaths) -> LocalService {
 }
 
 pub(super) fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> bool) {
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + crate::app::TEST_DEADLINE;
     while Instant::now() < until {
         frame(ctx, app, Vec::new());
         if done(app) {

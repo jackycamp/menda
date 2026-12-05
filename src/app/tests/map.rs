@@ -581,7 +581,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     let world = runtime.block_on(load(&paths)).expect("load saved map");
     let mut app = App::new(Map::from_world(world), saved);
     let wait_for_link = |app: &mut App, connected| {
-        let until = Instant::now() + Duration::from_secs(8);
+        let until = Instant::now() + crate::app::TEST_DEADLINE;
         let saved = &mut app.saved;
         while saved.feed.sync(&mut app.map.world) != connected {
             assert!(

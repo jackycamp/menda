@@ -8,8 +8,8 @@ use eframe::egui::{
     Rect, Vec2, vec2,
 };
 
-use super::support::{start, wait_for};
 use crate::app::terminal::pty::Terminal;
+use crate::app::terminal::pty::tests::{shell, wait_for};
 use crate::app::terminal::pty::view::SELECTION_BG;
 
 fn frame(
@@ -95,12 +95,12 @@ fn drag_selects_and_copies_multiple_lines_in_both_directions() {
     for reverse in [false, true] {
         let directory = tempfile::tempdir().expect("private workspace");
         let ctx = egui::Context::default();
-        let mut terminal = start(
+        let mut terminal = shell(
             &ctx,
             directory.path(),
             r"stty raw -echo; printf 'alpha beta\r\nsecond line\r\nREADY'; dd bs=1 of=input.bin 2>/dev/null",
         );
-        wait_for(&mut terminal, |terminal| {
+        wait_for(&mut terminal, "the terminal fixture", |terminal| {
             terminal.test_text().contains("READY")
         });
         let (_, rect, step) = frame(&ctx, &mut terminal, RawInput::default());
@@ -131,7 +131,7 @@ fn drag_selects_and_copies_multiple_lines_in_both_directions() {
         assert_eq!(copied(output).as_deref(), Some("alpha beta\nsecond"));
         let input = directory.path().join("input.bin");
         terminal.write(b"MARKER".to_vec());
-        wait_for(&mut terminal, |_| {
+        wait_for(&mut terminal, "the terminal fixture", |_| {
             fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"MARKER"))
         });
         assert_eq!(
@@ -146,8 +146,8 @@ fn drag_selects_and_copies_multiple_lines_in_both_directions() {
 fn a_drag_within_one_frame_keeps_its_original_anchor() {
     let directory = tempfile::tempdir().expect("private workspace");
     let ctx = egui::Context::default();
-    let mut terminal = start(&ctx, directory.path(), "printf 'alpha beta'; read -r line");
-    wait_for(&mut terminal, |terminal| {
+    let mut terminal = shell(&ctx, directory.path(), "printf 'alpha beta'; read -r line");
+    wait_for(&mut terminal, "the terminal fixture", |terminal| {
         terminal.test_text().contains("alpha beta")
     });
     let (_, rect, step) = frame(&ctx, &mut terminal, RawInput::default());
@@ -176,12 +176,12 @@ fn a_drag_within_one_frame_keeps_its_original_anchor() {
 fn context_menu_copy_restores_keyboard_focus_for_paste() {
     let directory = tempfile::tempdir().expect("private workspace");
     let ctx = egui::Context::default();
-    let mut terminal = start(
+    let mut terminal = shell(
         &ctx,
         directory.path(),
         r"stty raw -echo; printf 'alpha beta'; dd bs=1 of=input.bin 2>/dev/null",
     );
-    wait_for(&mut terminal, |terminal| {
+    wait_for(&mut terminal, "the terminal fixture", |terminal| {
         terminal.test_text().contains("alpha beta")
     });
     let (_, rect, step) = frame(&ctx, &mut terminal, RawInput::default());
@@ -244,7 +244,7 @@ fn context_menu_copy_restores_keyboard_focus_for_paste() {
         },
     );
     let input = directory.path().join("input.bin");
-    wait_for(&mut terminal, |_| {
+    wait_for(&mut terminal, "the terminal fixture", |_| {
         fs::read(&input).is_ok_and(|bytes| bytes == b"pasted")
     });
 }
@@ -253,12 +253,12 @@ fn context_menu_copy_restores_keyboard_focus_for_paste() {
 fn copy_from_scrollback_keeps_the_view_at_its_current_position() {
     let directory = tempfile::tempdir().expect("private workspace");
     let ctx = egui::Context::default();
-    let mut terminal = start(
+    let mut terminal = shell(
         &ctx,
         directory.path(),
         "n=0; while [ $n -lt 100 ]; do printf 'history row %s\n' $n; n=$((n+1)); done; printf READY; read -r line",
     );
-    wait_for(&mut terminal, |terminal| {
+    wait_for(&mut terminal, "the terminal fixture", |terminal| {
         terminal.test_text().contains("READY")
     });
     let (_, rect, step) = frame(&ctx, &mut terminal, RawInput::default());
@@ -291,12 +291,12 @@ fn copy_from_scrollback_keeps_the_view_at_its_current_position() {
 fn plain_control_c_reaches_the_child_even_with_selected_text() {
     let directory = tempfile::tempdir().expect("private workspace");
     let ctx = egui::Context::default();
-    let mut terminal = start(
+    let mut terminal = shell(
         &ctx,
         directory.path(),
         r"stty raw -echo; printf READY; dd bs=1 count=1 of=input.bin 2>/dev/null",
     );
-    wait_for(&mut terminal, |terminal| {
+    wait_for(&mut terminal, "the terminal fixture", |terminal| {
         terminal.test_text().contains("READY")
     });
     let (_, rect, step) = frame(&ctx, &mut terminal, RawInput::default());
@@ -327,7 +327,7 @@ fn plain_control_c_reaches_the_child_even_with_selected_text() {
     );
     assert_eq!(copied(output), None);
     let input = directory.path().join("input.bin");
-    wait_for(&mut terminal, |_| {
+    wait_for(&mut terminal, "the terminal fixture", |_| {
         fs::read(&input).is_ok_and(|bytes| bytes == [3])
     });
     assert!(terminal.grid.lock().selection.is_none());
@@ -337,8 +337,8 @@ fn plain_control_c_reaches_the_child_even_with_selected_text() {
 fn exited_terminals_still_allow_selection_and_copy() {
     let directory = tempfile::tempdir().expect("private workspace");
     let ctx = egui::Context::default();
-    let mut terminal = start(&ctx, directory.path(), "printf 'retained output'");
-    wait_for(&mut terminal, Terminal::ended);
+    let mut terminal = shell(&ctx, directory.path(), "printf 'retained output'");
+    wait_for(&mut terminal, "the terminal fixture", Terminal::ended);
     let (_, rect, step) = frame(&ctx, &mut terminal, RawInput::default());
     drag(
         &ctx,
@@ -361,8 +361,8 @@ fn exited_terminals_still_allow_selection_and_copy() {
 fn double_and_triple_click_select_a_word_and_a_line() {
     let directory = tempfile::tempdir().expect("private workspace");
     let ctx = egui::Context::default();
-    let mut terminal = start(&ctx, directory.path(), "printf 'alpha beta'; read -r line");
-    wait_for(&mut terminal, |terminal| {
+    let mut terminal = shell(&ctx, directory.path(), "printf 'alpha beta'; read -r line");
+    wait_for(&mut terminal, "the terminal fixture", |terminal| {
         terminal.test_text().contains("alpha beta")
     });
     let (_, rect, step) = frame(
@@ -418,12 +418,12 @@ fn selection_preserves_wide_combining_and_soft_wrapped_text() {
     let directory = tempfile::tempdir().expect("private workspace");
     let ctx = egui::Context::default();
     let wrapped = "x".repeat(95);
-    let mut terminal = start(
+    let mut terminal = shell(
         &ctx,
         directory.path(),
         &format!("printf '界 café\\r\\n{wrapped}\\r\\nREADY'; read -r line"),
     );
-    wait_for(&mut terminal, |terminal| {
+    wait_for(&mut terminal, "the terminal fixture", |terminal| {
         terminal.test_text().contains("READY")
     });
     let (_, rect, step) = frame(&ctx, &mut terminal, RawInput::default());
@@ -477,12 +477,12 @@ fn selection_preserves_wide_combining_and_soft_wrapped_text() {
 fn dragging_past_the_top_edge_scrolls_into_history() {
     let directory = tempfile::tempdir().expect("private workspace");
     let ctx = egui::Context::default();
-    let mut terminal = start(
+    let mut terminal = shell(
         &ctx,
         directory.path(),
         "n=0; while [ $n -lt 100 ]; do printf 'history row %s\n' $n; n=$((n+1)); done; printf READY; read -r line",
     );
-    wait_for(&mut terminal, |terminal| {
+    wait_for(&mut terminal, "the terminal fixture", |terminal| {
         terminal.test_text().contains("READY")
     });
     let (_, rect, step) = frame(

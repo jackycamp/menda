@@ -211,7 +211,7 @@ fn wait_card(ctx: &UiContext, app: &mut App, label: &str) {
 }
 
 fn wait_card_matching(ctx: &UiContext, app: &mut App, label: &str, matches: impl Fn(&str) -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let deadline = std::time::Instant::now() + crate::app::TEST_DEADLINE;
     while find_text_matching(&frame(ctx, app, Vec::new()), &matches).is_none() {
         assert!(
             std::time::Instant::now() < deadline,
