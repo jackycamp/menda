@@ -1,10 +1,11 @@
 use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
-use crate::ipc::protocol::{EVENT_BATCH, MAX_RESPONSE};
+use crate::ipc::protocol::EVENT_BATCH;
 use crate::ipc::{Change, Cursor, Event, Fault, ResponseBody};
 
 use super::layout;
+use super::rows::MAX_LISTED_BYTES;
 use super::tasks::{projects, todos};
 
 pub(crate) fn record_change(
@@ -75,7 +76,7 @@ pub(crate) fn events(
             change.todo.strip_execution();
         }
         bytes += serde_json::to_vec(&event)?.len() + 1;
-        if bytes > MAX_RESPONSE / 2 {
+        if bytes > MAX_LISTED_BYTES {
             break;
         }
         next.sequence = event.sequence;

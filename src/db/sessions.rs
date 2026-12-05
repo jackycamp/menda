@@ -72,7 +72,7 @@ pub(crate) fn history(
     for row in query.query_map(params![id, start], |r| r.get::<_, String>(0))? {
         let record: Execution = serde_json::from_str(&row?)?;
         let bytes = serde_json::to_vec(&record)?.len() + 1;
-        if size + bytes > crate::ipc::protocol::MAX_RESPONSE / 2 {
+        if size + bytes > super::rows::MAX_LISTED_BYTES {
             let previous = records.last().ok_or_else(|| {
                 Fault::new(
                     "history_limit",

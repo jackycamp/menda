@@ -6,6 +6,8 @@ use serde::de::DeserializeOwned;
 use crate::ipc::Fault;
 use crate::ipc::protocol::MAX_RESPONSE;
 
+pub(crate) const MAX_LISTED_BYTES: usize = MAX_RESPONSE / 2;
+
 pub(crate) fn read_json<T: DeserializeOwned>(
     row: &Row<'_>,
     index: usize,
@@ -29,7 +31,7 @@ pub(crate) fn bounded_rows<T: Serialize>(
     for row in rows {
         let value = row?;
         bytes += serde_json::to_vec(&value)?.len() + 1;
-        if bytes > MAX_RESPONSE / 2 {
+        if bytes > MAX_LISTED_BYTES {
             return Err(Fault::new(
                 "result_too_large",
                 "state exceeds snapshot/list size limit; pagination is not yet supported",
