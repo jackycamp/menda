@@ -1,3 +1,5 @@
+//! Change log rows and cursors.
+
 use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
@@ -5,8 +7,9 @@ use crate::ipc::EVENT_BATCH;
 use crate::ipc::{Change, Cursor, Event, Fault, ResponseBody};
 
 use super::layout;
+use super::project::projects;
 use super::rows::MAX_LISTED_BYTES;
-use super::tasks::{projects, todos};
+use super::task::todos;
 
 pub(super) fn record_change(
     transaction: &Transaction<'_>,

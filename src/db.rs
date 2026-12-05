@@ -1,11 +1,15 @@
-mod clock;
-mod feed;
+//! Database: opens the file, owns the worker thread, one transaction per call.
+
+mod events;
 mod layout;
 mod migrations;
+mod project;
 mod rows;
-mod sessions;
+mod session;
 mod store;
-mod tasks;
+mod task;
+#[cfg(test)]
+mod tests;
 
 use std::path::PathBuf;
 

@@ -1,3 +1,7 @@
+//! Shared row helpers, size limits, timestamps.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use rusqlite::Row;
 use rusqlite::types::Type;
 use serde::Serialize;
@@ -40,4 +44,11 @@ pub(super) fn bounded_rows<T: Serialize>(
         result.push(value);
     }
     Ok(result)
+}
+
+pub(super) fn timestamp() -> Result<i64, Fault> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+        .map_err(|error| Fault::new("clock_error", error.to_string()))
 }

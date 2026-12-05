@@ -1,3 +1,5 @@
+//! Store: owns the SQLite connection and answers one ipc request in one transaction.
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -6,17 +8,16 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::ipc::{Fault, Operation, Request, ResponseBody};
 
-use super::feed::{cursor, events, snapshot};
-use super::tasks::{
-    self, create, deletion, outputs, plans, projects, reports, titles, todo, todos, update,
-};
-use super::{layout, migrations, sessions};
+use super::events::{cursor, events, snapshot};
+use super::project::{self, projects};
+use super::task::{self, create, todo, todos, update};
+use super::{layout, migrations, session};
 
 pub(super) struct Store {
     config: crate::config::Config,
-    connection: Connection,
+    pub(super) connection: Connection,
     database_id: String,
-    root: PathBuf,
+    pub(super) root: PathBuf,
 }
 
 impl Store {
@@ -40,18 +41,18 @@ impl Store {
             database_id,
             root: path.parent().unwrap_or(Path::new(".")).into(),
         };
-        sessions::fence_historical(&mut store.connection, &store.database_id)
+        session::fence_historical(&mut store.connection, &store.database_id)
             .map_err(|f| anyhow::anyhow!("{}", f.message))?;
         store
             .reconcile_interactive()
             .map_err(|e| anyhow::anyhow!("{}", e.message))?;
-        deletion::sweep_purged(&store.connection, &store.root);
+        task::sweep_purged(&store.connection, &store.root);
         Ok(store)
     }
 
     pub(super) fn reconcile_interactive(&mut self) -> Result<bool, Fault> {
         let transaction = self.connection.transaction()?;
-        let changed = sessions::interactive::reconcile(&transaction, &self.database_id)?;
+        let changed = session::reconcile(&transaction, &self.database_id)?;
         transaction.commit()?;
         Ok(changed)
     }
@@ -90,15 +91,15 @@ impl Store {
                 execution_id,
                 report,
             } => {
-                let run = sessions::interactive::registered(&transaction, execution_id)?;
-                reports::record(&transaction, &self.database_id, &run, report.clone())?
+                let run = session::registered(&transaction, execution_id)?;
+                task::record_report(&transaction, &self.database_id, &run, report.clone())?
             }
             Operation::StartInteractive {
                 id,
                 provider,
                 parent_execution_id,
                 owner_pid,
-            } => sessions::interactive::start(
+            } => session::start(
                 &transaction,
                 &self.database_id,
                 &self.config,
@@ -112,7 +113,7 @@ impl Store {
                 execution_id,
                 state,
                 provider_session_id,
-            } => sessions::interactive::attention(
+            } => session::attention(
                 &transaction,
                 &self.database_id,
                 execution_id,
@@ -121,29 +122,28 @@ impl Store {
                 *observed_at,
             )?,
             Operation::InteractiveStarted { execution_id, pid } => {
-                sessions::interactive::started(&transaction, &self.database_id, execution_id, *pid)?
+                session::started(&transaction, &self.database_id, execution_id, *pid)?
             }
             Operation::InteractiveExited {
                 execution_id,
                 exit_code,
-            } => sessions::interactive::exited(
-                &transaction,
-                &self.database_id,
-                execution_id,
-                *exit_code,
-            )?,
+            } => session::exited(&transaction, &self.database_id, execution_id, *exit_code)?,
             Operation::GetLayout => ResponseBody::Placements {
                 placements: layout::list(&transaction)?,
             },
-            Operation::GetTaskOutputs { id, before } => outputs::page(&transaction, id, *before)?,
-            Operation::GetTaskOutput { id, output_id } => {
-                outputs::get(&transaction, id, *output_id)?
+            Operation::GetTaskOutputs { id, before } => {
+                task::output_page(&transaction, id, *before)?
             }
-            Operation::GetTaskPlan { id } => plans::graph(&transaction, id)?,
-            Operation::GetTaskWorkflows { id, before } => plans::page(&transaction, id, *before)?,
+            Operation::GetTaskOutput { id, output_id } => {
+                task::output(&transaction, id, *output_id)?
+            }
+            Operation::GetTaskPlan { id } => task::plan_graph(&transaction, id)?,
+            Operation::GetTaskWorkflows { id, before } => {
+                task::plan_page(&transaction, id, *before)?
+            }
             Operation::GetExecutions { id, after } => {
                 let _ = todo(&transaction, id)?;
-                let (executions, next) = sessions::history(&transaction, id, after.as_deref())?;
+                let (executions, next) = session::history(&transaction, id, after.as_deref())?;
                 ResponseBody::Executions {
                     id: id.clone(),
                     executions,
@@ -151,7 +151,7 @@ impl Store {
                 }
             }
             Operation::GetExecution { id, execution_id } => ResponseBody::Execution {
-                execution: Box::new(sessions::owned(&transaction, id, execution_id)?),
+                execution: Box::new(session::owned(&transaction, id, execution_id)?),
             },
             Operation::GetConfig => ResponseBody::Config {
                 config: Box::new(self.config.clone()),
@@ -162,7 +162,7 @@ impl Store {
                 repo_path,
                 name,
                 hex,
-            } => tasks::register_project(
+            } => project::register_project(
                 &transaction,
                 &self.database_id,
                 repo_path,
@@ -177,7 +177,7 @@ impl Store {
                 title,
                 objective,
                 hex,
-            } => tasks::create_in_territory(
+            } => task::create_in_territory(
                 &transaction,
                 &self.database_id,
                 project_id,
@@ -188,12 +188,12 @@ impl Store {
             Operation::DeleteTodo {
                 id,
                 expected_revision,
-            } => deletion::delete(&transaction, &self.database_id, id, *expected_revision)?,
+            } => task::delete(&transaction, &self.database_id, id, *expected_revision)?,
             Operation::PurgeTodo {
                 id,
                 expected_revision,
             } => {
-                let (body, artifacts) = deletion::purge(
+                let (body, artifacts) = task::purge(
                     &transaction,
                     &self.database_id,
                     &self.root,
@@ -218,7 +218,7 @@ impl Store {
                 id,
                 expected_revision,
                 title,
-            } => titles::rename(
+            } => task::rename(
                 &transaction,
                 &self.database_id,
                 id,
@@ -272,6 +272,3 @@ impl Store {
         Ok(body)
     }
 }
-
-#[cfg(test)]
-mod tests;

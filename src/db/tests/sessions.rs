@@ -5,9 +5,9 @@ use rusqlite::params;
 
 use super::support::{created_task, draft, request};
 use crate::core::exec::Phase;
-use crate::db::sessions;
+use crate::db::session;
 use crate::db::store::Store;
-use crate::db::tasks::todo;
+use crate::db::task::todo;
 use crate::ipc::TaskStatus;
 use crate::ipc::{Operation, ResponseBody, Task, TaskDraft};
 
@@ -317,7 +317,7 @@ fn only_a_confirmed_stopped_legacy_session_offers_resume() {
     };
     assert_eq!(session_id.as_deref(), Some("legacy-session"));
     assert_eq!(command, std::path::Path::new("/retired/provider"));
-    let child = sessions::load(&store.connection, &execution_id).expect("resumed session");
+    let child = session::load(&store.connection, &execution_id).expect("resumed session");
     assert_eq!(child.parent_execution_id.as_deref(), Some(stopped.as_str()));
     assert_eq!(directory, workspace.path);
     assert_eq!(child.spec.directory, workspace.path);
