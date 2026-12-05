@@ -2,7 +2,8 @@
 
 mod app;
 pub use app::map;
-mod cli;
+mod commands;
+pub use commands::run;
 mod config;
 mod core;
 mod ipc;
@@ -10,8 +11,3 @@ mod service;
 pub use ipc::VERSION as PROTOCOL_VERSION;
 mod db;
 mod paths;
-
-/// Run the desktop or a command from this process's arguments.
-pub fn run() -> std::process::ExitCode {
-    cli::run(std::env::args_os())
-}
