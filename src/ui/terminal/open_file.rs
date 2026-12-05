@@ -1,3 +1,5 @@
+//! Open a reported file in neovim.
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};

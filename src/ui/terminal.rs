@@ -1,14 +1,13 @@
 //! Terminal panel: one terminal per task slot, show/hide/close; find a program on PATH.
 
-mod files;
-mod io;
-mod keys;
+mod input;
 mod launch;
 mod open_file;
 mod pty;
 mod reporting;
-mod scroll;
-mod selection;
+#[cfg(test)]
+mod tests;
+mod view;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

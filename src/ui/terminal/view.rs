@@ -1,36 +1,43 @@
-use alacritty_terminal::grid::Scroll;
-use alacritty_terminal::term::{self, TermMode, cell::Flags};
-use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
-use eframe::egui::{self, Color32, FontId, Rect, Ui, vec2};
+//! Painting, scroll, mouse selection for one terminal.
 
-use super::{Size, Terminal};
-use crate::ui::terminal::io::Message;
-use crate::ui::terminal::scroll::{self, ScrollAccumulator};
-use crate::ui::terminal::{files, keys};
+use std::time::Duration;
+
+use alacritty_terminal::event::EventListener;
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::{self, Term, TermMode, cell::Flags};
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+use eframe::egui::{
+    self, Color32, Event, FontId, Modifiers, PointerButton, Pos2, Rect, Response, Ui, Vec2, vec2,
+};
+
+use super::input;
+use super::pty::{Message, Size, Terminal};
 
 pub(super) const TEXT: Color32 = Color32::from_rgb(223, 227, 221);
 const BG: Color32 = Color32::BLACK;
-const SELECTION_BG: Color32 = Color32::from_rgb(49, 73, 98);
+pub(super) const SELECTION_BG: Color32 = Color32::from_rgb(49, 73, 98);
 const ANSI: [u32; 16] = [
     0x182121, 0xf27875, 0x95c58b, 0xeac784, 0x83a8df, 0xc19bd8, 0x8bc9c3, 0xdfe3dd, 0x617174,
     0xff9a96, 0xb9dea9, 0xffdda3, 0xa2c8fd, 0xe2b6f3, 0xaef1ec, 0xf7faf3,
 ];
 
 impl Terminal {
-    pub(crate) fn release_focus(&self, ctx: &egui::Context) {
+    pub(super) fn release_focus(&self, ctx: &egui::Context) {
         if let Some(id) = self.input_id {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
     }
 
-    pub(crate) fn has_keyboard_focus(&self, ctx: &egui::Context) -> bool {
+    pub(super) fn has_keyboard_focus(&self, ctx: &egui::Context) -> bool {
         !self.ended
             && self
                 .input_id
                 .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui, take_focus: bool) {
+    pub(super) fn show(&mut self, ui: &mut Ui, take_focus: bool) {
         let font = FontId::monospace(13.0);
         let step = ui.fonts(|fonts| {
             vec2(
@@ -66,10 +73,10 @@ impl Terminal {
                 && ui.input(|input| input.pointer.hover_pos().is_none()));
         if drop_target && !self.ended {
             let dropped = ui.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-            if let Some(text) = files::paths(&dropped) {
+            if let Some(text) = input::paths(&dropped) {
                 area.request_focus();
                 let mode = *self.grid.lock().mode();
-                self.input(keys::paste(&text, mode), false);
+                self.input(input::paste(&text, mode), false);
             }
         }
         self.scroll_input(ui, &area, rect, step);
@@ -90,7 +97,7 @@ impl Terminal {
             let mode = *self.grid.lock().mode();
             let (events, modifiers) = ui.input(|input| (input.events.clone(), input.modifiers));
             for event in &events {
-                if keys::is_copy(event, modifiers) {
+                if input::is_copy(event, modifiers) {
                     if let Some(text) = self
                         .grid
                         .lock()
@@ -100,7 +107,7 @@ impl Terminal {
                         ui.ctx().copy_text(text);
                     }
                 } else if !self.ended
-                    && let Some(bytes) = keys::encode(event, mode, modifiers)
+                    && let Some(bytes) = input::encode(event, mode, modifiers)
                 {
                     let submit = bytes == b"\r"
                         && matches!(
@@ -181,24 +188,22 @@ impl Terminal {
                 return;
             };
             let point = self.size.point_at(pointer, rect, step);
-            self.write(scroll::mouse_wheel(lines, point, modifiers, mode));
+            self.write(mouse_wheel(lines, point, modifiers, mode));
         } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
             let key = if lines > 0 {
                 egui::Key::ArrowUp
             } else {
                 egui::Key::ArrowDown
             };
-            if let Some(bytes) = keys::key_bytes(key, egui::Modifiers::NONE, mode) {
-                self.write(
-                    bytes.repeat(lines.unsigned_abs().min(scroll::MAX_WHEEL_LINES) as usize),
-                );
+            if let Some(bytes) = input::key_bytes(key, egui::Modifiers::NONE, mode) {
+                self.write(bytes.repeat(lines.unsigned_abs().min(MAX_WHEEL_LINES) as usize));
             }
         } else {
             self.grid.lock().scroll_display(Scroll::Delta(lines));
         }
     }
 
-    fn visible_cells(&self) -> (Vec<Cell>, Option<(usize, i32)>) {
+    pub(super) fn visible_cells(&self) -> (Vec<Cell>, Option<(usize, i32)>) {
         let term = self.grid.lock();
         let content = term.renderable_content();
         let offset = content.display_offset as i32;
@@ -250,14 +255,14 @@ impl Terminal {
     }
 }
 
-struct Cell {
-    col: usize,
+pub(super) struct Cell {
+    pub(super) col: usize,
     row: i32,
     text: Option<String>,
     fg: Color32,
-    bg: Color32,
+    pub(super) bg: Color32,
     underline: bool,
-    wide: bool,
+    pub(super) wide: bool,
     dim: bool,
 }
 
@@ -293,5 +298,212 @@ pub(super) fn indexed(index: usize) -> Color32 {
     }
 }
 
+const MAX_WHEEL_LINES: u32 = 64;
+
+#[derive(Default)]
+pub(super) struct ScrollAccumulator {
+    pending: f32,
+}
+
+impl ScrollAccumulator {
+    fn lines(&mut self, delta: f32, line_height: f32) -> i32 {
+        self.pending += delta;
+        let lines = (self.pending / line_height).trunc() as i32;
+        self.pending -= lines as f32 * line_height;
+        lines
+    }
+}
+
+fn mouse_wheel(lines: i32, point: Point, modifiers: Modifiers, mode: TermMode) -> Vec<u8> {
+    let button = if lines > 0 { 64 } else { 65 }
+        + 4 * u8::from(modifiers.shift)
+        + 8 * u8::from(modifiers.alt)
+        + 16 * u8::from(modifiers.ctrl);
+    let column = point.column.0 + 1;
+    let row = point.line.0 as usize + 1;
+    let report = if mode.contains(TermMode::SGR_MOUSE) {
+        format!("\x1b[<{button};{column};{row}M").into_bytes()
+    } else {
+        let utf8 = mode.contains(TermMode::UTF8_MOUSE);
+        let limit = if utf8 { 2015 } else { 223 };
+        if column > limit || row > limit {
+            return Vec::new();
+        }
+        let mut report = b"\x1b[M".to_vec();
+        report.push(button + 32);
+        for position in [column, row] {
+            let value = (position + 32) as u32;
+            if utf8 {
+                let mut buffer = [0; 4];
+                report.extend_from_slice(
+                    char::from_u32(value)
+                        .expect("mouse position is within the UTF-8 range")
+                        .encode_utf8(&mut buffer)
+                        .as_bytes(),
+                );
+            } else {
+                report.push(value as u8);
+            }
+        }
+        report
+    };
+    report.repeat(lines.unsigned_abs().min(MAX_WHEEL_LINES) as usize)
+}
+
+#[derive(Default)]
+pub(super) struct SelectionInput {
+    dragging: bool,
+    next_scroll: f64,
+}
+
+impl SelectionInput {
+    fn update<T: EventListener>(
+        &mut self,
+        ui: &Ui,
+        area: &Response,
+        rect: Rect,
+        step: Vec2,
+        term: &mut Term<T>,
+    ) {
+        let (press, down, released, pointer, time) = ui.input(|input| {
+            (
+                // The press and release can arrive in one frame. The pointer's
+                // current position is then the endpoint, not the selection anchor.
+                input.events.iter().find_map(|event| match event {
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } => Some(*pos),
+                    _ => None,
+                }),
+                input.pointer.primary_down(),
+                input.pointer.primary_released(),
+                input.pointer.interact_pos(),
+                input.time,
+            )
+        });
+        if let Some(press) = press
+            && area.rect.contains(press)
+            && ui.ctx().layer_id_at(press) == Some(area.layer_id)
+        {
+            area.request_focus();
+            self.dragging = true;
+            self.next_scroll = time;
+            let (point, side) = cell(press, rect, step, term);
+            term.selection = Some(Selection::new(SelectionType::Simple, point, side));
+        }
+        if self.dragging {
+            if let Some(pointer) = pointer {
+                let distance = if pointer.y < rect.top() {
+                    rect.top() - pointer.y
+                } else if pointer.y > rect.bottom() {
+                    rect.bottom() - pointer.y
+                } else {
+                    0.0
+                };
+                if down && distance != 0.0 {
+                    if time >= self.next_scroll {
+                        let lines = (distance.abs() / step.y).ceil().clamp(1.0, 10.0) as i32;
+                        let lines = if distance > 0.0 { lines } else { -lines };
+                        term.scroll_display(Scroll::Delta(lines));
+                        self.next_scroll = time + 0.05;
+                    }
+                    ui.ctx().request_repaint_after(Duration::from_millis(50));
+                }
+                let (point, side) = cell(pointer, rect, step, term);
+                if let Some(selection) = term.selection.as_mut() {
+                    selection.update(point, side);
+                }
+            }
+            if released || !down {
+                self.dragging = false;
+            }
+        }
+        let kind = if area.triple_clicked_by(PointerButton::Primary) {
+            Some(SelectionType::Lines)
+        } else if area.double_clicked_by(PointerButton::Primary) {
+            Some(SelectionType::Semantic)
+        } else {
+            None
+        };
+        if let Some(kind) = kind
+            && let Some(pointer) = pointer
+        {
+            let (point, side) = cell(pointer, rect, step, term);
+            term.selection = Some(Selection::new(kind, point, side));
+        }
+    }
+}
+
+fn cell<T>(pointer: Pos2, rect: Rect, step: Vec2, term: &Term<T>) -> (Point, Side) {
+    let x = ((pointer.x - rect.left()) / step.x).clamp(0.0, term.columns() as f32);
+    let column = (x.floor() as usize).min(term.columns() - 1);
+    let side = if x - (column as f32) < 0.5 {
+        Side::Left
+    } else {
+        Side::Right
+    };
+    let row = ((pointer.y - rect.top()) / step.y)
+        .floor()
+        .clamp(0.0, (term.screen_lines() - 1) as f32) as i32;
+    let line = row - term.grid().display_offset() as i32;
+    (Point::new(Line(line), Column(column)), side)
+}
+
 #[cfg(test)]
-mod tests;
+mod tests {
+    use alacritty_terminal::index::{Column, Line};
+
+    use super::*;
+
+    #[test]
+    fn small_trackpad_movements_accumulate_and_cancel() {
+        let mut scroll = ScrollAccumulator::default();
+        for _ in 0..31 {
+            assert_eq!(scroll.lines(0.5, 16.0), 0);
+        }
+        assert_eq!(scroll.lines(0.5, 16.0), 1);
+        assert_eq!(scroll.lines(-8.0, 16.0), 0);
+        assert_eq!(scroll.lines(8.0, 16.0), 0);
+        assert_eq!(scroll.lines(-32.0, 16.0), -2);
+    }
+
+    #[test]
+    fn sgr_wheel_reports_include_direction_position_and_modifiers() {
+        let point = Point::new(Line(2), Column(3));
+        assert_eq!(
+            mouse_wheel(2, point, Modifiers::NONE, TermMode::SGR_MOUSE),
+            b"\x1b[<64;4;3M\x1b[<64;4;3M"
+        );
+        assert_eq!(
+            mouse_wheel(
+                -1,
+                point,
+                Modifiers::CTRL | Modifiers::ALT,
+                TermMode::SGR_MOUSE
+            ),
+            b"\x1b[<89;4;3M"
+        );
+    }
+
+    #[test]
+    fn legacy_wheel_reports_respect_coordinate_limits_and_utf8_mode() {
+        assert_eq!(
+            mouse_wheel(
+                1,
+                Point::new(Line(2), Column(3)),
+                Modifiers::NONE,
+                TermMode::empty()
+            ),
+            b"\x1b[M`$#"
+        );
+        let point = Point::new(Line(0), Column(230));
+        assert!(mouse_wheel(1, point, Modifiers::NONE, TermMode::empty()).is_empty());
+        assert_eq!(
+            mouse_wheel(1, point, Modifiers::NONE, TermMode::UTF8_MOUSE),
+            "\x1b[M`\u{107}!".as_bytes()
+        );
+    }
+}

@@ -6,7 +6,7 @@ use eframe::egui;
 
 use crate::ui::terminal::pty::Terminal;
 
-pub(crate) fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Terminal {
+pub(super) fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Terminal {
     Terminal::start(
         ctx,
         "/bin/sh".into(),
@@ -16,7 +16,7 @@ pub(crate) fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Term
     .expect("start local PTY fixture")
 }
 
-pub(crate) fn wait_for(
+pub(super) fn wait_for(
     terminal: &mut Terminal,
     description: &str,
     done: impl Fn(&Terminal) -> bool,
