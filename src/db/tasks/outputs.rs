@@ -7,6 +7,7 @@ use crate::core::task_output::{Output, SavedOutput};
 use crate::ipc::{Fault, ResponseBody};
 
 use super::todo;
+use crate::db::rows::read_json;
 
 const PAGE_SIZE: u16 = 8;
 
@@ -68,7 +69,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<SavedOutput> {
         id: row.get(0)?,
         run_id: row.get(1)?,
         reported_at: row.get(2)?,
-        output: super::read_json(row, 3)?.ok_or_else(|| {
+        output: read_json(row, 3)?.ok_or_else(|| {
             rusqlite::Error::InvalidColumnType(3, "output".into(), rusqlite::types::Type::Null)
         })?,
     })

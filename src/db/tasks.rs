@@ -11,19 +11,43 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
+use crate::core::layout::HexCell;
 use crate::core::task_title;
-use crate::ipc::protocol::TaskStatus;
+use crate::ipc::protocol::{EventPayload, TaskStatus};
 use crate::ipc::{Change, Fault, Project, ResponseBody, Task, TaskDraft};
 
-use super::feed::record_change;
+use super::clock::timestamp;
+use super::feed::{cursor, record_change};
 use super::layout::{self, hex};
-use super::store::{bounded_rows, read_json, timestamp};
+use super::rows::{bounded_rows, read_json};
+
+pub(super) fn register_project(
+    transaction: &Transaction<'_>,
+    database_id: &str,
+    repo_path: &str,
+    name: Option<&str>,
+    hex: Option<HexCell>,
+) -> Result<ResponseBody, Fault> {
+    let now = timestamp()?;
+    let project = project(transaction, repo_path, name, hex, now)?;
+    let payload = EventPayload::Project {
+        project: project.clone(),
+    };
+    transaction.execute(
+        "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,NULL,'ProjectRegistered',?2,?3)",
+        params![Uuid::new_v4().to_string(), now, serde_json::to_string(&payload)?],
+    )?;
+    Ok(ResponseBody::Project {
+        project: Box::new(project),
+        cursor: cursor(transaction, database_id)?,
+    })
+}
 
 pub(super) fn project(
     transaction: &Transaction<'_>,
     repo_path: &str,
     name: Option<&str>,
-    hex: Option<crate::core::layout::HexCell>,
+    hex: Option<HexCell>,
     now: i64,
 ) -> Result<Project, Fault> {
     let name = name.map(str::trim);
@@ -108,7 +132,7 @@ pub(super) fn create(
     transaction: &Transaction<'_>,
     database_id: &str,
     draft: &TaskDraft,
-    territory: Option<(&str, Option<crate::core::layout::HexCell>)>,
+    territory: Option<(&str, Option<HexCell>)>,
 ) -> Result<ResponseBody, Fault> {
     if territory.is_none() {
         draft
@@ -165,6 +189,32 @@ pub(super) fn create(
         Change { project, todo },
         now,
     )
+}
+
+pub(super) fn create_in_territory(
+    transaction: &Transaction<'_>,
+    database_id: &str,
+    project_id: &str,
+    title: &str,
+    objective: &str,
+    hex: Option<HexCell>,
+) -> Result<ResponseBody, Fault> {
+    let repo_path = transaction
+        .query_row(
+            "SELECT repo_path FROM projects WHERE id=?1",
+            [project_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| Fault::new("not_found", "Project territory no longer exists."))?;
+    let draft = TaskDraft {
+        repo_path,
+        title: title.to_owned(),
+        objective: objective.to_owned(),
+        acceptance: String::new(),
+        base_branch: None,
+    };
+    create(transaction, database_id, &draft, Some((project_id, hex)))
 }
 
 pub(super) fn update(

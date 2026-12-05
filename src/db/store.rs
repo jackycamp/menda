@@ -1,19 +1,16 @@
 //! Owns the SQLite connection and the transaction for each request.
 
-use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
-use serde::Serialize;
-use uuid::Uuid;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::ipc::protocol::MAX_RESPONSE;
-use crate::ipc::{Fault, Operation, Request, ResponseBody, TaskDraft};
+use crate::ipc::{Fault, Operation, Request, ResponseBody};
 
 use super::feed::{cursor, events, snapshot};
 use super::tasks::{
-    create, deletion, outputs, plans, project, projects, reports, titles, todo, todos, update,
+    self, create, deletion, outputs, plans, projects, reports, titles, todo, todos, update,
 };
 use super::{layout, migrations, sessions};
 
@@ -167,16 +164,13 @@ impl Store {
                 repo_path,
                 name,
                 hex,
-            } => {
-                let now = timestamp()?;
-                let project = project(&transaction, repo_path, name.as_deref(), *hex, now)?;
-                transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,NULL,'ProjectRegistered',?2,?3)",
-                    params![Uuid::new_v4().to_string(),now,serde_json::to_string(&crate::ipc::protocol::EventPayload::Project { project:project.clone() })?])?;
-                ResponseBody::Project {
-                    project: Box::new(project),
-                    cursor: cursor(&transaction, &self.database_id)?,
-                }
-            }
+            } => tasks::register_project(
+                &transaction,
+                &self.database_id,
+                repo_path,
+                name.as_deref(),
+                *hex,
+            )?,
             Operation::CreateTodo { draft } => {
                 create(&transaction, &self.database_id, draft, None)?
             }
@@ -185,31 +179,14 @@ impl Store {
                 title,
                 objective,
                 hex,
-            } => {
-                let repo_path = transaction
-                    .query_row(
-                        "SELECT repo_path FROM projects WHERE id=?1",
-                        [project_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?
-                    .ok_or_else(|| {
-                        Fault::new("not_found", "Project territory no longer exists.")
-                    })?;
-                let draft = TaskDraft {
-                    repo_path,
-                    title: title.clone(),
-                    objective: objective.clone(),
-                    acceptance: String::new(),
-                    base_branch: None,
-                };
-                create(
-                    &transaction,
-                    &self.database_id,
-                    &draft,
-                    Some((project_id, *hex)),
-                )?
-            }
+            } => tasks::create_in_territory(
+                &transaction,
+                &self.database_id,
+                project_id,
+                title,
+                objective,
+                *hex,
+            )?,
             Operation::DeleteTodo {
                 id,
                 expected_revision,
@@ -296,62 +273,6 @@ impl Store {
         }
         Ok(body)
     }
-}
-
-// Rejecting a leading '.' keeps task directories apart from `.purged-*` tombstones.
-pub(crate) fn task_artifacts(root: &Path, id: &str) -> Result<PathBuf, Fault> {
-    let mut parts = Path::new(id).components();
-    match (parts.next(), parts.next()) {
-        (Some(Component::Normal(_)), None) if !id.starts_with('.') => {
-            Ok(root.join("artifacts").join(id))
-        }
-        _ => Err(Fault::new("invalid_task_id", "Task ID is not a file name.")),
-    }
-}
-
-pub(super) fn timestamp() -> Result<i64, Fault> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs().min(i64::MAX as u64) as i64)
-        .map_err(|error| Fault::new("clock_error", error.to_string()))
-}
-
-pub(super) fn read_json<T: serde::de::DeserializeOwned>(
-    row: &Row<'_>,
-    index: usize,
-) -> rusqlite::Result<Option<T>> {
-    let value: Option<String> = row.get(index)?;
-    value
-        .map(|value| {
-            serde_json::from_str(&value).map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    index,
-                    rusqlite::types::Type::Text,
-                    Box::new(error),
-                )
-            })
-        })
-        .transpose()
-        .map(Option::flatten)
-}
-
-pub(super) fn bounded_rows<T: Serialize>(
-    rows: impl Iterator<Item = rusqlite::Result<T>>,
-) -> Result<Vec<T>, Fault> {
-    let mut result = Vec::new();
-    let mut bytes = 0;
-    for row in rows {
-        let value = row?;
-        bytes += serde_json::to_vec(&value)?.len() + 1;
-        if bytes > MAX_RESPONSE / 2 {
-            return Err(Fault::new(
-                "result_too_large",
-                "state exceeds snapshot/list size limit; pagination is not yet supported",
-            ));
-        }
-        result.push(value);
-    }
-    Ok(result)
 }
 
 #[cfg(test)]

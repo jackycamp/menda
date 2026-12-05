@@ -1,7 +1,8 @@
 //! Interactive executions are owned by a desktop PTY. The local service only observes their lifetime.
-use super::{load, persist, timestamp, todo, workspace};
+use super::{load, persist, todo, workspace};
 use crate::core::execution::{Execution, Kind, Phase, ProcessIdentity, ProviderSession, Spec};
 use crate::core::settings::Provider;
+use crate::db::clock::timestamp;
 use crate::ipc::{Fault, ResponseBody};
 use rusqlite::{Transaction, params};
 

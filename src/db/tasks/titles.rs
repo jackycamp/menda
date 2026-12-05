@@ -3,8 +3,8 @@
 use rusqlite::{Transaction, params};
 
 use super::{read_project, todo};
+use crate::db::clock::timestamp;
 use crate::db::feed::record_change;
-use crate::db::store::timestamp;
 use crate::ipc::{Change, Fault, ResponseBody};
 
 pub(in crate::db) fn rename(

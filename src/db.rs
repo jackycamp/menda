@@ -1,8 +1,10 @@
 //! Serialized SQLite work, isolated from the async socket runtime.
 
+mod clock;
 mod feed;
 mod layout;
 mod migrations;
+mod rows;
 mod sessions;
 mod store;
 mod tasks;

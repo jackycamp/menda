@@ -1,6 +1,7 @@
 //! Restart fencing for runs that earlier daemon versions recorded and left active.
 use super::*;
 use crate::core::execution::Phase;
+use crate::ipc::TaskDraft;
 use crate::ipc::{Task, protocol::TaskStatus};
 use std::fs;
 use std::process::Command;

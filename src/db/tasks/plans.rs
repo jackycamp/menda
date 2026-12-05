@@ -7,6 +7,7 @@ use crate::core::task_plan::{Plan, SavedPlan};
 use crate::ipc::{Fault, ResponseBody};
 
 use super::todo;
+use crate::db::rows::read_json;
 
 const PAGE_SIZE: u16 = 8;
 
@@ -50,7 +51,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<SavedPlan> {
         id: row.get(0)?,
         run_id: row.get(1)?,
         reported_at: row.get(2)?,
-        plan: super::read_json(row, 3)?.ok_or_else(|| {
+        plan: read_json(row, 3)?.ok_or_else(|| {
             rusqlite::Error::InvalidColumnType(3, "plan".into(), rusqlite::types::Type::Null)
         })?,
     })

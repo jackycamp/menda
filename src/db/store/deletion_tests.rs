@@ -1,5 +1,6 @@
 use super::*;
 use crate::core::execution::{Execution, Phase, Spec};
+use crate::ipc::TaskDraft;
 use crate::ipc::{Task, protocol::TaskStatus};
 use std::fs;
 use std::path::PathBuf;

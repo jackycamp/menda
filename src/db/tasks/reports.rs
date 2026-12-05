@@ -6,9 +6,9 @@ use super::{read_project, todo};
 use crate::core::execution::{Attention, Execution};
 use crate::core::task_output::Output;
 use crate::core::task_report::{Report, SavedStatus, Status, StepReport, WorkflowReport};
+use crate::db::clock::timestamp;
 use crate::db::feed::record_change;
 use crate::db::sessions::set_attention;
-use crate::db::store::timestamp;
 use crate::ipc::{Change, Fault, ResponseBody};
 
 /// Save one report from a registered interactive session and publish the changed task.

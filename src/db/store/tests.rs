@@ -1,5 +1,6 @@
 use super::*;
 use crate::ipc::Cursor;
+use crate::ipc::TaskDraft;
 use crate::ipc::VERSION;
 use crate::ipc::protocol::EVENT_BATCH;
 

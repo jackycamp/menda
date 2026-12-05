@@ -1,11 +1,22 @@
 //! Hide stopped tasks or purge their records and application-owned artifacts.
 use super::todo;
 use crate::core::execution::{Execution, Phase};
+use crate::db::clock::timestamp;
 use crate::db::feed::cursor;
-use crate::db::store::{task_artifacts, timestamp};
 use crate::ipc::{Fault, ResponseBody, Task};
 use rusqlite::{Transaction, params};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+// Rejecting a leading '.' keeps task directories apart from `.purged-*` tombstones.
+fn task_artifacts(root: &Path, id: &str) -> Result<PathBuf, Fault> {
+    let mut parts = Path::new(id).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) if !id.starts_with('.') => {
+            Ok(root.join("artifacts").join(id))
+        }
+        _ => Err(Fault::new("invalid_task_id", "Task ID is not a file name.")),
+    }
+}
 
 fn uncertain(message: &str) -> Fault {
     Fault::new("delete_uncertain", message)

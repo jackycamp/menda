@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 pub(super) fn list(connection: &Connection) -> Result<Vec<Placement>, Fault> {
     let mut query = connection.prepare("SELECT kind,entity_id,x,y,revision,q,r FROM map_positions WHERE kind='project' OR EXISTS(SELECT 1 FROM tasks WHERE tasks.id=entity_id AND deleted_at IS NULL) ORDER BY kind,entity_id")?;
-    super::store::bounded_rows(query.query_map([], |row| {
+    super::rows::bounded_rows(query.query_map([], |row| {
         let id = row.get(1)?;
         Ok(Placement {
             target: if row.get::<_, String>(0)? == "project" {
