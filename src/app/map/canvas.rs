@@ -1,33 +1,19 @@
-//! Draw raised hexes in a fixed, tilted projection with stable click targets.
-
 use std::time::Duration;
 
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
 };
 
+use super::geometry::{CORNERS, ROOT_3, TILT, basis};
 use super::scene::{Status, World};
-use crate::app::activity::{Activity, RunAppearance};
+use crate::app::task_feed::{Activity, RunAppearance};
 use crate::core::layout::{HexCell, neighbors};
 
-#[path = "minimap.rs"]
-mod minimap;
-
-const TILT: f32 = 0.64;
-const ROOT_3: f32 = 1.732_050_8;
 const LIFT: f32 = 0.23;
 const MIN_SCALE: f32 = 3.0;
 const GRID_SCALE: f32 = 12.0;
 const DEFAULT_SCALE: f32 = 60.0;
 const MAX_SCALE: f32 = 118.0;
-const CORNERS: [(f32, f32); 6] = [
-    (1.0, 0.0),
-    (0.5, ROOT_3 / 2.0),
-    (-0.5, ROOT_3 / 2.0),
-    (-1.0, 0.0),
-    (-0.5, -ROOT_3 / 2.0),
-    (0.5, -ROOT_3 / 2.0),
-];
 const PROJECT_COLORS: [Color32; 4] = [
     Color32::from_rgb(52, 88, 77),
     Color32::from_rgb(86, 68, 51),
@@ -46,7 +32,7 @@ const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 
 const RUNNING_PULSE_PERIOD: f64 = 2.6;
 const SELECTED_PULSE_PERIOD: f64 = 3.2;
 
-pub(in crate::app) struct Camera {
+pub(super) struct Camera {
     center: Vec2,
     scale: f32,
     fit_on_open: bool,
@@ -55,7 +41,7 @@ pub(in crate::app) struct Camera {
 }
 
 impl Camera {
-    pub fn new(world: &World) -> Self {
+    pub(super) fn new(world: &World) -> Self {
         let center = world
             .projects
             .first()
@@ -67,6 +53,14 @@ impl Camera {
             pan_from: None,
             grid_texture: None,
         }
+    }
+
+    pub(super) fn viewpoint(&self) -> (Vec2, f32) {
+        (self.center, self.scale / DEFAULT_SCALE * 100.0)
+    }
+
+    pub(super) fn recenter(&mut self, center: Vec2) {
+        self.center = center;
     }
 
     fn origin(&self, rect: Rect) -> Pos2 {
@@ -85,7 +79,6 @@ impl Camera {
 
     fn visible(&self, rect: Rect) -> Vec<HexCell> {
         let origin = self.origin(rect);
-        // Derive the visible ranges analytically. Empty land requires no data or cache.
         let q_min = ((rect.left() - origin.x) / (1.5 * self.scale)).floor() as i32 - 1;
         let q_max = ((rect.right() - origin.x) / (1.5 * self.scale)).ceil() as i32 + 1;
         let dy = ROOT_3 * TILT * self.scale;
@@ -121,7 +114,7 @@ impl Camera {
         });
     }
 
-    pub fn show(
+    pub(super) fn show(
         &mut self,
         ui: &mut Ui,
         world: &World,
@@ -425,10 +418,6 @@ fn reserve_frontier(world: &World, cell: HexCell) -> impl Iterator<Item = usize>
     })
 }
 
-fn basis((q, r): HexCell) -> Vec2 {
-    vec2(1.5 * q as f32, ROOT_3 * TILT * (r as f32 + q as f32 * 0.5))
-}
-
 // The projected lattice repeats every two columns and one row.
 fn grid_tile() -> egui::ColorImage {
     let dimensions = [144, 54];
@@ -486,7 +475,7 @@ fn tile_color(activity: Option<&Activity>, territory: Color32) -> Color32 {
     }
 }
 
-/// Returns true when a symbol occupies the center behind the task title.
+// Returns true when a symbol occupies the center behind the task title.
 fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Status) -> bool {
     if scale < 7.0 {
         return false;
@@ -547,7 +536,7 @@ fn paint_waiting_hand(painter: &Painter, center: Pos2, radius: f32) {
     );
 }
 
-pub(in crate::app) fn status_color(kind: Status) -> Color32 {
+pub(super) fn status_color(kind: Status) -> Color32 {
     match kind {
         Status::Running => Color32::from_rgb(128, 237, 161),
         Status::Waiting => Color32::from_rgb(255, 210, 92),

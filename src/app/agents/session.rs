@@ -1,0 +1,236 @@
+use anyhow::{Context, Result, bail};
+
+use super::reporting::{ReportTicket, Reporter};
+use crate::app::executable::{ProcessCommand, find_executable};
+use crate::core::settings::Provider;
+use crate::ipc::{Operation, ResponseBody, client};
+use crate::paths::AppPaths;
+
+impl InteractiveSession {
+    pub(crate) fn start(
+        id: String,
+        provider: Provider,
+        paths: AppPaths,
+        reports: ReportTicket,
+    ) -> Result<(ProcessCommand, Self)> {
+        Self::interactive(id, provider, None, paths, reports)
+    }
+    // Menda uses the provider saved with that session.
+    pub(crate) fn resume(
+        id: String,
+        execution_id: String,
+        paths: AppPaths,
+        reports: ReportTicket,
+    ) -> Result<(ProcessCommand, Self)> {
+        Self::interactive(id, Provider::Codex, Some(execution_id), paths, reports)
+    }
+    fn interactive(
+        id: String,
+        provider: Provider,
+        parent_execution_id: Option<String>,
+        paths: AppPaths,
+        reports: ReportTicket,
+    ) -> Result<(ProcessCommand, Self)> {
+        let reports = Reporter::start(paths.clone(), reports)?;
+        let resume = parent_execution_id.is_some();
+        let ResponseBody::InteractiveLaunch {
+            provider,
+            execution_id,
+            session_id,
+            directory,
+            command,
+        } = crate::app::runtime()?.block_on(client::request(
+            &paths,
+            Operation::StartInteractive {
+                id,
+                provider,
+                parent_execution_id,
+                owner_pid: std::process::id(),
+            },
+        ))?
+        else {
+            bail!("Expected the interactive launch context.")
+        };
+        let mut session = InteractiveSession {
+            settings: None,
+            reports,
+            provider,
+            paths,
+            id: execution_id,
+            exit_code: None,
+        };
+        let program = find_executable(&command).with_context(|| {
+            format!(
+                "Could not find {}. Install the provider or set its command in menda.conf.",
+                command.display()
+            )
+        })?;
+        let instructions = super::instructions::report_instructions();
+        let mut args = match provider {
+            Provider::Codex => {
+                let mut args = session_id
+                    .map(super::instructions::codex_resume_arguments)
+                    .unwrap_or_else(|| vec!["--no-daemon".into()]);
+                args.extend([
+                    "-c".into(),
+                    format!(
+                        "developer_instructions={}",
+                        serde_json::Value::String(instructions)
+                    ),
+                ]);
+                args
+            }
+            Provider::Claude => vec![
+                if resume { "--resume" } else { "--session-id" }.into(),
+                session_id.context("Claude session ID missing.")?,
+                "--append-system-prompt".into(),
+                instructions,
+            ],
+        };
+        session.settings = super::hooks::configure(provider, &mut args, &session.paths)?;
+        let command = ProcessCommand {
+            program: program
+                .to_str()
+                .context("Agent executable path is not UTF-8.")?
+                .into(),
+            args,
+            cwd: directory,
+        };
+        Ok((command, session))
+    }
+}
+
+pub(crate) struct InteractiveSession {
+    settings: Option<tempfile::NamedTempFile>,
+    paths: AppPaths,
+    id: String,
+    pub(crate) provider: Provider,
+    reports: Reporter,
+    pub(crate) exit_code: Option<i32>,
+}
+impl InteractiveSession {
+    pub(crate) fn environment(&self) -> Result<[(String, String); 2]> {
+        Ok([
+            (
+                crate::core::task_report::EXECUTION_ID_ENV.into(),
+                self.id.clone(),
+            ),
+            (
+                crate::core::task_report::SOCKET_ENV.into(),
+                self.paths
+                    .socket()
+                    .to_str()
+                    .context("Socket path is not UTF-8.")?
+                    .into(),
+            ),
+        ])
+    }
+
+    pub(crate) fn submitted(&self, observed_at: i64) {
+        self.reports.send(Operation::SessionEvent {
+            provider_session_id: None,
+            execution_id: self.id.clone(),
+            state: Some(crate::core::execution::Attention::Working),
+            observed_at: Some(observed_at),
+        });
+    }
+    pub(crate) fn started(&self, pid: u32) {
+        self.reports.send(Operation::InteractiveStarted {
+            execution_id: self.id.clone(),
+            pid,
+        });
+    }
+}
+impl Drop for InteractiveSession {
+    fn drop(&mut self) {
+        self.reports.send(Operation::InteractiveExited {
+            execution_id: self.id.clone(),
+            exit_code: self.exit_code,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::terminal::pty::Terminal;
+    use crate::ipc::{Request, Response};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn terminal_runs_and_closes_while_daemon_withholds_registration_reply() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let paths = AppPaths::prepare(&root.path().join("data")).unwrap();
+        let listener = UnixListener::bind(paths.socket()).unwrap();
+        let (observed, first) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for index in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut stream = BufReader::new(stream);
+                for handshake in [true, false] {
+                    let mut line = String::new();
+                    stream.read_line(&mut line).unwrap();
+                    let request: Request = serde_json::from_str(&line).unwrap();
+                    let reply = if handshake {
+                        ResponseBody::Pong { pid: 1 }
+                    } else {
+                        if index == 0 {
+                            assert!(matches!(
+                                request.operation,
+                                Operation::InteractiveStarted { .. }
+                            ));
+                            observed.send(()).unwrap();
+                            held.recv_timeout(Duration::from_secs(4))
+                                .expect("PTY must close before registration is acknowledged");
+                        } else {
+                            assert!(matches!(
+                                request.operation,
+                                Operation::InteractiveExited { .. }
+                            ));
+                        }
+                        ResponseBody::SessionEventIgnored
+                    };
+                    writeln!(
+                        stream.get_mut(),
+                        "{}",
+                        serde_json::to_string(&Response::new(request.request_id, reply)).unwrap()
+                    )
+                    .unwrap();
+                }
+            }
+        });
+        let reports =
+            Reporter::start(paths.clone(), super::super::ReportDrain::new().ticket()).unwrap();
+        let session = InteractiveSession {
+            settings: None,
+            paths,
+            id: "fixture".into(),
+            reports,
+            provider: Provider::Codex,
+            exit_code: None,
+        };
+        let term = Terminal::start_tracked(
+            &eframe::egui::Context::default(),
+            "/bin/sh".into(),
+            vec!["-c".into(), "echo ready > ready; exec /bin/sleep 30".into()],
+            root.path(),
+            Some(session),
+        )
+        .unwrap();
+        first.recv_timeout(Duration::from_secs(2)).unwrap();
+        for _ in 0..100 {
+            if root.path().join("ready").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(root.path().join("ready").exists());
+        drop(term);
+        release.send(()).unwrap();
+        server.join().unwrap();
+    }
+}

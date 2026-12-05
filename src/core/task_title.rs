@@ -1,8 +1,5 @@
-//! Default names for tasks without a user-supplied title.
-
 use uuid::Uuid;
 
-/// Return an adjective and animal name for the supplied random seed.
 pub(crate) fn generate(seed: Uuid) -> String {
     const ADJECTIVES: [&str; 32] = [
         "alert", "bold", "brave", "bright", "brisk", "calm", "cheery", "clever", "cozy", "curious",

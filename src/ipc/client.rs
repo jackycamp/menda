@@ -12,7 +12,7 @@ use super::protocol::{MAX_REQUEST, MAX_RESPONSE};
 use super::{Operation, Request, Response, ResponseBody, VERSION};
 use crate::paths::AppPaths;
 
-/// Send one JSON request from stdin, or keep reading a subscription until disconnect.
+// A subscription keeps reading until the service disconnects.
 pub(crate) fn command(root: PathBuf) -> Result<()> {
     // Read outside the async runtime and bound input before opening application data.
     let mut frame = Vec::new();
@@ -97,20 +97,6 @@ async fn connect(paths: &AppPaths) -> Result<UnixStream> {
     }
 }
 
-pub(crate) fn data_directory(args: &[String]) -> Result<(PathBuf, &[String])> {
-    if args.first().is_some_and(|arg| arg == "--data-dir") {
-        let path = args
-            .get(1)
-            .context("--data-dir requires an absolute path")?;
-        if !Path::new(path).is_absolute() {
-            bail!("--data-dir requires an absolute path");
-        }
-        return Ok((PathBuf::from(path), &args[2..]));
-    }
-    let home = std::env::var_os("HOME").context("HOME is not set; specify --data-dir")?;
-    Ok((PathBuf::from(home).join(".menda"), args))
-}
-
 async fn exchange_on(mut stream: UnixStream, request: &Request) -> Result<Response> {
     send(&mut stream, request).await?;
     let frame = timeout(
@@ -127,7 +113,7 @@ async fn exchange_on(mut stream: UnixStream, request: &Request) -> Result<Respon
     Ok(response)
 }
 
-/// Make a request with a unique ID. Keep that ID when a mutation is retried.
+// Keep the request ID when a mutation is retried.
 pub(crate) fn new_request(operation: Operation) -> Request {
     Request {
         version: VERSION,
@@ -136,12 +122,10 @@ pub(crate) fn new_request(operation: Operation) -> Request {
     }
 }
 
-#[cfg(feature = "desktop")]
 pub(crate) async fn request(paths: &AppPaths, operation: Operation) -> Result<ResponseBody> {
     exchange_body(paths, &new_request(operation)).await
 }
 
-#[cfg(feature = "desktop")]
 pub(crate) async fn exchange_body(paths: &AppPaths, request: &Request) -> Result<ResponseBody> {
     match exchange_raw(paths, request).await? {
         ResponseBody::Error { message, .. } => bail!("{message}"),
@@ -149,21 +133,16 @@ pub(crate) async fn exchange_body(paths: &AppPaths, request: &Request) -> Result
     }
 }
 
-#[cfg(feature = "desktop")]
 pub(crate) async fn exchange_raw(paths: &AppPaths, request: &Request) -> Result<ResponseBody> {
     Ok(exchange_on(connect(paths).await?, request).await?.body)
 }
 
-/// Read the saved snapshot followed by its ordered event stream.
-#[cfg(feature = "desktop")]
 pub(crate) struct Subscription {
     reader: BufReader<UnixStream>,
     request_id: String,
 }
 
-#[cfg(feature = "desktop")]
 impl Subscription {
-    /// Subscribe to the running desktop service.
     pub(crate) async fn open(paths: &AppPaths) -> Result<Self> {
         let mut stream = connect(paths).await?;
         let request = new_request(Operation::Subscribe { after: None });
@@ -198,8 +177,7 @@ async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
     Ok(())
 }
 
-/// Send an operation from an agent session and wait for Menda to acknowledge it.
-/// Menda can acknowledge a provider event without changing state.
+// Menda can acknowledge a provider event without changing state.
 pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<()> {
     let request = new_request(operation);
     tokio::runtime::Builder::new_current_thread()

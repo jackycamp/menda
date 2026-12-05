@@ -1,23 +1,20 @@
-//! Exercise interactive sessions and agent reports through the daemon and the report CLI.
-
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
-use super::support::{Daemon, PROTOCOL_VERSION, frontend_child, frontend_stdout, request};
+use super::support::{PROTOCOL_VERSION, ServiceFixture, frontend_child, frontend_stdout, request};
 use serde_json::{Value, json};
 
-/// A run ID that no task owns.
 const FOREIGN_RUN: &str = "00000000-0000-0000-0000-000000000000";
 
-fn harness() -> Daemon {
-    let mut daemon = Daemon::new();
+fn harness() -> ServiceFixture {
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     daemon
 }
 
-fn create(daemon: &Daemon, request_id: &str, hex: [i32; 2]) -> Value {
+fn create(daemon: &ServiceFixture, request_id: &str, hex: [i32; 2]) -> Value {
     let mut client = daemon.client();
     let project = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"project","kind":"register_project","repo_path":daemon.repo_path()}));
     assert_eq!(project["kind"], "project", "{project}");
@@ -29,7 +26,7 @@ fn create(daemon: &Daemon, request_id: &str, hex: [i32; 2]) -> Value {
     response["change"]["todo"].clone()
 }
 
-fn status(daemon: &Daemon, task: &Value) -> Value {
+fn status(daemon: &ServiceFixture, task: &Value) -> Value {
     let response = daemon.client().call(
         &json!({"version":PROTOCOL_VERSION,"request_id":"task","kind":"get_todo","id":task["id"]}),
     );
@@ -37,9 +34,8 @@ fn status(daemon: &Daemon, task: &Value) -> Value {
     response["todo"].clone()
 }
 
-/// Open a session the way the desktop does: record the launch, then register the process.
-/// The test process stands in for the terminal, so liveness checks keep the session active.
-fn open_session(daemon: &Daemon, task: &Value, provider: &str, key: &str) -> String {
+// The test process stands in for the terminal, so liveness checks keep the session active.
+fn open_session(daemon: &ServiceFixture, task: &Value, provider: &str, key: &str) -> String {
     let mut client = daemon.client();
     let launch = client.call(&json!({
         "version":PROTOCOL_VERSION,"kind":"start_interactive","request_id":format!("{key}-launch"),
@@ -58,12 +54,96 @@ fn open_session(daemon: &Daemon, task: &Value, provider: &str, key: &str) -> Str
     id
 }
 
-fn close_session(daemon: &Daemon, execution_id: &str, key: &str) {
+fn close_session(daemon: &ServiceFixture, execution_id: &str, key: &str) {
     let exited = daemon.client().call(&json!({
         "version":PROTOCOL_VERSION,"kind":"interactive_exited","request_id":format!("{key}-exited"),
         "execution_id":execution_id,"exit_code":0,
     }));
     assert_eq!(exited["kind"], "mutation", "{exited}");
+}
+
+#[test]
+fn version_thirteen_clients_can_read_config_and_execution_replies() {
+    let mut fixture = ServiceFixture::new();
+    fs::write(
+        fixture.directory.path().join("menda.conf"),
+        "agent codex command /fixture/codex\nagent claude command /fixture/claude\n",
+    )
+    .expect("provider config");
+    fixture.start();
+    let mut client = fixture.client();
+    let config = client.call(&request("get_config", "v13-config"));
+    assert_eq!(config["kind"], "config");
+    assert_eq!(
+        config["config"],
+        json!({
+            "codex":{"command":"/fixture/codex","model":null,"effort":null,"model_configured":false,"effort_configured":false},
+            "claude":{"command":"/fixture/claude","model":null,"effort":null,"model_configured":false,"effort_configured":false},
+            "default_agent":"codex","default_model":null,"default_effort":null,"review_agent":"codex","lead_agent":"codex",
+            "max_concurrent_agents":0,"default_workspace_mode":"existing","worktree_directory":"","default_base_branch":"auto",
+            "cleanup":"never","max_review_iterations":0,"max_process_retries":0,"step_timeout_seconds":0,
+            "unattended_execution":false,"resume_sessions":true,"mouse_enabled":true,"show_activity":true,
+            "refresh_interval":250,"keybindings":{},
+        })
+    );
+
+    let task = create(&fixture, "Compatibility", [0, 0]);
+    let execution = open_session(&fixture, &task, "codex", "v13");
+    let single = json!({
+        "version":PROTOCOL_VERSION,"request_id":"v13-one","kind":"get_execution",
+        "id":task["id"],"execution_id":execution,
+    });
+    let page = json!({
+        "version":PROTOCOL_VERSION,"request_id":"v13-page","kind":"get_executions","id":task["id"],
+    });
+    let read_execution = |client: &mut super::support::Client| {
+        let reply = client.call(&single);
+        assert_eq!(reply["kind"], "execution", "{reply}");
+        let record = &reply["execution"];
+        assert_eq!(client.call(&page)["executions"], json!([record]));
+        record.clone()
+    };
+    let reply = read_execution(&mut client);
+    assert_eq!(reply["launch_token"], execution);
+    assert_eq!(reply["fixture"], false);
+    assert_eq!(reply["cancellation_requested"], false);
+    assert_eq!(reply["workstream_id"], task["id"]);
+    assert_eq!(
+        reply["spec"],
+        json!({"executable":"/fixture/codex","directory":fixture.repo_path(),"arguments":[],
+               "prompt":"","timeout_seconds":0,"output_limit":0,"artifacts":"","permission":""})
+    );
+
+    let connection =
+        rusqlite::Connection::open(fixture.directory.path().join("menda.db")).expect("database");
+    let raw: String = connection
+        .query_row(
+            "SELECT record FROM executions WHERE id=?1",
+            [&execution],
+            |row| row.get(0),
+        )
+        .expect("durable execution");
+    let mut saved: Value = serde_json::from_str(&raw).expect("record JSON");
+    for name in ["launch_token", "fixture", "cancellation_requested"] {
+        assert!(saved.get(name).is_none(), "wire placeholder stored: {name}");
+    }
+    assert_eq!(
+        saved["spec"],
+        json!({"executable":"/fixture/codex","directory":fixture.repo_path()})
+    );
+    saved["launch_token"] = json!("historical-token");
+    saved["fixture"] = json!(true);
+    saved["cancellation_requested"] = json!(true);
+    saved["spec"] = json!({"executable":"/fixture/codex","directory":fixture.repo_path(),
+                            "arguments":["exec"],"prompt":"old instructions","timeout_seconds":120,
+                            "output_limit":8192,"artifacts":"/fixture/previous","permission":"old mode"});
+    connection
+        .execute(
+            "UPDATE executions SET record=?1 WHERE id=?2",
+            rusqlite::params![saved.to_string(), execution],
+        )
+        .expect("write historical record");
+    assert_eq!(read_execution(&mut client), saved);
 }
 
 #[test]
@@ -119,9 +199,8 @@ fn renaming_a_task_keeps_its_active_session_and_placement() {
     daemon.stop();
 }
 
-/// Run `menda task …` as an agent inside the session would.
 fn report_in(
-    daemon: &Daemon,
+    daemon: &ServiceFixture,
     execution_id: &str,
     args: &[&str],
     document: &str,
@@ -148,7 +227,7 @@ fn report_in(
     child.wait_with_output().expect("finish the report CLI")
 }
 
-fn report(daemon: &Daemon, execution_id: &str, args: &[&str]) {
+fn report(daemon: &ServiceFixture, execution_id: &str, args: &[&str]) {
     let output = report_in(daemon, execution_id, args, "", None);
     assert!(
         output.status.success(),
@@ -169,7 +248,7 @@ fn rejected(output: &Output, case: &str) {
     );
 }
 
-fn set_workflow(daemon: &Daemon, execution_id: &str, plan: &Value) {
+fn set_workflow(daemon: &ServiceFixture, execution_id: &str, plan: &Value) {
     let output = report_in(
         daemon,
         execution_id,
@@ -283,32 +362,17 @@ fn reports_arrive_live_and_a_blocker_outlasts_the_session() {
 }
 
 #[test]
-fn output_reports_save_paged_task_results_from_the_actual_worktree() {
+fn output_reports_save_paged_results_with_a_file_outside_the_project() {
     let mut daemon = harness();
     let task = create(&daemon, "Reported outputs", [0, 0]);
     let other = create(&daemon, "Other task", [1, 0]);
-    let worktree = daemon.directory.path().join("output worktree");
-    let result = Command::new("git")
-        .current_dir(daemon.repo_path())
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "worktree",
-            "add",
-            "--detach",
-        ])
-        .arg(&worktree)
-        .output()
-        .expect("create a linked test worktree");
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    fs::create_dir(worktree.join("notes")).expect("test subdirectory");
-    fs::write(worktree.join("notes/Example report.txt"), "fixture").expect("test output file");
-    let worktree = worktree.canonicalize().expect("canonical linked worktree");
-
+    let folder = daemon.directory.path().join("Other files/notes");
+    fs::create_dir_all(&folder).expect("unrelated non-Git folder");
+    let path = folder.join("Example report.txt");
+    fs::write(&path, "fixture").expect("test output file");
+    let path = path.canonicalize().expect("canonical output path");
+    let project = daemon.repo_path();
+    assert!(!path.starts_with(&project));
     let mut subscriber = daemon.client();
     let initial = subscriber
         .call(&json!({"version":PROTOCOL_VERSION,"request_id":"outputs-feed","kind":"subscribe"}));
@@ -323,9 +387,9 @@ fn output_reports_save_paged_task_results_from_the_actual_worktree() {
     let file = report_in(
         &daemon,
         &session,
-        &["output", "file", "Example report.txt", "7"],
+        &["output", "file", path.to_str().expect("UTF-8 path"), "7"],
         "",
-        Some(&worktree.join("notes")),
+        Some(Path::new(&project)),
     );
     assert!(
         file.status.success(),
@@ -381,13 +445,7 @@ fn output_reports_save_paged_task_results_from_the_actual_worktree() {
     assert_eq!(entries.len(), 8);
     assert_eq!(entries[0]["id"], markers[9]);
     let file = entries.last().expect("reported file");
-    assert_eq!(file["output"]["kind"], "file");
-    assert_eq!(file["output"]["path"], "notes/Example report.txt");
-    assert_eq!(file["output"]["line"], 7);
-    assert_eq!(
-        file["output"]["worktree"]["path"],
-        worktree.to_str().expect("UTF-8 worktree")
-    );
+    assert_eq!(file["output"], json!({"kind":"file","path":path,"line":7}));
     assert_eq!(file["run_id"], session.as_str());
     let before = first["next"].clone();
     let last = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"outputs-older","kind":"get_task_outputs","id":task["id"],"before":before}));
@@ -453,6 +511,65 @@ fn workflow_events(
 }
 
 #[test]
+fn an_old_file_report_is_accepted_and_saved_as_an_absolute_path() {
+    let mut fixture = harness();
+    let task = create(&fixture, "Outputs", [0, 0]);
+    let execution_id = open_session(&fixture, &task, "codex", "old-output");
+    let folder = fixture.directory.path().join("Previous folder");
+    fs::create_dir(&folder).expect("folder");
+    fs::write(folder.join("older.txt"), "reported from a v13 client").expect("file");
+    let workspace = crate::core::workspace::Identity::read(&folder).expect("directory identity");
+    let mut client = fixture.client();
+    let mut old = request("report_task", "report-old");
+    old["execution_id"] = json!(execution_id);
+    old["report"] = json!({"kind":"file","worktree":workspace,"path":"older.txt","line":7});
+    let reported = client.call(&old);
+    assert_eq!(reported["kind"], "mutation", "{reported}");
+    assert_eq!(
+        client.call(&old),
+        reported,
+        "the original request can retry"
+    );
+    let id = reported["change"]["todo"]["latest_output_id"]
+        .as_i64()
+        .expect("output ID");
+    let stored: String = rusqlite::Connection::open(fixture.directory.path().join("menda.db"))
+        .expect("database")
+        .query_row("SELECT output FROM task_outputs WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .expect("stored file link");
+    assert_eq!(
+        serde_json::from_str::<Value>(&stored).expect("output JSON"),
+        json!({"kind":"file","path":workspace.path.join("older.txt"),"line":7})
+    );
+    let relative = report_in(
+        &fixture,
+        &execution_id,
+        &["output", "file", "older.txt"],
+        "",
+        Some(&folder),
+    );
+    assert!(
+        relative.status.success(),
+        "{}",
+        String::from_utf8_lossy(&relative.stderr)
+    );
+    let latest = status(&fixture, &task)["latest_output_id"].clone();
+    assert_ne!(latest, json!(id));
+    let mut lookup = request("get_task_output", "relative-file");
+    lookup["id"] = task["id"].clone();
+    lookup["output_id"] = latest;
+    assert_eq!(
+        client.call(&lookup)["output"]["output"],
+        json!({"kind":"file","path":workspace.path.join("older.txt"),"line":null})
+    );
+    drop(client);
+    close_session(&fixture, &execution_id, "old-output");
+    fixture.stop();
+}
+
+#[test]
 fn workflow_reports_keep_revisions_session_history_and_results_without_scheduling() {
     let mut daemon = harness();
     let task = create(&daemon, "Optional workflow", [0, 0]);
@@ -461,7 +578,7 @@ fn workflow_reports_keep_revisions_session_history_and_results_without_schedulin
     let initial = subscriber
         .call(&json!({"version":PROTOCOL_VERSION,"request_id":"workflow-feed","kind":"subscribe"}));
     assert_eq!(initial["kind"], "snapshot");
-    let read_workflows = |daemon: &Daemon, task: &Value, before: Value| {
+    let read_workflows = |daemon: &ServiceFixture, task: &Value, before: Value| {
         let response = daemon.client().call(&json!({
             "version":PROTOCOL_VERSION,"request_id":"plans","kind":"get_task_workflows",
             "id":task["id"],"before":before,
@@ -469,7 +586,7 @@ fn workflow_reports_keep_revisions_session_history_and_results_without_schedulin
         assert_eq!(response["kind"], "task_workflows", "{response}");
         response
     };
-    let read_execution = |daemon: &Daemon, execution_id: &str| {
+    let read_execution = |daemon: &ServiceFixture, execution_id: &str| {
         let response = daemon.client().call(&json!({
             "version":PROTOCOL_VERSION,"request_id":"execution","kind":"get_execution",
             "id":task["id"],"execution_id":execution_id,
@@ -673,7 +790,7 @@ fn reported_steps_follow_the_task_across_plan_revisions() {
 
 #[test]
 fn session_history_is_paged_and_exact_records_stay_readable() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     // A long provider path makes each saved session large, so a few sessions fill a page.
     let command = format!("/{}", "long-provider-path/".repeat(1500));
     fs::write(

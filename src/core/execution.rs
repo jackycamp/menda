@@ -1,17 +1,22 @@
-//! Durable session records, provider identity, and attention state.
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Spec {
     pub(crate) executable: PathBuf,
-    pub(crate) arguments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) arguments: Option<Vec<String>>,
     pub(crate) directory: PathBuf,
-    pub(crate) prompt: String,
-    pub(crate) timeout_seconds: u32,
-    pub(crate) output_limit: u64,
-    pub(crate) artifacts: PathBuf,
-    pub(crate) permission: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) timeout_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) output_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) artifacts: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) permission: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct ProcessIdentity {
@@ -37,7 +42,6 @@ pub(crate) enum Phase {
         stopped: bool,
     },
 }
-#[cfg(any(feature = "desktop", test))]
 impl Phase {
     pub(crate) fn active(&self) -> bool {
         matches!(
@@ -70,7 +74,7 @@ pub(crate) enum Attention {
     Finished,
     Failed,
 }
-/// Signals cross processes. Capture the time at observation, before queuing delivery.
+// Signals cross processes. Capture the time at observation, before queuing delivery.
 pub(crate) fn attention_time() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -78,7 +82,6 @@ pub(crate) fn attention_time() -> i64 {
         .as_nanos()
         .min(i64::MAX as u128) as i64
 }
-#[cfg(any(feature = "desktop", test))]
 impl Attention {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -95,20 +98,18 @@ pub(crate) struct SessionStatus {
     #[serde(default)]
     pub(crate) resumable: bool,
     pub(crate) id: String,
-    pub(crate) kind: Kind,
+    kind: Kind,
     pub(crate) provider: super::settings::Provider,
     pub(crate) attention: Attention,
     pub(crate) active: bool,
 }
-#[cfg(any(feature = "desktop", test))]
 impl Execution {
     pub(crate) fn interactive(&self) -> bool {
         self.kind == Kind::Interactive
     }
 }
-/// Session identity learned from the lead provider, not inferred from conversation text.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Lead {
+pub(crate) struct ProviderSession {
     pub(crate) provider: super::settings::Provider,
     pub(crate) workspace: super::workspace::Identity,
     pub(crate) session_id: Option<String>,
@@ -117,19 +118,23 @@ pub(crate) struct Lead {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Execution {
     pub(crate) id: String,
-    pub(crate) workstream_id: String,
-    pub(crate) launch_token: String,
-    pub(crate) fixture: bool,
+    #[serde(rename = "workstream_id")]
+    pub(crate) task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) launch_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fixture: Option<bool>,
     #[serde(default)]
     pub(crate) kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) parent_execution_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) lead: Option<Lead>,
+    #[serde(default, rename = "lead", skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_session: Option<ProviderSession>,
     pub(crate) spec: Spec,
     pub(crate) phase: Phase,
     pub(crate) process: Option<ProcessIdentity>,
-    pub(crate) cancellation_requested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cancellation_requested: Option<bool>,
     pub(crate) intended_at: i64,
     pub(crate) finished_at: Option<i64>,
 }

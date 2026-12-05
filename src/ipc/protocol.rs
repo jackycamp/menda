@@ -2,15 +2,12 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IPC protocol that the client and the desktop must share.
 pub const VERSION: u32 = 13;
-/// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
-#[cfg(any(feature = "desktop", test))]
 pub(crate) const EVENT_BATCH: usize = 64;
 
-#[cfg(any(feature = "desktop", test))]
-pub(crate) use crate::core::models::TodoStatus;
-pub(crate) use crate::core::models::{Project, Todo, TodoDraft};
+pub(crate) use crate::core::models::TaskStatus;
+pub(crate) use crate::core::models::{Project, Task, TaskDraft};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Cursor {
@@ -21,14 +18,15 @@ pub(crate) struct Cursor {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Change {
     pub(crate) project: Project,
-    pub(crate) todo: Todo,
+    pub(crate) todo: Task,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Event {
     pub(crate) sequence: i64,
     pub(crate) id: String,
-    pub(crate) workstream_id: Option<String>,
+    #[serde(rename = "workstream_id")]
+    pub(crate) task_id: Option<String>,
     pub(crate) event_type: String,
     pub(crate) timestamp: i64,
     pub(crate) payload: EventPayload,
@@ -43,7 +41,7 @@ pub(crate) enum EventPayload {
     Deleted {
         deleted_todo_id: String,
     },
-    Todo(Box<Change>),
+    Task(Box<Change>),
     Project {
         project: Project,
     },
@@ -80,12 +78,6 @@ pub(crate) enum Operation {
         provider: crate::core::settings::Provider,
     },
     GetLayout,
-    MoveLayout {
-        target: crate::core::layout::Target,
-        expected_revision: i64,
-        x: i32,
-        y: i32,
-    },
     GetExecutions {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,7 +114,7 @@ pub(crate) enum Operation {
     },
     Ping,
     CreateTodo {
-        draft: TodoDraft,
+        draft: TaskDraft,
     },
     CreateTerritoryTask {
         project_id: String,
@@ -144,7 +136,7 @@ pub(crate) enum Operation {
     UpdateTodo {
         id: String,
         expected_revision: i64,
-        draft: TodoDraft,
+        draft: TaskDraft,
     },
     RenameTodo {
         id: String,
@@ -160,11 +152,9 @@ pub(crate) enum Operation {
     Subscribe {
         after: Option<Cursor>,
     },
-    Shutdown,
 }
 
 impl Operation {
-    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn is_mutation(&self) -> bool {
         matches!(
             self,
@@ -173,7 +163,6 @@ impl Operation {
                 | Self::InteractiveStarted { .. }
                 | Self::InteractiveExited { .. }
                 | Self::ReportTask { .. }
-                | Self::MoveLayout { .. }
                 | Self::CreateTodo { .. }
                 | Self::CreateTerritoryTask { .. }
                 | Self::UpdateTodo { .. }
@@ -219,13 +208,12 @@ impl Request {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Response {
-    pub(crate) version: u32,
-    pub(crate) request_id: String,
+    pub(super) version: u32,
+    pub(super) request_id: String,
     #[serde(flatten)]
     pub(crate) body: ResponseBody,
 }
 
-#[cfg(any(feature = "desktop", test))]
 impl Response {
     pub(crate) fn new(request_id: String, body: ResponseBody) -> Self {
         Self {
@@ -250,10 +238,6 @@ pub(crate) enum ResponseBody {
     Placements {
         placements: Vec<crate::core::layout::Placement>,
     },
-    Layout {
-        placement: crate::core::layout::Placement,
-        cursor: Cursor,
-    },
     TaskOutputs {
         outputs: Vec<crate::core::task_output::SavedOutput>,
         next: Option<i64>,
@@ -270,11 +254,13 @@ pub(crate) enum ResponseBody {
     },
     Executions {
         id: String,
+        #[serde(serialize_with = "super::v13::executions")]
         executions: Vec<crate::core::execution::Execution>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<String>,
     },
     Execution {
+        #[serde(serialize_with = "super::v13::execution")]
         execution: Box<crate::core::execution::Execution>,
     },
     Deleted {
@@ -282,12 +268,8 @@ pub(crate) enum ResponseBody {
         cursor: Cursor,
     },
     Config {
+        #[serde(serialize_with = "super::v13::config")]
         config: Box<crate::config::Config>,
-        // Keep the established layout capability names.
-        #[serde(default)]
-        kitty_hex_layout: bool,
-        #[serde(default)]
-        kitty_project_placement: bool,
         #[serde(default)]
         desktop_task_placement: bool,
         #[serde(default)]
@@ -304,11 +286,13 @@ pub(crate) enum ResponseBody {
         change: Box<Change>,
         cursor: Cursor,
     },
-    Todo {
-        todo: Box<Todo>,
+    #[serde(rename = "todo")]
+    Task {
+        todo: Box<Task>,
     },
-    Todos {
-        todos: Vec<Todo>,
+    #[serde(rename = "todos")]
+    Tasks {
+        todos: Vec<Task>,
     },
     Projects {
         projects: Vec<Project>,
@@ -316,7 +300,7 @@ pub(crate) enum ResponseBody {
     Snapshot {
         placements: Vec<crate::core::layout::Placement>,
         projects: Vec<Project>,
-        todos: Vec<Todo>,
+        todos: Vec<Task>,
         cursor: Cursor,
     },
     Events {
@@ -345,6 +329,14 @@ impl Fault {
     }
 }
 
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for Fault {}
+
 impl From<Fault> for ResponseBody {
     fn from(value: Fault) -> Self {
         Self::Error {
@@ -354,7 +346,6 @@ impl From<Fault> for ResponseBody {
     }
 }
 
-#[cfg(any(feature = "desktop", test))]
 impl From<rusqlite::Error> for Fault {
     fn from(error: rusqlite::Error) -> Self {
         Self::new("storage_error", error.to_string())

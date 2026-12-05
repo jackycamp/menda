@@ -1,0 +1,246 @@
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
+    Shape, vec2,
+};
+
+use crate::app::map::Map;
+use crate::app::map_forms::Form;
+use crate::app::task_feed::Feed;
+use crate::app::{App, SavedMap, map, task_menu};
+use crate::paths::AppPaths;
+use crate::service::LocalService;
+
+pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
+    let tasks = [((0, 0), "First task"), ((1, -1), "Neighbor task")]
+        .into_iter()
+        .map(|(cell, title)| map::SceneTask {
+            cell,
+            title: title.into(),
+            objective: String::new(),
+            status: map::Status::Idle,
+            detail: None,
+        })
+        .collect();
+    let map = Map::new(vec![map::SceneTerritory {
+        name: "Fixture territory".into(),
+        anchor: (0, 0),
+        workspace: directory.path().to_owned(),
+        tasks,
+    }])
+    .expect("fixture scene");
+    let saved = SavedMap {
+        paths: AppPaths::prepare(&directory.path().join("data")).expect("fixture paths"),
+        feed: Feed::confirmed_for_test(),
+        form: None,
+    };
+    App::new(map, saved)
+}
+
+pub(super) fn frame(ctx: &UiContext, app: &mut App, events: Vec<Event>) -> FullOutput {
+    frame_at(ctx, app, events, None)
+}
+
+pub(super) fn frame_at(
+    ctx: &UiContext,
+    app: &mut App,
+    events: Vec<Event>,
+    time: Option<f64>,
+) -> FullOutput {
+    ctx.run(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 810.0))),
+            events,
+            time,
+            ..Default::default()
+        },
+        |ctx| app.draw(ctx),
+    )
+}
+
+pub(super) fn find_text(output: &FullOutput, label: &str) -> Option<Pos2> {
+    find_text_matching(output, |text| text == label)
+}
+
+pub(super) fn find_text_matching(
+    output: &FullOutput,
+    matches: impl Fn(&str) -> bool,
+) -> Option<Pos2> {
+    fn find(shape: &Shape, matches: &impl Fn(&str) -> bool) -> Option<Pos2> {
+        match shape {
+            Shape::Text(text) if matches(text.galley.text()) => {
+                Some(text.pos + text.galley.rect.center().to_vec2())
+            }
+            Shape::Vec(children) => children.iter().find_map(|shape| find(shape, matches)),
+            _ => None,
+        }
+    }
+
+    output
+        .shapes
+        .iter()
+        .find_map(|value| find(&value.shape, &matches))
+}
+
+pub(super) fn card_text(ctx: &UiContext, app: &mut App, label: &str) -> bool {
+    find_text(&frame(ctx, app, Vec::new()), label).is_some()
+}
+
+pub(super) fn card_text_matching(
+    ctx: &UiContext,
+    app: &mut App,
+    matches: impl Fn(&str) -> bool,
+) -> bool {
+    find_text_matching(&frame(ctx, app, Vec::new()), matches).is_some()
+}
+
+pub(super) fn text_position(output: &FullOutput, label: &str) -> Pos2 {
+    find_text(output, label)
+        .unwrap_or_else(|| panic!("could not find {label:?} in the displayed frame"))
+}
+
+pub(super) fn click(ctx: &UiContext, app: &mut App, label: &str) {
+    let out = frame(ctx, app, Vec::new());
+    click_at(ctx, app, text_position(&out, label));
+}
+
+pub(super) fn click_at(ctx: &UiContext, app: &mut App, pos: Pos2) {
+    click_before_next_frame(ctx, app, pos);
+    frame(ctx, app, Vec::new());
+}
+
+pub(super) fn click_before_next_frame(ctx: &UiContext, app: &mut App, pos: Pos2) {
+    frame(ctx, app, vec![Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        frame(
+            ctx,
+            app,
+            vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+    }
+}
+
+pub(super) fn drag(ctx: &UiContext, app: &mut App, from: Pos2, to: Pos2) {
+    frame(ctx, app, vec![Event::PointerMoved(from)]);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(ctx, app, vec![button(from, true)]);
+    frame(ctx, app, vec![Event::PointerMoved(from.lerp(to, 0.5))]);
+    frame(ctx, app, vec![Event::PointerMoved(to)]);
+    frame(ctx, app, vec![button(to, false)]);
+    frame(ctx, app, Vec::new());
+}
+
+pub(super) fn task_menu_rect(ctx: &UiContext) -> Rect {
+    ctx.memory(|memory| memory.area_rect(task_menu::panel::task_menu_id()))
+        .expect("the task menu is shown")
+}
+
+pub(super) const OVERVIEW: &str = egui_phosphor::regular::HOUSE;
+
+pub(super) const MONITORING: &str = egui_phosphor::regular::HAND_EYE;
+
+pub(super) const OUTPUTS: &str = egui_phosphor::regular::PACKAGE;
+
+pub(super) const SETTINGS: &str = egui_phosphor::regular::GEAR_SIX;
+
+pub(super) fn find_text_in(output: &FullOutput, area: Rect, label: &str) -> Option<Pos2> {
+    fn find(shape: &Shape, area: Rect, label: &str) -> Option<Pos2> {
+        match shape {
+            Shape::Text(text) if text.galley.text() == label => {
+                let center = text.pos + text.galley.rect.center().to_vec2();
+                area.contains(center).then_some(center)
+            }
+            Shape::Vec(children) => children.iter().find_map(|shape| find(shape, area, label)),
+            _ => None,
+        }
+    }
+
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| find(&shape.shape, area, label))
+}
+
+pub(super) fn click_tab(ctx: &UiContext, app: &mut App, icon: &str) {
+    let output = frame(ctx, app, Vec::new());
+    let tab = find_text_in(&output, task_menu_rect(ctx), icon)
+        .unwrap_or_else(|| panic!("the task card shows the tab {icon:?}"));
+    click_at(ctx, app, tab);
+}
+
+pub(super) fn escape(ctx: &UiContext, app: &mut App, modifiers: Modifiers) {
+    frame(
+        ctx,
+        app,
+        vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }],
+    );
+    frame(ctx, app, Vec::new());
+}
+
+pub(super) fn fixture_repository(repo: &Path) {
+    fs::create_dir(repo).expect("fixture repository");
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .status()
+            .expect("run fixture Git");
+        assert!(status.success(), "fixture Git failed: {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "Initial",
+    ]);
+}
+
+pub(super) fn fixture_service(paths: AppPaths) -> LocalService {
+    LocalService::start(paths).expect("start isolated local service")
+}
+
+pub(super) fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> bool) {
+    let until = Instant::now() + crate::app::TEST_DEADLINE;
+    while Instant::now() < until {
+        frame(ctx, app, Vec::new());
+        if done(app) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let form = app.saved.form.as_ref();
+    panic!(
+        "timed out waiting for {label}; selected {:?}, form {:?}",
+        app.map.selected,
+        form.map(Form::test_save_state)
+    );
+}

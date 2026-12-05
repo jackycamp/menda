@@ -1,8 +1,8 @@
-//! Preserve trackpad movement and encode wheel reports requested by the child.
-
 use alacritty_terminal::index::Point;
 use alacritty_terminal::term::TermMode;
 use eframe::egui::Modifiers;
+
+pub(super) const MAX_WHEEL_LINES: u32 = 64;
 
 #[derive(Default)]
 pub(super) struct ScrollAccumulator {
@@ -56,7 +56,7 @@ pub(super) fn mouse_wheel(
         }
         report
     };
-    report.repeat(lines.unsigned_abs().min(64) as usize)
+    report.repeat(lines.unsigned_abs().min(MAX_WHEEL_LINES) as usize)
 }
 
 #[cfg(test)]

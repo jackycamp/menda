@@ -4,13 +4,15 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
-use super::support::{Daemon, PROTOCOL_VERSION, create, frontend_stdout, request, service_child};
+use super::support::{
+    PROTOCOL_VERSION, ServiceFixture, create, frontend_stdout, request, service_child,
+};
 use fs2::FileExt;
 use serde_json::{Value, json};
 
 #[test]
 fn todo_survives_disconnect_restart_and_duplicate_retry_without_execution() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let first = daemon.client().call(&create(&daemon, "save-1"));
     assert_eq!(first["kind"], "mutation");
@@ -32,21 +34,20 @@ fn todo_survives_disconnect_restart_and_duplicate_retry_without_execution() {
         snapshot["todos"][0]["status"], "todo",
         "restart never dispatches Todo tasks"
     );
-    for directory in ["artifacts", "worktrees"] {
-        assert_eq!(
-            fs::read_dir(daemon.directory.path().join(directory))
-                .expect("private directory")
-                .count(),
-            0,
-            "no execution resources created"
-        );
-    }
+    assert_eq!(
+        fs::read_dir(daemon.directory.path().join("artifacts"))
+            .expect("private artifacts directory")
+            .count(),
+        0,
+        "no execution resources were created"
+    );
+    assert!(!daemon.directory.path().join("worktrees").exists());
     daemon.stop();
 }
 
 #[test]
 fn territory_task_creation_keeps_generated_and_explicit_titles_at_the_requested_hexes() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let mut client = daemon.client();
     assert_eq!(
@@ -148,7 +149,7 @@ fn territory_task_creation_keeps_generated_and_explicit_titles_at_the_requested_
 
 #[test]
 fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let mut subscriber = daemon.client();
     let initial = subscriber.call(
@@ -187,7 +188,7 @@ fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
 
 #[test]
 fn ipc_works_without_a_display() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let output = daemon
         .cli(&request("ping", "without-display"))
@@ -212,7 +213,7 @@ fn ipc_works_without_a_display() {
 
 #[test]
 fn concurrent_clients_have_one_authoritative_service() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let clients: Vec<_> = (0..8)
         .map(|i| daemon.cli(&request("ping", &format!("ping-{i}"))))
@@ -267,13 +268,12 @@ fn concurrent_clients_have_one_authoritative_service() {
 }
 
 #[test]
-fn ipc_shutdown_cannot_stop_the_desktop_service() {
-    let mut fixture = Daemon::new();
+fn retired_ipc_shutdown_does_not_stop_the_desktop_service() {
+    let mut fixture = ServiceFixture::new();
     fixture.start();
     let mut client = fixture.client();
     let reply = client.call(&request("shutdown", "do-not-stop"));
-    assert_eq!(reply["code"], "desktop_owns_service");
-    assert_eq!(reply["message"], "Quit Menda to stop its local service.");
+    assert_eq!(reply["code"], "invalid_request");
     assert_eq!(
         client.call(&request("ping", "still-running"))["kind"],
         "pong"
@@ -283,7 +283,7 @@ fn ipc_shutdown_cannot_stop_the_desktop_service() {
 
 #[test]
 fn legacy_owner_fences_startup_before_database_and_socket_changes() {
-    let mut fixture = Daemon::new();
+    let mut fixture = ServiceFixture::new();
     let paths = fixture.paths();
     let lock = paths.root.join("run/mendad.lock");
     let legacy_lock = crate::paths::private_file(&lock).expect("open the legacy lock file");
@@ -315,7 +315,7 @@ fn legacy_owner_fences_startup_before_database_and_socket_changes() {
 
 #[test]
 fn protocol_errors_bad_frames_and_stale_edits_do_not_mutate_state() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let mut client = daemon.client();
     let mut bad_version = create(&daemon, "bad-version");
@@ -356,7 +356,7 @@ fn protocol_errors_bad_frames_and_stale_edits_do_not_mutate_state() {
 
 #[test]
 fn stale_socket_is_replaced_only_after_ownership_and_permissions_are_private() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     fs::create_dir(daemon.directory.path().join("run")).expect("run dir");
     fs::set_permissions(
         daemon.directory.path().join("run"),
@@ -369,7 +369,7 @@ fn stale_socket_is_replaced_only_after_ownership_and_permissions_are_private() {
         daemon.client().call(&request("ping", "ping"))["kind"],
         "pong"
     );
-    for directory in ["", "run", "artifacts", "worktrees"] {
+    for directory in ["", "run", "artifacts"] {
         assert_eq!(
             fs::metadata(daemon.directory.path().join(directory))
                 .expect("directory metadata")
@@ -411,7 +411,7 @@ fn stale_socket_is_replaced_only_after_ownership_and_permissions_are_private() {
 
 #[test]
 fn database_write_wait_does_not_block_async_ping_service() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     daemon.client().call(&request("ping", "ready"));
     let external = rusqlite::Connection::open(daemon.directory.path().join("menda.db"))
@@ -445,7 +445,7 @@ fn database_write_wait_does_not_block_async_ping_service() {
 fn sqlite_liveness_fault_keeps_the_same_listener_and_recovers() {
     use std::process::{Command, Stdio};
 
-    let mut fixture = Daemon::new();
+    let mut fixture = ServiceFixture::new();
     let log = fixture.directory.path().join("liveness.log");
     fixture.start_worker_with_stderr(Stdio::from(
         fs::File::create(&log).expect("create test log"),
@@ -528,7 +528,7 @@ fn sqlite_liveness_fault_keeps_the_same_listener_and_recovers() {
 
 #[test]
 fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
-    let daemon = Daemon::new();
+    let daemon = ServiceFixture::new();
     let run = daemon.directory.path().join("run");
     fs::create_dir(&run).expect("run dir");
     fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).expect("private run dir");
@@ -575,7 +575,7 @@ fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
 
 #[test]
 fn disconnected_save_can_be_retried_without_duplicate_and_restart_after_crash_is_fenced() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start_crash_worker();
     let mut client = daemon.client();
     client.send(&create(&daemon, "lost-reply"));
@@ -595,7 +595,7 @@ fn disconnected_save_can_be_retried_without_duplicate_and_restart_after_crash_is
 
 #[test]
 fn restart_recovers_an_interactive_launch_whose_owner_crashed() {
-    let mut fixture = Daemon::new();
+    let mut fixture = ServiceFixture::new();
     fixture.start_crash_worker();
     let mut client = fixture.client();
     let owner = client.call(&request("ping", "owner"))["pid"].clone();
@@ -632,7 +632,7 @@ fn restart_recovers_an_interactive_launch_whose_owner_crashed() {
 #[test]
 fn insecure_directories_and_symlink_database_are_rejected_before_services_start() {
     for symlink_database in [false, true] {
-        let daemon = Daemon::new();
+        let daemon = ServiceFixture::new();
         if symlink_database {
             let outside = tempfile::NamedTempFile::new().expect("unrelated file");
             fs::write(outside.path(), b"untouched").expect("fixture content");
@@ -659,24 +659,34 @@ fn insecure_directories_and_symlink_database_are_rejected_before_services_start(
 }
 
 #[test]
-fn repository_registration_resolves_aliases_and_defaults_without_execution_readiness() {
-    let mut daemon = Daemon::new();
+fn a_project_uses_its_exact_nested_folder_even_inside_git() {
+    let mut daemon = ServiceFixture::new();
     let config = daemon.directory.path().join("menda.conf");
     fs::write(&config,"default_base_branch current\nagent codex command /missing/codex\nagent claude command /missing/claude\nmax_process_retries 0\nstep_timeout_seconds 25\nunattended_execution yes\n").expect("fixture config");
     let repo = std::path::PathBuf::from(daemon.repo_path());
+    let git = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["init", "--quiet", "--initial-branch=main"])
+        .output()
+        .expect("create a Git root for the nested-folder test");
+    assert!(
+        git.status.success(),
+        "{}",
+        String::from_utf8_lossy(&git.stderr)
+    );
     fs::write(repo.join("dirty.txt"), b"user changes").expect("dirty source");
-    fs::create_dir(repo.join("nested")).expect("repository subdirectory");
+    let nested = repo.join("nested");
+    fs::create_dir(&nested).expect("repository subdirectory");
     let alias = daemon.directory.path().join("alias");
-    std::os::unix::fs::symlink(repo.join("nested"), &alias).expect("repository alias");
+    std::os::unix::fs::symlink(&nested, &alias).expect("repository alias");
     daemon.start();
     let register = json!({"version":PROTOCOL_VERSION,"request_id":"register","kind":"register_project","repo_path":alias});
     let registered = daemon.client().call(&register);
     assert_eq!(registered["kind"], "project");
-    assert_eq!(registered["project"]["repo_path"], daemon.repo_path());
-    assert_eq!(
-        registered["project"]["registration"]["default_base_branch"],
-        "main"
-    );
+    assert_eq!(registered["project"]["repo_path"], json!(nested));
+    assert_eq!(registered["project"]["name"], "nested");
+    assert!(registered["project"].get("registration").is_none());
     assert_eq!(
         daemon.client().call(&register),
         registered,
@@ -691,24 +701,7 @@ fn repository_registration_resolves_aliases_and_defaults_without_execution_readi
         saved["change"]["project"]["id"],
         registered["project"]["id"]
     );
-    let planned = &saved["change"]["todo"]["planned"];
-    assert_eq!(
-        planned["implementation"]["agent"]["command"],
-        "/missing/codex"
-    );
-    assert_eq!(planned["implementation"]["agent"]["model"], Value::Null);
-    assert_eq!(planned["base_branch"], "main");
-    assert_eq!(planned["base_branch_choice"], "current");
-    assert!(
-        planned["base_branch_issue"].is_null(),
-        "legacy base override does not control normal Start"
-    );
-    assert_eq!(planned["unattended_default"], true);
-    assert_eq!(
-        planned["unattended_opt_in"], false,
-        "Save never grants unattended consent"
-    );
-    assert_eq!(planned["step_timeout_seconds"], 25);
+    assert!(saved["change"]["todo"].get("planned").is_none());
     assert_eq!(saved["change"]["todo"]["status"], "todo");
     let snapshot = daemon
         .client()
@@ -726,12 +719,62 @@ fn repository_registration_resolves_aliases_and_defaults_without_execution_readi
         fs::read(repo.join("dirty.txt")).expect("source preserved"),
         b"user changes"
     );
+    let launch = daemon.client().call(&json!({
+        "version":PROTOCOL_VERSION,"request_id":"start","kind":"start_interactive",
+        "id":saved["change"]["todo"]["id"],"provider":"codex","owner_pid":std::process::id()
+    }));
+    assert_eq!(launch["directory"], json!(nested));
+    assert_eq!(launch["command"], "/missing/codex");
     daemon.stop();
 }
 
 #[test]
+fn a_plain_folder_can_register_and_start_a_session() {
+    let mut fixture = ServiceFixture::new();
+    let folder = fixture.directory.path().join("Plain folder");
+    fs::create_dir(&folder).expect("plain project folder");
+    let folder = folder.canonicalize().expect("canonical project folder");
+    let source = folder.join("notes.txt");
+    fs::write(&source, "local file").expect("fixture file");
+    fixture.start();
+    let mut client = fixture.client();
+    let mut register = request("register_project", "register");
+    for (path, code) in [
+        (json!("relative"), "validation"),
+        (json!(folder.join("missing")), "folder"),
+        (json!(source), "folder"),
+    ] {
+        register["repo_path"] = path;
+        assert_eq!(client.call(&register)["code"], code);
+    }
+    register["repo_path"] = json!(folder);
+    let registered = client.call(&register);
+    assert_eq!(registered["kind"], "project", "{registered}");
+    assert_eq!(registered["project"]["repo_path"], json!(folder));
+    assert_eq!(registered["project"]["name"], "Plain folder");
+    let mut draft = create(&fixture, "task");
+    draft["draft"]["repo_path"] = json!(folder);
+    let task = client.call(&draft);
+    assert_eq!(task["kind"], "mutation", "{task}");
+    let launch = client.call(&json!({
+        "version":PROTOCOL_VERSION,"request_id":"start","kind":"start_interactive",
+        "id":task["change"]["todo"]["id"],"provider":"codex","owner_pid":std::process::id()
+    }));
+    assert_eq!(launch["kind"], "interactive_launch", "{launch}");
+    assert_eq!(launch["directory"], json!(folder));
+    assert!(!folder.join(".git").exists());
+    assert!(!folder.join("missing").exists());
+    assert_eq!(
+        fs::read_to_string(source).expect("source untouched"),
+        "local file"
+    );
+    drop(client);
+    fixture.stop();
+}
+
+#[test]
 fn deletion_is_broadcast_replayed_and_durable_with_stale_confirmation_protection() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let saved = daemon
         .client()
@@ -797,7 +840,7 @@ fn deletion_is_broadcast_replayed_and_durable_with_stale_confirmation_protection
 
 #[test]
 fn retired_routes_are_unavailable_without_affecting_desktop_snapshots() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let mut client = daemon.client();
     let saved = client.call(&create(&daemon, "save"));
@@ -807,6 +850,7 @@ fn retired_routes_are_unavailable_without_affecting_desktop_snapshots() {
     assert_eq!(initial["todos"][0], *task);
 
     for operation in [
+        json!({"kind":"move_layout","target":{"kind":"task","id":task["id"]},"expected_revision":1,"x":12,"y":40}),
         json!({"kind":"get_history","id":task["id"]}),
         json!({"kind":"get_main_session","id":task["id"]}),
         json!({"kind":"bind_main_session","id":task["id"],"expected_revision":task["revision"],

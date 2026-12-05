@@ -1,5 +1,3 @@
-//! Translate egui input to the terminal's advertised xterm input modes.
-
 use alacritty_terminal::term::TermMode;
 use eframe::egui::{Event, Key, Modifiers};
 

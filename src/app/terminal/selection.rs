@@ -1,5 +1,3 @@
-//! Map pointer gestures to Alacritty selections, including retained scrollback.
-
 use std::time::Duration;
 
 use alacritty_terminal::event::EventListener;

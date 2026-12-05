@@ -10,12 +10,12 @@ pub(super) use crate::PROTOCOL_VERSION;
 use crate::{paths::AppPaths, service::LocalService};
 use serde_json::{Value, json};
 
-pub struct Client {
+pub(super) struct Client {
     reader: BufReader<UnixStream>,
 }
 
 impl Client {
-    pub fn send(&mut self, value: &Value) {
+    pub(super) fn send(&mut self, value: &Value) {
         let mut bytes = serde_json::to_vec(value).expect("encode test request");
         bytes.push(b'\n');
         self.reader
@@ -23,7 +23,7 @@ impl Client {
             .write_all(&bytes)
             .expect("write test request");
     }
-    pub fn receive(&mut self) -> Value {
+    pub(super) fn receive(&mut self) -> Value {
         let mut line = String::new();
         self.reader
             .read_line(&mut line)
@@ -31,54 +31,34 @@ impl Client {
         serde_json::from_str(&line)
             .unwrap_or_else(|error| panic!("invalid response {line:?}: {error}"))
     }
-    pub fn call(&mut self, value: &Value) -> Value {
+    pub(super) fn call(&mut self, value: &Value) -> Value {
         self.send(value);
         self.receive()
     }
 }
 
-pub struct Daemon {
-    pub directory: tempfile::TempDir,
+pub(super) struct ServiceFixture {
+    pub(super) directory: tempfile::TempDir,
     service: Option<LocalService>,
     crash_worker: Option<Child>,
 }
 
-impl Daemon {
-    pub fn new() -> Self {
+impl ServiceFixture {
+    pub(super) fn new() -> Self {
         let directory = tempfile::Builder::new()
             .prefix("menda-")
             .tempdir_in("/tmp")
             .expect("isolated data directory");
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
             .expect("private test directory");
-        let repo = directory.path().join("repo");
-        std::fs::create_dir(&repo).expect("fixture repo");
-        fixture_git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-        fixture_git(
-            &repo,
-            &[
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--quiet",
-                "--allow-empty",
-                "-m",
-                "Initial",
-            ],
-        );
+        fs::create_dir(directory.path().join("repo")).expect("fixture project folder");
         Self {
             directory,
             service: None,
             crash_worker: None,
         }
     }
-    pub fn repo_path(&self) -> String {
+    pub(super) fn repo_path(&self) -> String {
         self.directory
             .path()
             .join("repo")
@@ -87,19 +67,19 @@ impl Daemon {
             .to_string_lossy()
             .into_owned()
     }
-    pub fn socket(&self) -> PathBuf {
+    pub(super) fn socket(&self) -> PathBuf {
         self.directory.path().join("run/menda.sock")
     }
-    pub fn paths(&self) -> AppPaths {
+    pub(super) fn paths(&self) -> AppPaths {
         AppPaths::prepare(self.directory.path()).expect("fixture data directory")
     }
-    pub fn start(&mut self) {
+    pub(super) fn start(&mut self) {
         self.service = Some(LocalService::start(self.paths()).expect("open fixture service"));
     }
-    pub fn start_crash_worker(&mut self) {
+    pub(super) fn start_crash_worker(&mut self) {
         self.start_worker_with_stderr(Stdio::inherit());
     }
-    pub fn start_worker_with_stderr(&mut self, stderr: Stdio) {
+    pub(super) fn start_worker_with_stderr(&mut self, stderr: Stdio) {
         self.crash_worker = Some(
             service_child(self.directory.path())
                 .stderr(stderr)
@@ -107,10 +87,10 @@ impl Daemon {
                 .expect("start test-owned service process"),
         );
     }
-    pub fn client(&self) -> Client {
+    pub(super) fn client(&self) -> Client {
         self.client_with_timeout(Duration::from_secs(3))
     }
-    pub fn client_with_timeout(&self, response_timeout: Duration) -> Client {
+    fn client_with_timeout(&self, response_timeout: Duration) -> Client {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match UnixStream::connect(self.socket()) {
@@ -139,13 +119,13 @@ impl Daemon {
             }
         }
     }
-    pub fn crash(&mut self) {
+    pub(super) fn crash(&mut self) {
         let mut child = self.crash_worker.take().expect("owned service process");
         child.kill().expect("kill test-owned service");
         child.wait().expect("reap test-owned service");
         assert!(self.socket().exists(), "crash leaves a stale socket");
     }
-    pub fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         let mut service = self.service.take().expect("running fixture service");
         service
             .quiesce_liveness()
@@ -153,7 +133,7 @@ impl Daemon {
         service.stop().expect("clean service shutdown");
         assert!(!self.socket().exists(), "clean shutdown removes the socket");
     }
-    pub fn cli(&self, value: &Value) -> Child {
+    pub(super) fn cli(&self, value: &Value) -> Child {
         let path = self.directory.path().to_str().expect("UTF-8 fixture path");
         let mut child = frontend_child(["--data-dir", path, "ipc"])
             .env_remove("DISPLAY")
@@ -170,7 +150,7 @@ impl Daemon {
     }
 }
 
-impl Drop for Daemon {
+impl Drop for ServiceFixture {
     fn drop(&mut self) {
         if let Some(service) = self.service.take() {
             let _ = service.stop();
@@ -233,7 +213,8 @@ fn frontend_fixture() {
         return;
     };
     let args: Vec<String> = serde_json::from_str(&args).expect("fixture arguments");
-    let success = crate::frontend(args) == std::process::ExitCode::SUCCESS;
+    let success = crate::cli::run(std::iter::once("menda".to_owned()).chain(args))
+        == std::process::ExitCode::SUCCESS;
     std::process::exit(if success { 0 } else { 1 });
 }
 
@@ -242,26 +223,12 @@ pub(super) fn frontend_stdout(stdout: &[u8]) -> &[u8] {
     stdout.strip_prefix(b"\nrunning 1 test\n").unwrap_or(stdout)
 }
 
-pub fn request(kind: &str, id: &str) -> Value {
+pub(super) fn request(kind: &str, id: &str) -> Value {
     json!({"version":PROTOCOL_VERSION,"request_id":id,"kind":kind})
 }
 
-pub fn create(daemon: &Daemon, id: &str) -> Value {
+pub(super) fn create(daemon: &ServiceFixture, id: &str) -> Value {
     json!({"version":PROTOCOL_VERSION,"request_id":id,"kind":"create_todo","draft": {
         "repo_path":daemon.repo_path(), "title":"Greeting", "objective":"Add a greeting and a test", "acceptance":"Tests pass"
     }})
-}
-
-fn fixture_git(repo: &std::path::Path, args: &[&str]) {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .expect("fixture Git");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }

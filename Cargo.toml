@@ -6,40 +6,32 @@ rust-version = "1.89"
 description = "Desktop map and interactive agent sessions for coding workstreams"
 license = "MIT"
 default-run = "menda"
-
-[features]
-default = ["desktop"]
-desktop = ["dep:alacritty_terminal", "dep:eframe", "dep:egui-phosphor", "dep:fs2", "dep:rusqlite", "dep:tempfile"]
+autoexamples = false
 
 [[example]]
 name = "simple_map"
-required-features = ["desktop"]
 test = true
 
 [[example]]
 name = "large_map"
-required-features = ["desktop"]
 test = true
 
 [dependencies]
-alacritty_terminal = { version = "0.25", default-features = false, optional = true }
-eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"], optional = true }
-egui-phosphor = { version = "0.9", optional = true, default-features = false, features = ["regular"] }
+alacritty_terminal = { version = "0.25", default-features = false }
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
+egui-phosphor = { version = "0.9", default-features = false, features = ["regular"] }
 anyhow = "1"
-fs2 = { version = "0.4", optional = true }
-rusqlite = { version = "0.41", features = ["bundled"], optional = true }
+fs2 = "0.4"
+rusqlite = { version = "0.41", features = ["bundled"] }
 rustix = { version = "1", features = ["process", "fs", "event"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tempfile = { version = "3", optional = true }
+tempfile = "3"
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 uuid = { version = "1", features = ["v4"] }
 url = "2"
-
-[dev-dependencies]
-fs2 = "0.4"
-rusqlite = { version = "0.41", features = ["bundled"] }
-tempfile = "3"
+clap = { version = "4", features = ["derive"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+unreachable_pub = "warn"

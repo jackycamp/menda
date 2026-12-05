@@ -1,61 +1,56 @@
-use super::support::{Daemon, PROTOCOL_VERSION, create, request};
+use super::support::{ServiceFixture, create, request};
 use serde_json::json;
 
 #[test]
-fn layout_events_reach_another_client_and_survive_restart_without_touching_task_revisions() {
-    let mut daemon = Daemon::new();
-    daemon.start();
-    let saved = daemon.client().call(&create(&daemon, "save"));
-    let task = &saved["change"]["todo"];
-    let mut subscriber = daemon.client();
-    let initial = subscriber.call(
-        &json!({"version":PROTOCOL_VERSION,"kind":"subscribe","request_id":"watch","after":null}),
-    );
+fn a_placed_task_reaches_a_subscriber_and_keeps_its_hex_after_restart() {
+    let mut fixture = ServiceFixture::new();
+    fixture.start();
+    let original = fixture.client().call(&create(&fixture, "save"));
+    let project = &original["change"]["project"];
+    let mut subscriber = fixture.client();
+    let mut subscription = request("subscribe", "watch");
+    subscription["after"] = json!(null);
+    let initial = subscriber.call(&subscription);
     assert_eq!(
         initial["placements"].as_array().expect("placements").len(),
         2
     );
-    let movement = json!({"version":PROTOCOL_VERSION,"kind":"move_layout","request_id":"move","target":{"kind":"task","id":task["id"]},"expected_revision":1,"x":140,"y":-25});
-    let moved = daemon.client().call(&movement);
-    assert_eq!(moved["kind"], "layout", "{moved}");
-    let event = subscriber.receive();
-    assert_eq!(event["events"][0]["event_type"], "MapPositionChanged");
-    assert_eq!(
-        event["events"][0]["payload"]["placement"],
-        moved["placement"]
-    );
-    assert_eq!(
-        daemon.client().call(&movement),
-        moved,
-        "duplicate transport retry"
-    );
-    let mut get = request("get_todo", "get");
-    get["id"] = task["id"].clone();
-    assert_eq!(
-        daemon.client().call(&get)["todo"],
-        *task,
-        "map changes are separate from task approval revisions"
-    );
+
+    let mut creation = request("create_territory_task", "place");
+    creation["project_id"] = project["id"].clone();
+    creation["title"] = json!("Placed task");
+    creation["objective"] = json!("Test layout persistence");
+    let placed = fixture.client().call(&creation);
+    assert_eq!(placed["kind"], "mutation", "{placed}");
+    let task = &placed["change"]["todo"];
+    let update = subscriber.receive();
+    assert_eq!(update["events"][0]["event_type"], "WorkstreamCreated");
+    assert_eq!(update["events"][0]["payload"]["todo"], *task);
+    assert_eq!(fixture.client().call(&creation), placed);
+
+    let before = fixture.client().call(&request("get_layout", "layout"));
+    let placements = before["placements"].as_array().expect("positions");
+    assert_eq!(placements.len(), 3);
+    let placement = placements
+        .iter()
+        .find(|entry| entry["target"]["id"] == task["id"])
+        .expect("new task has a placement");
+    assert_eq!(placement["target"]["kind"], "task");
+    let hex = placement["hex"].as_array().expect("axial coordinates");
+    assert_eq!(hex.len(), 2);
+    assert!(hex.iter().all(serde_json::Value::is_i64));
+
     drop(subscriber);
-    daemon.stop();
-    daemon.start();
-    let after = daemon.client().call(&request("snapshot", "reopen"));
+    fixture.stop();
+    fixture.start();
+    let after = fixture.client().call(&request("snapshot", "reopen"));
+    assert_eq!(after["placements"], before["placements"]);
+    assert!(after["todos"].as_array().expect("tasks").contains(task));
     assert!(
-        after["placements"]
+        after["todos"]
             .as_array()
-            .expect("positions")
-            .contains(&moved["placement"])
+            .expect("tasks")
+            .contains(&original["change"]["todo"])
     );
-    assert_eq!(after["todos"][0], *task);
-    let invalid = json!({"version":PROTOCOL_VERSION,"kind":"move_layout","request_id":"invalid","target":{"kind":"task","id":task["id"]},"expected_revision":2,"x":-2147483648i64,"y":0});
-    assert_eq!(daemon.client().call(&invalid)["code"], "validation");
-    let stale = json!({"version":PROTOCOL_VERSION,"kind":"move_layout","request_id":"stale","target":{"kind":"task","id":task["id"]},"expected_revision":1,"x":0,"y":0});
-    assert_eq!(daemon.client().call(&stale)["code"], "stale_layout");
-    let deleted=daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"delete_todo","request_id":"delete","id":task["id"],"expected_revision":1}));
-    assert_eq!(deleted["kind"], "deleted");
-    let mut unknown = movement;
-    unknown["request_id"] = json!("new-move");
-    unknown["expected_revision"] = json!(2);
-    assert_eq!(daemon.client().call(&unknown)["code"], "not_found");
-    daemon.stop();
+    fixture.stop();
 }

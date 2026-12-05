@@ -1,20 +1,17 @@
-//! Provider-neutral task reports that agent sessions send to the desktop.
-
 use serde::{Deserialize, Serialize};
 
 use super::task_output::Output;
 use super::task_plan::Plan;
 
-/// Each report stays small enough to include in task snapshots and status events.
+// Each report stays small enough to include in task snapshots and status events.
 const MAX_MESSAGE_BYTES: usize = 512;
-/// Byte limit for a plan document read by the CLI.
 pub(crate) const MAX_RECORD_BYTES: usize = 4096;
 
-/// Supplied by the desktop to the provider and its commands.
+// Supplied by the desktop to the provider and its commands.
 pub(crate) const SOCKET_ENV: &str = "MENDA_SOCKET";
 pub(crate) const EXECUTION_ID_ENV: &str = "MENDA_EXECUTION_ID";
 
-/// An outcome or a blocker. Neither variant changes the provider run phase.
+// Neither variant changes the provider run phase.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(
     tag = "kind",
@@ -43,7 +40,6 @@ impl Status {
     }
 }
 
-/// The status last reported for a task and the run that supplied it.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct SavedStatus {
     pub(crate) run_id: String,
@@ -51,7 +47,6 @@ pub(crate) struct SavedStatus {
     pub(crate) status: Status,
 }
 
-/// Task records carried by the same command-result protocol.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub(crate) enum Report {
@@ -61,7 +56,7 @@ pub(crate) enum Report {
     Step(StepReport),
 }
 
-/// A plan replacement that preserves all earlier revisions.
+// A replacement keeps all earlier revisions.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum WorkflowReport {
@@ -94,7 +89,7 @@ impl From<Status> for Report {
 }
 
 #[cfg(test)]
-mod step_tests {
+mod tests {
     use super::*;
     #[test]
     fn step_reports_round_trip_and_share_plan_id_limits() {
