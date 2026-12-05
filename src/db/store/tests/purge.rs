@@ -1,9 +1,9 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::support::{
-    count, deletable_task, delete, execution, finished, git_state, insert_execution, request,
-    seed_retired_ownership,
+    count, created_task, deletable_task, delete, draft, execution, finished, git_state,
+    insert_execution, request, seed_retired_ownership,
 };
 use crate::core::execution::Phase;
 use crate::db::store::Store;
@@ -148,25 +148,14 @@ fn record_history(store: &Store, task: &Task) -> PathBuf {
     artifacts
 }
 
-fn other_task(store: &mut Store, root: &std::path::Path) -> Task {
-    let ResponseBody::Mutation { change, .. } = store
-        .handle(&request(
-            "save-other",
-            Operation::CreateTodo {
-                draft: TaskDraft {
-                    repo_path: root.join("repo").to_string_lossy().into_owned(),
-                    base_branch: None,
-                    title: "Keep task".into(),
-                    objective: "Stay on the map".into(),
-                    acceptance: "Still readable".into(),
-                },
-            },
-        ))
-        .expect("save another task")
-    else {
-        panic!("saved task")
+fn other_task(store: &mut Store, root: &Path) -> Task {
+    let draft = TaskDraft {
+        title: "Keep task".into(),
+        objective: "Stay on the map".into(),
+        acceptance: "Still readable".into(),
+        ..draft(root)
     };
-    change.todo
+    created_task(store, "save-other", draft)
 }
 
 struct Locked(PathBuf);

@@ -20,7 +20,7 @@ fn fixture() -> (tempfile::TempDir, Store, Task) {
         ..draft(root.path())
     };
     let mut store = Store::open(&root.path().join("menda.db")).expect("fixture database");
-    let task = created_task(&mut store, draft);
+    let task = created_task(&mut store, "create", draft);
     (root, store, task)
 }
 

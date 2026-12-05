@@ -114,9 +114,7 @@ mod tests {
     fn a_retargeted_link_is_refused_before_the_editor_lookup() {
         let directory = tempfile::tempdir().expect("fixture folder");
         let folder = directory.path().canonicalize().expect("canonical folder");
-        let first = folder.join("first.txt");
         let second = folder.join("second.txt");
-        fs::write(&first, "first").expect("first file");
         fs::write(&second, "second").expect("second file");
         let link = folder.join("link.txt");
         fs::write(&link, "saved").expect("saved file");
