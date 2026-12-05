@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
 
-use super::{Cleanup, Config, Effort, Provider, WorkspaceMode};
+use super::{Config, Provider};
 
 pub(super) fn tokenize(line: &str) -> Result<Vec<String>, String> {
     let mut chars = line.trim_matches([' ', '\t']).chars().peekable();
@@ -54,35 +54,24 @@ pub(super) fn tokenize(line: &str) -> Result<Vec<String>, String> {
 
 pub(crate) fn parse(path: &Path, text: &str) -> Result<Config> {
     let directory = path.parent().unwrap_or(Path::new("."));
-    let mut config = Config::defaults(directory);
-    let mut review_override = false;
-    let mut lead_override = false;
+    let mut config = Config::default();
     for (index, line) in text.lines().enumerate() {
-        let result = tokenize(line).and_then(|tokens| {
-            review_override |= tokens.first().is_some_and(|t| t == "review_agent");
-            lead_override |= tokens.first().is_some_and(|t| t == "lead_agent");
-            apply(&mut config, directory, &tokens)
-        });
+        let result = tokenize(line).and_then(|tokens| apply(&mut config, directory, &tokens));
         if let Err(error) = result {
             return Err(anyhow!("{}:{}: {error}", path.display(), index + 1));
         }
     }
-    if !review_override {
-        config.review_agent = config.default_agent;
-    }
-    if !lead_override {
-        config.lead_agent = config.default_agent;
-    }
     Ok(config)
 }
 
-fn boolean(value: &str) -> Result<bool, String> {
-    match value {
-        "yes" => Ok(true),
-        "no" => Ok(false),
-        _ => Err("expected yes or no".into()),
+fn one_of(value: &str, expected: &[&str]) -> Result<(), String> {
+    if expected.contains(&value) {
+        Ok(())
+    } else {
+        Err(format!("expected {}", expected.join(", ")))
     }
 }
+
 fn number(value: &str, minimum: u32) -> Result<u32, String> {
     if !value.bytes().all(|b| b.is_ascii_digit()) {
         return Err("expected a nonnegative decimal integer".into());
@@ -110,139 +99,109 @@ fn path(value: &str, directory: &Path) -> Result<PathBuf, String> {
     })
 }
 fn apply(config: &mut Config, directory: &Path, tokens: &[String]) -> Result<(), String> {
-    if tokens.is_empty() {
+    let Some(directive) = tokens.first().map(String::as_str) else {
         return Ok(());
-    }
-    let directive = tokens[0].as_str();
+    };
     if directive == "include" {
         return Err("unsupported directive: include".into());
     }
     if directive == "agent" {
-        if tokens.len() != 4 {
+        let [_, provider, property, value] = tokens else {
             return Err("agent requires a provider, property, and value".into());
-        }
-        let provider = Provider::parse(&tokens[1])?;
-        let agent = match provider {
-            Provider::Codex => &mut config.codex,
-            Provider::Claude => &mut config.claude,
         };
-        match tokens[2].as_str() {
-            "command" if !tokens[3].is_empty() => {
-                agent.command = if tokens[3].contains('/') {
-                    path(&tokens[3], directory)?
+        let provider = Provider::parse(provider)?;
+        match property.as_str() {
+            "command" if !value.is_empty() => {
+                let agent = match provider {
+                    Provider::Codex => &mut config.codex,
+                    Provider::Claude => &mut config.claude,
+                };
+                agent.command = if value.contains('/') {
+                    path(value, directory)?
                 } else {
-                    tokens[3].clone().into()
-                }
+                    value.into()
+                };
             }
-            "model" if !tokens[3].is_empty() => {
-                agent.model = (tokens[3] != "default").then(|| tokens[3].clone());
-                agent.model_configured = true;
+            "model" if !value.is_empty() => {
+                config.retired.insert(format!("agent {provider} model"));
             }
             "effort" => {
-                agent.effort = Effort::parse(&tokens[3])?;
-                agent.effort_configured = true;
+                one_of(value, &["default", "low", "medium", "high", "xhigh", "max"])?;
+                config.retired.insert(format!("agent {provider} effort"));
             }
-            _ => {
-                return Err(
-                    "expected agent <codex|claude> <command|model|effort> <nonempty value>".into(),
-                );
-            }
+            _ => return Err("expected agent <codex|claude> command <nonempty value>".into()),
         }
         return Ok(());
     }
     if directive == "map" {
-        if tokens.len() != 3 {
-            return Err("map requires a keybinding and action".into());
+        validate_retired_keybinding(tokens)?;
+    } else {
+        let [_, value] = tokens else {
+            return Err(format!("{directive} requires exactly one value"));
+        };
+        match directive {
+            "codex_run_sandbox" => one_of(
+                value,
+                &["read-only", "workspace-write", "danger-full-access"],
+            )?,
+            "codex_run_approval" => one_of(value, &["never", "on-request"])?,
+            "default_agent" | "review_agent" | "lead_agent" => {
+                Provider::parse(value)?;
+            }
+            "default_model" | "default_base_branch" | "worktree_directory" if !value.is_empty() => {
+            }
+            "default_effort" => {
+                one_of(value, &["default", "low", "medium", "high", "xhigh", "max"])?
+            }
+            "max_concurrent_agents" | "step_timeout_seconds" | "refresh_interval" => {
+                number(value, 1)?;
+            }
+            "max_review_iterations" | "max_process_retries" => {
+                number(value, 0)?;
+            }
+            "codex_run_workspace_network"
+            | "unattended_execution"
+            | "resume_sessions"
+            | "mouse_enabled"
+            | "show_activity" => one_of(value, &["yes", "no"])?,
+            "default_workspace_mode" => one_of(value, &["worktree", "existing"])?,
+            "cleanup" => one_of(value, &["prompt", "never"])?,
+            _ => return Err(format!("unknown directive {directive:?}")),
         }
-        let key = &tokens[1];
-        let terminal_key = key.rsplit('+').next().unwrap_or_default();
-        let valid_key = terminal_key.chars().count() == 1
-            || ["enter", "escape", "tab", "up", "down", "left", "right"].contains(&terminal_key);
-        if !valid_key
-            || key
-                .split('+')
-                .take(key.split('+').count() - 1)
-                .any(|m| !["ctrl", "alt", "shift"].contains(&m))
-        {
-            return Err("invalid keybinding".into());
-        }
-        if ![
-            "new_workstream",
-            "review_workstream",
-            "quit",
-            "open_details",
-            "edit_workstream",
-            "start_workstream",
-            "pause_workstream",
-            "resume_workstream",
-            "cancel_workstream",
-        ]
-        .contains(&tokens[2].as_str())
-        {
-            return Err("unknown keybinding action".into());
-        }
-        config.keybindings.insert(key.clone(), tokens[2].clone());
-        return Ok(());
     }
-    if tokens.len() != 2 {
-        return Err(format!("{directive} requires exactly one value"));
+    config.retired.insert(directive.into());
+    Ok(())
+}
+
+fn validate_retired_keybinding(tokens: &[String]) -> Result<(), String> {
+    let [_, key, action] = tokens else {
+        return Err("map requires a keybinding and action".into());
+    };
+    let terminal_key = key.rsplit('+').next().unwrap_or_default();
+    let valid_key = terminal_key.chars().count() == 1
+        || ["enter", "escape", "tab", "up", "down", "left", "right"].contains(&terminal_key);
+    if !valid_key
+        || key
+            .split('+')
+            .take(key.split('+').count() - 1)
+            .any(|m| !["ctrl", "alt", "shift"].contains(&m))
+    {
+        return Err("invalid keybinding".into());
     }
-    let value = &tokens[1];
-    match directive {
-        // Retired autonomous run settings. Check each value, then ignore it.
-        "codex_run_sandbox" => {
-            if !matches!(
-                value.as_str(),
-                "read-only" | "workspace-write" | "danger-full-access"
-            ) {
-                return Err("expected read-only, workspace-write, or danger-full-access".into());
-            }
-        }
-        "codex_run_approval" => {
-            if !matches!(value.as_str(), "never" | "on-request") {
-                return Err("expected never or on-request".into());
-            }
-        }
-        "codex_run_workspace_network" => {
-            boolean(value)?;
-        }
-        "default_agent" => config.default_agent = Provider::parse(value)?,
-        "default_model" if !value.is_empty() => {
-            config.default_model = (value != "default").then(|| value.clone())
-        }
-        "default_effort" => config.default_effort = Effort::parse(value)?,
-        "review_agent" => config.review_agent = Provider::parse(value)?,
-        "lead_agent" => config.lead_agent = Provider::parse(value)?,
-        "max_concurrent_agents" => config.max_concurrent_agents = number(value, 1)?,
-        "max_review_iterations" => config.max_review_iterations = number(value, 0)?,
-        "max_process_retries" => config.max_process_retries = number(value, 0)?,
-        "step_timeout_seconds" => config.step_timeout_seconds = number(value, 1)?,
-        "refresh_interval" => config.refresh_interval = number(value, 1)?,
-        "unattended_execution" => config.unattended_execution = boolean(value)?,
-        "resume_sessions" => config.resume_sessions = boolean(value)?,
-        "mouse_enabled" => config.mouse_enabled = boolean(value)?,
-        "show_activity" => config.show_activity = boolean(value)?,
-        "worktree_directory" => config.worktree_directory = path(value, directory)?,
-        "default_workspace_mode" => {
-            config.default_workspace_mode = match value.as_str() {
-                "worktree" => WorkspaceMode::Worktree,
-                "existing" => WorkspaceMode::Existing,
-                _ => return Err("expected worktree or existing".into()),
-            }
-        }
-        "default_base_branch" if !value.is_empty() => config.default_base_branch = value.clone(),
-        "cleanup" => {
-            config.cleanup =
-                match value.as_str() {
-                    "prompt" => Cleanup::Prompt,
-                    "never" => Cleanup::Never,
-                    _ => return Err(
-                        "expected prompt or never; automatic destructive cleanup is unsupported"
-                            .into(),
-                    ),
-                }
-        }
-        _ => return Err(format!("unknown directive {directive:?}")),
+    if ![
+        "new_workstream",
+        "review_workstream",
+        "quit",
+        "open_details",
+        "edit_workstream",
+        "start_workstream",
+        "pause_workstream",
+        "resume_workstream",
+        "cancel_workstream",
+    ]
+    .contains(&action.as_str())
+    {
+        return Err("unknown keybinding action".into());
     }
     Ok(())
 }

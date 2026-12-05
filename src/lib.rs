@@ -5,7 +5,6 @@ pub use app::map;
 mod cli;
 mod config;
 mod core;
-mod git;
 mod git_command;
 mod ipc;
 mod service;

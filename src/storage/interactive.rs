@@ -40,7 +40,7 @@ pub(in crate::storage::store) fn start(
         (
             provider,
             task_workspace::resolve(tx, &task.project_id)?,
-            config.agent(provider).command,
+            config.agent_command(provider).to_path_buf(),
             None,
         )
     };

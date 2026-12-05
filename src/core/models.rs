@@ -2,13 +2,6 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Registration {
-    pub(crate) base_branch_choice: String,
-    pub(crate) default_base_branch: String,
-    pub(crate) base_branch_issue: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TodoDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35,8 +28,9 @@ impl TodoDraft {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Project {
+    /// Opaque branch metadata from older databases and saved replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) registration: Option<Registration>,
+    pub(crate) registration: Option<serde_json::Value>,
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) repo_path: String,
@@ -60,8 +54,9 @@ pub(crate) struct Todo {
     pub(crate) latest_step_event_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) latest_workflow_id: Option<i64>,
+    /// Opaque launch metadata from older databases and saved replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) planned: Option<super::settings::Planned>,
+    pub(crate) planned: Option<serde_json::Value>,
     pub(crate) id: String,
     pub(crate) project_id: String,
     pub(crate) title: String,

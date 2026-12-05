@@ -144,8 +144,12 @@ fn validate_config(root: PathBuf) -> Result<()> {
     let config = if path.exists() {
         crate::config::Config::load(&root)?
     } else {
-        crate::config::Config::defaults(&root)
+        crate::config::Config::default()
     };
+    if !config.retired.is_empty() {
+        let keys = config.retired.iter().cloned().collect::<Vec<_>>();
+        eprintln!("Menda ignores retired settings {}.", keys.join(", "));
+    }
     println!(
         "{}: valid (codex: {} / claude: {})",
         path.display(),

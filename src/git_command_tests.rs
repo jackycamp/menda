@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 
 #[test]
-fn large_input_to_a_stalled_reader_obeys_deadline_and_cleans_up() {
+fn stalled_git_discovery_obeys_deadline_and_cleans_up() {
     let root = tempfile::tempdir().expect("isolated Git wrapper");
     let bin = root.path().join("bin");
     let captures = root.path().join("captures");
@@ -21,7 +21,7 @@ fn large_input_to_a_stalled_reader_obeys_deadline_and_cleans_up() {
         .args([
             "--ignored",
             "--exact",
-            "git_command::tests::stalled_reader_probe",
+            "git_command::tests::stalled_discovery_probe",
             "--nocapture",
         ])
         .env("PATH", &bin)
@@ -67,21 +67,16 @@ fn large_input_to_a_stalled_reader_obeys_deadline_and_cleans_up() {
     assert_eq!(
         fs::read_dir(&captures).expect("temporary captures").count(),
         0,
-        "private input and output captures must be removed"
+        "private output captures must be removed"
     );
 }
 
 #[test]
 #[ignore = "subprocess probe with isolated PATH, invoked by the deadline regression"]
-fn stalled_reader_probe() {
+fn stalled_discovery_probe() {
     let root = std::env::var_os("MENDA_TEST_GIT_ROOT").expect("isolated probe root");
     let started = Instant::now();
-    let failure = bytes_input(
-        Path::new(&root),
-        &["hash-object", "--stdin"],
-        &vec![b'x'; OUTPUT_LIMIT as usize],
-    )
-    .expect_err("stalled reader times out");
+    let failure = worktree_root(Path::new(&root)).expect_err("stalled Git times out");
     assert!(failure.message.contains("timed out"), "{}", failure.message);
     assert!(started.elapsed() < TIME_LIMIT + Duration::from_secs(3));
 }

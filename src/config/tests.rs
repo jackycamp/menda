@@ -1,19 +1,15 @@
 use super::*;
 
 #[test]
-fn quotes_paths_and_duplicates_resolve_without_shell_or_environment_expansion() {
+fn executable_paths_preserve_quotes_spaces_literals_and_last_value() {
     let config = parse(
         Path::new("/fixture/config/menda.conf"),
         r#"
 # comment
+agent codex command replaced
 agent codex command "../Agent Tools/codex"
-agent claude model "a\\b\"c"
-agent codex model default
+agent claude command "$HOME/Agent Tools/claude"
 agent codex model "model # literal"
-worktree_directory "trees with spaces"
-max_process_retries 0
-max_process_retries 2
-unattended_execution yes
 map ctrl+n open_details
 "#,
     )
@@ -22,21 +18,13 @@ map ctrl+n open_details
         config.codex.command,
         PathBuf::from("/fixture/config/../Agent Tools/codex")
     );
-    assert_eq!(config.codex.model.as_deref(), Some("model # literal"));
-    assert_eq!(config.claude.model.as_deref(), Some("a\\b\"c"));
     assert_eq!(
-        config.worktree_directory,
-        PathBuf::from("/fixture/config/trees with spaces")
+        config.claude.command,
+        PathBuf::from("/fixture/config/$HOME/Agent Tools/claude")
     );
-    assert_eq!(config.max_process_retries, 2);
-    assert_eq!(config.keybindings["ctrl+n"], "open_details");
-    assert!(config.unattended_execution);
-    let config=parse(Path::new("/fixture/menda.conf"),"agent codex command missing-provider\nagent codex model default\nworktree_directory $HOME/not-expanded").expect("availability is a Start check");
-    assert_eq!(config.codex.command, PathBuf::from("missing-provider"));
-    assert_eq!(config.codex.model, None);
     assert_eq!(
-        config.worktree_directory,
-        PathBuf::from("/fixture/$HOME/not-expanded")
+        config.retired,
+        ["agent codex model".into(), "map".into()].into()
     );
 }
 
@@ -79,64 +67,29 @@ fn malformed_lines_report_path_and_line_without_ignoring_unsupported_directives(
 fn generated_defaults_match_typed_defaults_and_existing_files_are_never_overwritten() {
     let directory = tempfile::tempdir().expect("isolated config");
     let config = Config::load_or_create(directory.path()).expect("default file");
-    assert_eq!(config, Config::defaults(directory.path()));
-    assert_eq!(config.max_process_retries, 0);
-    assert_eq!(config.step_timeout_seconds, 1800);
-    assert!(!config.unattended_execution);
+    assert_eq!(config, Config::default());
     let path = directory.path().join("menda.conf");
-    fs::write(&path, "max_process_retries 4\n").expect("custom config");
-    assert_eq!(
-        Config::load_or_create(directory.path())
-            .expect("custom config preserved")
-            .max_process_retries,
-        4
-    );
+    let contents = "agent codex command existing-provider\nmax_process_retries 4\n";
+    fs::write(&path, contents).expect("custom config");
+    let existing = Config::load_or_create(directory.path()).expect("custom config preserved");
+    assert_eq!(existing.codex.command, PathBuf::from("existing-provider"));
+    assert!(existing.retired.contains("max_process_retries"));
     assert_eq!(
         fs::read_to_string(path).expect("read custom file"),
-        "max_process_retries 4\n"
+        contents
     );
 }
 
 #[test]
-fn tilde_expands_only_in_path_settings() {
-    let config=parse(Path::new("/fixture/menda.conf"),"worktree_directory ~/trees\nagent codex command ~/tools/codex\nagent codex model ~/literal\n").expect("tilde paths");
-    let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
-    assert_eq!(config.worktree_directory, home.join("trees"));
-    assert_eq!(config.codex.command, home.join("tools/codex"));
-    assert_eq!(config.codex.model.as_deref(), Some("~/literal"));
-}
-
-#[test]
-fn global_provider_model_and_effort_apply_to_all_roles_with_optional_overrides() {
+fn executable_path_expands_tilde_without_expanding_ignored_settings() {
     let config = parse(
         Path::new("/fixture/menda.conf"),
-        "default_agent claude\ndefault_model test-model\ndefault_effort high\n",
-    )
-    .expect("global defaults");
-    assert_eq!(config.default_agent, Provider::Claude);
-    assert_eq!(config.review_agent, Provider::Claude);
-    assert_eq!(config.lead_agent, Provider::Claude);
-    assert_eq!(
-        config.agent(config.lead_agent).model.as_deref(),
-        Some("test-model")
-    );
-    assert_eq!(config.agent(config.review_agent).effort, Some(Effort::High));
-    let config=parse(Path::new("/fixture/menda.conf"),"review_agent codex\ndefault_agent claude\ndefault_model global-model\ndefault_effort high\nagent codex model default\nagent codex effort low\n").expect("optional overrides");
-    assert_eq!(config.lead_agent, Provider::Claude);
-    assert_eq!(config.review_agent, Provider::Codex);
-    assert_eq!(
-        config.agent(Provider::Claude).model.as_deref(),
-        Some("global-model")
-    );
-    assert_eq!(config.agent(Provider::Codex).model, None);
-    assert_eq!(config.agent(Provider::Codex).effort, Some(Effort::Low));
-    assert!(
-        parse(
-            Path::new("/fixture/menda.conf"),
-            "default_effort unlimited\n"
-        )
-        .is_err()
-    );
+        "worktree_directory ~/trees\nagent codex command ~/tools/codex\nagent codex model ~/literal\n",
+    ).expect("tilde paths");
+    let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+    assert_eq!(config.codex.command, home.join("tools/codex"));
+    assert!(config.retired.contains("worktree_directory"));
+    assert!(config.retired.contains("agent codex model"));
 }
 
 #[test]
@@ -144,7 +97,10 @@ fn a_default_file_from_before_the_retired_run_settings_still_parses_to_the_defau
     // Copied unchanged from the default file of commit f0c3fc1.
     let previous = include_str!("fixtures/f0c3fc1-default.conf");
     assert!(previous.contains("codex_run_sandbox") && previous.contains("step_timeout_seconds"));
-    let directory = Path::new("/fixture");
-    let config = parse(&directory.join("menda.conf"), previous).expect("previous defaults");
-    assert_eq!(config, Config::defaults(directory));
+    let config = parse(Path::new("/fixture/menda.conf"), previous).expect("previous defaults");
+    let active = Config::default();
+    assert_eq!(config.codex, active.codex);
+    assert_eq!(config.claude, active.claude);
+    assert!(config.retired.contains("codex_run_sandbox"));
+    assert!(config.retired.contains("step_timeout_seconds"));
 }

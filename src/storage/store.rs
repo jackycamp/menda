@@ -393,14 +393,7 @@ impl Store {
                     return Err(Fault::new("validation", "repo_path must be absolute"));
                 }
                 let now = timestamp()?;
-                let project = project(
-                    &transaction,
-                    repo_path,
-                    name.as_deref(),
-                    *hex,
-                    now,
-                    &self.config,
-                )?;
+                let project = project(&transaction, repo_path, name.as_deref(), *hex, now)?;
                 transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,NULL,'ProjectRegistered',?2,?3)",
                     params![Uuid::new_v4().to_string(),now,serde_json::to_string(&crate::ipc::protocol::EventPayload::Project { project:project.clone() })?])?;
                 ResponseBody::Project {
@@ -409,7 +402,7 @@ impl Store {
                 }
             }
             Operation::CreateTodo { draft } => {
-                create(&transaction, &self.database_id, draft, None, &self.config)?
+                create(&transaction, &self.database_id, draft, None)?
             }
             Operation::CreateTerritoryTask {
                 project_id,
@@ -439,7 +432,6 @@ impl Store {
                     &self.database_id,
                     &draft,
                     Some((project_id, *hex)),
-                    &self.config,
                 )?
             }
             Operation::DeleteTodo {
@@ -470,7 +462,6 @@ impl Store {
                 id,
                 *expected_revision,
                 draft,
-                &self.config,
             )?,
             Operation::RenameTodo {
                 id,
@@ -555,7 +546,6 @@ fn project(
     name: Option<&str>,
     hex: Option<crate::core::layout::HexCell>,
     now: i64,
-    config: &crate::config::Config,
 ) -> Result<Project, Fault> {
     let name = name.map(str::trim);
     if name.is_some_and(|n| n.is_empty() || n.len() > 120 || n.chars().any(char::is_control)) {
@@ -565,8 +555,15 @@ fn project(
         ));
     }
     let original_path = repo_path.to_owned();
-    let (repo_path, registration) = crate::git::inspect(repo_path, &config.default_base_branch)?;
-    let repo_path = repo_path.as_str();
+    let canonical = crate::git_command::worktree_root(Path::new(repo_path)).map_err(|fault| {
+        Fault::new(
+            "repository",
+            format!("Select a Git working repository: {}", fault.message),
+        )
+    })?;
+    let repo_path = canonical
+        .to_str()
+        .ok_or_else(|| Fault::new("repository", "Repository path must be UTF-8."))?;
     let existing = transaction
         .query_row(
             "SELECT id,name,repo_path,created_at,registration FROM projects WHERE repo_path=?1 OR repo_path=?2 ORDER BY (repo_path=?1) DESC LIMIT 1",
@@ -581,20 +578,17 @@ fn project(
                 format!("That repository already belongs to {}.", project.name),
             ));
         }
-        project.registration = Some(registration);
-        project.repo_path = repo_path.into();
-        transaction.execute(
-            "UPDATE projects SET registration=?1,repo_path=?3 WHERE id=?2",
-            params![
-                serde_json::to_string(&project.registration)?,
-                project.id,
-                project.repo_path
-            ],
-        )?;
+        if project.repo_path != repo_path {
+            project.repo_path = repo_path.into();
+            transaction.execute(
+                "UPDATE projects SET repo_path=?1 WHERE id=?2",
+                params![project.repo_path, project.id],
+            )?;
+        }
         return Ok(project);
     }
     let project = Project {
-        registration: Some(registration),
+        registration: None,
         id: Uuid::new_v4().to_string(),
         name: name.map_or_else(
             || {
@@ -610,13 +604,12 @@ fn project(
         created_at: now,
     };
     transaction.execute(
-        "INSERT INTO projects(id,name,repo_path,created_at,registration) VALUES(?1,?2,?3,?4,?5)",
+        "INSERT INTO projects(id,name,repo_path,created_at) VALUES(?1,?2,?3,?4)",
         params![
             project.id,
             project.name,
             project.repo_path,
-            project.created_at,
-            serde_json::to_string(&project.registration)?
+            project.created_at
         ],
     )?;
     layout::initialize_project(transaction, &project.id)?;
@@ -624,21 +617,11 @@ fn project(
     Ok(project)
 }
 
-fn prepare_planned(
-    config: &crate::config::Config,
-    repo: &str,
-) -> Result<crate::core::settings::Planned, Fault> {
-    let mut planned = config.planned(repo, Some("current"))?;
-    planned.workspace_mode = crate::core::settings::WorkspaceMode::Existing;
-    Ok(planned)
-}
-
 fn create(
     transaction: &Transaction<'_>,
     database_id: &str,
     draft: &TodoDraft,
     territory: Option<(&str, Option<crate::core::layout::HexCell>)>,
-    config: &crate::config::Config,
 ) -> Result<ResponseBody, Fault> {
     if territory.is_none() {
         draft
@@ -646,7 +629,7 @@ fn create(
             .map_err(|message| Fault::new("validation", message))?;
     }
     let now = timestamp()?;
-    let project = project(transaction, &draft.repo_path, None, None, now, config)?;
+    let project = project(transaction, &draft.repo_path, None, None, now)?;
     if territory.is_some_and(|(id, _)| id != project.id) {
         return Err(Fault::new(
             "repository",
@@ -667,7 +650,7 @@ fn create(
         latest_output_id: None,
         latest_step_event_id: None,
         latest_workflow_id: None,
-        planned: Some(prepare_planned(config, &project.repo_path)?),
+        planned: None,
         id: id.to_string(),
         project_id: project.id.clone(),
         title,
@@ -678,8 +661,8 @@ fn create(
         created_at: now,
         updated_at: now,
     };
-    transaction.execute("INSERT INTO tasks(id,project_id,title,objective,acceptance,revision,created_at,updated_at,planned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![todo.id, todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.created_at, todo.updated_at,serde_json::to_string(&todo.planned)?])?;
+    transaction.execute("INSERT INTO tasks(id,project_id,title,objective,acceptance,revision,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![todo.id, todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.created_at, todo.updated_at])?;
     layout::initialize_task(transaction, &todo.id, &todo.project_id)?;
     hex_layout::task(
         transaction,
@@ -702,7 +685,6 @@ fn update(
     id: &str,
     revision: i64,
     draft: &TodoDraft,
-    config: &crate::config::Config,
 ) -> Result<ResponseBody, Fault> {
     draft
         .validate()
@@ -721,8 +703,7 @@ fn update(
         ));
     }
     let now = timestamp()?;
-    let project = project(transaction, &draft.repo_path, None, None, now, config)?;
-    todo.planned = Some(prepare_planned(config, &project.repo_path)?);
+    let project = project(transaction, &draft.repo_path, None, None, now)?;
     let project_changed = todo.project_id != project.id;
     todo.project_id = project.id.clone();
     todo.title.clone_from(&draft.title);
@@ -730,8 +711,8 @@ fn update(
     todo.acceptance.clone_from(&draft.acceptance);
     todo.revision += 1;
     todo.updated_at = now;
-    transaction.execute("UPDATE tasks SET project_id=?1,title=?2,objective=?3,acceptance=?4,revision=?5,updated_at=?6,planned=?8 WHERE id=?7 AND status='todo'",
-        params![todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.updated_at, todo.id,serde_json::to_string(&todo.planned)?])?;
+    transaction.execute("UPDATE tasks SET project_id=?1,title=?2,objective=?3,acceptance=?4,revision=?5,updated_at=?6 WHERE id=?7 AND status='todo'",
+        params![todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.updated_at, todo.id])?;
     if project_changed {
         hex_layout::task(transaction, &todo.id, &todo.project_id, None)?;
         layout::record_hex_change(transaction, &todo.id, now)?;

@@ -228,6 +228,10 @@ fn config_validate_reports_path_and_line_without_starting_a_service() {
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
+    let warnings = String::from_utf8_lossy(&output.stderr);
+    assert!(warnings.contains("Menda ignores retired settings"));
+    assert!(warnings.contains("max_process_retries"));
+    assert!(warnings.contains("step_timeout_seconds"));
     assert!(!directory.path().join("run").exists());
 }
 

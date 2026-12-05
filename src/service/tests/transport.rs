@@ -672,10 +672,7 @@ fn repository_registration_resolves_aliases_and_defaults_without_execution_readi
     let registered = daemon.client().call(&register);
     assert_eq!(registered["kind"], "project");
     assert_eq!(registered["project"]["repo_path"], daemon.repo_path());
-    assert_eq!(
-        registered["project"]["registration"]["default_base_branch"],
-        "main"
-    );
+    assert!(registered["project"].get("registration").is_none());
     assert_eq!(
         daemon.client().call(&register),
         registered,
@@ -690,24 +687,7 @@ fn repository_registration_resolves_aliases_and_defaults_without_execution_readi
         saved["change"]["project"]["id"],
         registered["project"]["id"]
     );
-    let planned = &saved["change"]["todo"]["planned"];
-    assert_eq!(
-        planned["implementation"]["agent"]["command"],
-        "/missing/codex"
-    );
-    assert_eq!(planned["implementation"]["agent"]["model"], Value::Null);
-    assert_eq!(planned["base_branch"], "main");
-    assert_eq!(planned["base_branch_choice"], "current");
-    assert!(
-        planned["base_branch_issue"].is_null(),
-        "legacy base override does not control normal Start"
-    );
-    assert_eq!(planned["unattended_default"], true);
-    assert_eq!(
-        planned["unattended_opt_in"], false,
-        "Save never grants unattended consent"
-    );
-    assert_eq!(planned["step_timeout_seconds"], 25);
+    assert!(saved["change"]["todo"].get("planned").is_none());
     assert_eq!(saved["change"]["todo"]["status"], "todo");
     let snapshot = daemon
         .client()
@@ -725,6 +705,12 @@ fn repository_registration_resolves_aliases_and_defaults_without_execution_readi
         fs::read(repo.join("dirty.txt")).expect("source preserved"),
         b"user changes"
     );
+    let launch = daemon.client().call(&json!({
+        "version":PROTOCOL_VERSION,"request_id":"start","kind":"start_interactive",
+        "id":saved["change"]["todo"]["id"],"provider":"codex","owner_pid":std::process::id()
+    }));
+    assert_eq!(launch["directory"], daemon.repo_path());
+    assert_eq!(launch["command"], "/missing/codex");
     daemon.stop();
 }
 
