@@ -238,20 +238,6 @@ async fn connection(
                 )
                 .await?
             }
-            Operation::Shutdown => {
-                write_response(
-                    &mut writer,
-                    &Response::new(
-                        request.request_id,
-                        Fault::new(
-                            "desktop_owns_service",
-                            "Quit Menda to stop its local service.",
-                        )
-                        .into(),
-                    ),
-                )
-                .await?;
-            }
             Operation::Subscribe { .. } => {
                 // Subscribe before taking a snapshot, so changes committed while
                 // sending it cannot fall between the snapshot and event stream.

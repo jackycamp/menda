@@ -266,13 +266,12 @@ fn concurrent_clients_have_one_authoritative_service() {
 }
 
 #[test]
-fn ipc_shutdown_cannot_stop_the_desktop_service() {
+fn retired_ipc_shutdown_does_not_stop_the_desktop_service() {
     let mut fixture = Daemon::new();
     fixture.start();
     let mut client = fixture.client();
     let reply = client.call(&request("shutdown", "do-not-stop"));
-    assert_eq!(reply["code"], "desktop_owns_service");
-    assert_eq!(reply["message"], "Quit Menda to stop its local service.");
+    assert_eq!(reply["code"], "invalid_request");
     assert_eq!(
         client.call(&request("ping", "still-running"))["kind"],
         "pong"
@@ -792,6 +791,7 @@ fn retired_routes_are_unavailable_without_affecting_desktop_snapshots() {
     assert_eq!(initial["todos"][0], *task);
 
     for operation in [
+        json!({"kind":"move_layout","target":{"kind":"task","id":task["id"]},"expected_revision":1,"x":12,"y":40}),
         json!({"kind":"get_history","id":task["id"]}),
         json!({"kind":"get_main_session","id":task["id"]}),
         json!({"kind":"bind_main_session","id":task["id"],"expected_revision":task["revision"],

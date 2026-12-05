@@ -342,19 +342,6 @@ impl Store {
             Operation::GetLayout => ResponseBody::Placements {
                 placements: layout::list(&transaction)?,
             },
-            Operation::MoveLayout {
-                target,
-                expected_revision,
-                x,
-                y,
-            } => layout::move_entity(
-                &transaction,
-                &self.database_id,
-                target,
-                *expected_revision,
-                *x,
-                *y,
-            )?,
             Operation::GetTaskOutputs { id, before } => {
                 task_outputs::page(&transaction, id, *before)?
             }
@@ -379,8 +366,6 @@ impl Store {
             },
             Operation::GetConfig => ResponseBody::Config {
                 config: Box::new(self.config.clone()),
-                kitty_hex_layout: true,
-                kitty_project_placement: true,
                 desktop_task_placement: true,
                 desktop_task_titles: true,
             },
@@ -497,7 +482,7 @@ impl Store {
                     events(&transaction, after, high.sequence)?
                 }
             }
-            Operation::Ping | Operation::Shutdown => {
+            Operation::Ping => {
                 return Err(Fault::new(
                     "internal_error",
                     "service operation reached the database",
@@ -612,7 +597,6 @@ fn project(
             project.created_at
         ],
     )?;
-    layout::initialize_project(transaction, &project.id)?;
     hex_layout::project(transaction, &project.id, hex)?;
     Ok(project)
 }
@@ -663,7 +647,6 @@ fn create(
     };
     transaction.execute("INSERT INTO tasks(id,project_id,title,objective,acceptance,revision,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
         params![todo.id, todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.created_at, todo.updated_at])?;
-    layout::initialize_task(transaction, &todo.id, &todo.project_id)?;
     hex_layout::task(
         transaction,
         &todo.id,

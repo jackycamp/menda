@@ -78,12 +78,6 @@ pub(crate) enum Operation {
         provider: crate::core::settings::Provider,
     },
     GetLayout,
-    MoveLayout {
-        target: crate::core::layout::Target,
-        expected_revision: i64,
-        x: i32,
-        y: i32,
-    },
     GetExecutions {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,7 +152,6 @@ pub(crate) enum Operation {
     Subscribe {
         after: Option<Cursor>,
     },
-    Shutdown,
 }
 
 impl Operation {
@@ -170,7 +163,6 @@ impl Operation {
                 | Self::InteractiveStarted { .. }
                 | Self::InteractiveExited { .. }
                 | Self::ReportTask { .. }
-                | Self::MoveLayout { .. }
                 | Self::CreateTodo { .. }
                 | Self::CreateTerritoryTask { .. }
                 | Self::UpdateTodo { .. }
@@ -246,10 +238,6 @@ pub(crate) enum ResponseBody {
     Placements {
         placements: Vec<crate::core::layout::Placement>,
     },
-    Layout {
-        placement: crate::core::layout::Placement,
-        cursor: Cursor,
-    },
     TaskOutputs {
         outputs: Vec<crate::core::task_output::SavedOutput>,
         next: Option<i64>,
@@ -279,11 +267,6 @@ pub(crate) enum ResponseBody {
     },
     Config {
         config: Box<crate::config::Config>,
-        // Keep the established layout capability names.
-        #[serde(default)]
-        kitty_hex_layout: bool,
-        #[serde(default)]
-        kitty_project_placement: bool,
         #[serde(default)]
         desktop_task_placement: bool,
         #[serde(default)]

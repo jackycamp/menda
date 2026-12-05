@@ -194,7 +194,8 @@ fn next_task(
 
 fn set(tx: &Transaction<'_>, target: &Target, (q, r): HexCell) -> Result<(), Fault> {
     tx.execute(
-        "UPDATE map_positions SET q=?3,r=?4 WHERE kind=?1 AND entity_id=?2",
+        "INSERT INTO map_positions(kind,entity_id,x,y,revision,q,r) VALUES(?1,?2,0,0,1,?3,?4)
+         ON CONFLICT(kind,entity_id) DO UPDATE SET q=excluded.q,r=excluded.r",
         params![target.kind(), target.id(), q, r],
     )?;
     Ok(())
