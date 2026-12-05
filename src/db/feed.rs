@@ -8,7 +8,7 @@ use super::layout;
 use super::rows::MAX_LISTED_BYTES;
 use super::tasks::{projects, todos};
 
-pub(crate) fn record_change(
+pub(super) fn record_change(
     transaction: &Transaction<'_>,
     database_id: &str,
     kind: &str,
@@ -32,7 +32,7 @@ pub(crate) fn record_change(
     })
 }
 
-pub(crate) fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
+pub(super) fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
     let sequence =
         connection.query_row("SELECT coalesce(max(sequence),0) FROM events", [], |row| {
             row.get(0)
@@ -43,7 +43,7 @@ pub(crate) fn cursor(connection: &Connection, database_id: &str) -> Result<Curso
     })
 }
 
-pub(crate) fn snapshot(connection: &Connection, database_id: &str) -> Result<ResponseBody, Fault> {
+pub(super) fn snapshot(connection: &Connection, database_id: &str) -> Result<ResponseBody, Fault> {
     Ok(ResponseBody::Snapshot {
         placements: layout::list(connection)?,
         projects: projects(connection)?,
@@ -52,7 +52,7 @@ pub(crate) fn snapshot(connection: &Connection, database_id: &str) -> Result<Res
     })
 }
 
-pub(crate) fn events(
+pub(super) fn events(
     connection: &Connection,
     after: &Cursor,
     high: i64,

@@ -1,11 +1,11 @@
-pub(crate) mod hex;
+pub(super) mod hex;
 
 use crate::core::layout::{Placement, Target};
 use crate::ipc::Fault;
 use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
-pub(crate) fn list(connection: &Connection) -> Result<Vec<Placement>, Fault> {
+pub(super) fn list(connection: &Connection) -> Result<Vec<Placement>, Fault> {
     let mut query = connection.prepare("SELECT kind,entity_id,x,y,revision,q,r FROM map_positions WHERE kind='project' OR EXISTS(SELECT 1 FROM tasks WHERE tasks.id=entity_id AND deleted_at IS NULL) ORDER BY kind,entity_id")?;
     super::rows::bounded_rows(query.query_map([], |row| {
         let id = row.get(1)?;
@@ -30,7 +30,7 @@ fn read_hex(
     Ok(row.get::<_, Option<i32>>(index)?.zip(row.get(index + 1)?))
 }
 
-pub(crate) fn record_hex_change(tx: &Transaction<'_>, id: &str, now: i64) -> Result<(), Fault> {
+pub(super) fn record_hex_change(tx: &Transaction<'_>, id: &str, now: i64) -> Result<(), Fault> {
     let placement = tx.query_row(
         "UPDATE map_positions SET revision=revision+1 WHERE kind='task' AND entity_id=?1 RETURNING x,y,revision,q,r",
         [id],

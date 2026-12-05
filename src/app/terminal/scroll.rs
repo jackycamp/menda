@@ -2,15 +2,15 @@ use alacritty_terminal::index::Point;
 use alacritty_terminal::term::TermMode;
 use eframe::egui::Modifiers;
 
-pub(crate) const MAX_WHEEL_LINES: u32 = 64;
+pub(super) const MAX_WHEEL_LINES: u32 = 64;
 
 #[derive(Default)]
-pub(crate) struct ScrollAccumulator {
+pub(super) struct ScrollAccumulator {
     pending: f32,
 }
 
 impl ScrollAccumulator {
-    pub(crate) fn lines(&mut self, delta: f32, line_height: f32) -> i32 {
+    pub(super) fn lines(&mut self, delta: f32, line_height: f32) -> i32 {
         self.pending += delta;
         let lines = (self.pending / line_height).trunc() as i32;
         self.pending -= lines as f32 * line_height;
@@ -18,7 +18,7 @@ impl ScrollAccumulator {
     }
 }
 
-pub(crate) fn mouse_wheel(
+pub(super) fn mouse_wheel(
     lines: i32,
     point: Point,
     modifiers: Modifiers,

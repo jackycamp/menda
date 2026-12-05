@@ -8,13 +8,13 @@ use alacritty_terminal::term::Term;
 use eframe::egui::{Event, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 
 #[derive(Default)]
-pub(crate) struct SelectionInput {
+pub(super) struct SelectionInput {
     dragging: bool,
     next_scroll: f64,
 }
 
 impl SelectionInput {
-    pub(crate) fn update<T: EventListener>(
+    pub(super) fn update<T: EventListener>(
         &mut self,
         ui: &Ui,
         area: &Response,

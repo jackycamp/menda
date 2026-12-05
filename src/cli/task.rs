@@ -43,7 +43,7 @@ pub(super) enum Command {
 }
 
 #[derive(Subcommand)]
-pub(crate) enum OutputCommand {
+pub(super) enum OutputCommand {
     #[command(disable_help_flag = true)]
     Branch {
         #[arg(allow_hyphen_values = true)]

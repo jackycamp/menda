@@ -1,10 +1,10 @@
 use eframe::egui::{self, Color32, Frame};
 
-pub(crate) const GAP: f32 = 18.0;
+pub(super) const GAP: f32 = 18.0;
 const PANEL_MARGIN: i8 = 14;
 const PANEL_STROKE: f32 = 1.0;
 
-pub(crate) fn frame() -> Frame {
+pub(super) fn frame() -> Frame {
     Frame::new()
         .fill(Color32::BLACK)
         .corner_radius(4)

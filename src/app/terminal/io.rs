@@ -20,23 +20,23 @@ const CHILD_CHECK: Duration = Duration::from_millis(40);
 const HANGUP_GRACE: Duration = Duration::from_millis(100);
 const KILL_DRAIN_GRACE: Duration = Duration::from_millis(200);
 
-pub(crate) enum Message {
+pub(super) enum Message {
     Input(Vec<u8>),
     Submit(Vec<u8>, i64),
     Resize(WindowSize),
     Stop,
 }
 
-pub(crate) struct Io {
+pub(super) struct Io {
     messages: mpsc::Sender<Message>,
     wake: UnixStream,
     thread: Option<JoinHandle<()>>,
     #[cfg(test)]
-    pub(crate) child: Pid,
+    pub(super) child: Pid,
 }
 
 impl Io {
-    pub(crate) fn start<L: EventListener + Send + 'static>(
+    pub(super) fn start<L: EventListener + Send + 'static>(
         options: &tty::Options,
         size: WindowSize,
         grid: Arc<FairMutex<Term<L>>>,
@@ -83,14 +83,14 @@ impl Io {
         })
     }
 
-    pub(crate) fn send(&self, message: Message) {
+    pub(super) fn send(&self, message: Message) {
         if self.messages.send(message).is_ok() {
             // A full wake stream is already readable. The command is in the channel.
             let _ = (&self.wake).write(&[0]);
         }
     }
 
-    pub(crate) fn finished(&self) -> bool {
+    pub(super) fn finished(&self) -> bool {
         self.thread
             .as_ref()
             .is_some_and(|thread| thread.is_finished())

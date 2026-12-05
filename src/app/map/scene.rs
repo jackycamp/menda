@@ -27,7 +27,7 @@ pub enum Status {
 }
 
 impl Status {
-    pub(crate) fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Idle => "Idle",
             Self::Queued => "Queued",
@@ -79,7 +79,7 @@ pub(crate) struct Territory {
     pub(crate) id: Option<String>,
     pub(crate) name: String,
     pub(crate) anchor: HexCell,
-    pub(crate) color: usize,
+    pub(super) color: usize,
 }
 
 pub(crate) struct MapTask {
@@ -112,7 +112,7 @@ pub(crate) struct Tile {
 }
 
 impl World {
-    pub(crate) fn from_territories(territories: Vec<SceneTerritory>) -> Result<Self> {
+    pub(super) fn from_territories(territories: Vec<SceneTerritory>) -> Result<Self> {
         let mut world = Self::empty();
         for territory in territories {
             ensure!(

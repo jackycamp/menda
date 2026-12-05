@@ -9,7 +9,7 @@ use crate::db::rows::read_json;
 
 const PAGE_SIZE: u16 = 8;
 
-pub(crate) fn append(
+pub(super) fn append(
     transaction: &Transaction<'_>,
     run: &Execution,
     plan: &Plan,

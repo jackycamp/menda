@@ -53,7 +53,7 @@ struct ConfigReply<'a> {
     keybindings: BTreeMap<&'a str, &'a str>,
 }
 
-pub(crate) fn config<S: Serializer>(value: &Config, serializer: S) -> Result<S::Ok, S::Error> {
+pub(super) fn config<S: Serializer>(value: &Config, serializer: S) -> Result<S::Ok, S::Error> {
     // Retired settings have inert placeholders. Only the configured commands
     // describe the live application.
     ConfigReply {
@@ -100,14 +100,14 @@ impl Serialize for ExecutionReply<'_> {
     }
 }
 
-pub(crate) fn execution<S: Serializer>(
+pub(super) fn execution<S: Serializer>(
     value: &Execution,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     ExecutionReply(value).serialize(serializer)
 }
 
-pub(crate) fn executions<S: Serializer>(
+pub(super) fn executions<S: Serializer>(
     values: &[Execution],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {

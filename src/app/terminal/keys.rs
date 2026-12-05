@@ -1,7 +1,7 @@
 use alacritty_terminal::term::TermMode;
 use eframe::egui::{Event, Key, Modifiers};
 
-pub(crate) fn is_copy(event: &Event, modifiers: Modifiers) -> bool {
+pub(super) fn is_copy(event: &Event, modifiers: Modifiers) -> bool {
     match event {
         // Keep plain Ctrl+C available for interruption, including with a selection.
         Event::Copy => !(modifiers.ctrl && !modifiers.shift && !modifiers.mac_cmd),
@@ -15,7 +15,7 @@ pub(crate) fn is_copy(event: &Event, modifiers: Modifiers) -> bool {
     }
 }
 
-pub(crate) fn encode(event: &Event, mode: TermMode, modifiers: Modifiers) -> Option<Vec<u8>> {
+pub(super) fn encode(event: &Event, mode: TermMode, modifiers: Modifiers) -> Option<Vec<u8>> {
     // egui-winit translates Linux Ctrl+C and Ctrl+X into clipboard events
     // without their own modifiers. Do not interrupt for an ordinary copy key.
     let terminal_control = cfg!(target_os = "linux")
@@ -40,7 +40,7 @@ pub(crate) fn encode(event: &Event, mode: TermMode, modifiers: Modifiers) -> Opt
     }
 }
 
-pub(crate) fn paste(text: &str, mode: TermMode) -> Vec<u8> {
+pub(super) fn paste(text: &str, mode: TermMode) -> Vec<u8> {
     if mode.contains(TermMode::BRACKETED_PASTE) {
         // Embedded ESC could terminate the paste or turn clipboard text into a command.
         let safe = text.replace(['\x1b', '\0'], "");
@@ -50,7 +50,7 @@ pub(crate) fn paste(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
-pub(crate) fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
+pub(super) fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
     if mods.mac_cmd {
         return None;
     }

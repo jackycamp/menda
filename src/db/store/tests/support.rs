@@ -8,7 +8,7 @@ use crate::core::execution::{Execution, Phase, Spec};
 use crate::db::store::Store;
 use crate::ipc::{Operation, Request, ResponseBody, Task, TaskDraft, VERSION};
 
-pub(crate) fn draft(directory: &Path) -> TaskDraft {
+pub(super) fn draft(directory: &Path) -> TaskDraft {
     let repo = directory.join("repo");
     if !repo.exists() {
         std::fs::create_dir_all(&repo).expect("fixture repo");
@@ -51,7 +51,7 @@ pub(crate) fn draft(directory: &Path) -> TaskDraft {
     }
 }
 
-pub(crate) fn request(id: &str, operation: Operation) -> Request {
+pub(super) fn request(id: &str, operation: Operation) -> Request {
     Request {
         version: VERSION,
         request_id: id.into(),
@@ -59,11 +59,11 @@ pub(crate) fn request(id: &str, operation: Operation) -> Request {
     }
 }
 
-pub(crate) fn counts(store: &Store) -> (i64, i64, i64, i64) {
+pub(super) fn counts(store: &Store) -> (i64, i64, i64, i64) {
     store.connection.query_row("SELECT (SELECT count(*) FROM projects), (SELECT count(*) FROM tasks), (SELECT count(*) FROM events), (SELECT count(*) FROM requests)", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).expect("count fixture rows")
 }
 
-pub(crate) fn created_task(store: &mut Store, request_id: &str, draft: TaskDraft) -> Task {
+pub(super) fn created_task(store: &mut Store, request_id: &str, draft: TaskDraft) -> Task {
     let ResponseBody::Mutation { change, .. } = store
         .handle(&request(request_id, Operation::CreateTodo { draft }))
         .expect("create fixture task")
@@ -73,7 +73,7 @@ pub(crate) fn created_task(store: &mut Store, request_id: &str, draft: TaskDraft
     change.todo
 }
 
-pub(crate) fn deletable_task() -> (TempDir, Store, Task) {
+pub(super) fn deletable_task() -> (TempDir, Store, Task) {
     let root = tempfile::tempdir().expect("isolated application and repository");
     let draft = TaskDraft {
         title: "Delete task".into(),
@@ -91,7 +91,7 @@ pub(crate) fn deletable_task() -> (TempDir, Store, Task) {
     (root, store, task)
 }
 
-pub(crate) fn seed_retired_ownership(store: &Store, task: &Task) {
+pub(super) fn seed_retired_ownership(store: &Store, task: &Task) {
     store
         .connection
         .execute(
@@ -109,7 +109,7 @@ pub(crate) fn seed_retired_ownership(store: &Store, task: &Task) {
         .expect("save retired reservation");
 }
 
-pub(crate) fn git_state(repo: &Path) -> (Vec<u8>, Vec<u8>) {
+pub(super) fn git_state(repo: &Path) -> (Vec<u8>, Vec<u8>) {
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git")
             .arg("-C")
@@ -126,7 +126,7 @@ pub(crate) fn git_state(repo: &Path) -> (Vec<u8>, Vec<u8>) {
     )
 }
 
-pub(crate) fn delete(task: &Task) -> Request {
+pub(super) fn delete(task: &Task) -> Request {
     request(
         "delete",
         Operation::DeleteTodo {
@@ -136,14 +136,14 @@ pub(crate) fn delete(task: &Task) -> Request {
     )
 }
 
-pub(crate) fn count(store: &Store, table: &str) -> i64 {
+pub(super) fn count(store: &Store, table: &str) -> i64 {
     store
         .connection
         .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
         .expect("count")
 }
 
-pub(crate) fn execution(task: &Task, id: &str, phase: Phase, root: PathBuf) -> Execution {
+pub(super) fn execution(task: &Task, id: &str, phase: Phase, root: PathBuf) -> Execution {
     let artifacts = root.join("artifacts");
     Execution {
         id: id.into(),
@@ -171,7 +171,7 @@ pub(crate) fn execution(task: &Task, id: &str, phase: Phase, root: PathBuf) -> E
     }
 }
 
-pub(crate) fn insert_execution(store: &Store, execution: &Execution, active: bool) {
+pub(super) fn insert_execution(store: &Store, execution: &Execution, active: bool) {
     store
         .connection
         .execute(
@@ -186,7 +186,7 @@ pub(crate) fn insert_execution(store: &Store, execution: &Execution, active: boo
         .expect("retained execution");
 }
 
-pub(crate) fn finished() -> Phase {
+pub(super) fn finished() -> Phase {
     Phase::Finished {
         success: true,
         stopped: true,

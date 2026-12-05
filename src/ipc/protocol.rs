@@ -208,8 +208,8 @@ impl Request {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Response {
-    pub(crate) version: u32,
-    pub(crate) request_id: String,
+    pub(super) version: u32,
+    pub(super) request_id: String,
     #[serde(flatten)]
     pub(crate) body: ResponseBody,
 }

@@ -1,8 +1,8 @@
-pub(crate) mod deletion;
-pub(crate) mod outputs;
-pub(crate) mod plans;
-pub(crate) mod reports;
-pub(crate) mod titles;
+pub(super) mod deletion;
+pub(super) mod outputs;
+pub(super) mod plans;
+pub(super) mod reports;
+pub(super) mod titles;
 
 use std::path::Path;
 
@@ -21,7 +21,7 @@ use super::rows::{bounded_rows, read_json};
 
 const MAX_PROJECT_NAME: usize = 120;
 
-pub(crate) fn register_project(
+pub(super) fn register_project(
     transaction: &Transaction<'_>,
     database_id: &str,
     repo_path: &str,
@@ -132,7 +132,7 @@ fn project(
     Ok(project)
 }
 
-pub(crate) fn create(
+pub(super) fn create(
     transaction: &Transaction<'_>,
     database_id: &str,
     draft: &TaskDraft,
@@ -195,7 +195,7 @@ pub(crate) fn create(
     )
 }
 
-pub(crate) fn create_in_territory(
+pub(super) fn create_in_territory(
     transaction: &Transaction<'_>,
     database_id: &str,
     project_id: &str,
@@ -221,7 +221,7 @@ pub(crate) fn create_in_territory(
     create(transaction, database_id, &draft, Some((project_id, hex)))
 }
 
-pub(crate) fn update(
+pub(super) fn update(
     transaction: &Transaction<'_>,
     database_id: &str,
     id: &str,
@@ -293,7 +293,7 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     CASE WHEN json_valid(managed) THEN managed END,
     CASE WHEN json_valid(checkout) THEN checkout END";
 
-pub(crate) fn todo(connection: &Connection, id: &str) -> Result<Task, Fault> {
+pub(super) fn todo(connection: &Connection, id: &str) -> Result<Task, Fault> {
     connection
         .query_row(
             &format!("SELECT {TASK_FIELDS} FROM tasks WHERE id=?1 AND deleted_at IS NULL"),
@@ -336,7 +336,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Task> {
     })
 }
 
-pub(crate) fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
+pub(super) fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
     Ok(Project {
         registration: read_json(row, 4)?,
         id: row.get(0)?,
@@ -346,7 +346,7 @@ pub(crate) fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
-pub(crate) fn todos(connection: &Connection) -> Result<Vec<Task>, Fault> {
+pub(super) fn todos(connection: &Connection) -> Result<Vec<Task>, Fault> {
     let mut statement = connection.prepare(&format!(
         "SELECT {TASK_FIELDS} FROM tasks WHERE deleted_at IS NULL ORDER BY rowid"
     ))?;
@@ -357,7 +357,7 @@ pub(crate) fn todos(connection: &Connection) -> Result<Vec<Task>, Fault> {
     })?)
 }
 
-pub(crate) fn projects(connection: &Connection) -> Result<Vec<Project>, Fault> {
+pub(super) fn projects(connection: &Connection) -> Result<Vec<Project>, Fault> {
     let mut statement = connection
         .prepare("SELECT id,name,repo_path,created_at,registration FROM projects ORDER BY rowid")?;
     bounded_rows(statement.query_map([], read_project)?)

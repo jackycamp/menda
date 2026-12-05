@@ -16,20 +16,20 @@ use super::task_menu;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Activity {
-    pub(crate) kind: Status,
-    pub(crate) detail: Option<String>,
-    pub(crate) run: RunAppearance,
+    pub(super) kind: Status,
+    pub(super) detail: Option<String>,
+    pub(super) run: RunAppearance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RunAppearance {
+pub(super) enum RunAppearance {
     Unstarted,
     Running,
     Started,
 }
 
 impl Activity {
-    pub(crate) fn saved(task: &Task) -> Self {
+    pub(super) fn saved(task: &Task) -> Self {
         let mut activity = Self::saved_status(task);
         if task.has_started_run {
             activity.run = RunAppearance::Started;
@@ -72,7 +72,7 @@ impl Activity {
         }
     }
 
-    pub(crate) fn new(kind: Status, detail: Option<String>) -> Self {
+    pub(super) fn new(kind: Status, detail: Option<String>) -> Self {
         Self {
             kind,
             detail,
@@ -97,14 +97,14 @@ struct Statuses {
     cursor: Cursor,
 }
 
-pub(crate) struct Feed {
+pub(super) struct Feed {
     updates: watch::Receiver<Option<Statuses>>,
     pending_creates: HashMap<String, Cursor>,
 }
 
 impl Feed {
     #[cfg(test)]
-    pub(crate) fn confirmed_for_test() -> Self {
+    pub(super) fn confirmed_for_test() -> Self {
         let (_, updates) = watch::channel(Some(Statuses {
             by_task: HashMap::new(),
             cursor: Cursor {
@@ -134,7 +134,7 @@ impl Feed {
         self.pending_creates.insert(id, cursor);
     }
 
-    pub(crate) fn run_state(&self, id: &str) -> Option<task_menu::State> {
+    pub(super) fn run_state(&self, id: &str) -> Option<task_menu::State> {
         self.updates
             .borrow()
             .as_ref()?
@@ -152,7 +152,7 @@ impl Feed {
             .map(|state| (state.run.revision, state.title.clone()))
     }
 
-    pub(crate) fn sync(&mut self, world: &mut World) -> bool {
+    pub(super) fn sync(&mut self, world: &mut World) -> bool {
         let refresh =
             self.updates.has_changed().unwrap_or(false) || !self.pending_creates.is_empty();
         if refresh && let Some(statuses) = self.updates.borrow_and_update().as_ref() {

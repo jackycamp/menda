@@ -76,7 +76,7 @@ impl ReportDrain {
     }
 }
 
-pub(crate) struct Reporter {
+pub(super) struct Reporter {
     pending: Arc<Mutex<VecDeque<Operation>>>,
     wake: mpsc::SyncSender<()>,
 }
@@ -92,7 +92,7 @@ fn enqueue(queue: &mut VecDeque<Operation>, operation: Operation) {
     queue.push_back(operation);
 }
 impl Reporter {
-    pub(crate) fn start(paths: AppPaths, ticket: ReportTicket) -> Result<Self> {
+    pub(super) fn start(paths: AppPaths, ticket: ReportTicket) -> Result<Self> {
         let (wake, rx) = mpsc::sync_channel(1);
         let pending = Arc::new(Mutex::new(VecDeque::new()));
         let queue = Arc::clone(&pending);
@@ -114,7 +114,7 @@ impl Reporter {
             })?;
         Ok(Self { pending, wake })
     }
-    pub(crate) fn send(&self, operation: Operation) {
+    pub(super) fn send(&self, operation: Operation) {
         enqueue(
             &mut self
                 .pending

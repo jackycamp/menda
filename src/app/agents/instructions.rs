@@ -1,4 +1,4 @@
-pub(crate) fn report_instructions() -> String {
+pub(super) fn report_instructions() -> String {
     let menda = std::env::current_exe()
         .ok()
         .and_then(|path| crate::app::executable::find_executable(&path.with_file_name("menda")))
@@ -24,7 +24,7 @@ pub(crate) fn report_instructions() -> String {
 }
 
 // The provider handles workspace trust.
-pub(crate) fn codex_resume_arguments(session_id: String) -> Vec<String> {
+pub(super) fn codex_resume_arguments(session_id: String) -> Vec<String> {
     vec!["--no-daemon".into(), "resume".into(), session_id]
 }
 

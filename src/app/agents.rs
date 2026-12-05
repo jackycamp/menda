@@ -3,5 +3,5 @@ mod instructions;
 mod reporting;
 mod session;
 
-pub(crate) use reporting::{ReportDrain, ReportTicket};
-pub(crate) use session::InteractiveSession;
+pub(super) use reporting::{ReportDrain, ReportTicket};
+pub(super) use session::InteractiveSession;
