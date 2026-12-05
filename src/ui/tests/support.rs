@@ -33,7 +33,7 @@ pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
     }])
     .expect("fixture scene");
     let saved = SavedMap {
-        app_data: AppData::prepare(&directory.path().join("data")).expect("fixture app_data"),
+        app_data: AppData::prepare(&directory.path().join("data")).expect("fixture paths"),
         feed: Feed::confirmed_for_test(),
         form: None,
     };

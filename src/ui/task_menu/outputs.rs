@@ -209,7 +209,7 @@ mod tests {
 
     fn list_height(in_menu: bool) -> f32 {
         let directory = tempfile::tempdir().expect("private output data");
-        let app_data = AppData::prepare(&directory.path().join("data")).expect("output app_data");
+        let app_data = AppData::prepare(&directory.path().join("data")).expect("output paths");
         let outputs = (0..20)
             .map(|id| SavedOutput {
                 id,

@@ -944,9 +944,9 @@ mod selection {
             &ctx,
             directory.path(),
             r#"trap 'printf "LOCAL INTERRUPT\n"; exit 42' INT
-    stty -echo
-    printf 'LOCAL FIXTURE READY\n'
-    while IFS= read -r line; do printf 'REPLY:%s\n' "$line"; done"#,
+stty -echo
+printf 'LOCAL FIXTURE READY\n'
+while IFS= read -r line; do printf 'REPLY:%s\n' "$line"; done"#,
         );
         wait_for(&mut terminal, "local fixture startup", |terminal| {
             terminal.test_text().contains("LOCAL FIXTURE READY")

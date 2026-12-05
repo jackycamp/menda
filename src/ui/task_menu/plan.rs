@@ -307,7 +307,7 @@ mod tests {
     impl Harness {
         fn new(steps: usize, size: egui::Vec2, host: Host) -> Self {
             let directory = tempfile::tempdir().expect("private plan data");
-            let app_data = AppData::prepare(&directory.path().join("data")).expect("plan app_data");
+            let app_data = AppData::prepare(&directory.path().join("data")).expect("plan paths");
             let mut harness = Self {
                 ctx: Context::default(),
                 _directory: directory,
