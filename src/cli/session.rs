@@ -7,6 +7,9 @@ use clap::Subcommand;
 use std::io::Read;
 use std::path::Path;
 
+/// Bounds the provider hook JSON read from stdin.
+const MAX_HOOK_PAYLOAD: u64 = 64 * 1024;
+
 #[derive(Subcommand)]
 pub(super) enum Command {
     /// Report a provider attention event.
@@ -36,9 +39,12 @@ pub(super) fn run(
         let mut bytes = Vec::new();
         std::io::stdin()
             .lock()
-            .take(65537)
+            .take(MAX_HOOK_PAYLOAD + 1)
             .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= 65536, "hook payload is too large");
+        ensure!(
+            bytes.len() as u64 <= MAX_HOOK_PAYLOAD,
+            "hook payload is too large"
+        );
         let payload: serde_json::Value = serde_json::from_slice(&bytes)?;
         provider_session_id = Some(
             payload["session_id"]

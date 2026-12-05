@@ -191,7 +191,9 @@ impl Terminal {
                 egui::Key::ArrowDown
             };
             if let Some(bytes) = keys::key_bytes(key, egui::Modifiers::NONE, mode) {
-                self.write(bytes.repeat(lines.unsigned_abs().min(64) as usize));
+                self.write(
+                    bytes.repeat(lines.unsigned_abs().min(scroll::MAX_WHEEL_LINES) as usize),
+                );
             }
         } else {
             self.grid.lock().scroll_display(Scroll::Delta(lines));

@@ -144,7 +144,6 @@ pub(crate) struct Subscription {
 }
 
 impl Subscription {
-    /// Subscribe to the running desktop service.
     pub(crate) async fn open(paths: &AppPaths) -> Result<Self> {
         let mut stream = connect(paths).await?;
         let request = new_request(Operation::Subscribe { after: None });

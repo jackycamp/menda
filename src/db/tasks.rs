@@ -21,6 +21,9 @@ use super::feed::{cursor, record_change};
 use super::layout::{self, hex};
 use super::rows::{bounded_rows, read_json};
 
+/// Byte limit for a project name shown on the map.
+const MAX_PROJECT_NAME: usize = 120;
+
 pub(super) fn register_project(
     transaction: &Transaction<'_>,
     database_id: &str,
@@ -51,10 +54,14 @@ fn project(
     now: i64,
 ) -> Result<Project, Fault> {
     let name = name.map(str::trim);
-    if name.is_some_and(|n| n.is_empty() || n.len() > 120 || n.chars().any(char::is_control)) {
+    if name.is_some_and(|n| {
+        n.is_empty() || n.len() > MAX_PROJECT_NAME || n.chars().any(char::is_control)
+    }) {
         return Err(Fault::new(
             "validation",
-            "Use a project name between 1 and 120 bytes, without control characters.",
+            format!(
+                "Use a project name between 1 and {MAX_PROJECT_NAME} bytes, without control characters."
+            ),
         ));
     }
     let original_path = repo_path;

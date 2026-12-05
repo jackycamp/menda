@@ -4,6 +4,9 @@ use alacritty_terminal::index::Point;
 use alacritty_terminal::term::TermMode;
 use eframe::egui::Modifiers;
 
+/// Caps the scroll lines that one wheel event sends to the PTY, however fast the trackpad moves.
+pub(super) const MAX_WHEEL_LINES: u32 = 64;
+
 #[derive(Default)]
 pub(super) struct ScrollAccumulator {
     pending: f32,
@@ -56,7 +59,7 @@ pub(super) fn mouse_wheel(
         }
         report
     };
-    report.repeat(lines.unsigned_abs().min(64) as usize)
+    report.repeat(lines.unsigned_abs().min(MAX_WHEEL_LINES) as usize)
 }
 
 #[cfg(test)]

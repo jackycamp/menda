@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use super::workspace::Identity;
 
+/// Byte limit for a branch, pull request URL, or other one-line output value.
+const MAX_VALUE: usize = 2048;
+/// Byte limit for a reported file path.
+const MAX_PATH: usize = 4096;
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Output {
@@ -38,8 +43,8 @@ impl Output {
         };
         ensure!(!value.trim().is_empty(), "an output value is required");
         ensure!(
-            value.len() <= 2048,
-            "an output value must be at most 2048 bytes"
+            value.len() <= MAX_VALUE,
+            "an output value must be at most {MAX_VALUE} bytes"
         );
         ensure!(
             !value.chars().any(char::is_control),
@@ -148,8 +153,8 @@ fn validate_absolute_path(path: &Path) -> Result<()> {
 fn validate_path_text(path: &Path) -> Result<()> {
     let text = path.to_str().context("file output paths must be UTF-8")?;
     ensure!(
-        text.len() <= 4096 && !text.chars().any(char::is_control),
-        "file output paths must be at most 4096 bytes without control characters"
+        text.len() <= MAX_PATH && !text.chars().any(char::is_control),
+        "file output paths must be at most {MAX_PATH} bytes without control characters"
     );
     Ok(())
 }

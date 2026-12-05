@@ -117,7 +117,10 @@ impl Reporter {
     }
     pub(super) fn send(&self, operation: Operation) {
         enqueue(
-            &mut self.pending.lock().expect("terminal report queue"),
+            &mut self
+                .pending
+                .lock()
+                .expect("terminal report queue lock poisoned"),
             operation,
         );
         let _ = self.wake.try_send(());
@@ -131,7 +134,11 @@ fn process_pending(
     mut wait: impl FnMut(Duration),
 ) {
     while !ticket.cancelled() {
-        let Some(operation) = queue.lock().expect("terminal report queue").pop_front() else {
+        let Some(operation) = queue
+            .lock()
+            .expect("terminal report queue lock poisoned")
+            .pop_front()
+        else {
             return;
         };
         if let Err(error) = deliver(

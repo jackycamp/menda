@@ -243,7 +243,8 @@ fn remove_tombstone(path: &Path) {
 
 fn tombstone_task(name: &str) -> Option<&str> {
     let rest = name.strip_prefix(TOMBSTONE_PREFIX)?;
-    let (id, suffix) = rest.split_at_checked(rest.len().checked_sub(37)?)?;
+    let suffix_len = 1 + uuid::fmt::Hyphenated::LENGTH;
+    let (id, suffix) = rest.split_at_checked(rest.len().checked_sub(suffix_len)?)?;
     let suffix = suffix.strip_prefix('-')?;
     (!id.is_empty() && uuid::Uuid::try_parse(suffix).is_ok()).then_some(id)
 }

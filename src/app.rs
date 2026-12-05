@@ -259,7 +259,6 @@ impl App {
     }
 }
 
-// Keep the examples' public drawing methods at the composition boundary.
 impl Map {
     /// Draw the canvas and minimap. Return the clicked canvas hex without selecting it.
     ///
