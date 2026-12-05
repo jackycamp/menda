@@ -168,9 +168,6 @@ impl Store {
                 name,
                 hex,
             } => {
-                if !Path::new(repo_path).is_absolute() {
-                    return Err(Fault::new("validation", "repo_path must be absolute"));
-                }
                 let now = timestamp()?;
                 let project = project(&transaction, repo_path, name.as_deref(), *hex, now)?;
                 transaction.execute("INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,NULL,'ProjectRegistered',?2,?3)",

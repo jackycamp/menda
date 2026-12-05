@@ -17,7 +17,7 @@ use super::runtime;
 pub(super) enum Draft {
     Project {
         cell: HexCell,
-        repo: String,
+        folder: String,
         name: String,
     },
     Task {
@@ -38,7 +38,7 @@ impl Draft {
     pub fn project(cell: HexCell) -> Self {
         Self::Project {
             cell,
-            repo: String::new(),
+            folder: String::new(),
             name: String::new(),
         }
     }
@@ -64,11 +64,11 @@ impl Draft {
 
     fn operation(&self) -> Option<Operation> {
         match self {
-            Self::Project { cell, repo, name } if Path::new(repo.trim()).is_absolute() => {
+            Self::Project { cell, folder, name } if Path::new(folder.trim()).is_absolute() => {
                 let name = name.trim();
                 Some(Operation::RegisterProject {
                     hex: Some(*cell),
-                    repo_path: repo.trim().into(),
+                    repo_path: folder.trim().into(),
                     name: (!name.is_empty()).then(|| name.to_owned()),
                 })
             }
@@ -246,12 +246,12 @@ impl Form {
         let saving = self.is_saving();
         let mut rename_actions = None;
         ui.add_enabled_ui(!saving, |ui| match &mut self.draft {
-            Draft::Project { repo, name, .. } => {
+            Draft::Project { folder, name, .. } => {
                 ui.heading("New project");
-                ui.label("Repository path");
+                ui.label("Folder");
                 let response = ui.add(
-                    egui::TextEdit::singleline(repo)
-                        .hint_text("/absolute/path/to/repository")
+                    egui::TextEdit::singleline(folder)
+                        .hint_text("/absolute/path/to/folder")
                         .desired_width(f32::INFINITY),
                 );
                 if focus {
@@ -260,7 +260,7 @@ impl Form {
                 ui.label("Name (optional)");
                 ui.add(
                     egui::TextEdit::singleline(name)
-                        .hint_text("Use repository name")
+                        .hint_text("Use folder name")
                         .desired_width(f32::INFINITY),
                 );
             }

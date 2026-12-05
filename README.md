@@ -10,6 +10,9 @@ Menda runs the local service inside the desktop process. The service listens on
 `~/.menda/run/menda.sock` by default. Open the desktop before running `menda ipc`
 or sending reports from a session. These commands do not start a service.
 
+A project uses an existing folder. New sessions start in that folder, even if
+it is not a Git repository or is inside one.
+
 Provider reports and hooks use the Unix socket directly. If a sandbox denies
 access, Menda cannot save those reports. Menda cannot offer Resume for a new
 Codex session if the hook cannot report its session ID.

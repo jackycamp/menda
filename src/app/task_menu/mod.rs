@@ -329,7 +329,7 @@ fn delete_controls(
     let erase = ui
         .add_enabled(enabled, egui::Button::new(erase_label))
         .on_hover_text(
-            "Erase the task's records, runs, and logs. The Git worktree and branch stay.",
+            "Erase the task's records, runs, and logs. Files in the project folder stay.",
         )
         .clicked();
     let id = id.to_owned();

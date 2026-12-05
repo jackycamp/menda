@@ -33,16 +33,26 @@ pub(super) fn project(
             "Use a project name between 1 and 120 bytes, without control characters.",
         ));
     }
-    let original_path = repo_path.to_owned();
-    let canonical = crate::git_command::worktree_root(Path::new(repo_path)).map_err(|fault| {
+    let original_path = repo_path;
+    let folder = Path::new(original_path);
+    if !folder.is_absolute() {
+        return Err(Fault::new(
+            "validation",
+            "Use an absolute project folder path.",
+        ));
+    }
+    let canonical = folder.canonicalize().map_err(|error| {
         Fault::new(
-            "repository",
-            format!("Select a Git working repository: {}", fault.message),
+            "folder",
+            format!("Cannot open project folder {}. {error}", folder.display()),
         )
     })?;
+    if !canonical.is_dir() {
+        return Err(Fault::new("folder", "Select an existing folder."));
+    }
     let repo_path = canonical
         .to_str()
-        .ok_or_else(|| Fault::new("repository", "Repository path must be UTF-8."))?;
+        .ok_or_else(|| Fault::new("folder", "Folder path must be UTF-8."))?;
     let existing = transaction
         .query_row(
             "SELECT id,name,repo_path,created_at,registration FROM projects WHERE repo_path=?1 OR repo_path=?2 ORDER BY (repo_path=?1) DESC LIMIT 1",
@@ -54,7 +64,7 @@ pub(super) fn project(
         if hex.is_some() || name.is_some_and(|name| name != project.name) {
             return Err(Fault::new(
                 "project_exists",
-                format!("That repository already belongs to {}.", project.name),
+                format!("That folder already belongs to {}.", project.name),
             ));
         }
         if project.repo_path != repo_path {
@@ -71,11 +81,10 @@ pub(super) fn project(
         id: Uuid::new_v4().to_string(),
         name: name.map_or_else(
             || {
-                Path::new(repo_path)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
+                Path::new(repo_path).file_name().map_or_else(
+                    || repo_path.to_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
             },
             str::to_owned,
         ),
@@ -110,8 +119,8 @@ pub(super) fn create(
     let project = project(transaction, &draft.repo_path, None, None, now)?;
     if territory.is_some_and(|(id, _)| id != project.id) {
         return Err(Fault::new(
-            "repository",
-            "The selected project's repository now resolves to a different project.",
+            "folder",
+            "The selected project's folder now resolves to a different project.",
         ));
     }
     let id = Uuid::new_v4();

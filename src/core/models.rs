@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct TaskDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) base_branch: Option<String>,
+    /// Project folder. The saved and wire field name predates folder support.
     pub(crate) repo_path: String,
     pub(crate) title: String,
     pub(crate) objective: String,
@@ -17,7 +18,7 @@ impl TaskDraft {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.repo_path.trim().is_empty() || !std::path::Path::new(&self.repo_path).is_absolute()
         {
-            return Err("repo_path must be an absolute repository path".into());
+            return Err("Use an absolute project folder path.".into());
         }
         if self.title.trim().is_empty() || self.objective.trim().is_empty() {
             return Err("title and objective are required".into());
@@ -33,6 +34,7 @@ pub(crate) struct Project {
     pub(crate) registration: Option<serde_json::Value>,
     pub(crate) id: String,
     pub(crate) name: String,
+    /// Project folder. The saved and wire field name predates folder support.
     pub(crate) repo_path: String,
     pub(crate) created_at: i64,
 }

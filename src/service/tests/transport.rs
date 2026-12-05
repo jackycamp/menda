@@ -659,20 +659,22 @@ fn insecure_directories_and_symlink_database_are_rejected_before_services_start(
 }
 
 #[test]
-fn repository_registration_resolves_aliases_and_defaults_without_execution_readiness() {
+fn a_project_uses_its_exact_nested_folder_even_inside_git() {
     let mut daemon = ServiceFixture::new();
     let config = daemon.directory.path().join("menda.conf");
     fs::write(&config,"default_base_branch current\nagent codex command /missing/codex\nagent claude command /missing/claude\nmax_process_retries 0\nstep_timeout_seconds 25\nunattended_execution yes\n").expect("fixture config");
     let repo = std::path::PathBuf::from(daemon.repo_path());
     fs::write(repo.join("dirty.txt"), b"user changes").expect("dirty source");
-    fs::create_dir(repo.join("nested")).expect("repository subdirectory");
+    let nested = repo.join("nested");
+    fs::create_dir(&nested).expect("repository subdirectory");
     let alias = daemon.directory.path().join("alias");
-    std::os::unix::fs::symlink(repo.join("nested"), &alias).expect("repository alias");
+    std::os::unix::fs::symlink(&nested, &alias).expect("repository alias");
     daemon.start();
     let register = json!({"version":PROTOCOL_VERSION,"request_id":"register","kind":"register_project","repo_path":alias});
     let registered = daemon.client().call(&register);
     assert_eq!(registered["kind"], "project");
-    assert_eq!(registered["project"]["repo_path"], daemon.repo_path());
+    assert_eq!(registered["project"]["repo_path"], json!(nested));
+    assert_eq!(registered["project"]["name"], "nested");
     assert!(registered["project"].get("registration").is_none());
     assert_eq!(
         daemon.client().call(&register),
@@ -710,9 +712,53 @@ fn repository_registration_resolves_aliases_and_defaults_without_execution_readi
         "version":PROTOCOL_VERSION,"request_id":"start","kind":"start_interactive",
         "id":saved["change"]["todo"]["id"],"provider":"codex","owner_pid":std::process::id()
     }));
-    assert_eq!(launch["directory"], daemon.repo_path());
+    assert_eq!(launch["directory"], json!(nested));
     assert_eq!(launch["command"], "/missing/codex");
     daemon.stop();
+}
+
+#[test]
+fn a_plain_folder_can_register_and_start_a_session() {
+    let mut fixture = ServiceFixture::new();
+    let folder = fixture.directory.path().join("Plain folder");
+    fs::create_dir(&folder).expect("plain project folder");
+    let folder = folder.canonicalize().expect("canonical project folder");
+    let source = folder.join("notes.txt");
+    fs::write(&source, "local file").expect("fixture file");
+    fixture.start();
+    let mut client = fixture.client();
+    let mut register = request("register_project", "register");
+    for (path, code) in [
+        (json!("relative"), "validation"),
+        (json!(folder.join("missing")), "folder"),
+        (json!(source), "folder"),
+    ] {
+        register["repo_path"] = path;
+        assert_eq!(client.call(&register)["code"], code);
+    }
+    register["repo_path"] = json!(folder);
+    let registered = client.call(&register);
+    assert_eq!(registered["kind"], "project", "{registered}");
+    assert_eq!(registered["project"]["repo_path"], json!(folder));
+    assert_eq!(registered["project"]["name"], "Plain folder");
+    let mut draft = create(&fixture, "task");
+    draft["draft"]["repo_path"] = json!(folder);
+    let task = client.call(&draft);
+    assert_eq!(task["kind"], "mutation", "{task}");
+    let launch = client.call(&json!({
+        "version":PROTOCOL_VERSION,"request_id":"start","kind":"start_interactive",
+        "id":task["change"]["todo"]["id"],"provider":"codex","owner_pid":std::process::id()
+    }));
+    assert_eq!(launch["kind"], "interactive_launch", "{launch}");
+    assert_eq!(launch["directory"], json!(folder));
+    assert!(!folder.join(".git").exists());
+    assert!(!folder.join("missing").exists());
+    assert_eq!(
+        fs::read_to_string(source).expect("source untouched"),
+        "local file"
+    );
+    drop(client);
+    fixture.stop();
 }
 
 #[test]
