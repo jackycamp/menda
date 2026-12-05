@@ -10,10 +10,10 @@ use super::support::{
     find_text_in, fixture_repository, fixture_service, frame, frame_at, map_fixture,
     task_menu_rect, text_position, wait_for,
 };
-use crate::app::map::Map;
-use crate::app::{App, SavedMap, hex_button, install_icon_font, load, runtime};
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
+use crate::ui::map::Map;
+use crate::ui::{App, SavedMap, hex_button, install_icon_font, load, runtime};
 
 fn card_fixture(directory: &tempfile::TempDir) -> App {
     let mut app = map_fixture(directory);
@@ -328,7 +328,7 @@ fn terminal_panel_stays_in_the_corner_after_the_menu_moves() {
                 ..Default::default()
             },
             |ctx| {
-                crate::app::terminal::panel::show(ctx, |ui| {
+                crate::ui::terminal::panel::show(ctx, |ui| {
                     ui.allocate_space(vec2(400.0, 200.0));
                 });
             },

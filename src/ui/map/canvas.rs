@@ -6,8 +6,8 @@ use eframe::egui::{
 
 use super::geometry::{CORNERS, ROOT_3, TILT, basis};
 use super::scene::{Status, World};
-use crate::app::task_feed::{Activity, RunAppearance};
 use crate::core::geom::{HexCell, neighbors};
+use crate::ui::task_feed::{Activity, RunAppearance};
 
 const LIFT: f32 = 0.23;
 const MIN_SCALE: f32 = 3.0;
@@ -560,7 +560,7 @@ fn contains(points: &[Pos2; 6], pointer: Pos2) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::map::scene::Tile;
+    use crate::ui::map::scene::Tile;
 
     #[test]
     fn reserve_frontier_excludes_edges_against_claims_and_reserves() {

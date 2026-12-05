@@ -1,6 +1,6 @@
 use eframe::egui::{self, Context, Ui};
 
-use crate::app::panel_style::{GAP, frame};
+use crate::ui::panel_style::{GAP, frame};
 
 const TASK_MENU_WIDTH: f32 = 322.0;
 const TASK_MENU_MAX_WIDTH: f32 = 760.0;

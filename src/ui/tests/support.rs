@@ -7,12 +7,12 @@ use eframe::egui::{
     Shape, vec2,
 };
 
-use crate::app::map::Map;
-use crate::app::map_forms::Form;
-use crate::app::task_feed::Feed;
-use crate::app::{App, SavedMap, map, task_menu};
 use crate::app_data::AppData;
 use crate::daemon::Mendaemon;
+use crate::ui::map::Map;
+use crate::ui::map_forms::Form;
+use crate::ui::task_feed::Feed;
+use crate::ui::{App, SavedMap, map, task_menu};
 
 pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
     let tasks = [((0, 0), "First task"), ((1, -1), "Neighbor task")]
@@ -229,7 +229,7 @@ pub(super) fn fixture_service(app_data: AppData) -> Mendaemon {
 }
 
 pub(super) fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> bool) {
-    let until = Instant::now() + crate::app::TEST_DEADLINE;
+    let until = Instant::now() + crate::ui::TEST_DEADLINE;
     while Instant::now() < until {
         frame(ctx, app, Vec::new());
         if done(app) {

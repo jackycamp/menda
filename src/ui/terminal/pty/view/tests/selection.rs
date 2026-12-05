@@ -6,9 +6,9 @@ use eframe::egui::{
     Rect, Vec2, vec2,
 };
 
-use crate::app::terminal::pty::Terminal;
-use crate::app::terminal::pty::tests::support::{shell, wait_for};
-use crate::app::terminal::pty::view::SELECTION_BG;
+use crate::ui::terminal::pty::Terminal;
+use crate::ui::terminal::pty::tests::support::{shell, wait_for};
+use crate::ui::terminal::pty::view::SELECTION_BG;
 
 fn frame(
     ctx: &egui::Context,

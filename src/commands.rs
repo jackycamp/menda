@@ -98,7 +98,7 @@ where
         Some(Command::Config {
             command: Config::Validate,
         }) => ("menda", data_directory(data_dir).and_then(validate_config)),
-        None => ("menda", data_directory(data_dir).and_then(crate::app::run)),
+        None => ("menda", data_directory(data_dir).and_then(crate::ui::run)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

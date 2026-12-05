@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use crate::core::geom::{HexCell, Placement, in_bounds, neighbors, reserve_owner};
 use crate::ipc::{Project, Task};
 
-use crate::app::task_feed::Activity;
+use crate::ui::task_feed::Activity;
 
 /// The status shown on a map task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

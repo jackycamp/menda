@@ -10,12 +10,12 @@ use super::support::{
     click, click_at, escape, find_text, fixture_repository, fixture_service, frame, frame_at,
     map_fixture, text_position, wait_for,
 };
-use crate::app::map::Map;
-use crate::app::map_forms::Draft;
-use crate::app::task_feed::Activity;
-use crate::app::{App, SavedMap, install_icon_font, load, map, runtime};
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
+use crate::ui::map::Map;
+use crate::ui::map_forms::Draft;
+use crate::ui::task_feed::Activity;
+use crate::ui::{App, SavedMap, install_icon_font, load, map, runtime};
 
 fn minimap_surface(output: &FullOutput) -> Rect {
     fn find(shape: &Shape) -> Option<Rect> {
@@ -579,7 +579,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     let world = runtime.block_on(load(&app_data)).expect("load saved map");
     let mut app = App::new(Map::from_world(world), saved);
     let wait_for_link = |app: &mut App, connected| {
-        let until = Instant::now() + crate::app::TEST_DEADLINE;
+        let until = Instant::now() + crate::ui::TEST_DEADLINE;
         let saved = &mut app.saved;
         while saved.feed.sync(&mut app.map.world) != connected {
             assert!(

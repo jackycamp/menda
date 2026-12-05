@@ -99,7 +99,7 @@ impl Terminal {
         program: String,
         args: Vec<String>,
         cwd: &Path,
-        session: Option<crate::app::agents::InteractiveSession>,
+        session: Option<crate::ui::agents::InteractiveSession>,
     ) -> Result<Self> {
         let size = Size {
             cols: 90,

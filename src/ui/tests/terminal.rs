@@ -10,12 +10,12 @@ use super::support::{
     click_tab, find_text_matching, fixture_repository, fixture_service, frame, text_position,
     wait_for,
 };
-use crate::app::map::Map;
-use crate::app::{App, NativeApp, SavedMap, install_icon_font, load, runtime};
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
+use crate::ui::map::Map;
+use crate::ui::{App, NativeApp, SavedMap, install_icon_font, load, runtime};
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -208,7 +208,7 @@ fn wait_card(ctx: &UiContext, app: &mut App, label: &str) {
 }
 
 fn wait_card_matching(ctx: &UiContext, app: &mut App, label: &str, matches: impl Fn(&str) -> bool) {
-    let deadline = std::time::Instant::now() + crate::app::TEST_DEADLINE;
+    let deadline = std::time::Instant::now() + crate::ui::TEST_DEADLINE;
     while find_text_matching(&frame(ctx, app, Vec::new()), &matches).is_none() {
         assert!(
             std::time::Instant::now() < deadline,

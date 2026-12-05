@@ -1,6 +1,6 @@
 use eframe::egui::{self, Align2, Context, Ui};
 
-use crate::app::panel_style::{GAP, frame};
+use crate::ui::panel_style::{GAP, frame};
 
 pub(crate) fn show(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
     egui::Area::new(egui::Id::new("task-command"))

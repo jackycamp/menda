@@ -4,9 +4,9 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use eframe::egui::{self, Color32, FontId, Rect, Ui, vec2};
 
 use super::{Size, Terminal};
-use crate::app::terminal::io::Message;
-use crate::app::terminal::scroll::{self, ScrollAccumulator};
-use crate::app::terminal::{files, keys};
+use crate::ui::terminal::io::Message;
+use crate::ui::terminal::scroll::{self, ScrollAccumulator};
+use crate::ui::terminal::{files, keys};
 
 pub(super) const TEXT: Color32 = Color32::from_rgb(223, 227, 221);
 const BG: Color32 = Color32::BLACK;

@@ -1,10 +1,10 @@
 use anyhow::{Context, Result, bail};
 
 use super::reporting::{ReportTicket, Reporter};
-use crate::app::executable::{ProcessCommand, find_executable};
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
 use crate::ipc::{Operation, ResponseBody, client};
+use crate::ui::executable::{ProcessCommand, find_executable};
 
 impl InteractiveSession {
     pub(crate) fn start(
@@ -39,7 +39,7 @@ impl InteractiveSession {
             session_id,
             directory,
             command,
-        } = crate::app::runtime()?.block_on(client::request(
+        } = crate::ui::runtime()?.block_on(client::request(
             &app_data,
             Operation::StartInteractive {
                 id,
@@ -153,8 +153,8 @@ impl Drop for InteractiveSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::terminal::pty::Terminal;
     use crate::ipc::{Request, Response};
+    use crate::ui::terminal::pty::Terminal;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;

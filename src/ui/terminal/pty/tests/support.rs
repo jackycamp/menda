@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use crate::app::terminal::pty::Terminal;
+use crate::ui::terminal::pty::Terminal;
 
 pub(crate) fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Terminal {
     Terminal::start(
@@ -21,7 +21,7 @@ pub(crate) fn wait_for(
     description: &str,
     done: impl Fn(&Terminal) -> bool,
 ) {
-    let deadline = Instant::now() + crate::app::TEST_DEADLINE;
+    let deadline = Instant::now() + crate::ui::TEST_DEADLINE;
     loop {
         terminal.update();
         if done(terminal) {

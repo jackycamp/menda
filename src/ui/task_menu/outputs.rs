@@ -202,7 +202,7 @@ fn show_output(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::task_menu::panel::show as task_panel;
+    use crate::ui::task_menu::panel::show as task_panel;
     use eframe::egui::{Context, Pos2, RawInput, Rect, vec2};
 
     fn list_height(in_menu: bool) -> f32 {

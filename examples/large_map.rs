@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Result;
-use menda::map::{SceneTask, SceneTerritory, Status, neighbors};
+use menda::ui::map::{SceneTask, SceneTerritory, Status, neighbors};
 
 fn main() -> Result<()> {
     map_window::run(|workspace| {
@@ -134,7 +134,7 @@ impl DemoRandom {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use menda::map::Map;
+    use menda::ui::map::Map;
 
     #[test]
     fn large_scene_keeps_twenty_connected_territories_and_both_count_limits() {

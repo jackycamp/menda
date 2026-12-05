@@ -1,7 +1,7 @@
-use crate::app::plan_graph::{graph, layout};
 use crate::app_data::AppData;
 use crate::core::task::plan::{Graph, StepState};
 use crate::ipc::{Operation, ResponseBody, client};
+use crate::ui::plan_graph::{graph, layout};
 use anyhow::{Result, bail};
 use eframe::egui::{self, Color32, CursorIcon, Response, Sense, Stroke, Ui, vec2};
 use std::ops::RangeInclusive;
@@ -235,7 +235,7 @@ fn load(ctx: egui::Context, id: String, app_data: AppData) -> Result<mpsc::Recei
     std::thread::Builder::new()
         .name("menda-task-plan".into())
         .spawn(move || {
-            let result = crate::app::runtime().and_then(|runtime| {
+            let result = crate::ui::runtime().and_then(|runtime| {
                 runtime.block_on(async {
                     let ResponseBody::TaskPlan { graph } =
                         client::request(&app_data, Operation::GetTaskPlan { id }).await?
@@ -260,8 +260,8 @@ fn load(ctx: egui::Context, id: String, app_data: AppData) -> Result<mpsc::Recei
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::task_menu::panel::show as task_panel;
     use crate::core::task::plan::{Plan, SavedPlan, Step};
+    use crate::ui::task_menu::panel::show as task_panel;
     use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 
     const LATEST: Markers = (1, None);
@@ -565,7 +565,7 @@ mod tests {
                 .memory(|memory| memory.area_rect(id))
                 .expect("the window is shown")
         };
-        let overlap = rect(expanded).intersect(rect(crate::app::task_menu::panel::task_menu_id()));
+        let overlap = rect(expanded).intersect(rect(crate::ui::task_menu::panel::task_menu_id()));
         assert!(overlap.is_positive(), "the windows overlap: {overlap:?}");
         assert_eq!(
             harness.ctx.layer_id_at(overlap.center()),

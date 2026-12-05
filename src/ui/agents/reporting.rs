@@ -96,7 +96,7 @@ impl Reporter {
         let (wake, rx) = mpsc::sync_channel(1);
         let pending = Arc::new(Mutex::new(VecDeque::new()));
         let queue = Arc::clone(&pending);
-        let runtime = crate::app::runtime()?;
+        let runtime = crate::ui::runtime()?;
         std::thread::Builder::new()
             .name("menda-terminal-reports".into())
             .spawn(move || {

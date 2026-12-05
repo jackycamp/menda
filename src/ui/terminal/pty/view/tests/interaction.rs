@@ -5,8 +5,8 @@ use eframe::egui::{
     self, DroppedFile, Event, FontId, Key, Modifiers, MouseWheelUnit, Pos2, RawInput, Rect, vec2,
 };
 
-use crate::app::terminal::pty::Terminal;
-use crate::app::terminal::pty::tests::support::{shell, wait_for};
+use crate::ui::terminal::pty::Terminal;
+use crate::ui::terminal::pty::tests::support::{shell, wait_for};
 
 fn frame(ctx: &egui::Context, terminal: &mut Terminal, mut input: RawInput) {
     input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(680.0, 400.0)));

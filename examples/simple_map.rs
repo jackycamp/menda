@@ -5,7 +5,7 @@ mod map_window;
 use std::path::Path;
 
 use anyhow::Result;
-use menda::map::{SceneTask, SceneTerritory, Status};
+use menda::ui::map::{SceneTask, SceneTerritory, Status};
 
 fn main() -> Result<()> {
     map_window::run(scene)
@@ -79,7 +79,7 @@ fn scene(workspace: &Path) -> Vec<SceneTerritory> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use menda::map::Map;
+    use menda::ui::map::Map;
 
     #[test]
     fn small_scene_keeps_its_territories_tasks_and_anchors() {

@@ -7,7 +7,7 @@ use eframe::egui::{self, Rect, vec2};
 use rustix::process::{Pid, getpgid, test_kill_process};
 
 use super::support::{shell, wait_for};
-use crate::app::terminal::pty::{Size, Terminal};
+use crate::ui::terminal::pty::{Size, Terminal};
 
 #[test]
 fn mouse_points_use_logical_cells_and_stay_inside_the_grid() {
@@ -101,7 +101,7 @@ fn closing_a_pty_drains_output_written_during_hangup() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("start independent close probe");
-        let deadline = Instant::now() + crate::app::TEST_DEADLINE;
+        let deadline = Instant::now() + crate::ui::TEST_DEADLINE;
         while probe.try_wait().expect("close probe status").is_none() {
             if Instant::now() >= deadline {
                 probe.kill().expect("stop the test-owned close probe");
