@@ -3,7 +3,7 @@ pub(super) mod interactive;
 mod workspace;
 
 use super::feed::record_change;
-use super::store::{Store, timestamp};
+use super::store::timestamp;
 use super::tasks::{read_project, todo};
 use crate::core::execution::{Execution, Phase};
 use crate::core::models::TaskStatus;
@@ -157,61 +157,61 @@ fn persist(
         timestamp()?,
     )
 }
-impl Store {
-    /// Fence retired runs that a daemon of an earlier version left active.
-    /// Menda does not start a replacement or signal the recorded process.
-    pub(super) fn interrupt_executions(&mut self) -> Result<(), Fault> {
-        let records = {
-            let mut stmt = self
-                .connection
-                .prepare("SELECT record FROM executions WHERE active=1 AND kind='autonomous'")?;
-            stmt.query_map([], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        for record in records {
-            let mut execution: Execution = serde_json::from_str(&record)?;
-            if matches!(execution.phase, Phase::Interrupted { .. }) {
-                // Earlier versions kept interrupted lead runs in the runtime slot.
-                if execution.provider_session.is_some() {
-                    self.connection.execute(
-                        "UPDATE executions SET active=0 WHERE id=?1",
-                        [&execution.id],
-                    )?;
-                }
-                continue;
+/// Fence retired runs that a daemon of an earlier version left active.
+/// Menda does not start a replacement or signal the recorded process.
+pub(super) fn fence_historical(
+    connection: &mut Connection,
+    database_id: &str,
+) -> Result<(), Fault> {
+    let records = {
+        let mut stmt = connection
+            .prepare("SELECT record FROM executions WHERE active=1 AND kind='autonomous'")?;
+        stmt.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for record in records {
+        let mut execution: Execution = serde_json::from_str(&record)?;
+        if matches!(execution.phase, Phase::Interrupted { .. }) {
+            // Earlier versions kept interrupted lead runs in the runtime slot.
+            if execution.provider_session.is_some() {
+                connection.execute(
+                    "UPDATE executions SET active=0 WHERE id=?1",
+                    [&execution.id],
+                )?;
             }
-            let observation = execution
-                .process
-                .as_ref()
-                .map(|p| match rustix::process::Pid::from_raw(p.pid as i32) {
-                    Some(pid) => format!(
-                        "recorded leader currently observable: {}",
-                        rustix::process::test_kill_process(pid).is_ok()
-                    ),
-                    None => "invalid recorded PID".into(),
-                })
-                .unwrap_or_else(|| "spawn ownership metadata absent".into());
-            execution.phase = Phase::Interrupted {
-                stopped: false,
-                reason: format!(
-                    "The daemon restarted. Menda cannot confirm termination ({observation}). Menda kept ownership and did not start a replacement."
-                ),
-            };
-            execution.finished_at = Some(timestamp()?);
-            let transaction = self.connection.transaction()?;
-            let (status, kind) = if execution.provider_session.is_some() {
-                (
-                    todo(&transaction, &execution.task_id)?.status,
-                    "RunInterrupted",
-                )
-            } else {
-                (TaskStatus::Blocked, "ExecutionInterrupted")
-            };
-            persist(&transaction, &self.database_id, &execution, status, kind)?;
-            transaction.commit()?;
+            continue;
         }
-        Ok(())
+        let observation = execution
+            .process
+            .as_ref()
+            .map(|p| match rustix::process::Pid::from_raw(p.pid as i32) {
+                Some(pid) => format!(
+                    "recorded leader currently observable: {}",
+                    rustix::process::test_kill_process(pid).is_ok()
+                ),
+                None => "invalid recorded PID".into(),
+            })
+            .unwrap_or_else(|| "spawn ownership metadata absent".into());
+        execution.phase = Phase::Interrupted {
+            stopped: false,
+            reason: format!(
+                "The daemon restarted. Menda cannot confirm termination ({observation}). Menda kept ownership and did not start a replacement."
+            ),
+        };
+        execution.finished_at = Some(timestamp()?);
+        let transaction = connection.transaction()?;
+        let (status, kind) = if execution.provider_session.is_some() {
+            (
+                todo(&transaction, &execution.task_id)?.status,
+                "RunInterrupted",
+            )
+        } else {
+            (TaskStatus::Blocked, "ExecutionInterrupted")
+        };
+        persist(&transaction, database_id, &execution, status, kind)?;
+        transaction.commit()?;
     }
+    Ok(())
 }
 
 pub(super) fn set_attention(

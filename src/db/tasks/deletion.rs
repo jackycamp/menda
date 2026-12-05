@@ -279,6 +279,3 @@ pub(in crate::db) fn sweep_purged(connection: &rusqlite::Connection, root: &Path
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -19,9 +19,9 @@ use super::{layout, migrations, sessions};
 
 pub(super) struct Store {
     config: crate::config::Config,
-    pub(super) connection: Connection,
-    pub(super) database_id: String,
-    pub(super) root: PathBuf,
+    connection: Connection,
+    database_id: String,
+    root: PathBuf,
 }
 
 impl Store {
@@ -45,8 +45,7 @@ impl Store {
             database_id,
             root: path.parent().unwrap_or(Path::new(".")).into(),
         };
-        store
-            .interrupt_executions()
+        sessions::fence_historical(&mut store.connection, &store.database_id)
             .map_err(|f| anyhow::anyhow!("{}", f.message))?;
         store
             .reconcile_interactive()
@@ -56,7 +55,10 @@ impl Store {
     }
 
     pub(super) fn reconcile_interactive(&mut self) -> Result<bool, Fault> {
-        sessions::interactive::reconcile(self)
+        let transaction = self.connection.transaction()?;
+        let changed = sessions::interactive::reconcile(&transaction, &self.database_id)?;
+        transaction.commit()?;
+        Ok(changed)
     }
     pub(super) fn handle(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
         request.validate()?;
@@ -363,3 +365,6 @@ mod session_tests;
 
 #[cfg(test)]
 mod layout_tests;
+
+#[cfg(test)]
+mod deletion_tests;

@@ -174,8 +174,7 @@ pub(in crate::db) fn exited(
         "InteractiveExited",
     )
 }
-pub(in crate::db) fn reconcile(store: &mut super::Store) -> Result<bool, Fault> {
-    let tx = store.connection.transaction()?;
+pub(in crate::db) fn reconcile(tx: &Transaction<'_>, database_id: &str) -> Result<bool, Fault> {
     let mut query = tx
         .prepare("SELECT record,owner_pid FROM executions WHERE kind='interactive' AND active=1")?;
     let records = query
@@ -207,16 +206,15 @@ pub(in crate::db) fn reconcile(store: &mut super::Store) -> Result<bool, Fault> 
             };
             run.finished_at = Some(timestamp()?);
             persist(
-                &tx,
-                &store.database_id,
+                tx,
+                database_id,
                 &run,
-                todo(&tx, &run.task_id)?.status,
+                todo(tx, &run.task_id)?.status,
                 "InteractiveInterrupted",
             )?;
             changed = true;
         }
     }
-    tx.commit()?;
     Ok(changed)
 }
 

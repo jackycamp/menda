@@ -7,7 +7,6 @@ use eframe::egui::{self, Color32, Context, Frame, RichText, Ui};
 
 use super::canvas::{Camera, status_color};
 use super::scene::{MapTask, SceneTerritory, Territory, World};
-use crate::app::{draw_map_and_minimap, task_menu};
 use crate::core::layout::HexCell;
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
@@ -48,13 +47,6 @@ impl Map {
         }
     }
 
-    /// Draw the canvas and minimap. Return the clicked canvas hex without selecting it.
-    ///
-    /// Pass the elapsed time in seconds to animate selected and running tasks.
-    pub fn draw(&mut self, ctx: &Context, animation_time: Option<f64>) -> Option<HexCell> {
-        draw_map_and_minimap(self, ctx, animation_time)
-    }
-
     pub(in crate::app) fn draw_canvas(
         &mut self,
         ctx: &Context,
@@ -82,13 +74,6 @@ impl Map {
         if self.selected != cell {
             self.selected = cell;
             ctx.request_repaint();
-        }
-    }
-
-    /// Show the current selection in the standard map details panel.
-    pub fn show_details(&self, ctx: &Context) {
-        if let Some(cell) = self.selected {
-            task_menu::panel::show(ctx, |ui| self.selection(cell).show(ui));
         }
     }
 

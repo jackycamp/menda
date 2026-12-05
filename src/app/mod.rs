@@ -259,6 +259,23 @@ impl App {
     }
 }
 
+// Keep the examples' public drawing methods at the composition boundary.
+impl Map {
+    /// Draw the canvas and minimap. Return the clicked canvas hex without selecting it.
+    ///
+    /// Pass the elapsed time in seconds to animate selected and running tasks.
+    pub fn draw(&mut self, ctx: &UiContext, animation_time: Option<f64>) -> Option<HexCell> {
+        draw_map_and_minimap(self, ctx, animation_time)
+    }
+
+    /// Show the current selection in the standard map details panel.
+    pub fn show_details(&self, ctx: &UiContext) {
+        if let Some(cell) = self.selected {
+            task_menu::panel::show(ctx, |ui| self.selection(cell).show(ui));
+        }
+    }
+}
+
 // The examples use the same canvas and minimap composition as the desktop.
 fn draw_map_and_minimap(
     map: &mut Map,
