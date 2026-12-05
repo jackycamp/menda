@@ -1,4 +1,4 @@
-//! Agent-reported output references and the worktree that contains a reported file.
+//! Agent-reported output references. New file links use a canonical absolute path.
 
 use std::num::NonZeroU32;
 use std::path::{Component, Path, PathBuf};
@@ -52,73 +52,107 @@ impl Output {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FileOutput {
-    pub(crate) worktree: Identity,
-    pub(crate) path: PathBuf,
+    /// Old reports and old clients used a path relative to a saved directory.
+    #[serde(default, rename = "worktree", skip_serializing_if = "Option::is_none")]
+    legacy_directory: Option<Identity>,
+    path: PathBuf,
     pub(crate) line: Option<NonZeroU32>,
 }
 
 impl FileOutput {
-    /// Resolve the file against the worktree that contains it, including linked worktrees.
+    /// Resolve the submitted path from the caller's current directory.
     pub(crate) fn discover(path: &Path, line: Option<NonZeroU32>) -> Result<Self> {
-        let path = path
-            .canonicalize()
-            .with_context(|| format!("could not resolve file {}", path.display()))?;
-        ensure!(path.is_file(), "{} is not a regular file", path.display());
-        let parent = path.parent().context("file has no parent directory")?;
-        let root = crate::git_command::worktree_root(parent).map_err(|fault| {
-            anyhow::anyhow!("could not locate the file's worktree: {}", fault.message)
-        })?;
-        let worktree = Identity::read(&root).context("could not read the worktree identity")?;
-        let relative = path
-            .strip_prefix(&worktree.path)
-            .context("file is outside its worktree")?;
         let output = Self {
-            worktree,
-            path: relative.to_owned(),
+            path: regular_file(path)?,
             line,
+            legacy_directory: None,
         };
         output.validate()?;
         Ok(output)
     }
 
-    fn validate(&self) -> Result<()> {
-        ensure!(
-            self.worktree.path.is_absolute()
-                && self
-                    .worktree
-                    .path
-                    .components()
-                    .all(|part| { matches!(part, Component::RootDir | Component::Normal(_)) }),
-            "a file output requires an absolute worktree path"
-        );
-        ensure!(
-            !self.path.as_os_str().is_empty()
-                && self
-                    .path
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_))),
-            "a file output requires a path inside its worktree"
-        );
-        for path in [&self.worktree.path, &self.path] {
-            let text = path.to_str().context("file output paths must be UTF-8")?;
-            ensure!(
-                text.len() <= 2048 && !text.chars().any(char::is_control),
-                "file output paths must be at most 2048 bytes without control characters"
-            );
-        }
-        Ok(())
+    /// The path shown for this link, even if the file no longer exists.
+    pub(crate) fn path(&self) -> PathBuf {
+        self.legacy_directory
+            .as_ref()
+            .map_or_else(|| self.path.clone(), |dir| dir.path.join(&self.path))
     }
 
-    /// Check the saved worktree identity and canonical path before opening the file.
-    pub(crate) fn verify(&self) -> Result<()> {
-        self.validate()?;
-        let current = Self::discover(&self.worktree.path.join(&self.path), self.line)?;
-        ensure!(
-            current.worktree == self.worktree && current.path == self.path,
-            "the reported file no longer resolves to its saved worktree and path"
-        );
-        Ok(())
+    fn validate(&self) -> Result<()> {
+        if let Some(directory) = &self.legacy_directory {
+            validate_absolute_path(&directory.path)?;
+            ensure!(
+                !self.path.as_os_str().is_empty()
+                    && self
+                        .path
+                        .components()
+                        .all(|part| matches!(part, Component::Normal(_))),
+                "an older file output must have a path inside its saved folder"
+            );
+            validate_path_text(&self.path)
+        } else {
+            validate_absolute_path(&self.path)
+        }
     }
+
+    /// Check that the saved path still points to a regular file, not a new target.
+    pub(crate) fn verify(&self) -> Result<PathBuf> {
+        self.validate()?;
+        if let Some(directory) = &self.legacy_directory {
+            ensure!(
+                directory.path.is_dir()
+                    && Identity::read(&directory.path).is_ok_and(|found| found == *directory),
+                "the original folder no longer matches the saved folder"
+            );
+        }
+        let path = self.path();
+        let resolved = regular_file(&path)?;
+        ensure!(
+            resolved.as_os_str() == path.as_os_str(),
+            "the reported file no longer resolves to its saved path"
+        );
+        Ok(path)
+    }
+
+    /// Normalize old inputs as well as current reports before they are saved.
+    pub(crate) fn into_canonical(mut self) -> Result<Self> {
+        self.path = self.verify()?;
+        self.legacy_directory = None;
+        self.validate()?;
+        Ok(self)
+    }
+}
+
+fn regular_file(path: &Path) -> Result<PathBuf> {
+    let resolved = path
+        .canonicalize()
+        .with_context(|| format!("could not resolve file {}", path.display()))?;
+    ensure!(
+        resolved.is_file(),
+        "{} is not a regular file",
+        resolved.display()
+    );
+    Ok(resolved)
+}
+
+fn validate_absolute_path(path: &Path) -> Result<()> {
+    ensure!(
+        path.is_absolute()
+            && path
+                .components()
+                .all(|part| matches!(part, Component::RootDir | Component::Normal(_))),
+        "a file output requires an absolute path"
+    );
+    validate_path_text(path)
+}
+
+fn validate_path_text(path: &Path) -> Result<()> {
+    let text = path.to_str().context("file output paths must be UTF-8")?;
+    ensure!(
+        text.len() <= 4096 && !text.chars().any(char::is_control),
+        "file output paths must be at most 4096 bytes without control characters"
+    );
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -127,4 +161,88 @@ pub(crate) struct SavedOutput {
     pub(crate) run_id: String,
     pub(crate) reported_at: i64,
     pub(crate) output: Output,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_new_reference_canonicalizes_a_file_and_refuses_a_retargeted_symlink() {
+        let root = tempfile::tempdir().expect("plain fixture folder");
+        let file = root.path().join("actual.txt");
+        let alias = root.path().join("alias.txt");
+        std::fs::write(&file, "contents").expect("fixture file");
+        std::os::unix::fs::symlink(&file, &alias).expect("alias");
+        let absolute = file.canonicalize().expect("canonical path");
+        let output = FileOutput::discover(&alias, NonZeroU32::new(7)).expect("resolve the file");
+        assert_eq!(output.path(), absolute);
+        assert_eq!(
+            serde_json::to_value(&output).unwrap(),
+            json!({"path":absolute,"line":7})
+        );
+        assert_eq!(output.verify().expect("open the original file"), absolute);
+        assert!(FileOutput::discover(root.path(), None).is_err());
+        assert!(FileOutput::discover(&root.path().join("missing"), None).is_err());
+        std::fs::remove_file(&file).expect("remove the original file");
+        let different = root.path().join("different.txt");
+        std::fs::write(&different, "different file").expect("replacement target");
+        std::os::unix::fs::symlink(&different, &file).expect("replacement symlink");
+        assert!(
+            output
+                .verify()
+                .unwrap_err()
+                .to_string()
+                .contains("saved path")
+        );
+    }
+
+    #[test]
+    fn an_old_reference_opens_without_git_but_requires_its_saved_folder_identity() {
+        let root = tempfile::tempdir().expect("plain fixture folder");
+        let folder = root.path().join("previous workspace");
+        std::fs::create_dir(&folder).expect("original folder");
+        let file = folder.join("notes.txt");
+        std::fs::write(&file, "saved output").expect("fixture file");
+        let directory = Identity::read(&folder).expect("older directory identity");
+        let old = format!(
+            r#"{{"worktree":{},"path":"notes.txt","line":null}}"#,
+            serde_json::to_string(&directory).unwrap()
+        );
+        let output: FileOutput = serde_json::from_str(&old).expect("read the saved link");
+        assert_eq!(
+            serde_json::to_string(&output).unwrap(),
+            old,
+            "old retries keep their shape"
+        );
+        assert_eq!(
+            output.verify().expect("open without Git"),
+            directory.path.join("notes.txt")
+        );
+        assert_eq!(
+            serde_json::to_value(
+                output
+                    .clone()
+                    .into_canonical()
+                    .expect("normalize older input")
+            )
+            .unwrap(),
+            json!({"path":directory.path.join("notes.txt"),"line":null})
+        );
+        let escaped: FileOutput =
+            serde_json::from_value(json!({"worktree":directory,"path":"../notes.txt"}))
+                .expect("parse before path validation");
+        assert!(escaped.verify().is_err());
+        std::fs::rename(&folder, root.path().join("moved-original")).expect("preserve old inode");
+        std::fs::create_dir(&folder).expect("replace folder");
+        std::fs::write(file, "new file").expect("matching name in replacement folder");
+        assert!(
+            output
+                .verify()
+                .unwrap_err()
+                .to_string()
+                .contains("saved folder")
+        );
+    }
 }

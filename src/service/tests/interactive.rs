@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 use super::support::{PROTOCOL_VERSION, ServiceFixture, frontend_child, frontend_stdout, request};
@@ -367,32 +367,17 @@ fn reports_arrive_live_and_a_blocker_outlasts_the_session() {
 }
 
 #[test]
-fn output_reports_save_paged_task_results_from_the_actual_worktree() {
+fn output_reports_save_paged_results_with_a_file_outside_the_project() {
     let mut daemon = harness();
     let task = create(&daemon, "Reported outputs", [0, 0]);
     let other = create(&daemon, "Other task", [1, 0]);
-    let worktree = daemon.directory.path().join("output worktree");
-    let result = Command::new("git")
-        .current_dir(daemon.repo_path())
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "worktree",
-            "add",
-            "--detach",
-        ])
-        .arg(&worktree)
-        .output()
-        .expect("create a linked test worktree");
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    fs::create_dir(worktree.join("notes")).expect("test subdirectory");
-    fs::write(worktree.join("notes/Example report.txt"), "fixture").expect("test output file");
-    let worktree = worktree.canonicalize().expect("canonical linked worktree");
-
+    let folder = daemon.directory.path().join("Other files/notes");
+    fs::create_dir_all(&folder).expect("unrelated non-Git folder");
+    let path = folder.join("Example report.txt");
+    fs::write(&path, "fixture").expect("test output file");
+    let path = path.canonicalize().expect("canonical output path");
+    let project = daemon.repo_path();
+    assert!(!path.starts_with(&project));
     let mut subscriber = daemon.client();
     let initial = subscriber
         .call(&json!({"version":PROTOCOL_VERSION,"request_id":"outputs-feed","kind":"subscribe"}));
@@ -407,9 +392,9 @@ fn output_reports_save_paged_task_results_from_the_actual_worktree() {
     let file = report_in(
         &daemon,
         &session,
-        &["output", "file", "Example report.txt", "7"],
+        &["output", "file", path.to_str().expect("UTF-8 path"), "7"],
         "",
-        Some(&worktree.join("notes")),
+        Some(Path::new(&project)),
     );
     assert!(
         file.status.success(),
@@ -465,13 +450,7 @@ fn output_reports_save_paged_task_results_from_the_actual_worktree() {
     assert_eq!(entries.len(), 8);
     assert_eq!(entries[0]["id"], markers[9]);
     let file = entries.last().expect("reported file");
-    assert_eq!(file["output"]["kind"], "file");
-    assert_eq!(file["output"]["path"], "notes/Example report.txt");
-    assert_eq!(file["output"]["line"], 7);
-    assert_eq!(
-        file["output"]["worktree"]["path"],
-        worktree.to_str().expect("UTF-8 worktree")
-    );
+    assert_eq!(file["output"], json!({"kind":"file","path":path,"line":7}));
     assert_eq!(file["run_id"], session.as_str());
     let before = first["next"].clone();
     let last = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"outputs-older","kind":"get_task_outputs","id":task["id"],"before":before}));
@@ -534,6 +513,65 @@ fn workflow_events(
         }
     }
     ids
+}
+
+#[test]
+fn an_old_file_report_is_accepted_and_saved_as_an_absolute_path() {
+    let mut fixture = harness();
+    let task = create(&fixture, "Outputs", [0, 0]);
+    let execution_id = open_session(&fixture, &task, "codex", "old-output");
+    let folder = fixture.directory.path().join("Previous folder");
+    fs::create_dir(&folder).expect("folder");
+    fs::write(folder.join("older.txt"), "reported from a v13 client").expect("file");
+    let workspace = crate::core::workspace::Identity::read(&folder).expect("directory identity");
+    let mut client = fixture.client();
+    let mut old = request("report_task", "report-old");
+    old["execution_id"] = json!(execution_id);
+    old["report"] = json!({"kind":"file","worktree":workspace,"path":"older.txt","line":7});
+    let reported = client.call(&old);
+    assert_eq!(reported["kind"], "mutation", "{reported}");
+    assert_eq!(
+        client.call(&old),
+        reported,
+        "the original request can retry"
+    );
+    let id = reported["change"]["todo"]["latest_output_id"]
+        .as_i64()
+        .expect("output ID");
+    let stored: String = rusqlite::Connection::open(fixture.directory.path().join("menda.db"))
+        .expect("database")
+        .query_row("SELECT output FROM task_outputs WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .expect("stored file link");
+    assert_eq!(
+        serde_json::from_str::<Value>(&stored).expect("output JSON"),
+        json!({"kind":"file","path":workspace.path.join("older.txt"),"line":7})
+    );
+    let relative = report_in(
+        &fixture,
+        &execution_id,
+        &["output", "file", "older.txt"],
+        "",
+        Some(&folder),
+    );
+    assert!(
+        relative.status.success(),
+        "{}",
+        String::from_utf8_lossy(&relative.stderr)
+    );
+    let latest = status(&fixture, &task)["latest_output_id"].clone();
+    assert_ne!(latest, json!(id));
+    let mut lookup = request("get_task_output", "relative-file");
+    lookup["id"] = task["id"].clone();
+    lookup["output_id"] = latest;
+    assert_eq!(
+        client.call(&lookup)["output"]["output"],
+        json!({"kind":"file","path":workspace.path.join("older.txt"),"line":null})
+    );
+    drop(client);
+    close_session(&fixture, &execution_id, "old-output");
+    fixture.stop();
 }
 
 #[test]

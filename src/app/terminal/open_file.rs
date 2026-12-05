@@ -20,7 +20,11 @@ pub(super) fn prepare(id: String, output_id: i64, paths: AppPaths) -> Result<Pro
     let Output::File(file) = output.output else {
         bail!("This task output is not a file.");
     };
-    file.verify().context("Cannot open the reported file.")?;
+    let path = file.verify().context("Cannot open the reported file.")?;
+    let cwd = path
+        .parent()
+        .context("Reported file has no parent folder.")?
+        .to_path_buf();
     let program = find_executable(Path::new("nvim")).context("Could not find nvim on PATH.")?;
     let mut args = Vec::new();
     if let Some(line) = file.line {
@@ -28,8 +32,7 @@ pub(super) fn prepare(id: String, output_id: i64, paths: AppPaths) -> Result<Pro
     }
     args.push("--".into());
     args.push(
-        file.path
-            .into_os_string()
+        path.into_os_string()
             .into_string()
             .ok()
             .context("Reported file path is not UTF-8.")?,
@@ -41,6 +44,6 @@ pub(super) fn prepare(id: String, output_id: i64, paths: AppPaths) -> Result<Pro
             .ok()
             .context("Neovim executable path is not UTF-8.")?,
         args,
-        cwd: file.worktree.path,
+        cwd,
     })
 }

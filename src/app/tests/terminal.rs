@@ -674,7 +674,6 @@ fn codex_resume_requires_a_bound_session_id() {
 
 #[test]
 fn reported_file_opens_and_returns_to_its_own_neovim_terminal() {
-    use std::num::NonZeroU32;
     use std::process::Command;
 
     const PROBE: &str = "MENDA_TEST_REPORTED_FILE_PTY";
@@ -720,28 +719,20 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
         return;
     }
 
+    for legacy in [false, true] {
+        open_reported_file(legacy);
+    }
+}
+
+fn open_reported_file(legacy: bool) {
+    use std::num::NonZeroU32;
+
     let fixture = Fixture::new();
-    let worktree = fixture._directory.path().join("Linked worktree");
-    let linked = Command::new("git")
-        .current_dir(&fixture.repo)
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "worktree",
-            "add",
-            "--detach",
-        ])
-        .arg(&worktree)
-        .output()
-        .expect("fixture linked worktree");
-    assert!(
-        linked.status.success(),
-        "{}",
-        String::from_utf8_lossy(&linked.stderr)
-    );
-    let worktree = worktree.canonicalize().expect("canonical worktree");
-    let relative = "Example report.txt";
-    let file = worktree.join(relative);
+    let saved_folder = fixture._directory.path().join("Other files");
+    let folder = saved_folder.join("notes");
+    fs::create_dir_all(&folder).expect("plain folder outside the project");
+    let folder = folder.canonicalize().expect("canonical editor directory");
+    let file = folder.join("Example report.txt");
     fs::write(&file, "one\ntwo\nthree\nfour\nfive\nsix\nseven\n").expect("file to open");
 
     let task = fixture.task(fixture.project(), "Find the file");
@@ -757,16 +748,32 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
         fixture.registered(&task.id, &session)
     });
     click(&ctx, &mut app, "Hide");
-    // The agent in the session reports the file through the daemon.
-    let ResponseBody::Mutation { .. } = fixture.request(Operation::ReportTask {
-        execution_id: session.clone(),
-        report: crate::core::task_report::Report::Output(crate::core::task_output::Output::File(
-            crate::core::task_output::FileOutput::discover(&file, NonZeroU32::new(7))
-                .expect("file output"),
-        )),
-    }) else {
-        panic!("expected the saved output report");
-    };
+    if legacy {
+        let directory =
+            crate::core::workspace::Identity::read(&saved_folder).expect("old directory");
+        let previous = serde_json::json!({
+            "kind":"file","worktree":directory,"path":"notes/Example report.txt","line":7,
+        });
+        rusqlite::Connection::open(fixture.paths.root.join("menda.db"))
+            .expect("fixture database")
+            .execute(
+                "INSERT INTO task_outputs(task_id,run_id,reported_at,output) VALUES(?1,?2,1,?3)",
+                rusqlite::params![task.id, session, previous.to_string()],
+            )
+            .expect("restore an old output from disk");
+    } else {
+        // The agent in the session reports a file from an unrelated folder.
+        let reply = fixture.request(Operation::ReportTask {
+            execution_id: session.clone(),
+            report: crate::core::task_report::Report::Output(
+                crate::core::task_output::Output::File(
+                    crate::core::task_output::FileOutput::discover(&file, NonZeroU32::new(7))
+                        .expect("file output"),
+                ),
+            ),
+        });
+        assert!(matches!(reply, ResponseBody::Mutation { .. }), "{reply:?}");
+    }
     let blocker = "Which format should I use?";
     let reply = fixture.request(Operation::ReportTask {
         execution_id: session,
@@ -781,19 +788,19 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     click(&ctx, &mut app, "Open in Neovim");
     wait_card(&ctx, &mut app, "Neovim · editor open");
     wait_for(&ctx, &mut app, "editor program started", |_| {
-        worktree.join(".fixture-editor-pid").exists()
+        folder.join(".fixture-editor-pid").exists()
     });
-    let argv = fs::read_to_string(worktree.join(".fixture-editor-argv")).expect("editor argv");
+    let argv = fs::read_to_string(folder.join(".fixture-editor-argv")).expect("editor argv");
     assert_eq!(
         argv.lines().collect::<Vec<_>>(),
         [
-            worktree.to_str().expect("UTF-8 fixture"),
+            folder.to_str().expect("UTF-8 fixture"),
             "+7",
             "--",
-            relative
+            file.to_str().expect("UTF-8 file path")
         ]
     );
-    let initial = fs::read_to_string(worktree.join(".fixture-editor-pid")).expect("editor PID");
+    let initial = fs::read_to_string(folder.join(".fixture-editor-pid")).expect("editor PID");
     let pid = Pid::from_raw(initial.trim().parse().expect("numeric PID")).expect("positive PID");
     assert!(test_kill_process(pid).is_ok(), "the fixture editor is open");
 
@@ -802,7 +809,7 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     click(&ctx, &mut app, "Show Neovim");
     wait_card(&ctx, &mut app, "Neovim · editor open");
     assert_eq!(
-        fs::read_to_string(worktree.join(".fixture-editor-pid")).expect("saved process"),
+        fs::read_to_string(folder.join(".fixture-editor-pid")).expect("saved process"),
         initial,
         "show the existing editor instead of starting a new one"
     );
@@ -812,14 +819,14 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
     let outside = fixture._directory.path().join("outside.txt");
     fs::write(&outside, "outside").expect("outside fixture");
     fs::remove_file(&file).expect("replace reported file");
-    std::os::unix::fs::symlink(outside, &file).expect("point reported path outside the worktree");
+    std::os::unix::fs::symlink(outside, &file).expect("retarget the saved path");
     wait_card(&ctx, &mut app, "Open in Neovim");
     click(&ctx, &mut app, "Open in Neovim");
     wait_card_matching(&ctx, &mut app, "visible stale path error", |text| {
         text.starts_with("Cannot open the reported file.")
     });
     assert_eq!(
-        fs::read_to_string(worktree.join(".fixture-editor-pid")).expect("saved process"),
+        fs::read_to_string(folder.join(".fixture-editor-pid")).expect("saved process"),
         initial,
         "the stale path did not start an editor"
     );

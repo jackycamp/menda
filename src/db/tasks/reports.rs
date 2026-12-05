@@ -4,6 +4,7 @@ use rusqlite::{Transaction, params};
 
 use super::{read_project, todo};
 use crate::core::execution::{Attention, Execution};
+use crate::core::task_output::Output;
 use crate::core::task_report::{Report, SavedStatus, Status, StepReport, WorkflowReport};
 use crate::db::feed::record_change;
 use crate::db::sessions::set_attention;
@@ -41,6 +42,13 @@ pub(in crate::db) fn record(
             "TaskStatusReported"
         }
         Report::Output(output) => {
+            let output = match output {
+                Output::File(file) => Output::File(
+                    file.into_canonical()
+                        .map_err(|error| Fault::new("validation", error.to_string()))?,
+                ),
+                other => other,
+            };
             task.latest_output_id = Some(super::outputs::append(transaction, run, &output, now)?);
             "TaskOutputReported"
         }

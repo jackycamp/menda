@@ -5,7 +5,6 @@ pub use app::map;
 mod cli;
 mod config;
 mod core;
-mod git_command;
 mod ipc;
 mod service;
 pub use ipc::VERSION as PROTOCOL_VERSION;

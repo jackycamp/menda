@@ -11,7 +11,8 @@ Menda runs the local service inside the desktop process. The service listens on
 or sending reports from a session. These commands do not start a service.
 
 A project uses an existing folder. New sessions start in that folder, even if
-it is not a Git repository or is inside one.
+it is not a Git repository or is inside one. A reported file can be anywhere on
+disk. Menda saves its absolute path and optional line number.
 
 Provider reports and hooks use the Unix socket directly. If a sandbox denies
 access, Menda cannot save those reports. Menda cannot offer Resume for a new

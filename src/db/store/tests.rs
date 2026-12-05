@@ -245,8 +245,7 @@ fn fresh_sessions_ignore_retired_ownership_and_use_the_registered_worktree() {
     );
     let output = FileOutput::discover(&original, None).expect("file output in a linked worktree");
     output.verify().expect("resolve the recorded file output");
-    assert_eq!(output.worktree.path, workspace);
-    assert_eq!(output.path, Path::new("reported.txt"));
+    assert_eq!(output.path(), workspace.join("reported.txt"));
     assert_eq!(
         std::fs::read_to_string(original).expect("retained source"),
         "local changes"

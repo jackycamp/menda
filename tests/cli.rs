@@ -296,7 +296,7 @@ fn config_validate_reports_path_and_line_without_starting_a_service() {
 #[test]
 fn task_output_rejects_invalid_references_without_creating_app_data() {
     let directory = tempfile::tempdir().expect("isolated HOME");
-    std::fs::write(directory.path().join("notes.txt"), "outside a worktree").expect("fixture file");
+    std::fs::write(directory.path().join("notes.txt"), "plain file").expect("fixture file");
     for args in [
         vec!["pr", "file:///tmp/unsafe"],
         vec!["pr", "https://user:secret@example.test/repo/pull/1"],
@@ -304,14 +304,14 @@ fn task_output_rejects_invalid_references_without_creating_app_data() {
         vec!["file", "notes.txt", "0"],
         vec!["file", "notes.txt", "+2"],
         vec!["file", "notes.txt", "4294967296"],
-        vec!["file", "notes.txt"],
+        vec!["file", "."],
         vec!["file", "missing.txt", "2"],
         vec!["branch", " \n "],
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_menda"))
             .current_dir(directory.path())
             .env("HOME", directory.path())
-            .env_remove("MENDA_SOCKET")
+            .env("MENDA_SOCKET", directory.path().join("missing.sock"))
             .env("MENDA_EXECUTION_ID", "01900000-0000-7000-8000-000000000002")
             .args(["task", "output"])
             .args(&args)
@@ -319,6 +319,10 @@ fn task_output_rejects_invalid_references_without_creating_app_data() {
             .expect("run output report command");
         assert!(!result.status.success(), "{args:?}");
         assert!(result.stdout.is_empty(), "{args:?}");
+        assert!(
+            !String::from_utf8_lossy(&result.stderr).contains("Menda desktop is unavailable"),
+            "{args:?} reached report delivery"
+        );
     }
     assert!(!directory.path().join(".menda").exists());
 }

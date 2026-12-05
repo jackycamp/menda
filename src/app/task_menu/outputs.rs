@@ -171,12 +171,16 @@ fn show_output(
                 ui.label(url);
             }
             Output::File(file) => {
-                let title = file.line.map_or_else(
-                    || file.path.display().to_string(),
-                    |line| format!("{}:{line}", file.path.display()),
-                );
+                let path = file.path();
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                let title = file
+                    .line
+                    .map_or_else(|| name.to_string(), |line| format!("{name}:{line}"));
                 ui.label(format!("File · {title}"))
-                    .on_hover_text(file.worktree.path.display().to_string());
+                    .on_hover_text(path.display().to_string());
                 if ui.small_button("Open in Neovim").clicked() {
                     terminals.open_file(ui.ctx(), task_id, saved.id, paths, title);
                 }
