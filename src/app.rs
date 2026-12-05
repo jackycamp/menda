@@ -318,5 +318,9 @@ impl eframe::App for NativeApp<'_> {
     }
 }
 
+// Generous because PTY and window tests share the CPU with the whole suite.
+#[cfg(test)]
+const TEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[cfg(test)]
 mod tests;
