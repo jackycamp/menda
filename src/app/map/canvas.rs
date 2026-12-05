@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 
 use super::scene::{Status, World};
-use crate::app::activity::{Activity, RunAppearance};
+use crate::app::task_feed::{Activity, RunAppearance};
 use crate::core::layout::{HexCell, neighbors};
 
 #[path = "minimap.rs"]

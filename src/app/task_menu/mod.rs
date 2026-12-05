@@ -1,7 +1,7 @@
 //! Tabs for the selected task: launchers, sessions and plan, outputs, and deletion.
 
+mod outputs;
 mod plan;
-mod reported;
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -80,18 +80,18 @@ impl Tab {
 }
 
 #[derive(Default)]
-pub(super) struct Card {
+pub(super) struct Menu {
     errors: HashMap<String, String>,
     state: Option<(String, State)>,
     command: Option<Command>,
-    reported: Option<reported::Results>,
+    reported: Option<outputs::Results>,
     plan: plan::Section,
     confirm_delete: Option<String>,
     /// Keyed by task ID, so another task starts on Overview.
     tab: Option<(String, Tab)>,
 }
 
-impl Card {
+impl Menu {
     pub fn sync(&mut self) -> Option<String> {
         let command = self.command.as_ref()?;
         let reply = match command.reply.try_recv() {
@@ -290,13 +290,13 @@ fn monitoring(
 fn outputs(
     ui: &mut Ui,
     task: &Selected<'_>,
-    reported: &mut Option<reported::Results>,
+    reported: &mut Option<outputs::Results>,
     terminals: &mut Sessions,
 ) {
     let editors = terminals.editor_buttons(ui, task.id);
     if let Some(latest_output) = task.state.and_then(|state| state.latest_output_id) {
         reported
-            .get_or_insert_with(|| reported::Results::new(task.id.to_owned()))
+            .get_or_insert_with(|| outputs::Results::new(task.id.to_owned()))
             .show(ui, latest_output, task.paths, terminals);
     } else if !editors {
         ui.label("No outputs yet.");

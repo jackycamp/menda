@@ -1,13 +1,13 @@
 //! The native Surveyor window and its map panels.
 
-mod activity;
 mod agents;
-mod creation;
 mod executable;
 mod hex_button;
 pub mod map;
+mod map_forms;
 mod plan_graph;
-mod run_card;
+mod task_feed;
+mod task_menu;
 mod terminal;
 
 use std::path::PathBuf;
@@ -15,9 +15,9 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use eframe::egui::{Context as UiContext, CursorIcon, Sense, Ui};
 
-use self::activity::Feed;
-use self::creation::{Draft, Form, Saved, name_text};
 use self::map::{Map, Selection, World, run_window, task_panel, terminal_panel};
+use self::map_forms::{Draft, Form, Saved, name_text};
+use self::task_feed::Feed;
 use self::terminal::Sessions;
 use crate::core::layout::{HexCell, in_bounds};
 use crate::ipc::{Operation, ResponseBody, client};
@@ -90,7 +90,7 @@ struct App {
     map: Map,
     saved: SavedMap,
     terminals: Sessions,
-    runs: run_card::Card,
+    task_menu: task_menu::Menu,
 }
 
 impl App {
@@ -99,7 +99,7 @@ impl App {
             map,
             saved,
             terminals: Sessions::default(),
-            runs: run_card::Card::default(),
+            task_menu: task_menu::Menu::default(),
         }
     }
 
@@ -150,7 +150,7 @@ impl App {
                 }
                 if let Some(id) = &task.id {
                     ui.add_enabled_ui(!editing && rename.is_none(), |ui| {
-                        self.runs.show(
+                        self.task_menu.show(
                             ui,
                             (id, &task.title),
                             state,
@@ -181,7 +181,7 @@ impl App {
         }
         let confirmed = self.saved.feed.sync(&mut self.map.world);
         // The feed can remove the deleted task before its reply arrives.
-        if let Some(deleted) = self.runs.sync()
+        if let Some(deleted) = self.task_menu.sync()
             && self
                 .map
                 .selected_task_id()
@@ -222,7 +222,7 @@ impl App {
         }
         let selected_task = self.map.selected_task_id();
         if selected_task.is_none() {
-            self.runs.deselect();
+            self.task_menu.deselect();
         }
         self.terminals.sync(ctx, selected_task, |id| {
             self.map

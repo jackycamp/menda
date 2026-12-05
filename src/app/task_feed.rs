@@ -14,7 +14,7 @@ use crate::ipc::{Cursor, ResponseBody, Todo, client};
 use crate::paths::AppPaths;
 
 use super::map::{Status, World};
-use super::run_card;
+use super::task_menu;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Activity {
@@ -92,7 +92,7 @@ impl Activity {
 struct SavedState {
     title: String,
     activity: Activity,
-    run: run_card::State,
+    run: task_menu::State,
 }
 
 struct Statuses {
@@ -137,7 +137,7 @@ impl Feed {
         self.pending_creates.insert(id, cursor);
     }
 
-    pub fn run_state(&self, id: &str) -> Option<run_card::State> {
+    pub fn run_state(&self, id: &str) -> Option<task_menu::State> {
         self.updates
             .borrow()
             .as_ref()?
@@ -242,7 +242,7 @@ async fn subscribe(
 
 fn project_status(task: Todo) -> (String, SavedState) {
     let activity = Activity::saved(&task);
-    let run = run_card::State::saved(&task);
+    let run = task_menu::State::saved(&task);
     (
         task.id,
         SavedState {

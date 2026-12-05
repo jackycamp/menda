@@ -8,7 +8,7 @@ use anyhow::{Result, ensure};
 use crate::core::layout::{HexCell, Placement, in_bounds, neighbors, reserve_owner};
 use crate::ipc::{Project, Todo};
 
-use crate::app::activity::Activity;
+use crate::app::task_feed::Activity;
 
 /// The status shown on a map task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -678,8 +678,10 @@ fn reported_file_opens_and_returns_to_its_own_neovim_terminal() {
     use std::process::Command;
 
     const PROBE: &str = "MENDA_TEST_REPORTED_FILE_PTY";
-    const TEST: &str =
-        "app::tests::terminal_tests::reported_file_opens_and_returns_to_its_own_neovim_terminal";
+    const TEST: &str = concat!(
+        module_path!(),
+        "::reported_file_opens_and_returns_to_its_own_neovim_terminal"
+    );
     if std::env::var_os(PROBE).is_none() {
         let dir = tempfile::tempdir().expect("isolated executable directory");
         let editor = dir.path().join("nvim");
@@ -703,7 +705,10 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
         let result = Command::new(std::env::current_exe().expect("current test executable"))
             .env(PROBE, "1")
             .env("PATH", path)
-            .args(["--exact", TEST])
+            .args([
+                "--exact",
+                TEST.split_once("::").expect("crate-qualified test name").1,
+            ])
             .output()
             .expect("run isolated terminal fixture");
         let output = String::from_utf8_lossy(&result.stdout);

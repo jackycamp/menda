@@ -37,13 +37,13 @@ impl Client {
     }
 }
 
-pub struct Daemon {
+pub struct ServiceFixture {
     pub directory: tempfile::TempDir,
     service: Option<LocalService>,
     crash_worker: Option<Child>,
 }
 
-impl Daemon {
+impl ServiceFixture {
     pub fn new() -> Self {
         let directory = tempfile::Builder::new()
             .prefix("menda-")
@@ -170,7 +170,7 @@ impl Daemon {
     }
 }
 
-impl Drop for Daemon {
+impl Drop for ServiceFixture {
     fn drop(&mut self) {
         if let Some(service) = self.service.take() {
             let _ = service.stop();
@@ -247,7 +247,7 @@ pub fn request(kind: &str, id: &str) -> Value {
     json!({"version":PROTOCOL_VERSION,"request_id":id,"kind":kind})
 }
 
-pub fn create(daemon: &Daemon, id: &str) -> Value {
+pub fn create(daemon: &ServiceFixture, id: &str) -> Value {
     json!({"version":PROTOCOL_VERSION,"request_id":id,"kind":"create_todo","draft": {
         "repo_path":daemon.repo_path(), "title":"Greeting", "objective":"Add a greeting and a test", "acceptance":"Tests pass"
     }})

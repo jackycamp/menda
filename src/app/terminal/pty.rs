@@ -27,11 +27,9 @@ const ANSI: [u32; 16] = [
 ];
 
 #[cfg(test)]
-#[path = "interaction_tests.rs"]
 mod interaction_tests;
 
 #[cfg(test)]
-#[path = "selection_tests.rs"]
 mod selection_tests;
 
 #[derive(Clone)]

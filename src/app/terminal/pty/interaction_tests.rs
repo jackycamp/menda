@@ -228,10 +228,14 @@ fn a_mouse_aware_child_receives_wheel_reports_instead_of_history_keys() {
     );
     assert_eq!(terminal.grid.lock().grid().display_offset(), 0);
     frame(&ctx, &mut terminal, wheel(-32.0, Modifiers::NONE));
+    // Wait for a marker queued after all normal wheel reports, rather than
+    // sampling while the child is still writing those reports byte by byte.
+    terminal.write(b"BEFORE".to_vec());
     wait_for(&mut terminal, |_| {
-        fs::read_to_string(&input).is_ok_and(|bytes| bytes.contains("\x1b[<65;"))
+        fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"BEFORE"))
     });
     let before_shift = fs::read(&input).expect("mouse reports");
+    assert!(before_shift.windows(6).any(|bytes| bytes == b"\x1b[<65;"));
     frame(&ctx, &mut terminal, wheel(64.0, Modifiers::SHIFT));
     // An input marker travels behind any incorrectly forwarded Shift+wheel bytes.
     terminal.write(b"MARKER".to_vec());

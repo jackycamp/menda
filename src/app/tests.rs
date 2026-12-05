@@ -9,7 +9,7 @@ use eframe::egui::{
     WidgetType, vec2,
 };
 
-use super::activity::Activity;
+use super::task_feed::Activity;
 use super::*;
 
 fn map_fixture(directory: &tempfile::TempDir) -> App {
@@ -1380,5 +1380,4 @@ fn task_menu_deletes_a_task_or_all_of_its_data() {
     daemon.stop().expect("stop isolated local service");
 }
 
-#[path = "terminal/integration_tests.rs"]
-mod terminal_tests;
+mod terminal;

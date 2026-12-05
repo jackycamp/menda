@@ -4,13 +4,15 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
-use super::support::{Daemon, PROTOCOL_VERSION, create, frontend_stdout, request, service_child};
+use super::support::{
+    PROTOCOL_VERSION, ServiceFixture, create, frontend_stdout, request, service_child,
+};
 use fs2::FileExt;
 use serde_json::{Value, json};
 
 #[test]
 fn todo_survives_disconnect_restart_and_duplicate_retry_without_execution() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let first = daemon.client().call(&create(&daemon, "save-1"));
     assert_eq!(first["kind"], "mutation");
@@ -45,7 +47,7 @@ fn todo_survives_disconnect_restart_and_duplicate_retry_without_execution() {
 
 #[test]
 fn territory_task_creation_keeps_generated_and_explicit_titles_at_the_requested_hexes() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let mut client = daemon.client();
     assert_eq!(
@@ -147,7 +149,7 @@ fn territory_task_creation_keeps_generated_and_explicit_titles_at_the_requested_
 
 #[test]
 fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let mut subscriber = daemon.client();
     let initial = subscriber.call(
@@ -186,7 +188,7 @@ fn live_subscription_and_reconnect_replay_ordered_changes_without_gaps() {
 
 #[test]
 fn ipc_works_without_a_display() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let output = daemon
         .cli(&request("ping", "without-display"))
@@ -211,7 +213,7 @@ fn ipc_works_without_a_display() {
 
 #[test]
 fn concurrent_clients_have_one_authoritative_service() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let clients: Vec<_> = (0..8)
         .map(|i| daemon.cli(&request("ping", &format!("ping-{i}"))))
@@ -267,7 +269,7 @@ fn concurrent_clients_have_one_authoritative_service() {
 
 #[test]
 fn retired_ipc_shutdown_does_not_stop_the_desktop_service() {
-    let mut fixture = Daemon::new();
+    let mut fixture = ServiceFixture::new();
     fixture.start();
     let mut client = fixture.client();
     let reply = client.call(&request("shutdown", "do-not-stop"));
@@ -281,7 +283,7 @@ fn retired_ipc_shutdown_does_not_stop_the_desktop_service() {
 
 #[test]
 fn legacy_owner_fences_startup_before_database_and_socket_changes() {
-    let mut fixture = Daemon::new();
+    let mut fixture = ServiceFixture::new();
     let paths = fixture.paths();
     let lock = paths.root.join("run/mendad.lock");
     let legacy_lock = crate::paths::private_file(&lock).expect("open the legacy lock file");
@@ -313,7 +315,7 @@ fn legacy_owner_fences_startup_before_database_and_socket_changes() {
 
 #[test]
 fn protocol_errors_bad_frames_and_stale_edits_do_not_mutate_state() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let mut client = daemon.client();
     let mut bad_version = create(&daemon, "bad-version");
@@ -354,7 +356,7 @@ fn protocol_errors_bad_frames_and_stale_edits_do_not_mutate_state() {
 
 #[test]
 fn stale_socket_is_replaced_only_after_ownership_and_permissions_are_private() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     fs::create_dir(daemon.directory.path().join("run")).expect("run dir");
     fs::set_permissions(
         daemon.directory.path().join("run"),
@@ -409,7 +411,7 @@ fn stale_socket_is_replaced_only_after_ownership_and_permissions_are_private() {
 
 #[test]
 fn database_write_wait_does_not_block_async_ping_service() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     daemon.client().call(&request("ping", "ready"));
     let external = rusqlite::Connection::open(daemon.directory.path().join("menda.db"))
@@ -443,7 +445,7 @@ fn database_write_wait_does_not_block_async_ping_service() {
 fn sqlite_liveness_fault_keeps_the_same_listener_and_recovers() {
     use std::process::{Command, Stdio};
 
-    let mut fixture = Daemon::new();
+    let mut fixture = ServiceFixture::new();
     let log = fixture.directory.path().join("liveness.log");
     fixture.start_worker_with_stderr(Stdio::from(
         fs::File::create(&log).expect("create test log"),
@@ -526,7 +528,7 @@ fn sqlite_liveness_fault_keeps_the_same_listener_and_recovers() {
 
 #[test]
 fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
-    let daemon = Daemon::new();
+    let daemon = ServiceFixture::new();
     let run = daemon.directory.path().join("run");
     fs::create_dir(&run).expect("run dir");
     fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).expect("private run dir");
@@ -573,7 +575,7 @@ fn incompatible_existing_daemon_is_reported_without_starting_another_writer() {
 
 #[test]
 fn disconnected_save_can_be_retried_without_duplicate_and_restart_after_crash_is_fenced() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start_crash_worker();
     let mut client = daemon.client();
     client.send(&create(&daemon, "lost-reply"));
@@ -593,7 +595,7 @@ fn disconnected_save_can_be_retried_without_duplicate_and_restart_after_crash_is
 
 #[test]
 fn restart_recovers_an_interactive_launch_whose_owner_crashed() {
-    let mut fixture = Daemon::new();
+    let mut fixture = ServiceFixture::new();
     fixture.start_crash_worker();
     let mut client = fixture.client();
     let owner = client.call(&request("ping", "owner"))["pid"].clone();
@@ -630,7 +632,7 @@ fn restart_recovers_an_interactive_launch_whose_owner_crashed() {
 #[test]
 fn insecure_directories_and_symlink_database_are_rejected_before_services_start() {
     for symlink_database in [false, true] {
-        let daemon = Daemon::new();
+        let daemon = ServiceFixture::new();
         if symlink_database {
             let outside = tempfile::NamedTempFile::new().expect("unrelated file");
             fs::write(outside.path(), b"untouched").expect("fixture content");
@@ -658,7 +660,7 @@ fn insecure_directories_and_symlink_database_are_rejected_before_services_start(
 
 #[test]
 fn repository_registration_resolves_aliases_and_defaults_without_execution_readiness() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     let config = daemon.directory.path().join("menda.conf");
     fs::write(&config,"default_base_branch current\nagent codex command /missing/codex\nagent claude command /missing/claude\nmax_process_retries 0\nstep_timeout_seconds 25\nunattended_execution yes\n").expect("fixture config");
     let repo = std::path::PathBuf::from(daemon.repo_path());
@@ -715,7 +717,7 @@ fn repository_registration_resolves_aliases_and_defaults_without_execution_readi
 
 #[test]
 fn deletion_is_broadcast_replayed_and_durable_with_stale_confirmation_protection() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let saved = daemon
         .client()
@@ -781,7 +783,7 @@ fn deletion_is_broadcast_replayed_and_durable_with_stale_confirmation_protection
 
 #[test]
 fn retired_routes_are_unavailable_without_affecting_desktop_snapshots() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     let mut client = daemon.client();
     let saved = client.call(&create(&daemon, "save"));

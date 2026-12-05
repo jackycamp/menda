@@ -5,19 +5,19 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use super::support::{Daemon, PROTOCOL_VERSION, frontend_child, frontend_stdout, request};
+use super::support::{PROTOCOL_VERSION, ServiceFixture, frontend_child, frontend_stdout, request};
 use serde_json::{Value, json};
 
 /// A run ID that no task owns.
 const FOREIGN_RUN: &str = "00000000-0000-0000-0000-000000000000";
 
-fn harness() -> Daemon {
-    let mut daemon = Daemon::new();
+fn harness() -> ServiceFixture {
+    let mut daemon = ServiceFixture::new();
     daemon.start();
     daemon
 }
 
-fn create(daemon: &Daemon, request_id: &str, hex: [i32; 2]) -> Value {
+fn create(daemon: &ServiceFixture, request_id: &str, hex: [i32; 2]) -> Value {
     let mut client = daemon.client();
     let project = client.call(&json!({"version":PROTOCOL_VERSION,"request_id":"project","kind":"register_project","repo_path":daemon.repo_path()}));
     assert_eq!(project["kind"], "project", "{project}");
@@ -29,7 +29,7 @@ fn create(daemon: &Daemon, request_id: &str, hex: [i32; 2]) -> Value {
     response["change"]["todo"].clone()
 }
 
-fn status(daemon: &Daemon, task: &Value) -> Value {
+fn status(daemon: &ServiceFixture, task: &Value) -> Value {
     let response = daemon.client().call(
         &json!({"version":PROTOCOL_VERSION,"request_id":"task","kind":"get_todo","id":task["id"]}),
     );
@@ -39,7 +39,7 @@ fn status(daemon: &Daemon, task: &Value) -> Value {
 
 /// Open a session the way the desktop does: record the launch, then register the process.
 /// The test process stands in for the terminal, so liveness checks keep the session active.
-fn open_session(daemon: &Daemon, task: &Value, provider: &str, key: &str) -> String {
+fn open_session(daemon: &ServiceFixture, task: &Value, provider: &str, key: &str) -> String {
     let mut client = daemon.client();
     let launch = client.call(&json!({
         "version":PROTOCOL_VERSION,"kind":"start_interactive","request_id":format!("{key}-launch"),
@@ -58,7 +58,7 @@ fn open_session(daemon: &Daemon, task: &Value, provider: &str, key: &str) -> Str
     id
 }
 
-fn close_session(daemon: &Daemon, execution_id: &str, key: &str) {
+fn close_session(daemon: &ServiceFixture, execution_id: &str, key: &str) {
     let exited = daemon.client().call(&json!({
         "version":PROTOCOL_VERSION,"kind":"interactive_exited","request_id":format!("{key}-exited"),
         "execution_id":execution_id,"exit_code":0,
@@ -121,7 +121,7 @@ fn renaming_a_task_keeps_its_active_session_and_placement() {
 
 /// Run `menda task …` as an agent inside the session would.
 fn report_in(
-    daemon: &Daemon,
+    daemon: &ServiceFixture,
     execution_id: &str,
     args: &[&str],
     document: &str,
@@ -148,7 +148,7 @@ fn report_in(
     child.wait_with_output().expect("finish the report CLI")
 }
 
-fn report(daemon: &Daemon, execution_id: &str, args: &[&str]) {
+fn report(daemon: &ServiceFixture, execution_id: &str, args: &[&str]) {
     let output = report_in(daemon, execution_id, args, "", None);
     assert!(
         output.status.success(),
@@ -169,7 +169,7 @@ fn rejected(output: &Output, case: &str) {
     );
 }
 
-fn set_workflow(daemon: &Daemon, execution_id: &str, plan: &Value) {
+fn set_workflow(daemon: &ServiceFixture, execution_id: &str, plan: &Value) {
     let output = report_in(
         daemon,
         execution_id,
@@ -461,7 +461,7 @@ fn workflow_reports_keep_revisions_session_history_and_results_without_schedulin
     let initial = subscriber
         .call(&json!({"version":PROTOCOL_VERSION,"request_id":"workflow-feed","kind":"subscribe"}));
     assert_eq!(initial["kind"], "snapshot");
-    let read_workflows = |daemon: &Daemon, task: &Value, before: Value| {
+    let read_workflows = |daemon: &ServiceFixture, task: &Value, before: Value| {
         let response = daemon.client().call(&json!({
             "version":PROTOCOL_VERSION,"request_id":"plans","kind":"get_task_workflows",
             "id":task["id"],"before":before,
@@ -469,7 +469,7 @@ fn workflow_reports_keep_revisions_session_history_and_results_without_schedulin
         assert_eq!(response["kind"], "task_workflows", "{response}");
         response
     };
-    let read_execution = |daemon: &Daemon, execution_id: &str| {
+    let read_execution = |daemon: &ServiceFixture, execution_id: &str| {
         let response = daemon.client().call(&json!({
             "version":PROTOCOL_VERSION,"request_id":"execution","kind":"get_execution",
             "id":task["id"],"execution_id":execution_id,
@@ -673,7 +673,7 @@ fn reported_steps_follow_the_task_across_plan_revisions() {
 
 #[test]
 fn session_history_is_paged_and_exact_records_stay_readable() {
-    let mut daemon = Daemon::new();
+    let mut daemon = ServiceFixture::new();
     // A long provider path makes each saved session large, so a few sessions fill a page.
     let command = format!("/{}", "long-provider-path/".repeat(1500));
     fs::write(

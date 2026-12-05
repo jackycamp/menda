@@ -122,5 +122,4 @@ fn capture(mut command: Command) -> Result<Vec<u8>, Fault> {
 }
 
 #[cfg(test)]
-#[path = "git_command_tests.rs"]
 mod tests;
