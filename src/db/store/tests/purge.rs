@@ -5,7 +5,7 @@ use super::support::{
     count, created_task, deletable_task, delete, draft, execution, finished, git_state,
     insert_execution, request, seed_retired_ownership,
 };
-use crate::core::execution::Phase;
+use crate::core::exec::Phase;
 use crate::db::store::Store;
 use crate::ipc::{Operation, Request, ResponseBody, Task, TaskDraft};
 

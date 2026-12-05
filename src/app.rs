@@ -22,7 +22,7 @@ use self::task_feed::Feed;
 use self::terminal::Sessions;
 use self::window::run_window;
 use crate::app_data::AppData;
-use crate::core::layout::{HexCell, in_bounds};
+use crate::core::geom::{HexCell, in_bounds};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 

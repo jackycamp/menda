@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::params;
 use tempfile::TempDir;
 
-use crate::core::execution::{Execution, Phase, Spec};
+use crate::core::exec::{Execution, Phase, Spec};
 use crate::db::store::Store;
 use crate::ipc::{Operation, Request, ResponseBody, Task, TaskDraft, VERSION};
 

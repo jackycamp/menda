@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use eframe::egui::{self, Ui};
 
 use crate::app_data::AppData;
-use crate::core::task_output::{Output, SavedOutput};
+use crate::core::task::output::{Output, SavedOutput};
 use crate::ipc::{Operation, ResponseBody, client};
 
 use super::Sessions;

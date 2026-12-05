@@ -1,5 +1,5 @@
 use crate::app_data::AppData;
-use crate::core::settings::Provider;
+use crate::core::agent::Provider;
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::io::Write;

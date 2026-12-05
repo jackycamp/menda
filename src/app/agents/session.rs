@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use super::reporting::{ReportTicket, Reporter};
 use crate::app::executable::{ProcessCommand, find_executable};
 use crate::app_data::AppData;
-use crate::core::settings::Provider;
+use crate::core::agent::Provider;
 use crate::ipc::{Operation, ResponseBody, client};
 
 impl InteractiveSession {
@@ -112,11 +112,11 @@ impl InteractiveSession {
     pub(crate) fn environment(&self) -> Result<[(String, String); 2]> {
         Ok([
             (
-                crate::core::task_report::EXECUTION_ID_ENV.into(),
+                crate::core::task::report::EXECUTION_ID_ENV.into(),
                 self.id.clone(),
             ),
             (
-                crate::core::task_report::SOCKET_ENV.into(),
+                crate::core::task::report::SOCKET_ENV.into(),
                 self.app_data
                     .socket()
                     .to_str()
@@ -130,7 +130,7 @@ impl InteractiveSession {
         self.reports.send(Operation::SessionEvent {
             provider_session_id: None,
             execution_id: self.id.clone(),
-            state: Some(crate::core::execution::Attention::Working),
+            state: Some(crate::core::exec::Attention::Working),
             observed_at: Some(observed_at),
         });
     }

@@ -1,10 +1,12 @@
+//! Branch, PR, and file outputs; PR URL parsing.
+
 use std::num::NonZeroU32;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::workspace::Identity;
+use crate::core::exec::WorkspaceIdentity;
 
 const MAX_VALUE: usize = 2048;
 const MAX_PATH: usize = 4096;
@@ -55,7 +57,7 @@ impl Output {
 pub(crate) struct FileOutput {
     // Old reports and old clients used a path relative to a saved directory.
     #[serde(default, rename = "worktree", skip_serializing_if = "Option::is_none")]
-    legacy_directory: Option<Identity>,
+    legacy_directory: Option<WorkspaceIdentity>,
     path: PathBuf,
     pub(crate) line: Option<NonZeroU32>,
 }
@@ -202,7 +204,7 @@ mod tests {
         std::fs::create_dir_all(folder.join("notes")).expect("original folder");
         let file = folder.join("notes/file.txt");
         std::fs::write(&file, "saved output").expect("fixture file");
-        let directory = Identity::read(&folder).expect("older directory identity");
+        let directory = WorkspaceIdentity::read(&folder).expect("older directory identity");
         let old = format!(
             r#"{{"worktree":{},"path":"notes//./file.txt","line":null}}"#,
             serde_json::to_string(&directory).unwrap()

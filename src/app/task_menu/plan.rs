@@ -1,6 +1,6 @@
 use crate::app::plan_graph::{graph, layout};
 use crate::app_data::AppData;
-use crate::core::task_plan::{Graph, StepState};
+use crate::core::task::plan::{Graph, StepState};
 use crate::ipc::{Operation, ResponseBody, client};
 use anyhow::{Result, bail};
 use eframe::egui::{self, Color32, CursorIcon, Response, Sense, Stroke, Ui, vec2};
@@ -261,7 +261,7 @@ fn load(ctx: egui::Context, id: String, app_data: AppData) -> Result<mpsc::Recei
 mod tests {
     use super::*;
     use crate::app::task_menu::panel::show as task_panel;
-    use crate::core::task_plan::{Plan, SavedPlan, Step};
+    use crate::core::task::plan::{Plan, SavedPlan, Step};
     use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 
     const LATEST: Markers = (1, None);

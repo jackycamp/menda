@@ -101,7 +101,7 @@ fn archived_ownership_is_opaque_in_snapshots_reads_replays_and_receipts() {
 
 #[test]
 fn fresh_sessions_ignore_retired_ownership_and_use_the_registered_worktree() {
-    use crate::core::{settings::Provider, task_output::FileOutput};
+    use crate::core::{agent::Provider, task::output::FileOutput};
 
     let directory = tempfile::tempdir().expect("temporary data");
     let mut task_draft = draft(directory.path());
@@ -342,7 +342,7 @@ fn stale_update_changes_neither_todo_nor_project_and_success_can_be_retried() {
         panic!("expected snapshot")
     };
     assert_eq!(cursor.sequence, 3);
-    let position = |target: crate::core::layout::Target| {
+    let position = |target: crate::core::geom::Target| {
         placements
             .iter()
             .find(|p| p.target == target)
@@ -350,10 +350,10 @@ fn stale_update_changes_neither_todo_nor_project_and_success_can_be_retried() {
             .hex
     };
     assert_eq!(
-        position(crate::core::layout::Target::Task {
+        position(crate::core::geom::Target::Task {
             id: todos[0].id.clone()
         }),
-        position(crate::core::layout::Target::Project {
+        position(crate::core::geom::Target::Project {
             id: todos[0].project_id.clone()
         })
     );

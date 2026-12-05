@@ -17,7 +17,7 @@ use self::pty::Terminal;
 use super::agents::{InteractiveSession, ReportDrain, ReportTicket};
 use super::executable::ProcessCommand;
 use crate::app_data::AppData;
-use crate::core::settings::Provider;
+use crate::core::agent::Provider;
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 

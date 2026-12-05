@@ -4,7 +4,7 @@ use std::process::Command;
 use rusqlite::params;
 
 use super::support::{created_task, draft, request};
-use crate::core::execution::Phase;
+use crate::core::exec::Phase;
 use crate::db::sessions;
 use crate::db::store::Store;
 use crate::db::tasks::todo;
@@ -36,7 +36,7 @@ fn legacy_run(store: &Store, task: &Task, lead: bool, phase: &str, pid: Option<u
         )
         .expect("project repository");
     let workspace =
-        crate::core::workspace::Identity::read(std::path::Path::new(&repo)).expect("workspace");
+        crate::core::exec::WorkspaceIdentity::read(std::path::Path::new(&repo)).expect("workspace");
     let mut record = serde_json::json!({
         "id": id, "workstream_id": task.id, "launch_token": "legacy-token",
         "fixture": !lead, "scenario": if lead { serde_json::Value::Null } else { "happy".into() },
@@ -85,7 +85,7 @@ fn an_interactive_session_does_not_write_retired_runner_fields() {
                 parent_execution_id: None,
                 owner_pid: std::process::id(),
                 id: task.id,
-                provider: crate::core::settings::Provider::Codex,
+                provider: crate::core::agent::Provider::Codex,
             },
         ))
         .expect("start interactive session")
@@ -151,7 +151,7 @@ fn restart_fences_a_running_legacy_run_without_signalling_its_recorded_process()
     );
     assert_eq!(
         recovered.sessions[0].attention,
-        crate::core::execution::Attention::Failed
+        crate::core::exec::Attention::Failed
     );
     assert!(
         unrelated.try_wait().expect("unrelated state").is_none(),
@@ -266,7 +266,7 @@ fn only_a_confirmed_stopped_legacy_session_offers_resume() {
         "{}",
         String::from_utf8_lossy(&git.stderr)
     );
-    let workspace = crate::core::workspace::Identity::read(&worktree).expect("saved workspace");
+    let workspace = crate::core::exec::WorkspaceIdentity::read(&worktree).expect("saved workspace");
     assert_ne!(workspace.path, repo.canonicalize().expect("project root"));
     store.connection.execute(
         "UPDATE executions SET record=json_set(record,'$.lead.workspace',json(?2),'$.spec.directory',?3) WHERE id=?1",
@@ -280,7 +280,7 @@ fn only_a_confirmed_stopped_legacy_session_offers_resume() {
                 parent_execution_id: Some(stopped.clone()),
                 owner_pid: std::process::id(),
                 id: task.id.clone(),
-                provider: crate::core::settings::Provider::Codex,
+                provider: crate::core::agent::Provider::Codex,
             },
         )
     };
@@ -343,7 +343,7 @@ fn only_a_confirmed_stopped_legacy_session_offers_resume() {
                     parent_execution_id: Some(unconfirmed),
                     owner_pid: std::process::id(),
                     id: task.id.clone(),
-                    provider: crate::core::settings::Provider::Codex,
+                    provider: crate::core::agent::Provider::Codex,
                 },
             ))
             .expect_err("the daemon refuses an unconfirmed stop")

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::app::executable::{ProcessCommand, find_executable};
 use crate::app_data::AppData;
-use crate::core::task_output::{FileOutput, Output};
+use crate::core::task::output::{FileOutput, Output};
 use crate::ipc::{Operation, ResponseBody, client};
 
 pub(super) fn prepare(id: String, output_id: i64, app_data: &AppData) -> Result<ProcessCommand> {
@@ -63,7 +63,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
-    use crate::core::workspace::Identity;
+    use crate::core::exec::WorkspaceIdentity;
 
     fn nvim() -> Result<PathBuf> {
         Ok(PathBuf::from("/fixture/bin/nvim"))
@@ -94,7 +94,7 @@ mod tests {
         fs::create_dir(folder.join("notes")).expect("fixture subfolder");
         let file = folder.join("notes/file.txt");
         fs::write(&file, "notes").expect("fixture file");
-        let saved = Identity::read(&folder).expect("saved folder identity");
+        let saved = WorkspaceIdentity::read(&folder).expect("saved folder identity");
         let output: FileOutput = serde_json::from_value(serde_json::json!({
             "worktree": saved,
             "path": "notes/file.txt",

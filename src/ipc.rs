@@ -6,8 +6,8 @@ pub(crate) mod framing;
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) use crate::core::models::TaskStatus;
-pub(crate) use crate::core::models::{Project, Task, TaskDraft};
+pub(crate) use crate::core::project::Project;
+pub(crate) use crate::core::task::{Task, TaskDraft, TaskStatus};
 pub(crate) use client::command;
 pub(crate) use framing::{read_frame, write_response};
 
@@ -44,7 +44,7 @@ pub(crate) struct Event {
 #[serde(untagged)]
 pub(crate) enum EventPayload {
     Layout {
-        placement: crate::core::layout::Placement,
+        placement: crate::core::geom::Placement,
     },
     Deleted {
         deleted_todo_id: String,
@@ -60,7 +60,7 @@ pub(crate) enum EventPayload {
 pub(crate) enum Operation {
     ReportTask {
         execution_id: String,
-        report: crate::core::task_report::Report,
+        report: crate::core::task::report::Report,
     },
     SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,7 +68,7 @@ pub(crate) enum Operation {
         #[serde(default)]
         observed_at: Option<i64>,
         execution_id: String,
-        state: Option<crate::core::execution::Attention>,
+        state: Option<crate::core::exec::Attention>,
     },
     InteractiveStarted {
         execution_id: String,
@@ -83,7 +83,7 @@ pub(crate) enum Operation {
         parent_execution_id: Option<String>,
         owner_pid: u32,
         id: String,
-        provider: crate::core::settings::Provider,
+        provider: crate::core::agent::Provider,
     },
     GetLayout,
     GetExecutions {
@@ -118,7 +118,7 @@ pub(crate) enum Operation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        hex: Option<crate::core::layout::HexCell>,
+        hex: Option<crate::core::geom::HexCell>,
     },
     Ping,
     CreateTodo {
@@ -131,7 +131,7 @@ pub(crate) enum Operation {
         #[serde(default)]
         objective: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        hex: Option<crate::core::layout::HexCell>,
+        hex: Option<crate::core::geom::HexCell>,
     },
     DeleteTodo {
         id: String,
@@ -237,39 +237,39 @@ impl Response {
 pub(crate) enum ResponseBody {
     SessionEventIgnored,
     InteractiveLaunch {
-        provider: crate::core::settings::Provider,
+        provider: crate::core::agent::Provider,
         execution_id: String,
         session_id: Option<String>,
         directory: std::path::PathBuf,
         command: std::path::PathBuf,
     },
     Placements {
-        placements: Vec<crate::core::layout::Placement>,
+        placements: Vec<crate::core::geom::Placement>,
     },
     TaskOutputs {
-        outputs: Vec<crate::core::task_output::SavedOutput>,
+        outputs: Vec<crate::core::task::output::SavedOutput>,
         next: Option<i64>,
     },
     TaskOutput {
-        output: crate::core::task_output::SavedOutput,
+        output: crate::core::task::output::SavedOutput,
     },
     TaskPlan {
-        graph: Option<crate::core::task_plan::Graph>,
+        graph: Option<crate::core::task::plan::Graph>,
     },
     TaskWorkflows {
-        workflows: Vec<crate::core::task_plan::SavedPlan>,
+        workflows: Vec<crate::core::task::plan::SavedPlan>,
         next: Option<i64>,
     },
     Executions {
         id: String,
         #[serde(serialize_with = "compat::executions")]
-        executions: Vec<crate::core::execution::Execution>,
+        executions: Vec<crate::core::exec::Execution>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<String>,
     },
     Execution {
         #[serde(serialize_with = "compat::execution")]
-        execution: Box<crate::core::execution::Execution>,
+        execution: Box<crate::core::exec::Execution>,
     },
     Deleted {
         deleted_todo_id: String,
@@ -306,7 +306,7 @@ pub(crate) enum ResponseBody {
         projects: Vec<Project>,
     },
     Snapshot {
-        placements: Vec<crate::core::layout::Placement>,
+        placements: Vec<crate::core::geom::Placement>,
         projects: Vec<Project>,
         todos: Vec<Task>,
         cursor: Cursor,

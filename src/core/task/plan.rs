@@ -1,3 +1,5 @@
+//! Plan steps and step state.
+
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, bail, ensure};

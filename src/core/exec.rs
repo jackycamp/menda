@@ -1,5 +1,9 @@
+//! One agent run: spec, phase, kind, process identity, workspace identity.
+
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Spec {
@@ -99,7 +103,7 @@ pub(crate) struct SessionStatus {
     pub(crate) resumable: bool,
     pub(crate) id: String,
     kind: Kind,
-    pub(crate) provider: super::settings::Provider,
+    pub(crate) provider: super::agent::Provider,
     pub(crate) attention: Attention,
     pub(crate) active: bool,
 }
@@ -110,8 +114,8 @@ impl Execution {
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct ProviderSession {
-    pub(crate) provider: super::settings::Provider,
-    pub(crate) workspace: super::workspace::Identity,
+    pub(crate) provider: super::agent::Provider,
+    pub(crate) workspace: WorkspaceIdentity,
     pub(crate) session_id: Option<String>,
 }
 
@@ -137,4 +141,27 @@ pub(crate) struct Execution {
     pub(crate) cancellation_requested: Option<bool>,
     pub(crate) intended_at: i64,
     pub(crate) finished_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct WorkspaceIdentity {
+    pub(crate) path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl WorkspaceIdentity {
+    pub(crate) fn matches_directory(&self) -> bool {
+        self.path.is_dir() && Self::read(&self.path).is_ok_and(|found| found == *self)
+    }
+
+    pub(crate) fn read(path: &Path) -> std::io::Result<Self> {
+        let path = path.canonicalize()?;
+        let metadata = path.metadata()?;
+        Ok(Self {
+            path,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
 }

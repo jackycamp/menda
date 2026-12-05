@@ -1,6 +1,6 @@
 pub(super) mod hex;
 
-use crate::core::layout::{Placement, Target};
+use crate::core::geom::{Placement, Target};
 use crate::ipc::Fault;
 use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
@@ -26,7 +26,7 @@ pub(super) fn list(connection: &Connection) -> Result<Vec<Placement>, Fault> {
 fn read_hex(
     row: &rusqlite::Row<'_>,
     index: usize,
-) -> rusqlite::Result<Option<crate::core::layout::HexCell>> {
+) -> rusqlite::Result<Option<crate::core::geom::HexCell>> {
     Ok(row.get::<_, Option<i32>>(index)?.zip(row.get(index + 1)?))
 }
 

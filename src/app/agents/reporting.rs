@@ -192,7 +192,7 @@ mod tests {
             push(Operation::SessionEvent {
                 execution_id: "run".into(),
                 provider_session_id: None,
-                state: Some(crate::core::execution::Attention::Working),
+                state: Some(crate::core::exec::Attention::Working),
                 observed_at: Some(time),
             });
         }

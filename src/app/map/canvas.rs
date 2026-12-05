@@ -7,7 +7,7 @@ use eframe::egui::{
 use super::geometry::{CORNERS, ROOT_3, TILT, basis};
 use super::scene::{Status, World};
 use crate::app::task_feed::{Activity, RunAppearance};
-use crate::core::layout::{HexCell, neighbors};
+use crate::core::geom::{HexCell, neighbors};
 
 const LIFT: f32 = 0.23;
 const MIN_SCALE: f32 = 3.0;

@@ -10,7 +10,7 @@ use eframe::egui::{self, Ui};
 use egui_phosphor::regular;
 
 use crate::app_data::AppData;
-use crate::core::settings::Provider;
+use crate::core::agent::Provider;
 use crate::ipc::{Operation, ResponseBody, Task, client};
 
 use super::hex_button::hex_button;
@@ -21,7 +21,7 @@ pub(super) struct State {
     pub(super) revision: i64,
     latest_step_event_id: Option<i64>,
     latest_workflow_id: Option<i64>,
-    pub(super) sessions: Vec<crate::core::execution::SessionStatus>,
+    pub(super) sessions: Vec<crate::core::exec::SessionStatus>,
     latest_output_id: Option<i64>,
 }
 

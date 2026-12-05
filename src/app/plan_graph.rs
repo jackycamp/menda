@@ -1,4 +1,4 @@
-use crate::core::task_plan::{Plan, Step};
+use crate::core::task::plan::{Plan, Step};
 use eframe::egui::{
     Color32, CornerRadius, FontId, Galley, Painter, Rect, RichText, Sense, Shape, Stroke,
     StrokeKind, Ui, Vec2, epaint::CubicBezierShape, pos2, vec2,
@@ -59,7 +59,7 @@ pub(super) fn layout(steps: &[Step]) -> Vec<Vec<usize>> {
     }
     layers
 }
-use crate::core::task_plan::StepState;
+use crate::core::task::plan::StepState;
 const GOLD: Color32 = Color32::from_rgb(240, 187, 107);
 const GREEN: Color32 = Color32::from_rgb(46, 132, 75);
 const YELLOW: Color32 = Color32::from_rgb(214, 165, 52);

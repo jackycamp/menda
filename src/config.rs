@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use parser::parse;
 
-use crate::core::settings::Provider;
+use crate::core::agent::Provider;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct AgentCommand {

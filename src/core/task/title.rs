@@ -1,3 +1,5 @@
+//! Title rules.
+
 use uuid::Uuid;
 
 pub(crate) fn generate(seed: Uuid) -> String {

@@ -1,9 +1,9 @@
 use rusqlite::{Transaction, params};
 
 use super::{read_project, todo};
-use crate::core::execution::{Attention, Execution};
-use crate::core::task_output::Output;
-use crate::core::task_report::{Report, SavedStatus, Status, StepReport, WorkflowReport};
+use crate::core::exec::{Attention, Execution};
+use crate::core::task::output::Output;
+use crate::core::task::report::{Report, SavedStatus, Status, StepReport, WorkflowReport};
 use crate::db::clock::timestamp;
 use crate::db::feed::record_change;
 use crate::db::sessions::set_attention;

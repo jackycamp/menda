@@ -5,7 +5,7 @@ use eframe::egui::{self, Color32, Context, Frame, RichText, Ui};
 
 use super::canvas::{Camera, status_color};
 use super::scene::{MapTask, SceneTerritory, Territory, World};
-use crate::core::layout::HexCell;
+use crate::core::geom::HexCell;
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 

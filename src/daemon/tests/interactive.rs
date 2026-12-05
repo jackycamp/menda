@@ -518,7 +518,8 @@ fn an_old_file_report_is_accepted_and_saved_as_an_absolute_path() {
     let folder = fixture.directory.path().join("Previous folder");
     fs::create_dir(&folder).expect("folder");
     fs::write(folder.join("older.txt"), "reported from a v13 client").expect("file");
-    let workspace = crate::core::workspace::Identity::read(&folder).expect("directory identity");
+    let workspace =
+        crate::core::exec::WorkspaceIdentity::read(&folder).expect("directory identity");
     let mut client = fixture.client();
     let mut old = request("report_task", "report-old");
     old["execution_id"] = json!(execution_id);

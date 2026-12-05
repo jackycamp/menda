@@ -1,6 +1,6 @@
 use eframe::egui::{Vec2, vec2};
 
-use crate::core::layout::HexCell;
+use crate::core::geom::HexCell;
 
 pub(crate) const TILT: f32 = 0.64;
 pub(super) const ROOT_3: f32 = 1.732_050_8;

@@ -6,8 +6,8 @@ use eframe::egui;
 use tokio::sync::watch;
 
 use crate::app_data::AppData;
-use crate::core::task_report::Status as ReportStatus;
-use crate::core::{execution, status::TaskStatus};
+use crate::core::task::report::Status as ReportStatus;
+use crate::core::{exec, task::TaskStatus};
 use crate::ipc::EventPayload;
 use crate::ipc::{Cursor, ResponseBody, Task, client};
 
@@ -35,7 +35,7 @@ impl Activity {
             activity.run = RunAppearance::Started;
         }
         if let Some(session) = task.sessions.first().filter(|s| s.active) {
-            use execution::Attention;
+            use exec::Attention;
             activity.kind = match session.attention {
                 Attention::Waiting => Status::Waiting,
                 Attention::Working => Status::Running,
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_lagging_status_snapshot_keeps_an_acknowledged_new_task() {
-        use crate::core::layout::{Placement, Target};
+        use crate::core::geom::{Placement, Target};
         use crate::ipc::Project;
 
         let project = Project {

@@ -4,8 +4,8 @@ mod workspace;
 use super::clock::timestamp;
 use super::feed::record_change;
 use super::tasks::{read_project, todo};
-use crate::core::execution::{Execution, Phase};
-use crate::core::models::TaskStatus;
+use crate::core::exec::{Execution, Phase};
+use crate::core::task::TaskStatus;
 use crate::ipc::{Change, Fault, ResponseBody};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -118,9 +118,9 @@ fn persist(
         ],
     )?;
     let attention = match execution.phase {
-        Phase::Finished { success: true, .. } => Some(crate::core::execution::Attention::Finished),
+        Phase::Finished { success: true, .. } => Some(crate::core::exec::Attention::Finished),
         Phase::Finished { .. } | Phase::Interrupted { .. } => {
-            Some(crate::core::execution::Attention::Failed)
+            Some(crate::core::exec::Attention::Failed)
         }
         _ => None,
     };
@@ -215,17 +215,17 @@ pub(super) fn fence_historical(
 pub(super) fn set_attention(
     tx: &Transaction,
     id: &str,
-    state: crate::core::execution::Attention,
+    state: crate::core::exec::Attention,
 ) -> Result<(), Fault> {
-    set_attention_at(tx, id, state, crate::core::execution::attention_time())
+    set_attention_at(tx, id, state, crate::core::exec::attention_time())
 }
 fn set_attention_at(
     tx: &Transaction,
     id: &str,
-    state: crate::core::execution::Attention,
+    state: crate::core::exec::Attention,
     observed_at: i64,
 ) -> Result<(), Fault> {
     tx.execute("UPDATE executions SET attention=?1,attention_observed_at=?3 WHERE id=?2 AND attention_observed_at<=?3",
-        params![state.as_str(),id,observed_at.min(crate::core::execution::attention_time())])?;
+        params![state.as_str(),id,observed_at.min(crate::core::exec::attention_time())])?;
     Ok(())
 }

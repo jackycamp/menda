@@ -1,3 +1,5 @@
+//! HexCell, territories, placement search (no SQL).
+
 use serde::{Deserialize, Serialize};
 
 /// Axial coordinates on the hex map.

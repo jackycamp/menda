@@ -6,8 +6,8 @@ use eframe::egui::{self, Color32, Context as UiContext, Ui};
 use uuid::Uuid;
 
 use crate::app_data::AppData;
-use crate::core::layout::HexCell;
-use crate::core::task_title;
+use crate::core::geom::HexCell;
+use crate::core::task::title;
 use crate::ipc::{Cursor, Operation, Project, Request, ResponseBody, Task, client};
 
 use super::runtime;
@@ -42,7 +42,7 @@ impl Draft {
     }
 
     pub(super) fn task(project_id: String, project_name: String, cell: HexCell) -> Self {
-        let default_title = task_title::generate(Uuid::new_v4());
+        let default_title = title::generate(Uuid::new_v4());
         Self::Task {
             project_id,
             project_name,

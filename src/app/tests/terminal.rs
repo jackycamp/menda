@@ -13,7 +13,7 @@ use super::support::{
 use crate::app::map::Map;
 use crate::app::{App, NativeApp, SavedMap, install_icon_font, load, runtime};
 use crate::app_data::AppData;
-use crate::core::settings::Provider;
+use crate::core::agent::Provider;
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 
@@ -254,7 +254,7 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     });
     assert_eq!(
         fixture.saved(&task.id).sessions[0].attention,
-        crate::core::execution::Attention::Working
+        crate::core::exec::Attention::Working
     );
     click(&ctx, &mut app, "Hide");
 
@@ -266,15 +266,9 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
     let sessions = fixture.saved(&task.id).sessions;
     assert_eq!(sessions.len(), 2);
     assert_eq!(sessions[0].provider, Provider::Claude);
-    assert_eq!(
-        sessions[0].attention,
-        crate::core::execution::Attention::Idle
-    );
+    assert_eq!(sessions[0].attention, crate::core::exec::Attention::Idle);
     assert_eq!(sessions[1].provider, Provider::Codex);
-    assert_eq!(
-        sessions[1].attention,
-        crate::core::execution::Attention::Working
-    );
+    assert_eq!(sessions[1].attention, crate::core::exec::Attention::Working);
     let claude = fixture.pid("claude-manual");
     assert_ne!(codex, claude);
     let workspace = fixture.repo.to_str().expect("fixture workspace");
@@ -345,7 +339,7 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
 
 #[test]
 fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
-    use crate::core::task_report::Status;
+    use crate::core::task::report::Status;
 
     let mut fixture = Fixture::new();
     let task = fixture.task(fixture.project(), "Save on quit");
@@ -418,7 +412,7 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
     assert_eq!(executions.len(), 2);
     assert!(executions.iter().all(|execution| matches!(
         execution.phase,
-        crate::core::execution::Phase::Finished { stopped: true, .. }
+        crate::core::exec::Phase::Finished { stopped: true, .. }
     )));
 }
 
@@ -427,7 +421,7 @@ fn a_task_with_retired_runs_keeps_both_launch_buttons_and_hides_an_unconfirmed_r
     let mut fixture = Fixture::new();
     let task = fixture.task(fixture.project(), "Legacy runs");
     let workspace =
-        crate::core::workspace::Identity::read(&fixture.repo).expect("fixture workspace");
+        crate::core::exec::WorkspaceIdentity::read(&fixture.repo).expect("fixture workspace");
     let repo = fixture.repo.clone();
     fixture.restart_with(|connection| {
         // The retired run engine wrote these records. The latest stop is unconfirmed.

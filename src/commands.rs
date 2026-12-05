@@ -10,11 +10,11 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
 
-use crate::core::execution::Attention;
-use crate::core::task_output::{FileOutput, Output};
-use crate::core::task_plan::{Plan, StepState};
-use crate::core::task_report::{
-    self, EXECUTION_ID_ENV, MAX_RECORD_BYTES, Report, SOCKET_ENV, Status, WorkflowReport,
+use crate::core::exec::Attention;
+use crate::core::task::output::{FileOutput, Output};
+use crate::core::task::plan::{Plan, StepState};
+use crate::core::task::report::{
+    EXECUTION_ID_ENV, MAX_RECORD_BYTES, Report, SOCKET_ENV, Status, StepReport, WorkflowReport,
 };
 use crate::ipc::{Operation, client};
 
@@ -242,9 +242,7 @@ enum OutputCommand {
 
 fn send_task_report(command: TaskCommand) -> Result<()> {
     let report = match command {
-        TaskCommand::Step { id, state } => {
-            Report::Step(task_report::StepReport::Step { id, state })
-        }
+        TaskCommand::Step { id, state } => Report::Step(StepReport::Step { id, state }),
         TaskCommand::Update { message } => Report::Status(Status::Update(message)),
         TaskCommand::Blocked { message } => Report::Status(Status::Blocked(message)),
         TaskCommand::Output { output } => Report::Output(match output {
@@ -260,7 +258,7 @@ fn send_task_report(command: TaskCommand) -> Result<()> {
         .ok()
         .and_then(|id| uuid::Uuid::parse_str(&id).ok())
         .context("run this command from a Menda agent session")?;
-    let socket = std::env::var_os(task_report::SOCKET_ENV)
+    let socket = std::env::var_os(SOCKET_ENV)
         .context("run this command from a Menda agent session; MENDA_SOCKET is not set")?;
     report.validate()?;
     let operation = crate::ipc::Operation::ReportTask {
@@ -321,7 +319,7 @@ fn send_session_event(
         payload,
     }: SessionCommand,
 ) -> Result<()> {
-    let observed_at = crate::core::execution::attention_time();
+    let observed_at = crate::core::exec::attention_time();
     let mut state = Some(state);
     let mut provider_session_id = None;
     if bind_session {

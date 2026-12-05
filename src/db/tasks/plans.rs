@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Row, Transaction, params};
 
-use crate::core::execution::Execution;
-use crate::core::task_plan::{Plan, SavedPlan};
+use crate::core::exec::Execution;
+use crate::core::task::plan::{Plan, SavedPlan};
 use crate::ipc::{Fault, ResponseBody};
 
 use super::todo;
@@ -60,7 +60,7 @@ const SELECT_WORKFLOW: &str = "SELECT id,run_id,reported_at,plan,
     FROM task_workflows WHERE task_id=?1";
 
 pub(crate) fn graph(connection: &Connection, id: &str) -> Result<ResponseBody, Fault> {
-    use crate::core::task_plan::Graph;
+    use crate::core::task::plan::Graph;
     use rusqlite::OptionalExtension;
     let _ = todo(connection, id)?;
     let Some(workflow) = connection

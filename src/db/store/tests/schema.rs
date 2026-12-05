@@ -3,9 +3,9 @@ use std::path::Path;
 use rusqlite::{Connection, params};
 
 use super::support::{counts, draft, request};
-use crate::core::execution::{Execution, Phase, Spec};
-use crate::core::layout::{Placement, Target};
-use crate::core::workspace::Identity;
+use crate::core::exec::WorkspaceIdentity;
+use crate::core::exec::{Execution, Phase, Spec};
+use crate::core::geom::{Placement, Target};
 use crate::db::layout;
 use crate::db::migrations::SCHEMA_VERSION;
 use crate::db::store::Store;
@@ -168,7 +168,7 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
     assert!(task.hex.is_some() && task.hex == project.hex);
 }
 
-fn populated_schema_twelve(path: &Path, repo_path: &str) -> (Connection, Identity) {
+fn populated_schema_twelve(path: &Path, repo_path: &str) -> (Connection, WorkspaceIdentity) {
     drop(crate::app_data::private_file(path).expect("private fixture database"));
     let connection = Connection::open(path).expect("schema twelve fixture");
     connection
@@ -212,7 +212,7 @@ fn populated_schema_twelve(path: &Path, repo_path: &str) -> (Connection, Identit
         )
         .expect("old tasks and positions");
     let workspace =
-        crate::core::workspace::Identity::read(Path::new(repo_path)).expect("fixture checkout");
+        crate::core::exec::WorkspaceIdentity::read(Path::new(repo_path)).expect("fixture checkout");
     connection
         .execute(
             "INSERT INTO main_sessions (task_id,session_id,workspace) VALUES('z-task',?1,?2)",
@@ -273,7 +273,11 @@ fn assert_current_task_schema(connection: &Connection) {
     }
 }
 
-fn assert_legacy_snapshot(store: &mut Store, workspace: Identity, latest: Option<&Execution>) {
+fn assert_legacy_snapshot(
+    store: &mut Store,
+    workspace: WorkspaceIdentity,
+    latest: Option<&Execution>,
+) {
     let ResponseBody::Snapshot {
         todos, placements, ..
     } = store
@@ -356,7 +360,7 @@ fn assert_legacy_snapshot(store: &mut Store, workspace: Identity, latest: Option
         .expect("migrated session row remains stored");
     assert_eq!(session, LEGACY_SESSION);
     assert_eq!(
-        serde_json::from_str::<Identity>(&saved_workspace).expect("recorded workspace"),
+        serde_json::from_str::<WorkspaceIdentity>(&saved_workspace).expect("recorded workspace"),
         workspace
     );
 }
@@ -650,14 +654,14 @@ fn schema_twenty_keeps_saved_plan_session_and_clock_with_or_without_the_old_repa
             assert_eq!(graph.workflow.run_id, "old-run");
             assert_eq!(
                 graph.states["build"],
-                crate::core::task_plan::StepState::Done
+                crate::core::task::plan::StepState::Done
             );
             let task = todo(&store.connection, "z-task").unwrap();
             assert_eq!(task.latest_step_event_id, Some(44));
             assert_eq!(task.sessions[0].id, "old-run");
             assert_eq!(
                 task.sessions[0].attention,
-                crate::core::execution::Attention::Finished
+                crate::core::exec::Attention::Finished
             );
             let saved_clock: i64 = store
                 .connection

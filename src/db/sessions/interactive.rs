@@ -1,6 +1,6 @@
 use super::{load, persist, todo, workspace};
-use crate::core::execution::{Execution, Kind, Phase, ProcessIdentity, ProviderSession, Spec};
-use crate::core::settings::Provider;
+use crate::core::agent::Provider;
+use crate::core::exec::{Execution, Kind, Phase, ProcessIdentity, ProviderSession, Spec};
 use crate::db::clock::timestamp;
 use crate::ipc::{Fault, ResponseBody};
 use rusqlite::{Transaction, params};
@@ -221,11 +221,11 @@ pub(crate) fn attention(
     tx: &Transaction,
     db: &str,
     id: &str,
-    state: Option<crate::core::execution::Attention>,
+    state: Option<crate::core::exec::Attention>,
     provider_session_id: Option<&str>,
     observed_at: Option<i64>,
 ) -> Result<ResponseBody, Fault> {
-    use crate::core::execution::Attention;
+    use crate::core::exec::Attention;
     let mut run = registered(tx, id)?;
     if let Some(id) = provider_session_id {
         uuid::Uuid::parse_str(id)
@@ -265,7 +265,7 @@ pub(crate) fn attention(
         tx,
         id,
         state,
-        observed_at.unwrap_or_else(crate::core::execution::attention_time),
+        observed_at.unwrap_or_else(crate::core::exec::attention_time),
     )?;
     persist(
         tx,

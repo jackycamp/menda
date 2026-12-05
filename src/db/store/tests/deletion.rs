@@ -6,7 +6,7 @@ use super::support::{
     count, counts, deletable_task, delete, draft, execution, finished, git_state, insert_execution,
     request,
 };
-use crate::core::execution::Phase;
+use crate::core::exec::Phase;
 use crate::db::store::Store;
 use crate::db::tasks::todo;
 use crate::ipc::TaskStatus;
@@ -185,7 +185,7 @@ fn retired_workflow_data_stays_inert_and_does_not_block_a_new_session() {
                 parent_execution_id: None,
                 owner_pid: std::process::id(),
                 id: task.id.clone(),
-                provider: crate::core::settings::Provider::Codex,
+                provider: crate::core::agent::Provider::Codex,
             },
         ))
         .expect("a new session is independent of the retired workflow");

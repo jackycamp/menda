@@ -9,8 +9,8 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
-use crate::core::layout::HexCell;
-use crate::core::task_title;
+use crate::core::geom::HexCell;
+use crate::core::task::title;
 use crate::ipc::{Change, Fault, Project, ResponseBody, Task, TaskDraft};
 use crate::ipc::{EventPayload, TaskStatus};
 
@@ -153,7 +153,7 @@ pub(super) fn create(
     }
     let id = Uuid::new_v4();
     let title = if draft.title.trim().is_empty() {
-        task_title::generate(id)
+        title::generate(id)
     } else {
         draft.title.clone()
     };

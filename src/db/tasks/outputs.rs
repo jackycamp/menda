@@ -1,7 +1,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use crate::core::execution::Execution;
-use crate::core::task_output::{Output, SavedOutput};
+use crate::core::exec::Execution;
+use crate::core::task::output::{Output, SavedOutput};
 use crate::ipc::{Fault, ResponseBody};
 
 use super::todo;

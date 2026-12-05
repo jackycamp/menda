@@ -232,7 +232,7 @@ impl Terminal {
         }
         if let Some(io) = &self.io {
             io.send(if submit {
-                Message::Submit(bytes, crate::core::execution::attention_time())
+                Message::Submit(bytes, crate::core::exec::attention_time())
             } else {
                 Message::Input(bytes)
             });

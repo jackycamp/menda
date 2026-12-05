@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, ensure};
 
-use crate::core::layout::{HexCell, Placement, in_bounds, neighbors, reserve_owner};
+use crate::core::geom::{HexCell, Placement, in_bounds, neighbors, reserve_owner};
 use crate::ipc::{Project, Task};
 
 use crate::app::task_feed::Activity;

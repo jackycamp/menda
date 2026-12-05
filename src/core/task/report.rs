@@ -1,7 +1,9 @@
+//! Status reports from agents.
+
 use serde::{Deserialize, Serialize};
 
-use super::task_output::Output;
-use super::task_plan::Plan;
+use super::output::Output;
+use super::plan::Plan;
 
 // Each report stays small enough to include in task snapshots and status events.
 const MAX_MESSAGE_BYTES: usize = 512;
@@ -68,13 +70,13 @@ pub(crate) enum WorkflowReport {
 pub(crate) enum StepReport {
     Step {
         id: String,
-        state: super::task_plan::StepState,
+        state: super::plan::StepState,
     },
 }
 impl Report {
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
         match self {
-            Self::Step(StepReport::Step { id, .. }) => super::task_plan::validate_id(id),
+            Self::Step(StepReport::Step { id, .. }) => super::plan::validate_id(id),
             Self::Status(status) => status.validate(),
             Self::Output(output) => output.validate(),
             Self::Workflow(WorkflowReport::SetWorkflow(plan)) => plan.validate(),

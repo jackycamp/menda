@@ -1,4 +1,4 @@
-use crate::core::layout::{HexCell, Target, in_bounds, neighbors, reserve_owner};
+use crate::core::geom::{HexCell, Target, in_bounds, neighbors, reserve_owner};
 use crate::ipc::Fault;
 use rusqlite::{Transaction, params};
 use std::collections::{HashMap, HashSet};

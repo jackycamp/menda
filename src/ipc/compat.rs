@@ -6,8 +6,8 @@ use std::path::Path;
 use serde::{Serialize, Serializer};
 
 use crate::config::Config;
-use crate::core::execution::Execution;
-use crate::core::settings::Provider;
+use crate::core::agent::Provider;
+use crate::core::exec::Execution;
 
 #[derive(Serialize)]
 struct Agent<'a> {
