@@ -103,6 +103,64 @@ fn unknown_arguments_do_not_open_the_desktop() {
 }
 
 #[test]
+fn a_bare_separator_is_rejected_before_dispatch_or_reading_stdin() {
+    let directory = tempfile::tempdir().expect("isolated HOME");
+    let data = directory.path().join("data");
+    let path = data.to_str().expect("UTF-8 temp path");
+    for args in [
+        vec!["--"],
+        vec!["--data-dir", path, "--"],
+        vec!["config", "validate", "--"],
+        vec!["ipc", "--"],
+        vec!["task", "update", "hello", "--"],
+        vec!["task", "set-workflow", "--"],
+        vec!["task", "step", "--", "--"],
+        vec!["task", "output", "file", "--", "--"],
+        vec!["session", "event", "working", "--"],
+        vec!["session", "event", "idle", "--bind-session", "--"],
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_menda"))
+            .args(&args)
+            .env("HOME", directory.path())
+            .env("MENDA_SOCKET", directory.path().join("missing.sock"))
+            .env("MENDA_EXECUTION_ID", "01900000-0000-7000-8000-000000000002")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("try the invalid command");
+        // Leave stdin open and empty. A dispatched stdin reader cannot reach EOF.
+        let stdin = child.stdin.take().expect("child stdin");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().expect("inspect the process").is_none() {
+            if Instant::now() >= deadline {
+                child.kill().expect("stop the test process");
+                child.wait().expect("reap the test process");
+                panic!("{args:?} waited for stdin or opened the desktop");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let output = child.wait_with_output().expect("read syntax error");
+        drop(stdin);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("unexpected argument '--'"),
+            "{args:?}: {error}"
+        );
+    }
+    assert_eq!(
+        directory
+            .path()
+            .read_dir()
+            .expect("inspect fixture")
+            .count(),
+        0
+    );
+}
+
+#[test]
 fn old_demo_flags_are_unlisted_and_do_not_open_the_desktop() {
     let directory = tempfile::tempdir().expect("isolated HOME");
     let command = || {

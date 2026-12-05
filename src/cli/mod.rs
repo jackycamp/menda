@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, ensure};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
 
 #[derive(Parser)]
 #[command(
@@ -56,8 +56,7 @@ where
     T: Into<OsString>,
 {
     let mut args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-    escape_literal_separator(&mut args);
-    let cli = match Cli::try_parse_from(args) {
+    let cli = match preserve_literal_separator(&mut args).and_then(|()| Cli::try_parse_from(args)) {
         Ok(cli) => cli,
         Err(error) => {
             let failure = error.use_stderr();
@@ -97,29 +96,42 @@ where
     }
 }
 
-// The report interface already accepted the literal "--" as a positional
-// value. Clap uses it as a separator, so escape it for those existing forms.
-fn escape_literal_separator(args: &mut Vec<OsString>) {
-    let [_, group, command, rest @ ..] = args.as_slice() else {
-        return;
+// Clap normally treats a bare "--" as a separator. Our report commands accept
+// it as a literal in specific positions and no command accepts a separator.
+fn preserve_literal_separator(args: &mut Vec<OsString>) -> Result<(), clap::Error> {
+    let Some(index) = args
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find_map(|(index, arg)| (arg == "--").then_some(index))
+    else {
+        return Ok(());
+    };
+    if literal_separator(args, index) && !args[index + 1..].iter().any(|arg| arg == "--") {
+        args.insert(index, OsString::from("--"));
+        return Ok(());
+    }
+    Err(Cli::command().error(ErrorKind::UnknownArgument, "unexpected argument '--'"))
+}
+
+fn literal_separator(args: &[OsString], index: usize) -> bool {
+    let [_, group, command, rest @ ..] = args else {
+        return false;
     };
     if group != "task" {
-        return;
+        return false;
     }
-    let index = match rest {
-        [value] if (command == "update" || command == "blocked") && value == "--" => 3,
-        [value, _] if command == "step" && value == "--" => 3,
-        [kind, value]
-            if command == "output"
-                && (kind == "branch" || kind == "pr" || kind == "file")
-                && value == "--" =>
+    match rest {
+        [_] if command == "update" || command == "blocked" => index == 3,
+        [_, _] if command == "step" => index == 3,
+        [kind, _]
+            if command == "output" && (kind == "branch" || kind == "pr" || kind == "file") =>
         {
-            4
+            index == 4
         }
-        [kind, value, _] if command == "output" && kind == "file" && value == "--" => 4,
-        _ => return,
-    };
-    args.insert(index, OsString::from("--"));
+        [kind, _, _] if command == "output" && kind == "file" => index == 4,
+        _ => false,
+    }
 }
 
 fn report_command(data_dir: Option<PathBuf>, run: impl FnOnce() -> Result<()>) -> Result<()> {
