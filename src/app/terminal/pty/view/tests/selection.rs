@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 
 use crate::app::terminal::pty::Terminal;
-use crate::app::terminal::pty::tests::{shell, wait_for};
+use crate::app::terminal::pty::tests::support::{shell, wait_for};
 use crate::app::terminal::pty::view::SELECTION_BG;
 
 fn frame(

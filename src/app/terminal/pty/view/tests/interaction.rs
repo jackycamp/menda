@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 
 use crate::app::terminal::pty::Terminal;
-use crate::app::terminal::pty::tests::{shell, wait_for};
+use crate::app::terminal::pty::tests::support::{shell, wait_for};
 
 fn frame(ctx: &egui::Context, terminal: &mut Terminal, mut input: RawInput) {
     input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(680.0, 400.0)));
