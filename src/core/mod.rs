@@ -7,6 +7,5 @@ pub(crate) mod status;
 pub(crate) mod task_output;
 pub(crate) mod task_plan;
 pub(crate) mod task_report;
-#[cfg(any(feature = "desktop", test))]
 pub(crate) mod task_title;
 pub(crate) mod workspace;

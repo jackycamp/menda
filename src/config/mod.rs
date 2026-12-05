@@ -1,16 +1,12 @@
 //! Typed configuration, with separate tokenization and line validation.
 
 mod parser;
-#[cfg(any(feature = "desktop", test))]
 mod planned;
 
 use std::collections::BTreeMap;
 use std::fs;
-#[cfg(any(feature = "desktop", test))]
 use std::fs::OpenOptions;
-#[cfg(any(feature = "desktop", test))]
 use std::io::Write;
-#[cfg(any(feature = "desktop", test))]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -104,7 +100,6 @@ impl Config {
         parse(&path, &text)
     }
 
-    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn load_or_create(directory: &Path) -> Result<Self> {
         let path = directory.join("menda.conf");
         if !path.exists() {
@@ -130,7 +125,6 @@ impl Config {
         Self::load(directory)
     }
 
-    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn agent(&self, provider: Provider) -> Agent {
         let mut agent = match provider {
             Provider::Codex => self.codex.clone(),

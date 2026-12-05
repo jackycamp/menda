@@ -110,7 +110,6 @@ impl FileOutput {
     }
 
     /// Check the saved worktree identity and canonical path before opening the file.
-    #[cfg(feature = "desktop")]
     pub(crate) fn verify(&self) -> Result<()> {
         self.validate()?;
         let current = Self::discover(&self.worktree.path.join(&self.path), self.line)?;

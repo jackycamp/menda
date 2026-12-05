@@ -37,7 +37,6 @@ pub(crate) enum Phase {
         stopped: bool,
     },
 }
-#[cfg(any(feature = "desktop", test))]
 impl Phase {
     pub(crate) fn active(&self) -> bool {
         matches!(
@@ -78,7 +77,6 @@ pub(crate) fn attention_time() -> i64 {
         .as_nanos()
         .min(i64::MAX as u128) as i64
 }
-#[cfg(any(feature = "desktop", test))]
 impl Attention {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -100,7 +98,6 @@ pub(crate) struct SessionStatus {
     pub(crate) attention: Attention,
     pub(crate) active: bool,
 }
-#[cfg(any(feature = "desktop", test))]
 impl Execution {
     pub(crate) fn interactive(&self) -> bool {
         self.kind == Kind::Interactive

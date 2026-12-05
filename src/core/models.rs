@@ -20,7 +20,6 @@ pub(crate) struct TodoDraft {
     pub(crate) acceptance: String,
 }
 
-#[cfg(any(feature = "desktop", test))]
 impl TodoDraft {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.repo_path.trim().is_empty() || !std::path::Path::new(&self.repo_path).is_absolute()
@@ -74,7 +73,6 @@ pub(crate) struct Todo {
     pub(crate) updated_at: i64,
 }
 
-#[cfg(any(feature = "desktop", test))]
 impl Todo {
     /// Keep the saved run record on explicit reads, not map snapshots and live events.
     /// The desktop reads session state from `sessions`.
@@ -85,7 +83,6 @@ impl Todo {
 
 pub(crate) use super::status::TodoStatus;
 
-#[cfg(any(feature = "desktop", test))]
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ExecutionMode {

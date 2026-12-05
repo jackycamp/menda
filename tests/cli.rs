@@ -16,9 +16,14 @@ fn offline_task_reports_fail_without_output_or_application_data() {
             .env("MENDA_EXECUTION_ID", run);
         command
     };
-    for kind in ["update", "blocked"] {
+    for (kind, message) in [
+        ("update", "Should the choice be \"Ω\" or $default?"),
+        ("blocked", "-h"),
+        ("update", "--"),
+        ("blocked", "--literal value"),
+    ] {
         let result = command()
-            .args(["task", kind, "Should the choice be \"Ω\" or $default?"])
+            .args(["task", kind, message])
             .output()
             .expect("run task report command");
         assert!(!result.status.success(), "{kind}");
@@ -73,8 +78,8 @@ fn unknown_arguments_do_not_open_the_desktop() {
     let data = directory.path().join("data");
     let path = data.to_str().expect("UTF-8 temp path");
     for (args, expected_error) in [
-        (vec!["--data-dir", path, "--unknown"], "usage: menda"),
-        (vec!["--data-dir", path, "--text"], "usage: menda"),
+        (vec!["--data-dir", path, "--unknown"], "Usage: menda"),
+        (vec!["--data-dir", path, "--text"], "Usage: menda"),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_menda"))
             .args(&args)
@@ -141,7 +146,7 @@ fn old_demo_flags_are_unlisted_and_do_not_open_the_desktop() {
         }
         let output = child.wait_with_output().expect("read flag rejection");
         assert!(!output.status.success(), "{flag} opened successfully");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("usage: menda"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Usage: menda"));
         assert!(
             output.stdout.is_empty(),
             "{flag} unexpectedly wrote to stdout"
@@ -224,30 +229,6 @@ fn config_validate_reports_path_and_line_without_starting_a_service() {
         String::from_utf8_lossy(&output.stdout)
     );
     assert!(!directory.path().join("run").exists());
-}
-
-#[cfg(not(feature = "desktop"))]
-#[test]
-fn headless_build_rejects_desktop_sources_without_creating_state() {
-    let directory = tempfile::tempdir().expect("isolated data directory");
-    let data = directory.path().join("no-desktop");
-    let path = data.to_str().expect("UTF-8 temp path");
-    let output = Command::new(env!("CARGO_BIN_EXE_menda"))
-        .args(["--data-dir", path])
-        .current_dir(directory.path())
-        .env_remove("HOME")
-        .output()
-        .expect("run headless build");
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("does not include the desktop app"));
-    assert_eq!(
-        directory
-            .path()
-            .read_dir()
-            .expect("inspect fixture")
-            .count(),
-        0
-    );
 }
 
 #[test]

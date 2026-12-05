@@ -1,15 +1,12 @@
 //! Private application paths and exclusive data-directory ownership.
 
 use std::fs;
-#[cfg(any(feature = "desktop", test))]
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::MetadataExt;
-#[cfg(any(feature = "desktop", test))]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-#[cfg(any(feature = "desktop", test))]
 use fs2::FileExt;
 
 #[derive(Clone, Debug)]
@@ -18,7 +15,6 @@ pub(crate) struct AppPaths {
 }
 
 impl AppPaths {
-    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn prepare(root: &Path) -> Result<Self> {
         fs::DirBuilder::new()
             .recursive(true)
@@ -73,7 +69,6 @@ impl AppPaths {
         self.root.join("run/menda.sock")
     }
 
-    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn lock(&self) -> Result<DataDirectoryLock> {
         // Older mendad processes acquire this same persistent lock file.
         let lock = private_file(&self.root.join("run/mendad.lock"))?;
@@ -121,7 +116,6 @@ fn private_metadata(path: &Path, directory: bool) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(feature = "desktop", test))]
 pub(crate) fn private_file(path: &Path) -> Result<File> {
     if fs::symlink_metadata(path).is_ok() {
         private_metadata(path, false)?;
@@ -138,14 +132,12 @@ pub(crate) fn private_file(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-#[cfg(any(feature = "desktop", test))]
 #[derive(Debug)]
 pub(crate) struct DataDirectoryLock {
     _lock: File,
     socket: PathBuf,
 }
 
-#[cfg(any(feature = "desktop", test))]
 impl Drop for DataDirectoryLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.socket);
@@ -153,7 +145,6 @@ impl Drop for DataDirectoryLock {
     }
 }
 
-#[cfg(feature = "desktop")]
 /// Find an executable without searching relative PATH entries.
 pub(crate) fn find_executable(path: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;

@@ -233,7 +233,8 @@ fn frontend_fixture() {
         return;
     };
     let args: Vec<String> = serde_json::from_str(&args).expect("fixture arguments");
-    let success = crate::frontend(args) == std::process::ExitCode::SUCCESS;
+    let success = crate::cli::run(std::iter::once("menda".to_owned()).chain(args))
+        == std::process::ExitCode::SUCCESS;
     std::process::exit(if success { 0 } else { 1 });
 }
 
