@@ -1,6 +1,6 @@
 use eframe::egui::{self, Context, Ui};
 
-use crate::ui::panel_style::{GAP, frame};
+use crate::ui::{PANEL_GAP, panel_frame};
 
 const TASK_MENU_WIDTH: f32 = 322.0;
 const TASK_MENU_MAX_WIDTH: f32 = 760.0;
@@ -17,7 +17,7 @@ pub(crate) fn show(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
     let id = task_menu_id();
     let fit_id = id.with("fit");
     let screen = ctx.screen_rect();
-    let frame = frame();
+    let frame = panel_frame();
     let chrome = frame.total_margin().sum();
     let max = (screen.size() - chrome).min(egui::vec2(TASK_MENU_MAX_WIDTH, f32::INFINITY));
     let mut fit: TaskMenuFit = ctx.data(|data| data.get_temp(fit_id)).unwrap_or_default();
@@ -25,7 +25,7 @@ pub(crate) fn show(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
     let height = fit
         .content
         .unwrap_or(TASK_MENU_FALLBACK_HEIGHT)
-        .min((max.y - 2.0 * GAP).max(0.0));
+        .min((max.y - 2.0 * PANEL_GAP).max(0.0));
     let size = egui::vec2(TASK_MENU_WIDTH, height);
     let mut window = egui::Window::new("Task menu")
         .id(id)
@@ -39,7 +39,7 @@ pub(crate) fn show(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
         .min_size(TASK_MENU_MIN_SIZE)
         .max_size(max)
         .default_size(size)
-        .default_pos(screen.max - size - chrome - egui::Vec2::splat(GAP))
+        .default_pos(screen.max - size - chrome - egui::Vec2::splat(PANEL_GAP))
         .vscroll(true)
         .drag_to_scroll(false);
     if !fit.user_height {

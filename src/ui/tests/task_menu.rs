@@ -13,7 +13,7 @@ use super::support::{
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::Map;
-use crate::ui::{App, SavedMap, hex_button, install_icon_font, load, runtime};
+use crate::ui::{App, SELECTED_FILL, SavedMap, install_icon_font, load, runtime};
 
 fn card_fixture(directory: &tempfile::TempDir) -> App {
     let mut app = map_fixture(directory);
@@ -55,7 +55,7 @@ fn selected_tab(ctx: &UiContext, app: &mut App) -> &'static str {
                     }
                     _ => None,
                 })
-                .is_some_and(|fill| fill == hex_button::SELECTED_FILL)
+                .is_some_and(|fill| fill == SELECTED_FILL)
         })
         .collect();
     match selected.as_slice() {

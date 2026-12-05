@@ -13,7 +13,7 @@ use crate::app_data::AppData;
 use crate::core::agent::Provider;
 use crate::ipc::{Operation, ResponseBody, Task, client};
 
-use super::hex_button::hex_button;
+use super::hex_button;
 use super::terminal::Sessions;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

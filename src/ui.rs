@@ -1,20 +1,23 @@
+//! Main entrypoint for what gets drawn on the map and all other components, as well as handler
+//! registration for user interactions. Also: native window setup, hex button, panel style.
+
 mod agents;
 mod executable;
-mod hex_button;
 pub mod map;
 mod map_forms;
 mod minimap;
-mod panel_style;
 mod plan_graph;
 mod task_feed;
 mod task_menu;
 mod terminal;
-mod window;
 
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use eframe::egui::{Context as UiContext, CursorIcon, Sense, Ui};
+use eframe::egui::{
+    self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Frame, Response, Sense,
+    Stroke, Ui, WidgetInfo, WidgetType, vec2,
+};
 
 use self::map::{Map, Selection, World};
 use self::map_forms::{Draft, Form, Saved, name_text};
@@ -315,9 +318,151 @@ impl eframe::App for NativeApp<'_> {
     }
 }
 
+// A private module keeps `run_window` public only through its re-export in `map`.
+mod window {
+    use anyhow::Result;
+    use eframe::egui;
+
+    use super::install_icon_font;
+
+    /// # Errors
+    ///
+    /// Returns an error if the application or native renderer cannot start.
+    pub fn run_window(create: eframe::AppCreator<'_>) -> Result<()> {
+        eframe::run_native(
+            "Menda",
+            eframe::NativeOptions {
+                viewport: egui::ViewportBuilder::default()
+                    .with_inner_size([1280.0, 825.0])
+                    .with_min_inner_size([700.0, 520.0]),
+                renderer: eframe::Renderer::Wgpu,
+                ..Default::default()
+            },
+            Box::new(move |cc| {
+                cc.egui_ctx.set_visuals(egui::Visuals::dark());
+                install_icon_font(&cc.egui_ctx);
+                create(cc)
+            }),
+        )
+        .map_err(|error| anyhow::anyhow!("opening the native map: {error}"))
+    }
+}
+
+const HEX_BUTTON_SIZE: f32 = 30.0;
+const HEX_BUTTON_RADIUS: f32 = 14.0;
+const SELECTED_FILL: Color32 = Color32::from_gray(78);
+
+fn hex_button(ui: &mut Ui, icon: &str, hover: &str, selected: bool) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(HEX_BUTTON_SIZE, HEX_BUTTON_SIZE), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, selected, hover));
+    let painter = ui.painter_at(rect);
+    let center = rect.center();
+    let points: Vec<egui::Pos2> = (0..6)
+        .map(|index| {
+            let angle = -std::f32::consts::FRAC_PI_2 + index as f32 * std::f32::consts::TAU / 6.0;
+            center + vec2(angle.cos(), angle.sin()) * HEX_BUTTON_RADIUS
+        })
+        .collect();
+    let (fill, stroke, ink) = match (enabled, selected) {
+        (true, true) => (
+            SELECTED_FILL,
+            Stroke::new(1.5, Color32::from_gray(190)),
+            Color32::WHITE,
+        ),
+        (true, false) => (
+            Color32::from_gray(if response.hovered() { 62 } else { 38 }),
+            Stroke::new(1.0, Color32::from_gray(105)),
+            Color32::from_gray(190),
+        ),
+        (false, true) => (
+            Color32::from_gray(52),
+            Stroke::new(1.5, Color32::from_gray(120)),
+            Color32::from_gray(160),
+        ),
+        (false, false) => (
+            Color32::from_gray(32),
+            Stroke::new(1.0, Color32::from_gray(70)),
+            Color32::from_gray(100),
+        ),
+    };
+    painter.add(egui::Shape::convex_polygon(points, fill, stroke));
+    painter.text(
+        center,
+        Align2::CENTER_CENTER,
+        icon,
+        FontId::proportional(16.0),
+        ink,
+    );
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(hover)
+}
+
+const PANEL_GAP: f32 = 18.0;
+const PANEL_MARGIN: i8 = 14;
+const PANEL_STROKE: f32 = 1.0;
+
+fn panel_frame() -> Frame {
+    Frame::new()
+        .fill(Color32::BLACK)
+        .corner_radius(4)
+        .inner_margin(PANEL_MARGIN)
+        .stroke((PANEL_STROKE, Color32::from_gray(52)))
+        .shadow(egui::Shadow {
+            offset: [0, 5],
+            blur: 20,
+            spread: 2,
+            color: Color32::from_black_alpha(130),
+        })
+}
+
 // Generous because PTY and window tests share the CPU with the whole suite.
 #[cfg(test)]
 const TEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hex_button_tests {
+    use eframe::egui::{CentralPanel, Context, Shape};
+
+    use super::*;
+
+    fn fills(enabled: bool) -> Vec<Color32> {
+        let ctx = Context::default();
+        let output = ctx.run(Default::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    hex_button(ui, "A", "Selected", true);
+                    hex_button(ui, "B", "Other", false);
+                });
+            });
+        });
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Path(path) if path.points.len() == 6 => Some(path.fill),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_selected_button_stays_distinct_while_disabled() {
+        let enabled = fills(true);
+        assert_eq!(enabled.len(), 2, "both enabled buttons are drawn");
+        assert_eq!(enabled[0], SELECTED_FILL);
+        assert_ne!(enabled[0], enabled[1]);
+        let disabled = fills(false);
+        assert_eq!(disabled.len(), 2, "both disabled buttons are drawn");
+        assert_ne!(
+            disabled[0], disabled[1],
+            "the disabled tabs show the selection"
+        );
+        assert_ne!(disabled[0], SELECTED_FILL, "the disabled selection is dim");
+    }
+}
