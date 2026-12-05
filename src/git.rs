@@ -1,7 +1,7 @@
 //! Read-only repository discovery and branch selection. No refs or worktrees are created.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -16,15 +16,15 @@ pub(crate) fn inspect(path: &str, choice: &str) -> Result<(String, Registration)
             format!("cannot open repository {path:?}: {error}"),
         )
     })?;
-    let root = run(&path, &["rev-parse", "--show-toplevel"])?.ok_or_else(|| {
+    let root = crate::git_command::worktree_root(&path).map_err(|fault| {
         Fault::new(
             "repository",
-            "select a Git working repository; bare repositories are unsupported",
+            format!(
+                "select a Git working repository; bare repositories are unsupported: {}",
+                fault.message
+            ),
         )
     })?;
-    let root = PathBuf::from(root)
-        .canonicalize()
-        .map_err(|error| Fault::new("repository", error.to_string()))?;
     let root_string = root
         .to_str()
         .ok_or_else(|| Fault::new("repository", "repository path must be UTF-8"))?

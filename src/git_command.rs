@@ -142,6 +142,12 @@ fn capture(mut command: Command, input: Option<&[u8]>) -> Result<Vec<u8>, Fault>
     out.bytes()
 }
 
+/// Return the canonical root of the working tree that contains the directory.
+pub(crate) fn worktree_root(directory: &Path) -> Result<PathBuf, Fault> {
+    let root = text(directory, &["rev-parse", "--show-toplevel"])?;
+    PathBuf::from(root).canonicalize().map_err(io_fault)
+}
+
 pub(crate) fn text(root: &Path, args: &[&str]) -> Result<String, Fault> {
     String::from_utf8(run(root, args, None)?)
         .map(|s| s.trim_end_matches(['\n', '\r']).to_owned())

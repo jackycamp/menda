@@ -30,13 +30,7 @@ fn io(error: std::io::Error) -> Fault {
     fault(error.to_string())
 }
 pub(crate) fn identity(path: &Path) -> Result<Identity, Fault> {
-    let path = path.canonicalize().map_err(io)?;
-    let metadata = fs::metadata(&path).map_err(io)?;
-    Ok(Identity {
-        path,
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    })
+    Identity::read(path).map_err(io)
 }
 
 #[cfg(any(feature = "desktop", test))]

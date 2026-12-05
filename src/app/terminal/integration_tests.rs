@@ -414,7 +414,8 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
 fn a_task_with_retired_runs_keeps_both_launch_buttons_and_hides_an_unconfirmed_resume() {
     let mut fixture = Fixture::new();
     let task = fixture.task(fixture.project(), "Legacy runs");
-    let workspace = crate::worktrees::identity(&fixture.repo).expect("fixture workspace");
+    let workspace =
+        crate::core::workspace::Identity::read(&fixture.repo).expect("fixture workspace");
     let repo = fixture.repo.clone();
     fixture.restart_with(|connection| {
         // The retired run engine wrote these records. The latest stop is unconfirmed.

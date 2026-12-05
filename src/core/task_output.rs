@@ -65,11 +65,10 @@ impl FileOutput {
             .with_context(|| format!("could not resolve file {}", path.display()))?;
         ensure!(path.is_file(), "{} is not a regular file", path.display());
         let parent = path.parent().context("file has no parent directory")?;
-        let root = crate::git_command::text(parent, &["rev-parse", "--show-toplevel"]).map_err(
-            |fault| anyhow::anyhow!("could not locate the file's worktree: {}", fault.message),
-        )?;
-        let worktree = crate::worktrees::identity(Path::new(&root))
-            .map_err(|fault| anyhow::anyhow!("{}", fault.message))?;
+        let root = crate::git_command::worktree_root(parent).map_err(|fault| {
+            anyhow::anyhow!("could not locate the file's worktree: {}", fault.message)
+        })?;
+        let worktree = Identity::read(&root).context("could not read the worktree identity")?;
         let relative = path
             .strip_prefix(&worktree.path)
             .context("file is outside its worktree")?;

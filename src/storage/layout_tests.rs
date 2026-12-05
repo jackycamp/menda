@@ -260,7 +260,8 @@ fn populated_schema_twelve(path: &Path, repo_path: &str) -> (Connection, Identit
                     ('task','a-task',60,150,2,8,-4);",
         )
         .expect("old tasks and positions");
-    let workspace = crate::worktrees::identity(Path::new(repo_path)).expect("fixture checkout");
+    let workspace =
+        crate::core::workspace::Identity::read(Path::new(repo_path)).expect("fixture checkout");
     connection
         .execute(
             "INSERT INTO main_sessions (task_id,session_id,workspace) VALUES('z-task',?1,?2)",

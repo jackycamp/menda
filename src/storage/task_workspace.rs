@@ -27,13 +27,16 @@ pub(super) fn resolve(connection: &Connection, task: &Todo) -> Result<Identity, 
         [&task.project_id],
         |row| row.get(0),
     )?;
-    let identity = crate::worktrees::identity(Path::new(&path))?;
+    let identity = Identity::read(Path::new(&path))
+        .map_err(|error| Fault::new("workspace", error.to_string()))?;
     verify(&identity)?;
     Ok(identity)
 }
 
 pub(super) fn verify(workspace: &Identity) -> Result<(), Fault> {
-    if !workspace.path.is_dir() || crate::worktrees::identity(&workspace.path)? != *workspace {
+    if !workspace.path.is_dir()
+        || !Identity::read(&workspace.path).is_ok_and(|identity| identity == *workspace)
+    {
         return Err(Fault::new(
             "workspace",
             "The original workspace no longer matches the saved directory.",

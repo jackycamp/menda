@@ -76,7 +76,8 @@ fn legacy_run(store: &Store, task: &Todo, lead: bool, phase: &str, pid: Option<u
             |row| row.get(0),
         )
         .expect("project repository");
-    let workspace = crate::worktrees::identity(std::path::Path::new(&repo)).expect("workspace");
+    let workspace =
+        crate::core::workspace::Identity::read(std::path::Path::new(&repo)).expect("workspace");
     let mut record = serde_json::json!({
         "id": id, "workstream_id": task.id, "launch_token": "legacy-token",
         "fixture": !lead, "scenario": if lead { serde_json::Value::Null } else { "happy".into() },
