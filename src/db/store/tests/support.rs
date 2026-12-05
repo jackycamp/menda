@@ -1,5 +1,12 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rusqlite::params;
+use tempfile::TempDir;
+
+use crate::core::execution::{Execution, Phase, Spec};
 use crate::db::store::Store;
-use crate::ipc::{Operation, Request, TaskDraft, VERSION};
+use crate::ipc::{Operation, Request, ResponseBody, Task, TaskDraft, VERSION};
 
 pub(crate) fn draft(directory: &std::path::Path) -> TaskDraft {
     let repo = directory.join("repo");
@@ -54,4 +61,135 @@ pub(crate) fn request(id: &str, operation: Operation) -> Request {
 
 pub(crate) fn counts(store: &Store) -> (i64, i64, i64, i64) {
     store.connection.query_row("SELECT (SELECT count(*) FROM projects), (SELECT count(*) FROM tasks), (SELECT count(*) FROM events), (SELECT count(*) FROM requests)", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).expect("count fixture rows")
+}
+
+pub(crate) fn created_task(store: &mut Store, draft: TaskDraft) -> Task {
+    let ResponseBody::Mutation { change, .. } = store
+        .handle(&request("create", Operation::CreateTodo { draft }))
+        .expect("create fixture task")
+    else {
+        panic!("creating a task must return a mutation")
+    };
+    change.todo
+}
+
+pub(crate) fn deletable_task() -> (TempDir, Store, Task) {
+    let root = tempfile::tempdir().expect("isolated application and repository");
+    let draft = TaskDraft {
+        title: "Delete task".into(),
+        objective: "Keep source".into(),
+        acceptance: "Dirty bytes preserved".into(),
+        ..draft(root.path())
+    };
+    fs::write(
+        Path::new(&draft.repo_path).join("user.txt"),
+        b"original dirty bytes",
+    )
+    .expect("dirty content");
+    let mut store = Store::open(&root.path().join("db")).expect("database");
+    let task = created_task(&mut store, draft);
+    (root, store, task)
+}
+
+pub(crate) fn seed_retired_ownership(store: &Store, task: &Task) {
+    store
+        .connection
+        .execute(
+            "UPDATE tasks SET checkout='{}',managed='{}' WHERE id=?1",
+            [&task.id],
+        )
+        .expect("save opaque retired ownership");
+    store
+        .connection
+        .execute(
+            "INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token)
+         VALUES(?1,'legacy',?1,?1,?1)",
+            [&task.id],
+        )
+        .expect("save retired reservation");
+}
+
+pub(crate) fn git_state(repo: &Path) -> (Vec<u8>, Vec<u8>) {
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .expect("read Git state");
+        assert!(output.status.success(), "{args:?}: {:?}", output.stderr);
+        output.stdout
+    };
+    (
+        git(&["show-ref"]),
+        git(&["worktree", "list", "--porcelain"]),
+    )
+}
+
+pub(crate) fn delete(task: &Task) -> Request {
+    request(
+        "delete",
+        Operation::DeleteTodo {
+            id: task.id.clone(),
+            expected_revision: task.revision,
+        },
+    )
+}
+
+pub(crate) fn count(store: &Store, table: &str) -> i64 {
+    store
+        .connection
+        .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+        .expect("count")
+}
+
+pub(crate) fn execution(task: &Task, id: &str, phase: Phase, root: PathBuf) -> Execution {
+    Execution {
+        id: id.into(),
+        task_id: task.id.clone(),
+        launch_token: Some(format!("token-{id}")),
+        fixture: Some(true),
+        kind: Default::default(),
+        parent_execution_id: None,
+        provider_session: None,
+        spec: Spec {
+            executable: "/never-spawn".into(),
+            arguments: Some(vec![]),
+            directory: root.clone(),
+            prompt: Some(String::new()),
+            timeout_seconds: Some(1),
+            output_limit: Some(1024),
+            artifacts: Some(root.join("artifacts")),
+            permission: Some("test record only".into()),
+        },
+        phase,
+        process: None,
+        cancellation_requested: Some(false),
+        intended_at: 1,
+        finished_at: Some(2),
+    }
+}
+
+pub(crate) fn insert_execution(store: &Store, execution: &Execution, active: bool) {
+    store
+        .connection
+        .execute(
+            "INSERT INTO executions(id,workstream_id,record,active) VALUES(?1,?2,?3,?4)",
+            params![
+                execution.id,
+                execution.task_id,
+                serde_json::to_string(execution).expect("execution"),
+                active
+            ],
+        )
+        .expect("retained execution");
+}
+
+pub(crate) fn finished() -> Phase {
+    Phase::Finished {
+        success: true,
+        stopped: true,
+        reason: "Confirmed stopped".into(),
+        exit_code: Some(0),
+    }
 }

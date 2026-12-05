@@ -3,7 +3,7 @@ use std::process::Command;
 
 use rusqlite::params;
 
-use super::support::request;
+use super::support::{created_task, draft, request};
 use crate::core::execution::Phase;
 use crate::db::sessions;
 use crate::db::store::Store;
@@ -13,55 +13,15 @@ use crate::ipc::{Operation, ResponseBody, Task, TaskDraft};
 
 fn fixture() -> (tempfile::TempDir, Store, Task) {
     let root = tempfile::tempdir().expect("isolated data");
-    let repo = root.path().join("repo");
-    fs::create_dir(&repo).expect("repo");
-    for args in [
-        vec!["init", "--quiet", "--initial-branch=main"],
-        vec![
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "--allow-empty",
-            "--quiet",
-            "-m",
-            "fixture",
-        ],
-    ] {
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(args)
-                .status()
-                .expect("fixture Git")
-                .success()
-        );
-    }
-    let mut store = Store::open(&root.path().join("menda.db")).expect("fixture database");
-    let response = store
-        .handle(&request(
-            "create",
-            Operation::CreateTodo {
-                draft: TaskDraft {
-                    repo_path: repo.to_string_lossy().into_owned(),
-                    base_branch: None,
-                    title: "Fixture".into(),
-                    objective: "Write fixture".into(),
-                    acceptance: String::new(),
-                },
-            },
-        ))
-        .expect("create");
-    let ResponseBody::Mutation { change, .. } = response else {
-        panic!("mutation")
+    let draft = TaskDraft {
+        title: "Fixture".into(),
+        objective: "Write fixture".into(),
+        acceptance: String::new(),
+        ..draft(root.path())
     };
-    (root, store, change.todo)
+    let mut store = Store::open(&root.path().join("menda.db")).expect("fixture database");
+    let task = created_task(&mut store, draft);
+    (root, store, task)
 }
 
 // Save an active run in the shape that the retired run engine wrote.
