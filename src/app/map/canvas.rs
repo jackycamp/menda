@@ -34,7 +34,7 @@ const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 
 const RUNNING_PULSE_PERIOD: f64 = 2.6;
 const SELECTED_PULSE_PERIOD: f64 = 3.2;
 
-pub(super) struct Camera {
+pub(crate) struct Camera {
     center: Vec2,
     scale: f32,
     fit_on_open: bool,
@@ -43,7 +43,7 @@ pub(super) struct Camera {
 }
 
 impl Camera {
-    pub(super) fn new(world: &World) -> Self {
+    pub(crate) fn new(world: &World) -> Self {
         let center = world
             .projects
             .first()
@@ -57,11 +57,11 @@ impl Camera {
         }
     }
 
-    pub(super) fn viewpoint(&self) -> (Vec2, f32) {
+    pub(crate) fn viewpoint(&self) -> (Vec2, f32) {
         (self.center, self.scale / DEFAULT_SCALE * 100.0)
     }
 
-    pub(super) fn recenter(&mut self, center: Vec2) {
+    pub(crate) fn recenter(&mut self, center: Vec2) {
         self.center = center;
     }
 
@@ -117,7 +117,7 @@ impl Camera {
         });
     }
 
-    pub(super) fn show(
+    pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
         world: &World,
@@ -539,7 +539,7 @@ fn paint_waiting_hand(painter: &Painter, center: Pos2, radius: f32) {
     );
 }
 
-pub(super) fn status_color(kind: Status) -> Color32 {
+pub(crate) fn status_color(kind: Status) -> Color32 {
     match kind {
         Status::Running => Color32::from_rgb(128, 237, 161),
         Status::Waiting => Color32::from_rgb(255, 210, 92),

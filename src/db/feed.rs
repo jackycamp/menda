@@ -9,7 +9,7 @@ use crate::ipc::{Change, Cursor, Event, Fault, ResponseBody};
 use super::layout;
 use super::tasks::{projects, todos};
 
-pub(super) fn record_change(
+pub(crate) fn record_change(
     transaction: &Transaction<'_>,
     database_id: &str,
     kind: &str,
@@ -33,7 +33,7 @@ pub(super) fn record_change(
     })
 }
 
-pub(super) fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
+pub(crate) fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
     let sequence =
         connection.query_row("SELECT coalesce(max(sequence),0) FROM events", [], |row| {
             row.get(0)
@@ -44,7 +44,7 @@ pub(super) fn cursor(connection: &Connection, database_id: &str) -> Result<Curso
     })
 }
 
-pub(super) fn snapshot(connection: &Connection, database_id: &str) -> Result<ResponseBody, Fault> {
+pub(crate) fn snapshot(connection: &Connection, database_id: &str) -> Result<ResponseBody, Fault> {
     Ok(ResponseBody::Snapshot {
         placements: layout::list(connection)?,
         projects: projects(connection)?,
@@ -53,7 +53,7 @@ pub(super) fn snapshot(connection: &Connection, database_id: &str) -> Result<Res
     })
 }
 
-pub(super) fn events(
+pub(crate) fn events(
     connection: &Connection,
     after: &Cursor,
     high: i64,

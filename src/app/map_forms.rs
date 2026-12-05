@@ -14,7 +14,7 @@ use crate::paths::AppPaths;
 
 use super::runtime;
 
-pub(super) enum Draft {
+pub(crate) enum Draft {
     Project {
         cell: HexCell,
         folder: String,
@@ -188,8 +188,8 @@ fn rename_row(ui: &mut Ui, title: &mut String, focus: bool) -> (bool, bool) {
     })
 }
 
-pub(super) struct Form {
-    pub(super) draft: Draft,
+pub(crate) struct Form {
+    pub(crate) draft: Draft,
     submission: Option<Request>,
     waiting: Option<mpsc::Receiver<Result<Saved>>>,
     error: Option<String>,
@@ -199,7 +199,7 @@ pub(super) struct Form {
 
 impl Form {
     #[cfg(test)]
-    pub(super) fn test_save_state(&self) -> (bool, bool, Option<&str>) {
+    pub(crate) fn test_save_state(&self) -> (bool, bool, Option<&str>) {
         (
             self.submission.is_some(),
             self.waiting.is_some(),

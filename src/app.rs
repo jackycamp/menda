@@ -28,7 +28,7 @@ use crate::ipc::{Operation, ResponseBody, client};
 use crate::paths::AppPaths;
 use crate::service::LocalService;
 
-pub(super) fn run(root: PathBuf) -> Result<()> {
+pub(crate) fn run(root: PathBuf) -> Result<()> {
     let paths = AppPaths::prepare(&root)?;
     let mut service = Some(LocalService::start(paths.clone())?);
     let mut shut_down = Ok(());

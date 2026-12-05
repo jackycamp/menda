@@ -1,7 +1,7 @@
 //! Tabs for the selected task: launchers, sessions and plan, outputs, and deletion.
 
 mod outputs;
-pub(super) mod panel;
+pub(crate) mod panel;
 mod plan;
 
 use std::collections::HashMap;
@@ -19,16 +19,16 @@ use super::hex_button::hex_button;
 use super::terminal::Sessions;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct State {
-    pub(super) revision: i64,
+pub(crate) struct State {
+    pub(crate) revision: i64,
     latest_step_event_id: Option<i64>,
     latest_workflow_id: Option<i64>,
-    pub(super) sessions: Vec<crate::core::execution::SessionStatus>,
+    pub(crate) sessions: Vec<crate::core::execution::SessionStatus>,
     latest_output_id: Option<i64>,
 }
 
 impl State {
-    pub(super) fn saved(task: &Task) -> Self {
+    pub(crate) fn saved(task: &Task) -> Self {
         Self {
             revision: task.revision,
             latest_step_event_id: task.latest_step_event_id,

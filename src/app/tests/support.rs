@@ -16,7 +16,7 @@ use crate::app::{App, SavedMap, map, task_menu};
 use crate::paths::AppPaths;
 use crate::service::LocalService;
 
-pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
+pub(crate) fn map_fixture(directory: &tempfile::TempDir) -> App {
     let tasks = [((0, 0), "First task"), ((1, -1), "Neighbor task")]
         .into_iter()
         .map(|(cell, title)| map::SceneTask {
@@ -42,11 +42,11 @@ pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
     App::new(map, saved)
 }
 
-pub(super) fn frame(ctx: &UiContext, app: &mut App, events: Vec<Event>) -> FullOutput {
+pub(crate) fn frame(ctx: &UiContext, app: &mut App, events: Vec<Event>) -> FullOutput {
     frame_at(ctx, app, events, None)
 }
 
-pub(super) fn frame_at(
+pub(crate) fn frame_at(
     ctx: &UiContext,
     app: &mut App,
     events: Vec<Event>,
@@ -63,11 +63,11 @@ pub(super) fn frame_at(
     )
 }
 
-pub(super) fn find_text(output: &FullOutput, label: &str) -> Option<Pos2> {
+pub(crate) fn find_text(output: &FullOutput, label: &str) -> Option<Pos2> {
     find_text_matching(output, |text| text == label)
 }
 
-pub(super) fn find_text_matching(
+pub(crate) fn find_text_matching(
     output: &FullOutput,
     matches: impl Fn(&str) -> bool,
 ) -> Option<Pos2> {
@@ -87,11 +87,11 @@ pub(super) fn find_text_matching(
         .find_map(|value| find(&value.shape, &matches))
 }
 
-pub(super) fn card_text(ctx: &UiContext, app: &mut App, label: &str) -> bool {
+pub(crate) fn card_text(ctx: &UiContext, app: &mut App, label: &str) -> bool {
     find_text(&frame(ctx, app, Vec::new()), label).is_some()
 }
 
-pub(super) fn card_text_matching(
+pub(crate) fn card_text_matching(
     ctx: &UiContext,
     app: &mut App,
     matches: impl Fn(&str) -> bool,
@@ -99,22 +99,22 @@ pub(super) fn card_text_matching(
     find_text_matching(&frame(ctx, app, Vec::new()), matches).is_some()
 }
 
-pub(super) fn text_position(output: &FullOutput, label: &str) -> Pos2 {
+pub(crate) fn text_position(output: &FullOutput, label: &str) -> Pos2 {
     find_text(output, label)
         .unwrap_or_else(|| panic!("could not find {label:?} in the displayed frame"))
 }
 
-pub(super) fn click(ctx: &UiContext, app: &mut App, label: &str) {
+pub(crate) fn click(ctx: &UiContext, app: &mut App, label: &str) {
     let out = frame(ctx, app, Vec::new());
     click_at(ctx, app, text_position(&out, label));
 }
 
-pub(super) fn click_at(ctx: &UiContext, app: &mut App, pos: Pos2) {
+pub(crate) fn click_at(ctx: &UiContext, app: &mut App, pos: Pos2) {
     click_before_next_frame(ctx, app, pos);
     frame(ctx, app, Vec::new());
 }
 
-pub(super) fn click_before_next_frame(ctx: &UiContext, app: &mut App, pos: Pos2) {
+pub(crate) fn click_before_next_frame(ctx: &UiContext, app: &mut App, pos: Pos2) {
     frame(ctx, app, vec![Event::PointerMoved(pos)]);
     for pressed in [true, false] {
         frame(
@@ -130,7 +130,7 @@ pub(super) fn click_before_next_frame(ctx: &UiContext, app: &mut App, pos: Pos2)
     }
 }
 
-pub(super) fn drag(ctx: &UiContext, app: &mut App, from: Pos2, to: Pos2) {
+pub(crate) fn drag(ctx: &UiContext, app: &mut App, from: Pos2, to: Pos2) {
     frame(ctx, app, vec![Event::PointerMoved(from)]);
     let button = |pos, pressed| Event::PointerButton {
         pos,
@@ -145,20 +145,20 @@ pub(super) fn drag(ctx: &UiContext, app: &mut App, from: Pos2, to: Pos2) {
     frame(ctx, app, Vec::new());
 }
 
-pub(super) fn task_menu_rect(ctx: &UiContext) -> Rect {
+pub(crate) fn task_menu_rect(ctx: &UiContext) -> Rect {
     ctx.memory(|memory| memory.area_rect(task_menu::panel::task_menu_id()))
         .expect("the task menu is shown")
 }
 
-pub(super) const OVERVIEW: &str = egui_phosphor::regular::HOUSE;
+pub(crate) const OVERVIEW: &str = egui_phosphor::regular::HOUSE;
 
-pub(super) const MONITORING: &str = egui_phosphor::regular::HAND_EYE;
+pub(crate) const MONITORING: &str = egui_phosphor::regular::HAND_EYE;
 
-pub(super) const OUTPUTS: &str = egui_phosphor::regular::PACKAGE;
+pub(crate) const OUTPUTS: &str = egui_phosphor::regular::PACKAGE;
 
-pub(super) const SETTINGS: &str = egui_phosphor::regular::GEAR_SIX;
+pub(crate) const SETTINGS: &str = egui_phosphor::regular::GEAR_SIX;
 
-pub(super) fn find_text_in(output: &FullOutput, area: Rect, label: &str) -> Option<Pos2> {
+pub(crate) fn find_text_in(output: &FullOutput, area: Rect, label: &str) -> Option<Pos2> {
     fn find(shape: &Shape, area: Rect, label: &str) -> Option<Pos2> {
         match shape {
             Shape::Text(text) if text.galley.text() == label => {
@@ -177,14 +177,14 @@ pub(super) fn find_text_in(output: &FullOutput, area: Rect, label: &str) -> Opti
 }
 
 // Search only the card: the minimap settings button also shows a gear.
-pub(super) fn click_tab(ctx: &UiContext, app: &mut App, icon: &str) {
+pub(crate) fn click_tab(ctx: &UiContext, app: &mut App, icon: &str) {
     let output = frame(ctx, app, Vec::new());
     let tab = find_text_in(&output, task_menu_rect(ctx), icon)
         .unwrap_or_else(|| panic!("the task card shows the tab {icon:?}"));
     click_at(ctx, app, tab);
 }
 
-pub(super) fn escape(ctx: &UiContext, app: &mut App, modifiers: Modifiers) {
+pub(crate) fn escape(ctx: &UiContext, app: &mut App, modifiers: Modifiers) {
     frame(
         ctx,
         app,
@@ -199,7 +199,7 @@ pub(super) fn escape(ctx: &UiContext, app: &mut App, modifiers: Modifiers) {
     frame(ctx, app, Vec::new());
 }
 
-pub(super) fn fixture_repository(repo: &Path) {
+pub(crate) fn fixture_repository(repo: &Path) {
     fs::create_dir(repo).expect("fixture repository");
     let git = |args: &[&str]| {
         let status = std::process::Command::new("git")
@@ -227,11 +227,11 @@ pub(super) fn fixture_repository(repo: &Path) {
     ]);
 }
 
-pub(super) fn fixture_service(paths: AppPaths) -> LocalService {
+pub(crate) fn fixture_service(paths: AppPaths) -> LocalService {
     LocalService::start(paths).expect("start isolated local service")
 }
 
-pub(super) fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> bool) {
+pub(crate) fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> bool) {
     let until = Instant::now() + crate::app::TEST_DEADLINE;
     while Instant::now() < until {
         frame(ctx, app, Vec::new());

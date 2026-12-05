@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use crate::core::workspace::Identity;
 use crate::ipc::Fault;
 
-pub(super) fn resolve(connection: &Connection, project_id: &str) -> Result<Identity, Fault> {
+pub(crate) fn resolve(connection: &Connection, project_id: &str) -> Result<Identity, Fault> {
     let path: String = connection.query_row(
         "SELECT repo_path FROM projects WHERE id=?1",
         [project_id],
@@ -19,7 +19,7 @@ pub(super) fn resolve(connection: &Connection, project_id: &str) -> Result<Ident
     Ok(identity)
 }
 
-pub(super) fn verify(workspace: &Identity) -> Result<(), Fault> {
+pub(crate) fn verify(workspace: &Identity) -> Result<(), Fault> {
     if !workspace.matches_directory() {
         return Err(Fault::new(
             "workspace",

@@ -27,12 +27,12 @@ enum Job {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Database {
+pub(crate) struct Database {
     sender: mpsc::Sender<Job>,
 }
 
 impl Database {
-    pub(super) async fn start(path: PathBuf) -> Result<(Self, JoinHandle<()>)> {
+    pub(crate) async fn start(path: PathBuf) -> Result<(Self, JoinHandle<()>)> {
         let (sender, mut receiver) = mpsc::channel::<Job>(DATABASE_QUEUE);
         let (ready_sender, ready_receiver) = oneshot::channel();
         let worker = tokio::task::spawn_blocking(move || {
@@ -65,7 +65,7 @@ impl Database {
     }
 
     /// A job fault can be retried. A channel error means the worker is gone.
-    pub(super) async fn reconcile_interactive(&self) -> Result<Result<bool, Fault>> {
+    pub(crate) async fn reconcile_interactive(&self) -> Result<Result<bool, Fault>> {
         let (tx, rx) = oneshot::channel();
         self.sender
             .send(Job::ReconcileInteractive(tx))
@@ -75,7 +75,7 @@ impl Database {
             .context("database worker stopped before reconciliation completed")
     }
 
-    pub(super) async fn request(&self, request: Request) -> Result<Response> {
+    pub(crate) async fn request(&self, request: Request) -> Result<Response> {
         let (sender, receiver) = oneshot::channel();
         self.sender
             .send(Job::Request(request, sender))

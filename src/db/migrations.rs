@@ -8,9 +8,9 @@ use crate::core::models::ExecutionMode;
 
 use super::layout::hex;
 
-pub(super) const SCHEMA_VERSION: u32 = 21;
+pub(crate) const SCHEMA_VERSION: u32 = 21;
 
-pub(super) fn apply(connection: &mut Connection) -> Result<()> {
+pub(crate) fn apply(connection: &mut Connection) -> Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version > SCHEMA_VERSION {
         bail!("unsupported database schema {version}; Menda supports schema {SCHEMA_VERSION}");

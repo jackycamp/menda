@@ -5,7 +5,7 @@ use eframe::egui::{Vec2, vec2};
 use crate::core::layout::HexCell;
 
 pub(crate) const TILT: f32 = 0.64;
-pub(super) const ROOT_3: f32 = 1.732_050_8;
+pub(crate) const ROOT_3: f32 = 1.732_050_8;
 pub(crate) const CORNERS: [(f32, f32); 6] = [
     (1.0, 0.0),
     (0.5, ROOT_3 / 2.0),

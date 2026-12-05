@@ -10,12 +10,12 @@ use anyhow::{Context, Result, bail};
 use fs2::FileExt;
 
 #[derive(Clone, Debug)]
-pub(super) struct AppPaths {
-    pub(super) root: PathBuf,
+pub(crate) struct AppPaths {
+    pub(crate) root: PathBuf,
 }
 
 impl AppPaths {
-    pub(super) fn prepare(root: &Path) -> Result<Self> {
+    pub(crate) fn prepare(root: &Path) -> Result<Self> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -46,7 +46,7 @@ impl AppPaths {
         })
     }
 
-    pub(super) fn client(root: &Path) -> Result<Self> {
+    pub(crate) fn client(root: &Path) -> Result<Self> {
         let paths = Self::existing(root).with_context(|| {
             format!(
                 "cannot access {}. Open the Menda desktop for this data directory",
@@ -65,11 +65,11 @@ impl AppPaths {
         Ok(paths)
     }
 
-    pub(super) fn socket(&self) -> PathBuf {
+    pub(crate) fn socket(&self) -> PathBuf {
         self.root.join("run/menda.sock")
     }
 
-    pub(super) fn lock(&self) -> Result<DataDirectoryLock> {
+    pub(crate) fn lock(&self) -> Result<DataDirectoryLock> {
         // Older mendad processes acquire this same persistent lock file.
         let lock = private_file(&self.root.join("run/mendad.lock"))?;
         lock.try_lock_exclusive()
@@ -116,7 +116,7 @@ fn private_metadata(path: &Path, directory: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn private_file(path: &Path) -> Result<File> {
+pub(crate) fn private_file(path: &Path) -> Result<File> {
     if fs::symlink_metadata(path).is_ok() {
         private_metadata(path, false)?;
     }

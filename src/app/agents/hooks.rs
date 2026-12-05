@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use serde_json::json;
 use std::io::Write;
 
-pub(super) fn configure(
+pub(crate) fn configure(
     provider: Provider,
     args: &mut Vec<String>,
     paths: &AppPaths,

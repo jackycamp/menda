@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use crate::ipc::Fault;
 use crate::ipc::protocol::MAX_RESPONSE;
 
-pub(super) fn read_json<T: DeserializeOwned>(
+pub(crate) fn read_json<T: DeserializeOwned>(
     row: &Row<'_>,
     index: usize,
 ) -> rusqlite::Result<Option<T>> {
@@ -23,7 +23,7 @@ pub(super) fn read_json<T: DeserializeOwned>(
         .map(Option::flatten)
 }
 
-pub(super) fn bounded_rows<T: Serialize>(
+pub(crate) fn bounded_rows<T: Serialize>(
     rows: impl Iterator<Item = rusqlite::Result<T>>,
 ) -> Result<Vec<T>, Fault> {
     let mut result = Vec::new();

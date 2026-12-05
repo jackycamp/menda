@@ -104,7 +104,7 @@ pub(crate) struct SavedPlan {
     pub(crate) plan: Plan,
 }
 
-pub(super) fn validate_id(id: &str) -> Result<()> {
+pub(crate) fn validate_id(id: &str) -> Result<()> {
     ensure!(
         !id.trim().is_empty() && id.len() <= MAX_ID_BYTES && !id.chars().any(char::is_control),
         "step IDs must be nonblank single lines of at most {MAX_ID_BYTES} bytes"

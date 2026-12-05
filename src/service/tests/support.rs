@@ -6,16 +6,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub(super) use crate::PROTOCOL_VERSION;
+pub(crate) use crate::PROTOCOL_VERSION;
 use crate::{paths::AppPaths, service::LocalService};
 use serde_json::{Value, json};
 
-pub(super) struct Client {
+pub(crate) struct Client {
     reader: BufReader<UnixStream>,
 }
 
 impl Client {
-    pub(super) fn send(&mut self, value: &Value) {
+    pub(crate) fn send(&mut self, value: &Value) {
         let mut bytes = serde_json::to_vec(value).expect("encode test request");
         bytes.push(b'\n');
         self.reader
@@ -23,7 +23,7 @@ impl Client {
             .write_all(&bytes)
             .expect("write test request");
     }
-    pub(super) fn receive(&mut self) -> Value {
+    pub(crate) fn receive(&mut self) -> Value {
         let mut line = String::new();
         self.reader
             .read_line(&mut line)
@@ -31,20 +31,20 @@ impl Client {
         serde_json::from_str(&line)
             .unwrap_or_else(|error| panic!("invalid response {line:?}: {error}"))
     }
-    pub(super) fn call(&mut self, value: &Value) -> Value {
+    pub(crate) fn call(&mut self, value: &Value) -> Value {
         self.send(value);
         self.receive()
     }
 }
 
-pub(super) struct ServiceFixture {
-    pub(super) directory: tempfile::TempDir,
+pub(crate) struct ServiceFixture {
+    pub(crate) directory: tempfile::TempDir,
     service: Option<LocalService>,
     crash_worker: Option<Child>,
 }
 
 impl ServiceFixture {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let directory = tempfile::Builder::new()
             .prefix("menda-")
             .tempdir_in("/tmp")
@@ -58,7 +58,7 @@ impl ServiceFixture {
             crash_worker: None,
         }
     }
-    pub(super) fn repo_path(&self) -> String {
+    pub(crate) fn repo_path(&self) -> String {
         self.directory
             .path()
             .join("repo")
@@ -67,19 +67,19 @@ impl ServiceFixture {
             .to_string_lossy()
             .into_owned()
     }
-    pub(super) fn socket(&self) -> PathBuf {
+    pub(crate) fn socket(&self) -> PathBuf {
         self.directory.path().join("run/menda.sock")
     }
-    pub(super) fn paths(&self) -> AppPaths {
+    pub(crate) fn paths(&self) -> AppPaths {
         AppPaths::prepare(self.directory.path()).expect("fixture data directory")
     }
-    pub(super) fn start(&mut self) {
+    pub(crate) fn start(&mut self) {
         self.service = Some(LocalService::start(self.paths()).expect("open fixture service"));
     }
-    pub(super) fn start_crash_worker(&mut self) {
+    pub(crate) fn start_crash_worker(&mut self) {
         self.start_worker_with_stderr(Stdio::inherit());
     }
-    pub(super) fn start_worker_with_stderr(&mut self, stderr: Stdio) {
+    pub(crate) fn start_worker_with_stderr(&mut self, stderr: Stdio) {
         self.crash_worker = Some(
             service_child(self.directory.path())
                 .stderr(stderr)
@@ -87,7 +87,7 @@ impl ServiceFixture {
                 .expect("start test-owned service process"),
         );
     }
-    pub(super) fn client(&self) -> Client {
+    pub(crate) fn client(&self) -> Client {
         self.client_with_timeout(Duration::from_secs(3))
     }
     fn client_with_timeout(&self, response_timeout: Duration) -> Client {
@@ -119,13 +119,13 @@ impl ServiceFixture {
             }
         }
     }
-    pub(super) fn crash(&mut self) {
+    pub(crate) fn crash(&mut self) {
         let mut child = self.crash_worker.take().expect("owned service process");
         child.kill().expect("kill test-owned service");
         child.wait().expect("reap test-owned service");
         assert!(self.socket().exists(), "crash leaves a stale socket");
     }
-    pub(super) fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         let mut service = self.service.take().expect("running fixture service");
         service
             .quiesce_liveness()
@@ -133,7 +133,7 @@ impl ServiceFixture {
         service.stop().expect("clean service shutdown");
         assert!(!self.socket().exists(), "clean shutdown removes the socket");
     }
-    pub(super) fn cli(&self, value: &Value) -> Child {
+    pub(crate) fn cli(&self, value: &Value) -> Child {
         let path = self.directory.path().to_str().expect("UTF-8 fixture path");
         let mut child = frontend_child(["--data-dir", path, "ipc"])
             .env_remove("DISPLAY")
@@ -164,7 +164,7 @@ impl Drop for ServiceFixture {
 
 // Only this test binary can start a service without the desktop. Close its
 // stdin for clean shutdown or kill this fixture process to model a crash.
-pub(super) fn service_child(root: &Path) -> Command {
+pub(crate) fn service_child(root: &Path) -> Command {
     let mut child = fixture_child("service_fixture");
     child
         .env("MENDA_TEST_SERVICE_DIR", root)
@@ -185,7 +185,7 @@ fn service_fixture() {
     service.stop().expect("close test-owned service");
 }
 
-pub(super) fn frontend_child<'a>(args: impl IntoIterator<Item = &'a str>) -> Command {
+pub(crate) fn frontend_child<'a>(args: impl IntoIterator<Item = &'a str>) -> Command {
     let mut child = fixture_child("frontend_fixture");
     let args = args.into_iter().collect::<Vec<_>>();
     child.env(
@@ -218,16 +218,16 @@ fn frontend_fixture() {
     std::process::exit(if success { 0 } else { 1 });
 }
 
-pub(super) fn frontend_stdout(stdout: &[u8]) -> &[u8] {
+pub(crate) fn frontend_stdout(stdout: &[u8]) -> &[u8] {
     // The test harness prints one banner before it calls the actual CLI entry point.
     stdout.strip_prefix(b"\nrunning 1 test\n").unwrap_or(stdout)
 }
 
-pub(super) fn request(kind: &str, id: &str) -> Value {
+pub(crate) fn request(kind: &str, id: &str) -> Value {
     json!({"version":PROTOCOL_VERSION,"request_id":id,"kind":kind})
 }
 
-pub(super) fn create(daemon: &ServiceFixture, id: &str) -> Value {
+pub(crate) fn create(daemon: &ServiceFixture, id: &str) -> Value {
     json!({"version":PROTOCOL_VERSION,"request_id":id,"kind":"create_todo","draft": {
         "repo_path":daemon.repo_path(), "title":"Greeting", "objective":"Add a greeting and a test", "acceptance":"Tests pass"
     }})

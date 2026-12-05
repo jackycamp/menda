@@ -7,7 +7,7 @@ use eframe::egui::{
 use std::{collections::HashMap, sync::Arc};
 
 /// Input has passed Plan::validate, so every dependency exists and recursion is bounded to 32.
-pub(super) fn layout(steps: &[Step]) -> Vec<Vec<usize>> {
+pub(crate) fn layout(steps: &[Step]) -> Vec<Vec<usize>> {
     let index: HashMap<_, _> = steps
         .iter()
         .enumerate()
@@ -65,7 +65,7 @@ const GOLD: Color32 = Color32::from_rgb(240, 187, 107);
 const GREEN: Color32 = Color32::from_rgb(46, 132, 75);
 const YELLOW: Color32 = Color32::from_rgb(214, 165, 52);
 const RED: Color32 = Color32::from_rgb(165, 61, 70);
-pub(super) fn graph(
+pub(crate) fn graph(
     ui: &mut Ui,
     plan: &Plan,
     states: &std::collections::BTreeMap<String, StepState>,

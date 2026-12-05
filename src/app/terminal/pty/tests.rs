@@ -34,7 +34,7 @@ fn mouse_points_use_logical_cells_and_stay_inside_the_grid() {
     }
 }
 
-pub(super) fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Terminal {
+pub(crate) fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Terminal {
     Terminal::start(
         ctx,
         "/bin/sh".into(),
@@ -44,7 +44,7 @@ pub(super) fn shell(ctx: &egui::Context, workspace: &Path, script: &str) -> Term
     .expect("start local PTY fixture")
 }
 
-pub(super) fn wait_for(
+pub(crate) fn wait_for(
     terminal: &mut Terminal,
     description: &str,
     done: impl Fn(&Terminal) -> bool,

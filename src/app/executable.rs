@@ -1,14 +1,14 @@
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
-pub(super) struct ProcessCommand {
-    pub(super) program: String,
-    pub(super) args: Vec<String>,
-    pub(super) cwd: PathBuf,
+pub(crate) struct ProcessCommand {
+    pub(crate) program: String,
+    pub(crate) args: Vec<String>,
+    pub(crate) cwd: PathBuf,
 }
 
 /// Find an executable without searching relative PATH entries.
-pub(super) fn find_executable(path: &Path) -> Option<PathBuf> {
+pub(crate) fn find_executable(path: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
 
     let is_executable = |path: &Path| {

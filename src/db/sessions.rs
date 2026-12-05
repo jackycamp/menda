@@ -1,5 +1,5 @@
 //! Saved session records, history pages, attention, and the restart fence for retired runs.
-pub(super) mod interactive;
+pub(crate) mod interactive;
 mod workspace;
 
 use super::clock::timestamp;
@@ -10,7 +10,7 @@ use crate::core::models::TaskStatus;
 use crate::ipc::{Change, Fault, ResponseBody};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-pub(super) fn load(connection: &Connection, id: &str) -> Result<Execution, Fault> {
+pub(crate) fn load(connection: &Connection, id: &str) -> Result<Execution, Fault> {
     let json: String = connection
         .query_row("SELECT record FROM executions WHERE id=?1", [id], |r| {
             r.get(0)
@@ -19,7 +19,7 @@ pub(super) fn load(connection: &Connection, id: &str) -> Result<Execution, Fault
         .ok_or_else(|| Fault::new("not_found", "execution does not exist"))?;
     Ok(serde_json::from_str(&json)?)
 }
-pub(super) fn owned(
+pub(crate) fn owned(
     connection: &Connection,
     id: &str,
     execution_id: &str,
@@ -46,7 +46,7 @@ pub(super) fn owned(
     Ok(execution)
 }
 
-pub(super) fn history(
+pub(crate) fn history(
     connection: &Connection,
     id: &str,
     after: Option<&str>,
@@ -159,7 +159,7 @@ fn persist(
 }
 /// Fence retired runs that a daemon of an earlier version left active.
 /// Menda does not start a replacement or signal the recorded process.
-pub(super) fn fence_historical(
+pub(crate) fn fence_historical(
     connection: &mut Connection,
     database_id: &str,
 ) -> Result<(), Fault> {
@@ -214,7 +214,7 @@ pub(super) fn fence_historical(
     Ok(())
 }
 
-pub(super) fn set_attention(
+pub(crate) fn set_attention(
     tx: &Transaction,
     id: &str,
     state: crate::core::execution::Attention,

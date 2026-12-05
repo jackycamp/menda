@@ -1,7 +1,7 @@
 //! Provider instructions and resume arguments for interactive sessions.
 
 /// Tell the agent how to report task outcomes, outputs, plans, and steps to Menda.
-pub(super) fn report_instructions() -> String {
+pub(crate) fn report_instructions() -> String {
     let menda = std::env::current_exe()
         .ok()
         .and_then(|path| crate::app::executable::find_executable(&path.with_file_name("menda")))
@@ -27,7 +27,7 @@ pub(super) fn report_instructions() -> String {
 }
 
 /// Resume one exact Codex session. The provider handles workspace trust.
-pub(super) fn codex_resume_arguments(session_id: String) -> Vec<String> {
+pub(crate) fn codex_resume_arguments(session_id: String) -> Vec<String> {
     vec!["--no-daemon".into(), "resume".into(), session_id]
 }
 

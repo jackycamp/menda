@@ -2,7 +2,7 @@
 
 use eframe::egui::DroppedFile;
 
-pub(super) fn paths(files: &[DroppedFile]) -> Option<String> {
+pub(crate) fn paths(files: &[DroppedFile]) -> Option<String> {
     if files.is_empty() {
         return None;
     }

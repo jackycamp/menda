@@ -4,8 +4,8 @@ mod files;
 mod io;
 mod keys;
 mod open_file;
-pub(super) mod panel;
-pub(super) mod pty;
+pub(crate) mod panel;
+pub(crate) mod pty;
 mod scroll;
 mod selection;
 
@@ -118,7 +118,7 @@ struct SlotKey {
     target: Target,
 }
 
-pub(super) struct Sessions {
+pub(crate) struct Sessions {
     slots: HashMap<SlotKey, Slot>,
     shown: Option<SlotKey>,
     focus: bool,
@@ -208,7 +208,7 @@ impl Sessions {
         }
     }
 
-    pub(super) fn shown(&self) -> bool {
+    pub(crate) fn shown(&self) -> bool {
         self.shown.is_some()
     }
 
@@ -230,7 +230,7 @@ impl Sessions {
         dismiss
     }
 
-    pub(super) fn manual_buttons(
+    pub(crate) fn manual_buttons(
         &mut self,
         ui: &mut Ui,
         task: &str,
@@ -278,7 +278,7 @@ impl Sessions {
         }
     }
 
-    pub(super) fn resume_button(
+    pub(crate) fn resume_button(
         &mut self,
         ui: &mut Ui,
         task: &str,
@@ -318,7 +318,7 @@ impl Sessions {
     }
 
     /// List live resumed terminals. Each one outlives the closed session that it resumed.
-    pub(super) fn earlier_buttons(&mut self, ui: &mut Ui, task: &str) -> bool {
+    pub(crate) fn earlier_buttons(&mut self, ui: &mut Ui, task: &str) -> bool {
         let mut live: Vec<_> = self
             .slots
             .iter()
@@ -371,7 +371,7 @@ impl Sessions {
         true
     }
 
-    pub(super) fn open_file(
+    pub(crate) fn open_file(
         &mut self,
         ctx: &Context,
         task: &str,
@@ -394,7 +394,7 @@ impl Sessions {
         }
     }
 
-    pub(super) fn editor_buttons(&mut self, ui: &mut Ui, task: &str) -> bool {
+    pub(crate) fn editor_buttons(&mut self, ui: &mut Ui, task: &str) -> bool {
         let mut editors: Vec<_> = self
             .slots
             .iter()
@@ -536,12 +536,12 @@ impl Sessions {
     }
 
     #[cfg(test)]
-    pub(super) fn manual_text(&self, task: &str, provider: Provider) -> Option<String> {
+    pub(crate) fn manual_text(&self, task: &str, provider: Provider) -> Option<String> {
         self.terminal_text(task, Target::Manual(provider))
     }
 
     #[cfg(test)]
-    pub(super) fn test_text(&self, task: &str, session: &str) -> Option<String> {
+    pub(crate) fn test_text(&self, task: &str, session: &str) -> Option<String> {
         self.terminal_text(task, Target::Resume(session.to_owned()))
     }
 

@@ -18,16 +18,16 @@ use crate::core::settings::Provider;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct AgentCommand {
-    pub(super) command: PathBuf,
+    pub(crate) command: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(super) struct Config {
-    pub(super) codex: AgentCommand,
-    pub(super) claude: AgentCommand,
+pub(crate) struct Config {
+    pub(crate) codex: AgentCommand,
+    pub(crate) claude: AgentCommand,
     /// Accepted for older files, but never used to configure a launch.
     #[serde(skip)]
-    pub(super) retired: BTreeSet<String>,
+    pub(crate) retired: BTreeSet<String>,
 }
 
 impl Default for Config {
@@ -45,14 +45,14 @@ impl Default for Config {
 }
 
 impl Config {
-    pub(super) fn load(directory: &Path) -> Result<Self> {
+    pub(crate) fn load(directory: &Path) -> Result<Self> {
         let path = directory.join("menda.conf");
         let text =
             fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         parse(&path, &text)
     }
 
-    pub(super) fn load_or_create(directory: &Path) -> Result<Self> {
+    pub(crate) fn load_or_create(directory: &Path) -> Result<Self> {
         let path = directory.join("menda.conf");
         if !path.exists() {
             // Publish a complete default file without replacing a user's concurrent edit.
@@ -77,7 +77,7 @@ impl Config {
         Self::load(directory)
     }
 
-    pub(super) fn agent_command(&self, provider: Provider) -> &Path {
+    pub(crate) fn agent_command(&self, provider: Provider) -> &Path {
         match provider {
             Provider::Codex => &self.codex.command,
             Provider::Claude => &self.claude.command,
