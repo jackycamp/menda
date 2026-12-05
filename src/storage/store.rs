@@ -31,7 +31,7 @@ use crate::ipc::{
     Change, Cursor, Event, Fault, Operation, Project, Request, ResponseBody, Todo, TodoDraft,
 };
 
-const SCHEMA_VERSION: u32 = 20;
+const SCHEMA_VERSION: u32 = 21;
 
 pub(super) struct Store {
     config: crate::config::Config,
@@ -212,7 +212,7 @@ impl Store {
         }
         // Published schemas 19 and 20 can have the original attention table.
         // Install its additive fields without re-running the attention backfill.
-        {
+        if version < 21 {
             let transaction = connection.transaction()?;
             let has_clock: bool = transaction.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('executions') WHERE name='attention_observed_at')",
@@ -224,7 +224,7 @@ impl Store {
                     "ALTER TABLE executions ADD COLUMN attention_observed_at INTEGER NOT NULL DEFAULT 0",
                 )?;
             }
-            transaction.execute_batch(include_str!("migrations/task_session_status.sql"))?;
+            transaction.execute_batch(include_str!("migrations/021_session_status.sql"))?;
             transaction.commit()?;
         }
         connection.execute(

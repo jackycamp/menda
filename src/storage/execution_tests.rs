@@ -117,6 +117,60 @@ fn saved(store: &Store, id: &str) -> (serde_json::Value, bool) {
 }
 
 #[test]
+fn an_interactive_session_does_not_write_retired_runner_fields() {
+    let (_root, mut store, task) = fixture();
+    let ResponseBody::InteractiveLaunch { execution_id, .. } = store
+        .handle(&request(
+            "start",
+            Operation::StartInteractive {
+                parent_execution_id: None,
+                owner_pid: std::process::id(),
+                id: task.id,
+                provider: crate::core::settings::Provider::Codex,
+            },
+        ))
+        .expect("start interactive session")
+    else {
+        panic!("expected an interactive launch");
+    };
+    for (id, operation) in [
+        (
+            "started",
+            Operation::InteractiveStarted {
+                execution_id: execution_id.clone(),
+                pid: std::process::id(),
+            },
+        ),
+        (
+            "exited",
+            Operation::InteractiveExited {
+                execution_id: execution_id.clone(),
+                exit_code: Some(0),
+            },
+        ),
+    ] {
+        store.handle(&request(id, operation)).expect(id);
+        let (record, active) = saved(&store, &execution_id);
+        for name in ["launch_token", "fixture", "cancellation_requested"] {
+            assert!(record.get(name).is_none(), "{name} was saved");
+        }
+        for name in [
+            "arguments",
+            "prompt",
+            "timeout_seconds",
+            "output_limit",
+            "artifacts",
+            "permission",
+        ] {
+            assert!(record["spec"].get(name).is_none(), "{name} was saved");
+        }
+        assert_eq!(active, id == "started");
+        assert!(record["spec"]["executable"].is_string());
+        assert!(record["lead"]["workspace"].is_object());
+    }
+}
+
+#[test]
 fn restart_fences_a_running_legacy_run_without_signalling_its_recorded_process() {
     let (root, store, task) = fixture();
     let mut unrelated = Command::new("/bin/sleep")

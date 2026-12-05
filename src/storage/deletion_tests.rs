@@ -112,24 +112,24 @@ fn execution(task: &Todo, id: &str, phase: Phase, root: PathBuf) -> Execution {
     Execution {
         id: id.into(),
         workstream_id: task.id.clone(),
-        launch_token: format!("token-{id}"),
-        fixture: true,
+        launch_token: Some(format!("token-{id}")),
+        fixture: Some(true),
         kind: Default::default(),
         parent_execution_id: None,
         lead: None,
         spec: Spec {
             executable: "/never-spawn".into(),
-            arguments: vec![],
+            arguments: Some(vec![]),
             directory: root.clone(),
-            prompt: String::new(),
-            timeout_seconds: 1,
-            output_limit: 1024,
-            artifacts: root.join("artifacts"),
-            permission: "test record only".into(),
+            prompt: Some(String::new()),
+            timeout_seconds: Some(1),
+            output_limit: Some(1024),
+            artifacts: Some(root.join("artifacts")),
+            permission: Some("test record only".into()),
         },
         phase,
         process: None,
-        cancellation_requested: false,
+        cancellation_requested: Some(false),
         intended_at: 1,
         finished_at: Some(2),
     }
@@ -242,18 +242,19 @@ fn stopped_tasks_keep_execution_artifacts_and_leave_retired_review_rows_intact()
             .expect("stopped state");
         let task = todo(&store.connection, &task.id).expect("task");
         let execution = execution(&task, "stopped", finished(), root.path().into());
-        fs::create_dir_all(&execution.spec.artifacts).expect("artifacts");
-        fs::write(
-            execution.spec.artifacts.join("stdout.log"),
-            "retained output",
-        )
-        .expect("log");
+        let artifacts = execution
+            .spec
+            .artifacts
+            .as_ref()
+            .expect("retired run artifacts");
+        fs::create_dir_all(artifacts).expect("artifacts");
+        fs::write(artifacts.join("stdout.log"), "retained output").expect("log");
         insert_execution(&store, &execution, false);
         store.connection.execute("INSERT INTO review_snapshots(id,workstream_id,record,state,created_at) VALUES('pending',?1,'{}','pending',1)",[&task.id]).expect("pending approval");
         store.handle(&delete(&task)).expect("stopped task deletion");
         assert_eq!(count(&store, "executions"), 1);
         assert_eq!(
-            fs::read_to_string(execution.spec.artifacts.join("stdout.log")).expect("retained log"),
+            fs::read_to_string(artifacts.join("stdout.log")).expect("retained log"),
             "retained output"
         );
         assert_eq!(count(&store, "approval_decisions"), 0);
@@ -472,9 +473,10 @@ fn record_history(store: &Store, task: &Todo) -> PathBuf {
     let artifacts = store.root.join("artifacts").join(&task.id);
     let run_id = format!("{}-run", task.id);
     let mut run = execution(task, &run_id, finished(), store.root.clone());
-    run.spec.artifacts = artifacts.join("executions").join(&run_id);
-    fs::create_dir_all(&run.spec.artifacts).expect("artifacts");
-    fs::write(run.spec.artifacts.join("stdout.log"), "private output").expect("log");
+    let run_artifacts = artifacts.join("executions").join(&run_id);
+    fs::create_dir_all(&run_artifacts).expect("artifacts");
+    fs::write(run_artifacts.join("stdout.log"), "private output").expect("log");
+    run.spec.artifacts = Some(run_artifacts);
     insert_execution(store, &run, false);
     for (sql, label) in [
         (

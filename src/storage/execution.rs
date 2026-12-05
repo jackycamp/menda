@@ -97,9 +97,8 @@ fn persist(
     transaction.execute(
         "UPDATE executions SET record=json_set(
              CASE WHEN ?1 IS NULL THEN record ELSE json_set(record,'$.lead',json(?1)) END,
-             '$.phase',json(?2), '$.process',json(?3),
-             '$.cancellation_requested',json(?4), '$.finished_at',json(?5)),
-             active=?6 WHERE id=?7",
+             '$.phase',json(?2), '$.process',json(?3), '$.finished_at',json(?4)),
+             active=?5 WHERE id=?6",
         params![
             execution
                 .lead
@@ -108,7 +107,6 @@ fn persist(
                 .transpose()?,
             serde_json::to_string(&execution.phase)?,
             serde_json::to_string(&execution.process)?,
-            serde_json::to_string(&execution.cancellation_requested)?,
             serde_json::to_string(&execution.finished_at)?,
             if execution.lead.is_some() {
                 execution.phase.active()
