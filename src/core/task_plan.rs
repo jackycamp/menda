@@ -25,7 +25,6 @@ pub(crate) struct Step {
 }
 
 impl Plan {
-    // Keep the reported step order.
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
             self.steps.len() <= MAX_STEPS,
