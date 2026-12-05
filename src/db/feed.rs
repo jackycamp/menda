@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
-use crate::ipc::protocol::EVENT_BATCH;
+use crate::ipc::EVENT_BATCH;
 use crate::ipc::{Change, Cursor, Event, Fault, ResponseBody};
 
 use super::layout;
@@ -72,7 +72,7 @@ pub(super) fn events(
             timestamp: row.get(4)?,
             payload: serde_json::from_str(&payload)?,
         };
-        if let crate::ipc::protocol::EventPayload::Task(change) = &mut event.payload {
+        if let crate::ipc::EventPayload::Task(change) = &mut event.payload {
             change.todo.strip_execution();
         }
         bytes += serde_json::to_vec(&event)?.len() + 1;

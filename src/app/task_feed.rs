@@ -8,7 +8,7 @@ use tokio::sync::watch;
 use crate::app_data::AppData;
 use crate::core::task_report::Status as ReportStatus;
 use crate::core::{execution, status::TaskStatus};
-use crate::ipc::protocol::EventPayload;
+use crate::ipc::EventPayload;
 use crate::ipc::{Cursor, ResponseBody, Task, client};
 
 use super::map::{Status, World};

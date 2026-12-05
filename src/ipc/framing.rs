@@ -1,10 +1,12 @@
+//! Newline-delimited JSON frames on the socket.
+
 use std::io;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use super::protocol::{MAX_RESPONSE, Response};
+use super::{MAX_RESPONSE, Response};
 
 pub(super) const IO_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(30);

@@ -424,7 +424,7 @@ mod tests {
     use tokio::time::{Duration, timeout};
 
     use super::*;
-    use crate::ipc::protocol::MAX_REQUEST;
+    use crate::ipc::MAX_REQUEST;
     use crate::ipc::{Change, Response, read_frame, write_response};
 
     #[test]

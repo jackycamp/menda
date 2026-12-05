@@ -4,12 +4,12 @@ use rusqlite::params;
 
 use super::support::{counts, draft, request};
 use crate::db::store::Store;
-use crate::ipc::protocol::EVENT_BATCH;
+use crate::ipc::EVENT_BATCH;
 use crate::ipc::{Cursor, Operation, ResponseBody, TaskDraft};
 
 #[test]
 fn archived_ownership_is_opaque_in_snapshots_reads_replays_and_receipts() {
-    use crate::ipc::protocol::EventPayload;
+    use crate::ipc::EventPayload;
 
     let directory = tempfile::tempdir().expect("isolated database");
     let path = directory.path().join("db");
@@ -432,7 +432,7 @@ fn snapshot_and_cursor_replay_produce_the_same_state_and_reset_unknown_cursors()
         .into_iter()
         .chain(tail)
         .map(|event| match event.payload {
-            crate::ipc::protocol::EventPayload::Task(change) => change.todo,
+            crate::ipc::EventPayload::Task(change) => change.todo,
             _ => panic!("expected Todo event"),
         })
         .collect();

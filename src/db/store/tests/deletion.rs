@@ -9,7 +9,7 @@ use super::support::{
 use crate::core::execution::Phase;
 use crate::db::store::Store;
 use crate::db::tasks::todo;
-use crate::ipc::protocol::TaskStatus;
+use crate::ipc::TaskStatus;
 use crate::ipc::{Operation, ResponseBody};
 
 #[test]
@@ -315,7 +315,7 @@ fn deletion_survives_restart_and_retry_without_removing_history_or_project() {
     assert_eq!(events[0].event_type, "WorkstreamDeleted");
     assert_eq!(events[0].task_id.as_deref(), Some(id.as_str()));
     assert!(
-        matches!(&events[0].payload,crate::ipc::protocol::EventPayload::Deleted {deleted_todo_id} if deleted_todo_id==&id)
+        matches!(&events[0].payload,crate::ipc::EventPayload::Deleted {deleted_todo_id} if deleted_todo_id==&id)
     );
     drop(store);
     let mut store = Store::open(&path).expect("reopen");

@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::core::layout::HexCell;
 use crate::core::task_title;
-use crate::ipc::protocol::{EventPayload, TaskStatus};
 use crate::ipc::{Change, Fault, Project, ResponseBody, Task, TaskDraft};
+use crate::ipc::{EventPayload, TaskStatus};
 
 use super::clock::timestamp;
 use super::feed::{cursor, record_change};

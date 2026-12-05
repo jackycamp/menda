@@ -1,3 +1,5 @@
+//! Socket client. Used by commands and ui.
+
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,8 +10,7 @@ use tokio::net::UnixStream;
 use tokio::time::{Instant, timeout};
 
 use super::framing::{IO_TIMEOUT, read_frame};
-use super::protocol::{MAX_REQUEST, MAX_RESPONSE};
-use super::{Operation, Request, Response, ResponseBody, VERSION};
+use super::{MAX_REQUEST, MAX_RESPONSE, Operation, Request, Response, ResponseBody, VERSION};
 use crate::app_data::AppData;
 
 // A subscription keeps reading until the service disconnects.

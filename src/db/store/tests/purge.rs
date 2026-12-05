@@ -286,8 +286,8 @@ fn purge_removes_every_task_record_and_artifact_but_keeps_source_and_other_tasks
         .expect("purge event");
     assert_eq!(workstream, None);
     assert_eq!(
-        serde_json::from_str::<crate::ipc::protocol::EventPayload>(&payload).expect("payload"),
-        crate::ipc::protocol::EventPayload::Deleted {
+        serde_json::from_str::<crate::ipc::EventPayload>(&payload).expect("payload"),
+        crate::ipc::EventPayload::Deleted {
             deleted_todo_id: task.id.clone()
         }
     );

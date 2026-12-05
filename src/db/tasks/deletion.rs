@@ -72,8 +72,8 @@ fn stopped(transaction: &Transaction<'_>, task: &Task) -> Result<(), Fault> {
             "A retired workflow does not prove execution stopped. Keep the task for inspection.",
         ));
     }
-    if task.status == crate::ipc::protocol::TaskStatus::Running
-        || task.status == crate::ipc::protocol::TaskStatus::Cancelling
+    if task.status == crate::ipc::TaskStatus::Running
+        || task.status == crate::ipc::TaskStatus::Cancelling
     {
         return Err(uncertain(
             "The task has no confirmed stopped state. Keep it until execution termination is confirmed.",
@@ -103,7 +103,7 @@ fn record_deletion(
     id: &str,
     now: i64,
 ) -> Result<(), Fault> {
-    let payload = crate::ipc::protocol::EventPayload::Deleted {
+    let payload = crate::ipc::EventPayload::Deleted {
         deleted_todo_id: id.into(),
     };
     transaction.execute(

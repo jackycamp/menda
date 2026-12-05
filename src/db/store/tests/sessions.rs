@@ -8,7 +8,7 @@ use crate::core::execution::Phase;
 use crate::db::sessions;
 use crate::db::store::Store;
 use crate::db::tasks::todo;
-use crate::ipc::protocol::TaskStatus;
+use crate::ipc::TaskStatus;
 use crate::ipc::{Operation, ResponseBody, Task, TaskDraft};
 
 fn fixture() -> (tempfile::TempDir, Store, Task) {

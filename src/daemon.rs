@@ -15,7 +15,7 @@ use tokio::time::timeout;
 
 use crate::app_data::AppData;
 use crate::db::Database;
-use crate::ipc::protocol::MAX_REQUEST;
+use crate::ipc::MAX_REQUEST;
 use crate::ipc::{Fault, Operation, Request, Response, ResponseBody, read_frame, write_response};
 
 // Caps per-connection input buffers, database waiters, and subscriber tasks.

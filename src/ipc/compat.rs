@@ -1,3 +1,5 @@
+//! Fields that older clients still expect in replies.
+
 use std::collections::BTreeMap;
 use std::path::Path;
 

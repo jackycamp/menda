@@ -48,7 +48,7 @@ pub(super) fn record_hex_change(tx: &Transaction<'_>, id: &str, now: i64) -> Res
 fn record_position(tx: &Transaction<'_>, placement: Placement, now: i64) -> Result<(), Fault> {
     tx.execute(
         "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,NULL,'MapPositionChanged',?2,?3)",
-        params![Uuid::new_v4().to_string(), now, serde_json::to_string(&crate::ipc::protocol::EventPayload::Layout { placement })?],
+        params![Uuid::new_v4().to_string(), now, serde_json::to_string(&crate::ipc::EventPayload::Layout { placement })?],
     )?;
     Ok(())
 }

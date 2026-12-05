@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::ipc::Fault;
-use crate::ipc::protocol::MAX_RESPONSE;
+use crate::ipc::MAX_RESPONSE;
 
 pub(super) const MAX_LISTED_BYTES: usize = MAX_RESPONSE / 2;
 
