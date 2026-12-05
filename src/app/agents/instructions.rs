@@ -4,7 +4,7 @@
 pub(super) fn report_instructions() -> String {
     let menda = std::env::current_exe()
         .ok()
-        .and_then(|path| crate::paths::find_executable(&path.with_file_name("menda")))
+        .and_then(|path| crate::app::executable::find_executable(&path.with_file_name("menda")))
         .and_then(|path| path.into_os_string().into_string().ok())
         .map_or_else(
             || "menda".into(),

@@ -1,38 +1,29 @@
-//! Resolve saved desktop terminal targets.
-
-use std::path::{Path, PathBuf};
+//! Prepare a provider process and track its reports for the life of its PTY.
 
 use anyhow::{Context, Result, bail};
 
 use super::reporting::{ReportTicket, Reporter};
+use crate::app::executable::{ProcessCommand, find_executable};
 use crate::core::settings::Provider;
-use crate::core::task_output::Output;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::paths::AppPaths;
 
-pub(super) struct Launch {
-    pub(super) program: String,
-    pub(super) args: Vec<String>,
-    pub(super) session: Option<InteractiveSession>,
-    pub(super) cwd: PathBuf,
-}
-
-impl Launch {
-    pub(super) fn manual(
+impl InteractiveSession {
+    pub(in crate::app) fn start(
         id: String,
         provider: Provider,
         paths: AppPaths,
         reports: ReportTicket,
-    ) -> Result<Self> {
+    ) -> Result<(ProcessCommand, Self)> {
         Self::interactive(id, provider, None, paths, reports)
     }
     /// Resume a closed session. Menda uses the provider saved with that session.
-    pub(super) fn resume(
+    pub(in crate::app) fn resume(
         id: String,
         execution_id: String,
         paths: AppPaths,
         reports: ReportTicket,
-    ) -> Result<Self> {
+    ) -> Result<(ProcessCommand, Self)> {
         Self::interactive(id, Provider::Codex, Some(execution_id), paths, reports)
     }
     fn interactive(
@@ -41,7 +32,7 @@ impl Launch {
         parent_execution_id: Option<String>,
         paths: AppPaths,
         reports: ReportTicket,
-    ) -> Result<Self> {
+    ) -> Result<(ProcessCommand, Self)> {
         let reports = Reporter::start(paths.clone(), reports)?;
         let resume = parent_execution_id.is_some();
         let ResponseBody::InteractiveLaunch {
@@ -70,7 +61,7 @@ impl Launch {
             id: execution_id,
             exit_code: None,
         };
-        let program = crate::paths::find_executable(&command).with_context(|| {
+        let program = find_executable(&command).with_context(|| {
             format!(
                 "Could not find {}. Install the provider or set its command in menda.conf.",
                 command.display()
@@ -99,65 +90,45 @@ impl Launch {
             ],
         };
         session.settings = super::hooks::configure(provider, &mut args, &session.paths)?;
-        Ok(Self {
+        let command = ProcessCommand {
             program: program
                 .to_str()
                 .context("Agent executable path is not UTF-8.")?
                 .into(),
             args,
             cwd: directory,
-            session: Some(session),
-        })
-    }
-
-    pub(super) fn file(id: String, output_id: i64, paths: AppPaths) -> Result<Self> {
-        let ResponseBody::TaskOutput { output } = crate::app::runtime()?.block_on(
-            client::request(&paths, Operation::GetTaskOutput { id, output_id }),
-        )?
-        else {
-            bail!("Expected the saved task output.");
         };
-        let Output::File(file) = output.output else {
-            bail!("This task output is not a file.");
-        };
-        file.verify().context("Cannot open the reported file.")?;
-        let program = crate::paths::find_executable(Path::new("nvim"))
-            .context("Could not find nvim on PATH.")?;
-        let mut args = Vec::new();
-        if let Some(line) = file.line {
-            args.push(format!("+{line}"));
-        }
-        args.push("--".into());
-        args.push(
-            file.path
-                .into_os_string()
-                .into_string()
-                .ok()
-                .context("Reported file path is not UTF-8.")?,
-        );
-        Ok(Self {
-            program: program
-                .into_os_string()
-                .into_string()
-                .ok()
-                .context("Neovim executable path is not UTF-8.")?,
-            args,
-            session: None,
-            cwd: file.worktree.path,
-        })
+        Ok((command, session))
     }
 }
 
-pub(super) struct InteractiveSession {
+pub(in crate::app) struct InteractiveSession {
     settings: Option<tempfile::NamedTempFile>,
-    pub(super) paths: AppPaths,
-    pub(super) id: String,
-    pub(super) provider: Provider,
+    paths: AppPaths,
+    id: String,
+    pub(in crate::app) provider: Provider,
     reports: Reporter,
-    pub(super) exit_code: Option<i32>,
+    pub(in crate::app) exit_code: Option<i32>,
 }
 impl InteractiveSession {
-    pub(super) fn submitted(&self, observed_at: i64) {
+    pub(in crate::app) fn environment(&self) -> Result<[(String, String); 2]> {
+        Ok([
+            (
+                crate::core::task_report::EXECUTION_ID_ENV.into(),
+                self.id.clone(),
+            ),
+            (
+                crate::core::task_report::SOCKET_ENV.into(),
+                self.paths
+                    .socket()
+                    .to_str()
+                    .context("Socket path is not UTF-8.")?
+                    .into(),
+            ),
+        ])
+    }
+
+    pub(in crate::app) fn submitted(&self, observed_at: i64) {
         self.reports.send(Operation::SessionEvent {
             provider_session_id: None,
             execution_id: self.id.clone(),
@@ -165,7 +136,7 @@ impl InteractiveSession {
             observed_at: Some(observed_at),
         });
     }
-    pub(super) fn started(&self, pid: u32) {
+    pub(in crate::app) fn started(&self, pid: u32) {
         self.reports.send(Operation::InteractiveStarted {
             execution_id: self.id.clone(),
             pid,
@@ -183,8 +154,8 @@ impl Drop for InteractiveSession {
 
 #[cfg(test)]
 mod tests {
-    use super::super::pty::Terminal;
     use super::*;
+    use crate::app::terminal::pty::Terminal;
     use crate::ipc::{Request, Response};
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
@@ -234,11 +205,8 @@ mod tests {
                 }
             }
         });
-        let reports = Reporter::start(
-            paths.clone(),
-            super::super::reporting::ReportDrain::new().ticket(),
-        )
-        .unwrap();
+        let reports =
+            Reporter::start(paths.clone(), super::super::ReportDrain::new().ticket()).unwrap();
         let session = InteractiveSession {
             settings: None,
             paths,

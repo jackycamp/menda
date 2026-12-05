@@ -1,7 +1,9 @@
 //! The native Surveyor window and its map panels.
 
 mod activity;
+mod agents;
 mod creation;
+mod executable;
 mod hex_button;
 pub mod map;
 mod plan_graph;

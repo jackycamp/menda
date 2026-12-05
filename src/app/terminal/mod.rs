@@ -1,13 +1,10 @@
 //! The desktop owns each interactive session, even when its pane is hidden.
 
 mod files;
-mod hooks;
-mod instructions;
 mod io;
 mod keys;
-mod launch;
-mod pty;
-mod reporting;
+mod open_file;
+pub(super) mod pty;
 mod scroll;
 mod selection;
 
@@ -17,9 +14,9 @@ use std::sync::mpsc;
 use anyhow::Result;
 use eframe::egui::{self, Color32, Context, Key, Modifiers, RichText, Ui, Vec2, vec2};
 
-use self::launch::Launch;
 use self::pty::Terminal;
-use self::reporting::{ReportDrain, ReportTicket};
+use super::agents::{InteractiveSession, ReportDrain, ReportTicket};
+use super::executable::ProcessCommand;
 use crate::core::settings::Provider;
 use crate::paths::AppPaths;
 
@@ -52,18 +49,44 @@ impl Target {
         }
     }
 
-    fn prepare(self, task: String, paths: AppPaths, reports: ReportTicket) -> Result<Launch> {
+    fn prepare(
+        self,
+        task: String,
+        paths: AppPaths,
+        reports: ReportTicket,
+    ) -> Result<PreparedTerminal> {
         match self {
-            Self::Resume(session) => Launch::resume(task, session, paths, reports),
-            Self::Manual(provider) => Launch::manual(task, provider, paths, reports),
-            Self::File(output) => Launch::file(task, output, paths),
+            Self::Resume(session) => InteractiveSession::resume(task, session, paths, reports)
+                .map(PreparedTerminal::tracked),
+            Self::Manual(provider) => InteractiveSession::start(task, provider, paths, reports)
+                .map(PreparedTerminal::tracked),
+            Self::File(output) => {
+                open_file::prepare(task, output, paths).map(|command| PreparedTerminal {
+                    command,
+                    session: None,
+                })
+            }
+        }
+    }
+}
+
+struct PreparedTerminal {
+    command: ProcessCommand,
+    session: Option<InteractiveSession>,
+}
+
+impl PreparedTerminal {
+    fn tracked((command, session): (ProcessCommand, InteractiveSession)) -> Self {
+        Self {
+            command,
+            session: Some(session),
         }
     }
 }
 
 struct Pending {
     title: String,
-    result: mpsc::Receiver<Result<Launch>>,
+    result: mpsc::Receiver<Result<PreparedTerminal>>,
 }
 
 struct Session {
@@ -150,14 +173,14 @@ impl Sessions {
                 },
                 Slot::Failed { .. } => continue,
             };
-            match result.and_then(|launch| {
-                let provider = launch.session.as_ref().map(|s| s.provider);
+            match result.and_then(|PreparedTerminal { command, session }| {
+                let provider = session.as_ref().map(|s| s.provider);
                 let terminal = Terminal::start_tracked(
                     ctx,
-                    launch.program,
-                    launch.args,
-                    &launch.cwd,
-                    launch.session,
+                    command.program,
+                    command.args,
+                    &command.cwd,
+                    session,
                 )?;
                 Ok((terminal, provider))
             }) {

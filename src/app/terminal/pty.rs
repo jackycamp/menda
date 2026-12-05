@@ -92,7 +92,7 @@ impl From<Size> for WindowSize {
     }
 }
 
-pub(super) struct Terminal {
+pub(in crate::app) struct Terminal {
     grid: Arc<FairMutex<Term<Listener>>>,
     io: Option<Io>,
     events: mpsc::Receiver<event::Event>,
@@ -119,7 +119,7 @@ impl Terminal {
         program: String,
         args: Vec<String>,
         cwd: &Path,
-        session: Option<super::launch::InteractiveSession>,
+        session: Option<crate::app::agents::InteractiveSession>,
     ) -> Result<Self> {
         let size = Size {
             cols: 90,
@@ -150,19 +150,7 @@ impl Terminal {
             ..Default::default()
         };
         if let Some(session) = &session {
-            options.env.insert(
-                crate::core::task_report::EXECUTION_ID_ENV.into(),
-                session.id.clone(),
-            );
-            options.env.insert(
-                crate::core::task_report::SOCKET_ENV.into(),
-                session
-                    .paths
-                    .socket()
-                    .to_str()
-                    .context("Socket path is not UTF-8.")?
-                    .into(),
-            );
+            options.env.extend(session.environment()?);
         }
         let (send, events) = mpsc::channel();
         let listener = Listener {

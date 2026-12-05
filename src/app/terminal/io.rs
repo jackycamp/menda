@@ -43,7 +43,7 @@ impl Io {
         size: WindowSize,
         grid: Arc<FairMutex<Term<L>>>,
         listener: L,
-        mut session: Option<super::launch::InteractiveSession>,
+        mut session: Option<crate::app::agents::InteractiveSession>,
     ) -> io::Result<Self> {
         let (messages, receive) = mpsc::channel();
         let (wake, wake_reader) = UnixStream::pair()?;
@@ -174,7 +174,7 @@ fn drive<L: EventListener>(
     receive: mpsc::Receiver<Message>,
     grid: &FairMutex<Term<L>>,
     listener: &L,
-    session: Option<&super::launch::InteractiveSession>,
+    session: Option<&crate::app::agents::InteractiveSession>,
 ) -> io::Result<Option<i32>> {
     let mut parser = ansi::Processor::new();
     let mut pending_input = VecDeque::new();
