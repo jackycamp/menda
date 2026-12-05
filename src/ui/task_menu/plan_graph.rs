@@ -1,3 +1,5 @@
+//! Plan step graph layout.
+
 use crate::core::task::plan::{Plan, Step};
 use eframe::egui::{
     Color32, CornerRadius, FontId, Galley, Painter, Rect, RichText, Sense, Shape, Stroke,

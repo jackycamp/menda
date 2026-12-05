@@ -1,7 +1,9 @@
+//! Plan tab.
+
+use super::plan_graph::{graph, layout};
 use crate::app_data::AppData;
 use crate::core::task::plan::{Graph, StepState};
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::ui::plan_graph::{graph, layout};
 use anyhow::{Result, bail};
 use eframe::egui::{self, Color32, CursorIcon, Response, Sense, Stroke, Ui, vec2};
 use std::ops::RangeInclusive;
@@ -261,7 +263,7 @@ fn load(ctx: egui::Context, id: String, app_data: AppData) -> Result<mpsc::Recei
 mod tests {
     use super::*;
     use crate::core::task::plan::{Plan, SavedPlan, Step};
-    use crate::ui::task_menu::panel::show as task_panel;
+    use crate::ui::task_menu::show_panel as task_panel;
     use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 
     const LATEST: Markers = (1, None);
@@ -565,7 +567,7 @@ mod tests {
                 .memory(|memory| memory.area_rect(id))
                 .expect("the window is shown")
         };
-        let overlap = rect(expanded).intersect(rect(crate::ui::task_menu::panel::task_menu_id()));
+        let overlap = rect(expanded).intersect(rect(crate::ui::task_menu::task_menu_id()));
         assert!(overlap.is_positive(), "the windows overlap: {overlap:?}");
         assert_eq!(
             harness.ctx.layer_id_at(overlap.center()),

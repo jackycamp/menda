@@ -5,7 +5,6 @@ mod agents;
 mod executable;
 pub mod map;
 mod minimap;
-mod plan_graph;
 mod task_feed;
 mod task_menu;
 mod terminal;
@@ -245,7 +244,7 @@ impl App {
         let Some(cell) = self.map.selected else {
             return;
         };
-        task_menu::panel::show(ctx, |ui| {
+        task_menu::show_panel(ctx, |ui| {
             if let Some(form) = &mut self.saved.form
                 && form.rename_id().is_none()
             {
@@ -270,7 +269,7 @@ impl Map {
     /// Show the current selection in the standard map details panel.
     pub fn show_details(&self, ctx: &UiContext) {
         if let Some(cell) = self.selected {
-            task_menu::panel::show(ctx, |ui| self.selection(cell).show(ui));
+            task_menu::show_panel(ctx, |ui| self.selection(cell).show(ui));
         }
     }
 }

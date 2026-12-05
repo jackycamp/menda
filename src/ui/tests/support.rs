@@ -144,7 +144,7 @@ pub(super) fn drag(ctx: &UiContext, app: &mut App, from: Pos2, to: Pos2) {
 }
 
 pub(super) fn task_menu_rect(ctx: &UiContext) -> Rect {
-    ctx.memory(|memory| memory.area_rect(task_menu::panel::task_menu_id()))
+    ctx.memory(|memory| memory.area_rect(task_menu::task_menu_id()))
         .expect("the task menu is shown")
 }
 
