@@ -4,6 +4,8 @@ use anyhow::{Result, anyhow};
 
 use super::{Config, Provider};
 
+const EFFORTS: &[&str] = &["default", "low", "medium", "high", "xhigh", "max"];
+
 fn tokenize(line: &str) -> Result<Vec<String>, String> {
     let mut chars = line.trim_matches([' ', '\t']).chars().peekable();
     let mut tokens = Vec::new();
@@ -126,7 +128,7 @@ fn apply(config: &mut Config, directory: &Path, tokens: &[String]) -> Result<(),
                 config.retired.insert(format!("agent {provider} model"));
             }
             "effort" => {
-                one_of(value, &["default", "low", "medium", "high", "xhigh", "max"])?;
+                one_of(value, EFFORTS)?;
                 config.retired.insert(format!("agent {provider} effort"));
             }
             _ => return Err("expected agent <codex|claude> command <nonempty value>".into()),
@@ -150,9 +152,7 @@ fn apply(config: &mut Config, directory: &Path, tokens: &[String]) -> Result<(),
             }
             "default_model" | "default_base_branch" | "worktree_directory" if !value.is_empty() => {
             }
-            "default_effort" => {
-                one_of(value, &["default", "low", "medium", "high", "xhigh", "max"])?
-            }
+            "default_effort" => one_of(value, EFFORTS)?,
             "max_concurrent_agents" | "step_timeout_seconds" | "refresh_interval" => {
                 number(value, 1)?;
             }
