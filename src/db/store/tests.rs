@@ -59,6 +59,98 @@ fn counts(store: &Store) -> (i64, i64, i64, i64) {
 }
 
 #[test]
+fn archived_ownership_is_opaque_in_snapshots_reads_replays_and_receipts() {
+    use crate::ipc::protocol::EventPayload;
+
+    let directory = tempfile::tempdir().expect("isolated database");
+    let path = directory.path().join("db");
+    let mut store = Store::open(&path).expect("store");
+    let create = request(
+        "save",
+        Operation::CreateTodo {
+            draft: draft(directory.path()),
+        },
+    );
+    let ResponseBody::Mutation { change, cursor } = store.handle(&create).expect("new task") else {
+        panic!("expected save receipt");
+    };
+    let id = &change.todo.id;
+    assert_eq!(
+        store
+            .connection
+            .query_row(
+                "SELECT managed,checkout FROM tasks WHERE id=?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                }
+            )
+            .expect("inspect new task"),
+        (None, None)
+    );
+    let managed = serde_json::json!({"archive": [1, "old"]});
+    let checkout = serde_json::json!({"unknown checkout kind": {"path": "/old/path"}});
+    store
+        .connection
+        .execute(
+            "UPDATE tasks SET managed=?1,checkout=?2 WHERE id=?3",
+            params![managed.to_string(), checkout.to_string(), id],
+        )
+        .expect("archived database fields");
+    store.connection.execute(
+        "UPDATE events SET payload=json_set(payload,'$.todo.managed',json(?1),'$.todo.checkout',json(?2)) WHERE workstream_id=?3",
+        params![managed.to_string(), checkout.to_string(), id],
+    ).expect("historical event");
+    store.connection.execute(
+        "UPDATE requests SET response=json_set(response,'$.change.todo.managed',json(?1),'$.change.todo.checkout',json(?2)) WHERE request_id='save'",
+        params![managed.to_string(), checkout.to_string()],
+    ).expect("historical receipt");
+
+    drop(store);
+    let mut store = Store::open(&path).expect("reopen old task");
+    let ResponseBody::Snapshot { todos, .. } = store
+        .handle(&request("map", Operation::Snapshot))
+        .expect("snapshot")
+    else {
+        panic!("expected snapshot");
+    };
+    let ResponseBody::Task { todo } = store
+        .handle(&request("task", Operation::GetTodo { id: id.clone() }))
+        .expect("task")
+    else {
+        panic!("expected task");
+    };
+    let ResponseBody::Mutation { change, .. } = store.handle(&create).expect("retry save") else {
+        panic!("expected mutation");
+    };
+    let ResponseBody::Events { events, .. } = store
+        .handle(&request(
+            "watch",
+            Operation::Subscribe {
+                after: Some(Cursor {
+                    sequence: 0,
+                    ..cursor
+                }),
+            },
+        ))
+        .expect("replay events")
+    else {
+        panic!("expected events");
+    };
+    let EventPayload::Task(event) = &events[0].payload else {
+        panic!("expected task event");
+    };
+    for record in [&todos[0], &todo, &change.todo, &event.todo] {
+        let value = serde_json::to_value(record).expect("reply");
+        assert_eq!(value["managed"], managed);
+        assert_eq!(value["checkout"], checkout);
+    }
+}
+
+#[test]
 fn fresh_sessions_ignore_retired_ownership_and_use_the_registered_worktree() {
     use crate::core::{settings::Provider, task_output::FileOutput};
 

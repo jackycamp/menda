@@ -255,11 +255,13 @@ pub(crate) enum ResponseBody {
     },
     Executions {
         id: String,
+        #[serde(serialize_with = "super::v13::executions")]
         executions: Vec<crate::core::execution::Execution>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<String>,
     },
     Execution {
+        #[serde(serialize_with = "super::v13::execution")]
         execution: Box<crate::core::execution::Execution>,
     },
     Deleted {
@@ -267,6 +269,7 @@ pub(crate) enum ResponseBody {
         cursor: Cursor,
     },
     Config {
+        #[serde(serialize_with = "super::v13::config")]
         config: Box<crate::config::Config>,
         #[serde(default)]
         desktop_task_placement: bool,

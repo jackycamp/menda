@@ -67,6 +67,90 @@ fn close_session(daemon: &ServiceFixture, execution_id: &str, key: &str) {
 }
 
 #[test]
+fn version_thirteen_clients_can_read_config_and_execution_replies() {
+    let mut fixture = ServiceFixture::new();
+    fs::write(
+        fixture.directory.path().join("menda.conf"),
+        "agent codex command /fixture/codex\nagent claude command /fixture/claude\n",
+    )
+    .expect("provider config");
+    fixture.start();
+    let mut client = fixture.client();
+    let config = client.call(&request("get_config", "v13-config"));
+    assert_eq!(config["kind"], "config");
+    assert_eq!(
+        config["config"],
+        json!({
+            "codex":{"command":"/fixture/codex","model":null,"effort":null,"model_configured":false,"effort_configured":false},
+            "claude":{"command":"/fixture/claude","model":null,"effort":null,"model_configured":false,"effort_configured":false},
+            "default_agent":"codex","default_model":null,"default_effort":null,"review_agent":"codex","lead_agent":"codex",
+            "max_concurrent_agents":0,"default_workspace_mode":"existing","worktree_directory":"","default_base_branch":"auto",
+            "cleanup":"never","max_review_iterations":0,"max_process_retries":0,"step_timeout_seconds":0,
+            "unattended_execution":false,"resume_sessions":true,"mouse_enabled":true,"show_activity":true,
+            "refresh_interval":250,"keybindings":{},
+        })
+    );
+
+    let task = create(&fixture, "Compatibility", [0, 0]);
+    let execution = open_session(&fixture, &task, "codex", "v13");
+    let single = json!({
+        "version":PROTOCOL_VERSION,"request_id":"v13-one","kind":"get_execution",
+        "id":task["id"],"execution_id":execution,
+    });
+    let page = json!({
+        "version":PROTOCOL_VERSION,"request_id":"v13-page","kind":"get_executions","id":task["id"],
+    });
+    let read_execution = |client: &mut super::support::Client| {
+        let reply = client.call(&single);
+        assert_eq!(reply["kind"], "execution", "{reply}");
+        let record = &reply["execution"];
+        assert_eq!(client.call(&page)["executions"], json!([record]));
+        record.clone()
+    };
+    let reply = read_execution(&mut client);
+    assert_eq!(reply["launch_token"], execution);
+    assert_eq!(reply["fixture"], false);
+    assert_eq!(reply["cancellation_requested"], false);
+    assert_eq!(reply["workstream_id"], task["id"]);
+    assert_eq!(
+        reply["spec"],
+        json!({"executable":"/fixture/codex","directory":fixture.repo_path(),"arguments":[],
+               "prompt":"","timeout_seconds":0,"output_limit":0,"artifacts":"","permission":""})
+    );
+
+    let connection =
+        rusqlite::Connection::open(fixture.directory.path().join("menda.db")).expect("database");
+    let raw: String = connection
+        .query_row(
+            "SELECT record FROM executions WHERE id=?1",
+            [&execution],
+            |row| row.get(0),
+        )
+        .expect("durable execution");
+    let mut saved: Value = serde_json::from_str(&raw).expect("record JSON");
+    for name in ["launch_token", "fixture", "cancellation_requested"] {
+        assert!(saved.get(name).is_none(), "wire placeholder stored: {name}");
+    }
+    assert_eq!(
+        saved["spec"],
+        json!({"executable":"/fixture/codex","directory":fixture.repo_path()})
+    );
+    saved["launch_token"] = json!("historical-token");
+    saved["fixture"] = json!(true);
+    saved["cancellation_requested"] = json!(true);
+    saved["spec"] = json!({"executable":"/fixture/codex","directory":fixture.repo_path(),
+                            "arguments":["exec"],"prompt":"old instructions","timeout_seconds":120,
+                            "output_limit":8192,"artifacts":"/fixture/previous","permission":"old mode"});
+    connection
+        .execute(
+            "UPDATE executions SET record=?1 WHERE id=?2",
+            rusqlite::params![saved.to_string(), execution],
+        )
+        .expect("write historical record");
+    assert_eq!(read_execution(&mut client), saved);
+}
+
+#[test]
 fn renaming_a_task_keeps_its_active_session_and_placement() {
     let mut daemon = harness();
     let task = create(&daemon, "Initial title", [0, 1]);

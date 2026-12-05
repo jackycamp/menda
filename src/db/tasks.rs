@@ -129,6 +129,8 @@ pub(super) fn create(
         latest_step_event_id: None,
         latest_workflow_id: None,
         planned: None,
+        managed: None,
+        checkout: None,
         id: id.to_string(),
         project_id: project.id.clone(),
         title,
@@ -224,7 +226,9 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
             SELECT ordinal FROM task_session_status WHERE workstream_id=tasks.id
             ORDER BY active DESC,ordinal DESC LIMIT 1))
         ORDER BY status.active DESC,status.ordinal DESC)),
-    (SELECT max(id) FROM task_step_events WHERE task_id=tasks.id)";
+    (SELECT max(id) FROM task_step_events WHERE task_id=tasks.id),
+    CASE WHEN json_valid(managed) THEN managed END,
+    CASE WHEN json_valid(checkout) THEN checkout END";
 
 pub(super) fn todo(connection: &Connection, id: &str) -> Result<Task, Fault> {
     connection
@@ -247,6 +251,8 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Task> {
         latest_step_event_id: row.get(16)?,
         latest_workflow_id: row.get(13)?,
         planned: read_json(row, 8)?,
+        managed: read_json(row, 17)?,
+        checkout: read_json(row, 18)?,
         id: row.get(0)?,
         project_id: row.get(1)?,
         title: row.get(2)?,

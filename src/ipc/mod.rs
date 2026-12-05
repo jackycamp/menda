@@ -3,6 +3,7 @@
 pub(crate) mod client;
 pub(crate) mod framing;
 pub(crate) mod protocol;
+mod v13;
 
 pub(crate) use client::command;
 pub(crate) use framing::{read_frame, write_response};

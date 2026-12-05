@@ -57,6 +57,11 @@ pub(crate) struct Task {
     /// Opaque launch metadata from older databases and saved replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) planned: Option<serde_json::Value>,
+    /// Retired ownership metadata retained for older clients and saved replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) managed: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) checkout: Option<serde_json::Value>,
     pub(crate) id: String,
     pub(crate) project_id: String,
     pub(crate) title: String,
