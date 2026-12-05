@@ -12,6 +12,11 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
+    /// Check that this path still refers to the same directory.
+    pub(crate) fn matches_directory(&self) -> bool {
+        self.path.is_dir() && Self::read(&self.path).is_ok_and(|found| found == *self)
+    }
+
     /// Read the canonical path and native identity without changing the workspace.
     pub(crate) fn read(path: &Path) -> std::io::Result<Self> {
         let path = path.canonicalize()?;

@@ -13,6 +13,9 @@ or sending reports from a session. These commands do not start a service.
 A project uses an existing folder. New sessions start in that folder, even if
 it is not a Git repository or is inside one. A reported file can be anywhere on
 disk. Menda saves its absolute path and optional line number.
+Older file report inputs and saved file links still work. Use an updated
+`menda ipc` client to read new file replies. Older binaries cannot decode
+the new path-only format.
 
 Provider reports and hooks use the Unix socket directly. If a sandbox denies
 access, Menda cannot save those reports. Menda cannot offer Resume for a new

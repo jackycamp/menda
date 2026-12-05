@@ -100,18 +100,17 @@ impl FileOutput {
         self.validate()?;
         if let Some(directory) = &self.legacy_directory {
             ensure!(
-                directory.path.is_dir()
-                    && Identity::read(&directory.path).is_ok_and(|found| found == *directory),
+                directory.matches_directory(),
                 "the original folder no longer matches the saved folder"
             );
         }
         let path = self.path();
         let resolved = regular_file(&path)?;
         ensure!(
-            resolved.as_os_str() == path.as_os_str(),
+            resolved == path,
             "the reported file no longer resolves to its saved path"
         );
-        Ok(path)
+        Ok(resolved)
     }
 
     /// Normalize old inputs as well as current reports before they are saved.
@@ -202,12 +201,12 @@ mod tests {
     fn an_old_reference_opens_without_git_but_requires_its_saved_folder_identity() {
         let root = tempfile::tempdir().expect("plain fixture folder");
         let folder = root.path().join("previous workspace");
-        std::fs::create_dir(&folder).expect("original folder");
-        let file = folder.join("notes.txt");
+        std::fs::create_dir_all(folder.join("notes")).expect("original folder");
+        let file = folder.join("notes/file.txt");
         std::fs::write(&file, "saved output").expect("fixture file");
         let directory = Identity::read(&folder).expect("older directory identity");
         let old = format!(
-            r#"{{"worktree":{},"path":"notes.txt","line":null}}"#,
+            r#"{{"worktree":{},"path":"notes//./file.txt","line":null}}"#,
             serde_json::to_string(&directory).unwrap()
         );
         let output: FileOutput = serde_json::from_str(&old).expect("read the saved link");
@@ -217,8 +216,10 @@ mod tests {
             "old retries keep their shape"
         );
         assert_eq!(
-            output.verify().expect("open without Git"),
-            directory.path.join("notes.txt")
+            output.verify().expect("open without Git").as_os_str(),
+            file.canonicalize()
+                .expect("canonical saved file")
+                .as_os_str()
         );
         assert_eq!(
             serde_json::to_value(
@@ -228,14 +229,14 @@ mod tests {
                     .expect("normalize older input")
             )
             .unwrap(),
-            json!({"path":directory.path.join("notes.txt"),"line":null})
+            json!({"path":directory.path.join("notes/file.txt"),"line":null})
         );
         let escaped: FileOutput =
             serde_json::from_value(json!({"worktree":directory,"path":"../notes.txt"}))
                 .expect("parse before path validation");
         assert!(escaped.verify().is_err());
         std::fs::rename(&folder, root.path().join("moved-original")).expect("preserve old inode");
-        std::fs::create_dir(&folder).expect("replace folder");
+        std::fs::create_dir_all(folder.join("notes")).expect("replace folder");
         std::fs::write(file, "new file").expect("matching name in replacement folder");
         assert!(
             output

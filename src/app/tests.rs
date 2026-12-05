@@ -901,8 +901,10 @@ fn replace_focused_text(ctx: &UiContext, app: &mut App, text: &str) {
 #[test]
 fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     let dir = tempfile::tempdir().expect("private desktop creation test directory");
-    let repo = dir.path().join("Observatory");
-    fixture_repository(&repo);
+    let sibling = dir.path().join("Observatory");
+    let folder = dir.path().join("Observatory ");
+    fs::create_dir(&sibling).expect("distinct folder without a trailing space");
+    fs::create_dir(&folder).expect("project folder with a trailing space");
     let paths = AppPaths::prepare(&dir.path().join("data")).expect("prepare fixture data");
     let daemon = fixture_service(paths.clone());
     let runtime = runtime().expect("client runtime");
@@ -929,7 +931,7 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     frame(
         &ctx,
         &mut app,
-        vec![Event::Text(repo.to_string_lossy().into_owned())],
+        vec![Event::Text(folder.to_string_lossy().into_owned())],
     );
     click(&ctx, &mut app, "Create project");
     wait_for(&ctx, &mut app, "saved project", |app| {
@@ -1026,10 +1028,18 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     assert!(find_text(&card, &generated_title).is_none());
 
     let persisted = runtime.block_on(load(&paths)).expect("reload saved map");
-    assert_eq!(persisted.projects[0].name, "Observatory");
+    assert_eq!(persisted.projects[0].name, "Observatory ");
     assert_eq!(persisted.tiles[&(0, 0)].task, None, "anchor is still empty");
     let task = &persisted.tasks[persisted.tiles[&(0, 1)].task.expect("task on reserve")];
     assert_eq!(task.title, "Review the route");
+    assert_eq!(
+        task.workspace,
+        folder.canonicalize().expect("canonical project folder")
+    );
+    assert_ne!(
+        task.workspace,
+        sibling.canonicalize().expect("canonical sibling")
+    );
     assert!(task.objective.is_empty(), "title alone is sufficient");
     let task = &persisted.tasks[persisted.tiles[&(1, 0)]
         .task

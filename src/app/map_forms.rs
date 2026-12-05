@@ -64,11 +64,11 @@ impl Draft {
 
     fn operation(&self) -> Option<Operation> {
         match self {
-            Self::Project { cell, folder, name } if Path::new(folder.trim()).is_absolute() => {
+            Self::Project { cell, folder, name } if Path::new(folder).is_absolute() => {
                 let name = name.trim();
                 Some(Operation::RegisterProject {
                     hex: Some(*cell),
-                    repo_path: folder.trim().into(),
+                    repo_path: folder.clone(),
                     name: (!name.is_empty()).then(|| name.to_owned()),
                 })
             }

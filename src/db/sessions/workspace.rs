@@ -20,9 +20,7 @@ pub(super) fn resolve(connection: &Connection, project_id: &str) -> Result<Ident
 }
 
 pub(super) fn verify(workspace: &Identity) -> Result<(), Fault> {
-    if !workspace.path.is_dir()
-        || !Identity::read(&workspace.path).is_ok_and(|identity| identity == *workspace)
-    {
+    if !workspace.matches_directory() {
         return Err(Fault::new(
             "workspace",
             "The original workspace no longer matches the saved directory.",
