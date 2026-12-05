@@ -1,8 +1,8 @@
-//! Task removal hides a task or purges its records, and releases only proven stopped ownership.
+//! Hide stopped tasks or purge their records and application-owned artifacts.
 use super::{cursor, task_artifacts, timestamp, todo};
 use crate::core::execution::{Execution, Phase};
 use crate::ipc::{Fault, ResponseBody, Todo};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Transaction, params};
 use std::path::{Path, PathBuf};
 
 fn uncertain(message: &str) -> Fault {
@@ -69,83 +69,11 @@ fn stopped(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
     }
     Ok(())
 }
-fn release(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
-    let token = match (&task.checkout, &task.managed) {
-        (Some(checkout), None)
-            if checkout.owner == task.id
-                && checkout.preparation_completed_at.is_some()
-                && !matches!(checkout.state, crate::core::checkout::State::Intent) =>
-        {
-            Some(checkout.token.as_str())
-        }
-        (None, Some(managed))
-            if managed.owner == task.id
-                && managed.owned.is_some()
-                && !matches!(managed.state, crate::core::workspace::State::Intent) =>
-        {
-            Some(managed.token.as_str())
-        }
-        (None, None) if task.execution.as_ref().is_none_or(|run| run.lead.is_some()) => {
-            // Keep any old ownership evidence without interpreting retired role results.
-            let saved_ownership: bool = transaction.query_row(
-                "SELECT production IS NOT NULL AND production!='null' FROM tasks WHERE id=?1",
-                [&task.id],
-                |row| row.get(0),
-            )?;
-            if saved_ownership {
-                return Err(uncertain(
-                    "Workspace ownership is unproven. Keep the task for inspection.",
-                ));
-            }
-            None
-        }
-        _ => {
-            return Err(uncertain(
-                "Checkout preparation or workspace ownership is unproven. The task and reservation must be kept for inspection.",
-            ));
-        }
-    };
-    let saved: Option<String> = transaction
-        .query_row(
-            "SELECT token FROM workspace_reservations WHERE workstream_id=?1",
-            [&task.id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(saved) = saved {
-        if token != Some(saved.as_str()) {
-            return Err(uncertain(
-                "The workspace reservation differs from the saved task owner. No reservation was released.",
-            ));
-        }
-        let changed = transaction.execute(
-            "DELETE FROM workspace_reservations WHERE workstream_id=?1 AND token=?2",
-            params![task.id, saved],
-        )?;
-        if changed != 1 {
-            return Err(uncertain(
-                "The workspace reservation changed. No reservation was released.",
-            ));
-        }
-    } else if token.is_some()
-        && !matches!(
-            task.status,
-            crate::ipc::protocol::TodoStatus::Completed
-                | crate::ipc::protocol::TodoStatus::Cancelled
-        )
-    {
-        return Err(uncertain(
-            "The task's workspace reservation is missing. Ownership must be inspected before deletion.",
-        ));
-    }
-    Ok(())
-}
-
 fn prepare_removal(
     transaction: &Transaction<'_>,
     id: &str,
     expected_revision: i64,
-) -> Result<Todo, Fault> {
+) -> Result<(), Fault> {
     let task = todo(transaction, id)?;
     if task.revision != expected_revision {
         return Err(Fault::new(
@@ -153,9 +81,7 @@ fn prepare_removal(
             "Task changed; inspect its latest revision before deleting",
         ));
     }
-    stopped(transaction, &task)?;
-    release(transaction, &task)?;
-    Ok(task)
+    stopped(transaction, &task)
 }
 
 fn record_deletion(
@@ -209,6 +135,7 @@ const PURGED_ROWS: &[&str] = &[
     "DELETE FROM task_step_events WHERE task_id=?1",
     "DELETE FROM attempts WHERE workstream_id=?1",
     "DELETE FROM main_sessions WHERE task_id=?1",
+    // Older databases can still hold these inert ownership records.
     "DELETE FROM provisioning_requests WHERE workstream_id=?1",
     "DELETE FROM workspace_reservations WHERE workstream_id=?1",
     "DELETE FROM executions WHERE workstream_id=?1",

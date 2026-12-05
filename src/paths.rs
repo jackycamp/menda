@@ -26,7 +26,7 @@ impl AppPaths {
             .create(root)
             .with_context(|| format!("creating {}", root.display()))?;
         let paths = Self::existing(root)?;
-        for directory in ["run", "artifacts", "worktrees"] {
+        for directory in ["run", "artifacts"] {
             let path = paths.root.join(directory);
             fs::DirBuilder::new()
                 .mode(0o700)

@@ -57,6 +57,110 @@ fn counts(store: &Store) -> (i64, i64, i64, i64) {
 }
 
 #[test]
+fn fresh_sessions_ignore_retired_ownership_and_use_the_registered_worktree() {
+    use crate::core::{settings::Provider, task_output::FileOutput};
+
+    let directory = tempfile::tempdir().expect("temporary data");
+    let mut task_draft = draft(directory.path());
+    let repository = PathBuf::from(&task_draft.repo_path);
+    let linked = directory.path().join("linked");
+    let git = |args: &[&str]| {
+        let result = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repository)
+            .args(args)
+            .output()
+            .expect("fixture Git operation");
+        assert!(result.status.success(), "{args:?}: {:?}", result.stderr);
+        result.stdout
+    };
+    git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "--detach",
+        linked.to_str().expect("path"),
+    ]);
+    let original = linked.join("reported.txt");
+    std::fs::write(&original, "local changes").expect("fixture file");
+    let refs = git(&["show-ref"]);
+    let worktrees = git(&["worktree", "list", "--porcelain"]);
+    task_draft.repo_path = linked.to_string_lossy().into_owned();
+    let path = directory.path().join("db");
+
+    let mut store = Store::open(&path).expect("open database");
+    let create = request("save", Operation::CreateTodo { draft: task_draft });
+    let created = store
+        .handle(&create)
+        .expect("register linked worktree and save task");
+    let ResponseBody::Mutation { change, .. } = &created else {
+        panic!("expected saved task");
+    };
+    let id = &change.todo.id;
+    let archived = serde_json::json!({"owner": "retired", "path": repository}).to_string();
+    store
+        .connection
+        .execute(
+            "UPDATE tasks SET managed=?1,checkout=?1 WHERE id=?2",
+            params![archived, id],
+        )
+        .expect("record retired workspace metadata");
+    store.connection.execute(
+        "INSERT INTO provisioning_requests(request_id,operation,workstream_id) VALUES('start','{}',?1)",
+        [id],
+    ).expect("record retired request ID");
+    drop(store);
+
+    let mut store =
+        Store::open(&path).expect("open database without reconciling retired workspace");
+    assert_eq!(
+        store.handle(&create).expect("replay the task save"),
+        created
+    );
+    let ResponseBody::InteractiveLaunch {
+        directory: workspace,
+        ..
+    } = store
+        .handle(&request(
+            "start",
+            Operation::StartInteractive {
+                parent_execution_id: None,
+                owner_pid: std::process::id(),
+                id: id.clone(),
+                provider: Provider::Codex,
+            },
+        ))
+        .expect("start in registered workspace")
+    else {
+        panic!("expected interactive launch");
+    };
+    assert_eq!(
+        workspace,
+        linked.canonicalize().expect("canonical worktree")
+    );
+    assert_eq!(
+        store
+            .connection
+            .query_row("SELECT checkout FROM tasks WHERE id=?1", [id], |row| row
+                .get::<_, String>(
+                0
+            ),)
+            .expect("retained ownership metadata"),
+        archived
+    );
+    let output = FileOutput::discover(&original, None).expect("file output in a linked worktree");
+    output.verify().expect("resolve the recorded file output");
+    assert_eq!(output.worktree.path, workspace);
+    assert_eq!(output.path, Path::new("reported.txt"));
+    assert_eq!(
+        std::fs::read_to_string(original).expect("retained source"),
+        "local changes"
+    );
+    assert_eq!(git(&["show-ref"]), refs);
+    assert_eq!(git(&["worktree", "list", "--porcelain"]), worktrees);
+}
+
+#[test]
 fn reopen_replays_original_mutation_without_duplicate_events() {
     let directory = tempfile::tempdir().expect("temporary data");
     let path = directory.path().join("db");

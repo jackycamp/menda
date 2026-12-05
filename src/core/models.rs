@@ -47,8 +47,6 @@ pub(crate) struct Project {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Todo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) checkout: Option<super::checkout::Checkout>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution: Option<super::execution::Execution>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) sessions: Vec<super::execution::SessionStatus>,
@@ -63,8 +61,6 @@ pub(crate) struct Todo {
     pub(crate) latest_step_event_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) latest_workflow_id: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) managed: Option<super::workspace::Managed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) planned: Option<super::settings::Planned>,
     pub(crate) id: String,

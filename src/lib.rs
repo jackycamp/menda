@@ -4,8 +4,6 @@
 mod app;
 #[cfg(feature = "desktop")]
 pub use app::map;
-#[cfg(any(feature = "desktop", test))]
-mod checkout;
 mod config;
 mod core;
 #[cfg(any(feature = "desktop", test))]
@@ -20,7 +18,6 @@ mod session_command;
 #[cfg(any(feature = "desktop", test))]
 mod storage;
 mod task_command;
-mod worktrees;
 
 use std::process::ExitCode;
 

@@ -39,7 +39,7 @@ pub(in crate::storage::store) fn start(
     } else {
         (
             provider,
-            task_workspace::resolve(tx, &task)?,
+            task_workspace::resolve(tx, &task.project_id)?,
             config.agent(provider).command,
             None,
         )

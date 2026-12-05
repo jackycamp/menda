@@ -32,15 +32,14 @@ fn todo_survives_disconnect_restart_and_duplicate_retry_without_execution() {
         snapshot["todos"][0]["status"], "todo",
         "restart never dispatches Todo tasks"
     );
-    for directory in ["artifacts", "worktrees"] {
-        assert_eq!(
-            fs::read_dir(daemon.directory.path().join(directory))
-                .expect("private directory")
-                .count(),
-            0,
-            "no execution resources created"
-        );
-    }
+    assert_eq!(
+        fs::read_dir(daemon.directory.path().join("artifacts"))
+            .expect("private artifacts directory")
+            .count(),
+        0,
+        "no execution resources were created"
+    );
+    assert!(!daemon.directory.path().join("worktrees").exists());
     daemon.stop();
 }
 
@@ -369,7 +368,7 @@ fn stale_socket_is_replaced_only_after_ownership_and_permissions_are_private() {
         daemon.client().call(&request("ping", "ping"))["kind"],
         "pong"
     );
-    for directory in ["", "run", "artifacts", "worktrees"] {
+    for directory in ["", "run", "artifacts"] {
         assert_eq!(
             fs::metadata(daemon.directory.path().join(directory))
                 .expect("directory metadata")

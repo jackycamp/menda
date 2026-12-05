@@ -1,5 +1,4 @@
 use super::super::*;
-use crate::core::checkout::Choice;
 use crate::core::execution::{Execution, Phase, Spec};
 use std::fs;
 use std::path::PathBuf;
@@ -60,50 +59,39 @@ fn fixture() -> (tempfile::TempDir, Store, Todo) {
     };
     (root, store, change.todo)
 }
-fn prepare(store: &mut Store, task: &Todo) -> Todo {
-    let repo = store.root.join("repo");
-    let observed =
-        crate::checkout::inspect(repo.to_str().expect("fixture path")).expect("workspace identity");
-    let baseline_dir = store.root.join("legacy-baseline");
-    fs::create_dir(&baseline_dir).expect("retained baseline");
-    let checkout = crate::core::checkout::Checkout {
-        owner: task.id.clone(),
-        token: "legacy-token".into(),
-        repository: observed.repository,
-        workspace: observed.workspace,
-        git_directory: observed.git_directory,
-        original_branch: observed.branch.clone(),
-        branch: observed.branch,
-        starting_commit: observed.commit,
-        choice: Choice::Current,
-        effective: task.planned.clone().expect("legacy settings"),
-        baseline: crate::core::checkout::Baseline {
-            directory: baseline_dir,
-            initial_changes: crate::core::checkout::InitialChanges {
-                staged: false,
-                unstaged: false,
-                untracked: 1,
-            },
-            hash_algorithm: "test fixture".into(),
-        },
-        state: crate::core::checkout::State::Ready,
-        preparation_completed_at: Some(1),
-    };
+fn seed_retired_ownership(store: &Store, task: &Todo) {
     store
         .connection
         .execute(
-            "UPDATE tasks SET status='blocked',checkout=?1 WHERE id=?2",
-            params![
-                serde_json::to_string(&checkout).expect("legacy checkout"),
-                task.id
-            ],
+            "UPDATE tasks SET checkout='{}',managed='{}' WHERE id=?1",
+            [&task.id],
         )
-        .expect("save legacy checkout");
-    store.connection.execute(
-        "INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token) VALUES(?1,?2,?3,?4,?5)",
-        params![task.id, serde_json::to_string(&checkout.repository).expect("legacy repository"), checkout.branch, checkout.workspace.path.to_str(), checkout.token],
-    ).expect("legacy reservation");
-    todo(&store.connection, &task.id).expect("legacy task")
+        .expect("save opaque retired ownership");
+    store
+        .connection
+        .execute(
+            "INSERT INTO workspace_reservations(workstream_id,repository,branch,path,token)
+         VALUES(?1,'legacy',?1,?1,?1)",
+            [&task.id],
+        )
+        .expect("save retired reservation");
+}
+
+fn git_state(repo: &Path) -> (Vec<u8>, Vec<u8>) {
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .expect("read Git state");
+        assert!(output.status.success(), "{args:?}: {:?}", output.stderr);
+        output.stdout
+    };
+    (
+        git(&["show-ref"]),
+        git(&["worktree", "list", "--porcelain"]),
+    )
 }
 fn delete(task: &Todo) -> Request {
     request(
@@ -170,29 +158,25 @@ fn finished() -> Phase {
 }
 
 #[test]
-fn prepared_blocked_deletion_is_one_action_and_keeps_dirty_files_branch_and_audit() {
+fn blocked_deletion_keeps_dirty_files_git_state_and_audit() {
     let (root, mut store, task) = fixture();
-    let task = prepare(&mut store, &task);
-    assert_eq!(task.status, TodoStatus::Blocked);
-    let checkout = task.checkout.as_ref().expect("checkout");
-    let branch = checkout.branch.clone();
+    store
+        .connection
+        .execute("UPDATE tasks SET status='blocked' WHERE id=?1", [&task.id])
+        .expect("blocked task");
+    let task = todo(&store.connection, &task.id).expect("task");
+    let source = root.path().join("repo");
+    let git_before = git_state(&source);
     let command = delete(&task);
     let deleted = store
         .handle(&command)
-        .expect("delete prepared blocked directly");
+        .expect("delete blocked task directly");
     assert!(matches!(deleted, ResponseBody::Deleted { .. }));
-    assert_eq!(count(&store, "workspace_reservations"), 0);
     assert_eq!(
         fs::read(root.path().join("repo/user.txt")).expect("source retained"),
         b"original dirty bytes"
     );
-    assert_eq!(
-        crate::checkout::inspect(checkout.workspace.path.to_str().expect("path"))
-            .expect("untouched checkout")
-            .branch,
-        branch
-    );
-    assert!(checkout.baseline.directory.exists());
+    assert_eq!(git_state(&source), git_before);
     assert_eq!(count(&store, "tasks"), 1);
     assert_eq!(count(&store, "projects"), 1);
     assert_eq!(store.handle(&command).expect("dedup"), deleted);
@@ -220,7 +204,6 @@ fn all_execution_history_must_prove_stopped_even_when_inactive_and_latest_is_saf
         },
     ] {
         let (root, mut store, task) = fixture();
-        let task = prepare(&mut store, &task);
         insert_execution(
             &store,
             &execution(&task, "old-uncertain", phase, root.path().into()),
@@ -233,7 +216,7 @@ fn all_execution_history_must_prove_stopped_even_when_inactive_and_latest_is_saf
         );
         assert!(store.handle(&delete(&task)).is_err());
         assert!(todo(&store.connection, &task.id).is_ok());
-        assert_eq!(count(&store, "workspace_reservations"), 1);
+        assert_eq!(count(&store, "executions"), 2);
     }
     let (_root, mut store, task) = fixture();
     store
@@ -250,7 +233,6 @@ fn all_execution_history_must_prove_stopped_even_when_inactive_and_latest_is_saf
 fn stopped_tasks_keep_execution_artifacts_and_leave_retired_review_rows_intact() {
     for status in ["blocked", "needs_review", "completed", "cancelled"] {
         let (root, mut store, task) = fixture();
-        let mut task = prepare(&mut store, &task);
         store
             .connection
             .execute(
@@ -258,7 +240,7 @@ fn stopped_tasks_keep_execution_artifacts_and_leave_retired_review_rows_intact()
                 params![status, task.id],
             )
             .expect("stopped state");
-        task = todo(&store.connection, &task.id).expect("task");
+        let task = todo(&store.connection, &task.id).expect("task");
         let execution = execution(&task, "stopped", finished(), root.path().into());
         fs::create_dir_all(&execution.spec.artifacts).expect("artifacts");
         fs::write(
@@ -274,7 +256,6 @@ fn stopped_tasks_keep_execution_artifacts_and_leave_retired_review_rows_intact()
             fs::read_to_string(execution.spec.artifacts.join("stdout.log")).expect("retained log"),
             "retained output"
         );
-        assert_eq!(count(&store, "workspace_reservations"), 0);
         assert_eq!(count(&store, "approval_decisions"), 0);
         assert_eq!(
             store
@@ -288,15 +269,13 @@ fn stopped_tasks_keep_execution_artifacts_and_leave_retired_review_rows_intact()
 }
 
 #[test]
-fn event_and_receipt_failures_roll_back_tombstone_and_reservation() {
+fn event_and_receipt_failures_roll_back_task_deletion() {
     for table in ["events", "requests"] {
         let (_root, mut store, task) = fixture();
-        let task = prepare(&mut store, &task);
         let before = count(&store, "events");
         store.connection.execute_batch(&format!("CREATE TRIGGER fail_delete BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'injected deletion failure'); END;")).expect("failure");
         assert!(store.handle(&delete(&task)).is_err());
         assert!(todo(&store.connection, &task.id).is_ok());
-        assert_eq!(count(&store, "workspace_reservations"), 1);
         assert_eq!(count(&store, "events"), before);
         store
             .connection
@@ -305,33 +284,6 @@ fn event_and_receipt_failures_roll_back_tombstone_and_reservation() {
         store
             .handle(&delete(&task))
             .expect("failed request did not reserve ID");
-    }
-}
-
-#[test]
-fn incomplete_preparation_and_mismatched_owner_are_never_released() {
-    for variant in 0..4 {
-        let (_root, mut store, task) = fixture();
-        let mut task = prepare(&mut store, &task);
-        let checkout = task.checkout.as_mut().expect("checkout");
-        match variant {
-            0 => checkout.preparation_completed_at = None,
-            1 => checkout.owner = "another-owner".into(),
-            2 => checkout.state = crate::core::checkout::State::Intent,
-            _ => checkout.token = "wrong-token".into(),
-        }
-        store
-            .connection
-            .execute(
-                "UPDATE tasks SET checkout=?1 WHERE id=?2",
-                params![
-                    serde_json::to_string(&task.checkout).expect("checkout"),
-                    task.id
-                ],
-            )
-            .expect("uncertain saved state");
-        assert!(store.handle(&delete(&task)).is_err());
-        assert_eq!(count(&store, "workspace_reservations"), 1);
     }
 }
 
@@ -408,20 +360,12 @@ fn retired_workflow_data_stays_inert_and_does_not_block_a_new_session() {
 }
 
 #[test]
-fn an_opaque_retired_workflow_cannot_release_a_task_or_checkout_reservation() {
-    for (checkout, workflow) in [
-        (false, r#"{"opaque":"saved workflow"}"#),
-        (
-            true,
-            r#"{"phase":{"state":"unknown"},"simulated":"unknown"}"#,
-        ),
+fn an_opaque_retired_workflow_cannot_prove_a_task_stopped() {
+    for workflow in [
+        r#"{"opaque":"saved workflow"}"#,
+        r#"{"phase":{"state":"unknown"},"simulated":"unknown"}"#,
     ] {
         let (_root, mut store, task) = fixture();
-        let task = if checkout {
-            prepare(&mut store, &task)
-        } else {
-            task
-        };
         store
             .connection
             .execute(
@@ -447,7 +391,6 @@ fn an_opaque_retired_workflow_cannot_release_a_task_or_checkout_reservation() {
             )
             .expect("retained task row");
         assert_eq!(retained, (workflow.to_owned(), None));
-        assert_eq!(count(&store, "workspace_reservations"), i64::from(checkout));
         assert_eq!(count(&store, "events"), events);
     }
 }
@@ -623,7 +566,7 @@ impl Drop for Locked {
 #[test]
 fn soft_delete_keeps_every_task_record_and_artifact() {
     let (_root, mut store, task) = fixture();
-    let task = prepare(&mut store, &task);
+    seed_retired_ownership(&store, &task);
     let artifacts = record_history(&store, &task);
     let mut before = task_rows(&store, &task.id);
     let events = count(&store, "events");
@@ -668,8 +611,7 @@ fn soft_delete_keeps_every_task_record_and_artifact() {
         )
         .expect("latest event");
     assert_eq!(event_type, "WorkstreamDeleted");
-    before.retain(|(table, _)| table != "workspace_reservations");
-    assert_eq!(after, before, "only the reservation is released");
+    assert_eq!(after, before, "soft delete keeps even retired records");
     assert_eq!(placement_events(&store, &task.id), 1);
     assert!(
         artifacts
@@ -684,8 +626,9 @@ fn purge_removes_every_task_record_and_artifact_but_keeps_source_and_other_tasks
     let other = other_task(&mut store, root.path());
     let other_artifacts = record_history(&store, &other);
     let other_rows = task_rows(&store, &other.id);
-    let task = prepare(&mut store, &task);
-    let checkout = task.checkout.clone().expect("checkout");
+    seed_retired_ownership(&store, &task);
+    let source = root.path().join("repo");
+    let git_before = git_state(&source);
     let artifacts = record_history(&store, &task);
     let covered: Vec<String> = task_rows(&store, &task.id)
         .into_iter()
@@ -738,24 +681,7 @@ fn purge_removes_every_task_record_and_artifact_but_keeps_source_and_other_tasks
         fs::read(root.path().join("repo/user.txt")).expect("source retained"),
         b"original dirty bytes"
     );
-    assert_eq!(
-        crate::checkout::inspect(checkout.workspace.path.to_str().expect("path"))
-            .expect("untouched checkout")
-            .branch,
-        checkout.branch,
-        "the worktree and branch stay"
-    );
-    assert!(
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(&checkout.workspace.path)
-            .args(["rev-parse", "--verify", "--quiet"])
-            .arg(format!("refs/heads/{}", checkout.branch))
-            .status()
-            .expect("run Git")
-            .success(),
-        "the branch ref stays"
-    );
+    assert_eq!(git_state(&source), git_before);
     assert_eq!(task_rows(&store, &other.id), other_rows);
     assert!(
         other_artifacts
@@ -780,7 +706,6 @@ fn purge_removes_every_task_record_and_artifact_but_keeps_source_and_other_tasks
 #[test]
 fn purge_refuses_a_running_task_and_keeps_its_records_and_artifacts() {
     let (_root, mut store, task) = fixture();
-    let task = prepare(&mut store, &task);
     let artifacts = record_history(&store, &task);
     let mut running = execution(&task, "running", Phase::Running, store.root.clone());
     running.finished_at = None;
@@ -797,7 +722,6 @@ fn purge_refuses_a_running_task_and_keeps_its_records_and_artifacts() {
 #[test]
 fn purge_keeps_the_task_when_its_artifacts_cannot_move() {
     let (_root, mut store, task) = fixture();
-    let task = prepare(&mut store, &task);
     let artifacts = record_history(&store, &task);
     let before = task_rows(&store, &task.id);
     let Some(_locked) = Locked::new(store.root.join("artifacts")) else {
@@ -815,7 +739,6 @@ fn purge_keeps_the_task_when_its_artifacts_cannot_move() {
 #[test]
 fn a_failed_commit_puts_purged_artifacts_back() {
     let (_root, mut store, task) = fixture();
-    let task = prepare(&mut store, &task);
     let artifacts = record_history(&store, &task);
     let before = task_rows(&store, &task.id);
     store
@@ -843,7 +766,6 @@ fn a_failed_commit_puts_purged_artifacts_back() {
 #[test]
 fn purge_succeeds_when_removal_fails_and_startup_removes_the_tombstone() {
     let (root, mut store, task) = fixture();
-    let task = prepare(&mut store, &task);
     let artifacts = record_history(&store, &task);
     let tombstones = |root: &std::path::Path| -> Vec<PathBuf> {
         fs::read_dir(root.join("artifacts"))
@@ -874,8 +796,7 @@ fn purge_succeeds_when_removal_fails_and_startup_removes_the_tombstone() {
 
 #[test]
 fn startup_restores_the_tombstone_of_a_task_that_still_exists() {
-    let (root, mut store, task) = fixture();
-    let task = prepare(&mut store, &task);
+    let (root, store, task) = fixture();
     let artifacts = record_history(&store, &task);
     let log = format!("executions/{}-run/stdout.log", task.id);
     let tombstone =

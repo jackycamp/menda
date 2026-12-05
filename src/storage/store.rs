@@ -1,5 +1,3 @@
-#[path = "checkout.rs"]
-mod checkout;
 #[path = "deletion.rs"]
 mod deletion;
 #[path = "execution.rs"]
@@ -8,10 +6,6 @@ mod execution;
 mod hex_layout;
 #[path = "layout.rs"]
 mod layout;
-#[path = "managed.rs"]
-mod managed;
-#[path = "reservations.rs"]
-mod reservations;
 #[path = "task_outputs.rs"]
 mod task_outputs;
 #[path = "task_reports.rs"]
@@ -246,20 +240,12 @@ impl Store {
             [],
             |row| row.get(0),
         )?;
-        reservations::backfill_managed(&mut connection)
-            .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))?;
         let mut store = Self {
             config,
             connection,
             database_id,
             root: path.parent().unwrap_or(Path::new(".")).into(),
         };
-        store
-            .reconcile_managed()
-            .map_err(|f| anyhow::anyhow!("{}", f.message))?;
-        store
-            .reconcile_checkouts()
-            .map_err(|fault| anyhow::anyhow!("{}", fault.message))?;
         store
             .interrupt_executions()
             .map_err(|f| anyhow::anyhow!("{}", f.message))?;
@@ -300,17 +286,6 @@ impl Store {
                 ));
             }
             return Ok(serde_json::from_str(&response)?);
-        }
-        let pending: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM provisioning_requests WHERE request_id=?1)",
-            [&request.request_id],
-            |row| row.get(0),
-        )?;
-        if pending {
-            return Err(Fault::new(
-                "request_id_conflict",
-                "request_id belongs to a recorded provisioning intent",
-            ));
         }
         // Restores purged artifacts if this request does not commit.
         let mut purged_artifacts = None;
@@ -649,7 +624,6 @@ fn project(
     Ok(project)
 }
 
-/// New and edited tasks start in the current checkout. Managed worktrees are legacy records.
 fn prepare_planned(
     config: &crate::config::Config,
     repo: &str,
@@ -686,7 +660,6 @@ fn create(
         draft.title.clone()
     };
     let todo = Todo {
-        checkout: None,
         execution: None,
         sessions: Vec::new(),
         has_started_run: false,
@@ -694,7 +667,6 @@ fn create(
         latest_output_id: None,
         latest_step_event_id: None,
         latest_workflow_id: None,
-        managed: None,
         planned: Some(prepare_planned(config, &project.repo_path)?),
         id: id.to_string(),
         project_id: project.id.clone(),
@@ -736,11 +708,7 @@ fn update(
         .validate()
         .map_err(|message| Fault::new("validation", message))?;
     let mut todo = todo(transaction, id)?;
-    if todo.status != TodoStatus::Todo
-        || todo.checkout.is_some()
-        || todo.managed.is_some()
-        || todo.execution.is_some()
-    {
+    if todo.status != TodoStatus::Todo || todo.execution.is_some() {
         return Err(Fault::new(
             "invalid_state",
             "only unstarted Todos can be edited",
@@ -813,9 +781,9 @@ fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
 }
 
 const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,created_at,updated_at,
-    planned,status,managed,
+    planned,status,
     (SELECT record FROM executions WHERE workstream_id=tasks.id AND kind='autonomous' ORDER BY rowid DESC LIMIT 1),
-    checkout,task_report,
+    task_report,
     (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id),
     (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id),
     EXISTS(SELECT 1 FROM executions WHERE workstream_id=tasks.id AND json_type(record,'$.process')='object'),
@@ -848,15 +816,13 @@ fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
 
 fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
     Ok(Todo {
-        managed: read_json(row, 10)?,
-        execution: read_json(row, 11)?,
-        sessions: read_json(row, 17)?.unwrap_or_default(),
-        has_started_run: row.get(16)?,
-        task_report: read_json(row, 13)?,
-        latest_output_id: row.get(14)?,
-        latest_step_event_id: row.get(18)?,
-        latest_workflow_id: row.get(15)?,
-        checkout: read_json(row, 12)?,
+        execution: read_json(row, 10)?,
+        sessions: read_json(row, 15)?.unwrap_or_default(),
+        has_started_run: row.get(14)?,
+        task_report: read_json(row, 11)?,
+        latest_output_id: row.get(12)?,
+        latest_step_event_id: row.get(16)?,
+        latest_workflow_id: row.get(13)?,
         planned: read_json(row, 8)?,
         id: row.get(0)?,
         project_id: row.get(1)?,
@@ -989,10 +955,6 @@ fn events(connection: &Connection, after: &Cursor, high: i64) -> Result<Response
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "managed_tests.rs"]
-mod managed_tests;
 
 #[cfg(test)]
 #[path = "execution_tests.rs"]
