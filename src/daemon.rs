@@ -1,3 +1,6 @@
+//! Mendaemon: tokio runtime, socket accept loop, liveness checks, start/stop. Not a true daemon
+//! for now.
+
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -21,13 +24,13 @@ const MAX_CLIENTS: usize = 64;
 const NOTIFICATION_QUEUE: usize = 16;
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(3);
 
-pub(crate) struct LocalService {
+pub(crate) struct Mendaemon {
     shutdown: oneshot::Sender<()>,
     pause_liveness: Option<oneshot::Sender<mpsc::SyncSender<()>>>,
     thread: JoinHandle<Result<()>>,
 }
 
-impl LocalService {
+impl Mendaemon {
     // Return only when the socket and database can accept requests.
     pub(crate) fn start(app_data: AppData) -> Result<Self> {
         let (ready, startup) = mpsc::sync_channel(1);

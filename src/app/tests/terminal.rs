@@ -14,15 +14,15 @@ use crate::app::map::Map;
 use crate::app::{App, NativeApp, SavedMap, install_icon_font, load, runtime};
 use crate::app_data::AppData;
 use crate::core::settings::Provider;
+use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::service::LocalService;
 
 struct Fixture {
     _directory: tempfile::TempDir,
     repo: PathBuf,
     app_data: AppData,
     rt: tokio::runtime::Runtime,
-    daemon: Option<LocalService>,
+    daemon: Option<Mendaemon>,
 }
 
 impl Fixture {

@@ -5,9 +5,9 @@ mod app_data;
 mod commands;
 mod config;
 mod core;
+mod daemon;
 mod db;
 mod ipc;
-mod service;
 
 pub use app::map;
 pub use commands::run;

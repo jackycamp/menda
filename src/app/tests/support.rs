@@ -12,7 +12,7 @@ use crate::app::map_forms::Form;
 use crate::app::task_feed::Feed;
 use crate::app::{App, SavedMap, map, task_menu};
 use crate::app_data::AppData;
-use crate::service::LocalService;
+use crate::daemon::Mendaemon;
 
 pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
     let tasks = [((0, 0), "First task"), ((1, -1), "Neighbor task")]
@@ -224,8 +224,8 @@ pub(super) fn fixture_repository(repo: &Path) {
     ]);
 }
 
-pub(super) fn fixture_service(app_data: AppData) -> LocalService {
-    LocalService::start(app_data).expect("start isolated local service")
+pub(super) fn fixture_service(app_data: AppData) -> Mendaemon {
+    Mendaemon::start(app_data).expect("start isolated local service")
 }
 
 pub(super) fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> bool) {

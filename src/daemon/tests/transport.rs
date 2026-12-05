@@ -293,7 +293,7 @@ fn legacy_owner_fences_startup_before_database_and_socket_changes() {
     let lock_inode = inode(&lock);
     let socket_inode = inode(&app_data.socket());
 
-    let Err(error) = crate::service::LocalService::start(app_data.clone()) else {
+    let Err(error) = crate::daemon::Mendaemon::start(app_data.clone()) else {
         panic!("opened the desktop service while the legacy owner held the lock");
     };
     assert!(format!("{error:#}").contains("older mendad"));
@@ -423,7 +423,7 @@ fn database_write_wait_does_not_block_async_ping_service() {
     writer.send(&create(&daemon, "waiting"));
     // Let the liveness check queue behind the blocked write. Neither job may
     // prevent the socket listener from accepting the next ping connection.
-    std::thread::sleep(crate::service::LIVENESS_INTERVAL + Duration::from_millis(100));
+    std::thread::sleep(crate::daemon::LIVENESS_INTERVAL + Duration::from_millis(100));
     let start = Instant::now();
     assert_eq!(
         daemon.client().call(&request("ping", "responsive"))["kind"],
@@ -481,7 +481,7 @@ fn sqlite_liveness_fault_keeps_the_same_listener_and_recovers() {
             .success()
     );
 
-    let deadline = Instant::now() + crate::service::LIVENESS_INTERVAL * 2;
+    let deadline = Instant::now() + crate::daemon::LIVENESS_INTERVAL * 2;
     loop {
         let log = fs::read_to_string(&log).expect("read service diagnostic");
         if log.contains("session liveness check failed: database is locked") {
@@ -501,7 +501,7 @@ fn sqlite_liveness_fault_keeps_the_same_listener_and_recovers() {
         .execute_batch("ROLLBACK")
         .expect("release the SQLite writer lock");
 
-    let deadline = Instant::now() + crate::service::LIVENESS_INTERVAL * 2;
+    let deadline = Instant::now() + crate::daemon::LIVENESS_INTERVAL * 2;
     let execution = loop {
         let reply = client.call(&json!({
             "version": PROTOCOL_VERSION,
@@ -638,7 +638,7 @@ fn insecure_directories_and_symlink_database_are_rejected_before_services_start(
             fs::write(outside.path(), b"untouched").expect("fixture content");
             std::os::unix::fs::symlink(outside.path(), daemon.directory.path().join("menda.db"))
                 .expect("database symlink");
-            let Err(error) = crate::service::LocalService::start(daemon.app_data()) else {
+            let Err(error) = crate::daemon::Mendaemon::start(daemon.app_data()) else {
                 panic!("service accepted a symlink database");
             };
             assert!(format!("{error:#}").contains("regular file"));

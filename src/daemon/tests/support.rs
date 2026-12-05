@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub(super) use crate::PROTOCOL_VERSION;
-use crate::{app_data::AppData, service::LocalService};
+use crate::{app_data::AppData, daemon::Mendaemon};
 use serde_json::{Value, json};
 
 pub(super) struct Client {
@@ -39,7 +39,7 @@ impl Client {
 
 pub(super) struct ServiceFixture {
     pub(super) directory: tempfile::TempDir,
-    service: Option<LocalService>,
+    service: Option<Mendaemon>,
     crash_worker: Option<Child>,
 }
 
@@ -74,7 +74,7 @@ impl ServiceFixture {
         AppData::prepare(self.directory.path()).expect("fixture data directory")
     }
     pub(super) fn start(&mut self) {
-        self.service = Some(LocalService::start(self.app_data()).expect("open fixture service"));
+        self.service = Some(Mendaemon::start(self.app_data()).expect("open fixture service"));
     }
     pub(super) fn start_crash_worker(&mut self) {
         self.start_worker_with_stderr(Stdio::inherit());
@@ -180,7 +180,7 @@ fn service_fixture() {
         return;
     };
     let app_data = AppData::prepare(Path::new(&root)).expect("fixture data directory");
-    let service = LocalService::start(app_data).expect("start test-owned service");
+    let service = Mendaemon::start(app_data).expect("start test-owned service");
     std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).expect("wait for fixture parent");
     service.stop().expect("close test-owned service");
 }
@@ -199,7 +199,7 @@ fn fixture_child(test: &str) -> Command {
     let mut child = Command::new(std::env::current_exe().expect("fixture test binary"));
     child.args([
         "--exact",
-        &format!("service::tests::support::{test}"),
+        &format!("daemon::tests::support::{test}"),
         "--ignored",
         "--nocapture",
     ]);

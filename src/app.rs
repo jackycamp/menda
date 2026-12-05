@@ -23,12 +23,12 @@ use self::terminal::Sessions;
 use self::window::run_window;
 use crate::app_data::AppData;
 use crate::core::layout::{HexCell, in_bounds};
+use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::service::LocalService;
 
 pub(crate) fn run(root: PathBuf) -> Result<()> {
     let app_data = AppData::prepare(&root)?;
-    let mut service = Some(LocalService::start(app_data.clone())?);
+    let mut service = Some(Mendaemon::start(app_data.clone())?);
     let mut shut_down = Ok(());
     let window = runtime()
         .and_then(|rt| rt.block_on(load(&app_data)))
@@ -43,7 +43,7 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
             }))
         });
     // Startup errors can return before the window receives its exit callback.
-    let stopped = service.map_or(Ok(()), LocalService::stop);
+    let stopped = service.map_or(Ok(()), Mendaemon::stop);
     window.and(shut_down).and(stopped)
 }
 
@@ -290,7 +290,7 @@ fn draw_map_and_minimap(
 
 struct NativeApp<'a> {
     app: App,
-    service: &'a mut Option<LocalService>,
+    service: &'a mut Option<Mendaemon>,
     shut_down: &'a mut Result<()>,
 }
 
@@ -305,9 +305,9 @@ impl eframe::App for NativeApp<'_> {
         let paused = self
             .service
             .as_mut()
-            .map_or(Ok(()), LocalService::quiesce_liveness);
+            .map_or(Ok(()), Mendaemon::quiesce_liveness);
         let reports = self.app.terminals.close();
-        let stopped = self.service.take().map_or(Ok(()), LocalService::stop);
+        let stopped = self.service.take().map_or(Ok(()), Mendaemon::stop);
         *self.shut_down = paused.and(reports).and(stopped);
         if let Err(error) = self.shut_down {
             eprintln!("menda: shutdown did not finish cleanly: {error:#}");
