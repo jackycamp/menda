@@ -1,11 +1,23 @@
 //! Exercise the desktop terminal against a real daemon and local test programs.
 
+use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
+use eframe::egui::{Context as UiContext, Event, Key, Modifiers};
 use rustix::process::{Pid, test_kill_process};
 
-use super::*;
+use super::support::{
+    MONITORING, OUTPUTS, OVERVIEW, SETTINGS, card_text, card_text_matching, click,
+    click_before_next_frame, click_tab, find_text_matching, fixture_repository, fixture_service,
+    frame, text_position, wait_for,
+};
+use crate::app::map::Map;
+use crate::app::{App, NativeApp, SavedMap, install_icon_font, load, runtime};
 use crate::core::settings::Provider;
+use crate::ipc::{Operation, ResponseBody, client};
+use crate::paths::AppPaths;
+use crate::service::LocalService;
 
 struct Fixture {
     _directory: tempfile::TempDir,

@@ -1,0 +1,487 @@
+//! Exercise the task menu: its tabs, placement, resizing, and deletion.
+
+use std::fs;
+
+use eframe::egui::{
+    Context as UiContext, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape,
+    WidgetType, vec2,
+};
+
+use super::support::{
+    MONITORING, OUTPUTS, OVERVIEW, SETTINGS, card_text, click, click_tab, drag, escape, find_text,
+    find_text_in, fixture_repository, fixture_service, frame, frame_at, map_fixture,
+    task_menu_rect, text_position, wait_for,
+};
+use crate::app::map::Map;
+use crate::app::{App, SavedMap, hex_button, install_icon_font, load, runtime};
+use crate::ipc::{Operation, ResponseBody, client};
+use crate::paths::AppPaths;
+
+fn card_fixture(directory: &tempfile::TempDir) -> App {
+    let mut app = map_fixture(directory);
+    for (index, task) in app.map.world.tasks.iter_mut().enumerate() {
+        task.id = Some(format!("fixture-task-{index}"));
+    }
+    app
+}
+
+fn open_task_menu(ctx: &UiContext, app: &mut App) -> Rect {
+    click(ctx, app, "First task");
+    settle(ctx, app)
+}
+
+fn settle(ctx: &UiContext, app: &mut App) -> Rect {
+    for _ in 0..3 {
+        frame(ctx, app, Vec::new());
+    }
+    task_menu_rect(ctx)
+}
+
+const TABS: [&str; 4] = [OVERVIEW, MONITORING, OUTPUTS, SETTINGS];
+
+fn selected_tab(ctx: &UiContext, app: &mut App) -> &'static str {
+    let output = frame(ctx, app, Vec::new());
+    let menu = task_menu_rect(ctx);
+    let selected: Vec<_> = TABS
+        .into_iter()
+        .filter(|icon| {
+            let center = find_text_in(&output, menu, icon)
+                .unwrap_or_else(|| panic!("the task card shows the tab {icon:?}"));
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Path(path) if path.points.len() == 6 => {
+                        (Rect::from_points(&path.points).center().distance(center) < 1.0)
+                            .then_some(path.fill)
+                    }
+                    _ => None,
+                })
+                .is_some_and(|fill| fill == hex_button::SELECTED_FILL)
+        })
+        .collect();
+    match selected.as_slice() {
+        [icon] => icon,
+        other => panic!("expected one selected tab, found {other:?}"),
+    }
+}
+
+const MENU_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
+
+#[test]
+fn task_menu_starts_in_the_bottom_right_corner_and_fits_its_content() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    let menu = open_task_menu(&ctx, &mut app);
+    assert!(
+        menu.right_bottom().distance(MENU_CORNER) < 1.0,
+        "the menu is 18 points from the corner: {menu:?}"
+    );
+    assert!(
+        (menu.width() - 352.0).abs() < 1.0 && menu.height() < 200.0,
+        "the menu has the default width and fits a short task: {menu:?}"
+    );
+
+    app.map.world.tasks[0].objective = "Line\n".repeat(10);
+    let taller = settle(&ctx, &mut app);
+    assert!(
+        taller.right_bottom().distance(MENU_CORNER) < 1.0
+            && taller.height() > menu.height() + 100.0,
+        "the menu grows upward with its content: {menu:?} to {taller:?}"
+    );
+
+    app.map.world.tasks[0].objective.clear();
+    let shorter = settle(&ctx, &mut app);
+    assert!(
+        shorter.right_bottom().distance(MENU_CORNER) < 1.0
+            && (shorter.height() - menu.height()).abs() < 1.0,
+        "the menu shrinks back to its first size: {menu:?} to {shorter:?}"
+    );
+}
+
+#[test]
+fn task_card_starts_on_overview_and_shows_each_section_in_its_tab() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    open_task_menu(&ctx, &mut app);
+    assert_eq!(selected_tab(&ctx, &mut app), OVERVIEW);
+    let overview = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text(&overview, "Waiting for saved task data.").is_some());
+    assert!(find_text(&overview, "Delete").is_none());
+
+    for (tab, shown, hidden) in [
+        (MONITORING, "No sessions or plan yet.", "Delete"),
+        (OUTPUTS, "No outputs yet.", "Delete"),
+        (SETTINGS, "Delete", "No outputs yet."),
+        (OVERVIEW, "Waiting for saved task data.", "Delete"),
+    ] {
+        click_tab(&ctx, &mut app, tab);
+        assert_eq!(selected_tab(&ctx, &mut app), tab);
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(
+            find_text(&output, shown).is_some(),
+            "{tab:?} shows {shown:?}"
+        );
+        assert!(
+            find_text(&output, hidden).is_none(),
+            "{tab:?} hides {hidden:?}"
+        );
+        assert!(
+            find_text(&output, "Waiting for saved task data.").is_some(),
+            "{tab:?} keeps the daemon status visible"
+        );
+        for label in [
+            "Prompt",
+            "Enter a prompt for Codex",
+            "Run",
+            "Stop",
+            "Open agent session",
+        ] {
+            assert!(
+                find_text(&output, label).is_none(),
+                "{tab:?} hides {label:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_task_card_tab_names_itself_on_hover_and_to_assistive_technology() {
+    // Tooltips depend on input time, so every frame here gives an explicit, increasing time.
+    fn later(
+        ctx: &UiContext,
+        app: &mut App,
+        time: &mut f64,
+        seconds: f64,
+        events: Vec<Event>,
+    ) -> FullOutput {
+        *time += seconds;
+        frame_at(ctx, app, events, Some(*time))
+    }
+
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    open_task_menu(&ctx, &mut app);
+    let mut time = 10.0;
+    for (icon, name) in TABS
+        .into_iter()
+        .zip(["Overview", "Monitoring", "Outputs", "Settings"])
+    {
+        let away = Event::PointerMoved(Pos2::new(10.0, 10.0));
+        let output = later(&ctx, &mut app, &mut time, 1.0, vec![away]);
+        let tab = find_text_in(&output, task_menu_rect(&ctx), icon)
+            .unwrap_or_else(|| panic!("the task card shows the tab {name:?}"));
+        assert!(
+            find_text(&output, name).is_none(),
+            "no {name:?} before hover"
+        );
+        // egui shows a tooltip only after the pointer moves with some speed, well after a click.
+        for step in [30.0, 20.0, 10.0, 0.0] {
+            let pointer = Event::PointerMoved(tab - vec2(0.0, step));
+            later(&ctx, &mut app, &mut time, 0.02, vec![pointer]);
+        }
+        // A new tooltip area measures itself in its first frame and shows in the next frame.
+        later(&ctx, &mut app, &mut time, 1.0, Vec::new());
+        let hovered = later(&ctx, &mut app, &mut time, 0.1, Vec::new());
+        assert!(find_text(&hovered, name).is_some(), "hover shows {name:?}");
+
+        let mut clicked = Vec::new();
+        for pressed in [true, false] {
+            let press = Event::PointerButton {
+                pos: tab,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let output = later(&ctx, &mut app, &mut time, 0.05, vec![press]);
+            clicked.extend(output.platform_output.events);
+        }
+        assert!(
+            clicked.iter().any(|event| matches!(
+                event,
+                eframe::egui::output::OutputEvent::Clicked(info)
+                    if info.label.as_deref() == Some(name) && info.typ == WidgetType::Button
+            )),
+            "the {name:?} tab reports its name: {clicked:?}"
+        );
+    }
+}
+
+#[test]
+fn task_card_returns_to_overview_for_another_task_and_after_reselection() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    open_task_menu(&ctx, &mut app);
+    click_tab(&ctx, &mut app, SETTINGS);
+    assert_eq!(selected_tab(&ctx, &mut app), SETTINGS);
+
+    click(&ctx, &mut app, "Neighbor task");
+    settle(&ctx, &mut app);
+    assert_eq!(app.map.selected, Some((1, -1)));
+    assert_eq!(selected_tab(&ctx, &mut app), OVERVIEW, "another task");
+
+    click_tab(&ctx, &mut app, OUTPUTS);
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(app.map.selected, None);
+    click(&ctx, &mut app, "Neighbor task");
+    settle(&ctx, &mut app);
+    assert_eq!(selected_tab(&ctx, &mut app), OVERVIEW, "a reselected task");
+}
+
+#[test]
+fn task_menu_resizes_from_its_left_and_top_edges() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    let start = open_task_menu(&ctx, &mut app);
+    let left = Pos2::new(start.left() + 0.5, start.center().y);
+    drag(&ctx, &mut app, left, left - vec2(120.0, 0.0));
+    let top = Pos2::new(start.center().x - 60.0, start.top() + 0.5);
+    drag(&ctx, &mut app, top, top - vec2(0.0, 80.0));
+    let grown = task_menu_rect(&ctx);
+    assert!(
+        (grown.width() - start.width() - 120.0).abs() < 1.0
+            && (grown.height() - start.height() - 80.0).abs() < 1.0,
+        "the menu grows with the pointer: {start:?} to {grown:?}"
+    );
+    assert!(
+        grown.right_bottom().distance(MENU_CORNER) < 1.0,
+        "the bottom-right corner stays in place: {grown:?}"
+    );
+
+    app.map.world.tasks[0].objective = "Line\n".repeat(10);
+    let kept = settle(&ctx, &mut app);
+    assert_eq!(kept, grown, "the menu keeps the height that the user chose");
+
+    let corner = grown.left_top() + vec2(0.5, 0.5);
+    drag(&ctx, &mut app, corner, Pos2::new(1150.0, 780.0));
+    let smallest = task_menu_rect(&ctx);
+    assert!(
+        (smallest.width() - 330.0).abs() < 1.0 && (smallest.height() - 94.0).abs() < 1.0,
+        "the menu stops at its minimum size: {smallest:?}"
+    );
+    assert!(
+        ctx.screen_rect().contains_rect(smallest),
+        "the menu stays on the screen: {smallest:?}"
+    );
+
+    let left = Pos2::new(smallest.left() + 0.5, smallest.center().y);
+    drag(&ctx, &mut app, left, Pos2::new(0.0, left.y));
+    let widest = task_menu_rect(&ctx);
+    assert!(
+        (widest.width() - 790.0).abs() < 1.0,
+        "the menu stops at its maximum width: {widest:?}"
+    );
+}
+
+#[test]
+fn dragging_the_task_menu_background_moves_only_the_menu() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    app.map.world.tasks[0].objective = "Step\n".repeat(80);
+    let ctx = UiContext::default();
+    let start = open_task_menu(&ctx, &mut app);
+    let neighbor = text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task");
+    let grip = Pos2::new(start.left() + 9.0, start.center().y);
+    drag(&ctx, &mut app, grip, grip - vec2(300.0, 10.0));
+    let moved = task_menu_rect(&ctx);
+    assert!(
+        moved.min.distance(start.min - vec2(300.0, 10.0)) < 1.0 && moved.size() == start.size(),
+        "the menu follows the pointer: {start:?} to {moved:?}"
+    );
+    let blank = moved.center_bottom() - vec2(0.0, 40.0);
+    drag(&ctx, &mut app, blank, blank + vec2(100.0, 20.0));
+    let again = task_menu_rect(&ctx);
+    assert!(
+        again.min.distance(moved.min + vec2(100.0, 20.0)) < 1.0,
+        "a drag on blank scrolling content also moves the menu: {moved:?} to {again:?}"
+    );
+    assert_eq!(app.map.selected, Some((0, 0)), "the selection stays");
+    assert_eq!(
+        text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task"),
+        neighbor,
+        "the map camera does not pan"
+    );
+}
+
+#[test]
+fn terminal_panel_stays_in_the_corner_after_the_menu_moves() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    let start = open_task_menu(&ctx, &mut app);
+    let grip = Pos2::new(start.left() + 9.0, start.center().y);
+    drag(&ctx, &mut app, grip, grip - vec2(300.0, 100.0));
+    assert!(
+        task_menu_rect(&ctx).right_bottom().distance(MENU_CORNER) > 100.0,
+        "the menu moved away from the corner"
+    );
+    for _ in 0..2 {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 810.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                crate::app::terminal::panel::show(ctx, |ui| {
+                    ui.allocate_space(vec2(400.0, 200.0));
+                });
+            },
+        );
+    }
+    let terminal = ctx
+        .memory(|memory| memory.area_rect(eframe::egui::Id::new("task-command")))
+        .expect("the terminal panel is shown");
+    assert!(
+        terminal.right_bottom().distance(MENU_CORNER) < 1.0,
+        "the terminal panel stays in the corner after the menu moves: {terminal:?}"
+    );
+}
+
+#[test]
+fn task_menu_stays_on_a_smaller_screen() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    app.map.world.tasks[0].objective = "Step\n".repeat(80);
+    let ctx = UiContext::default();
+    open_task_menu(&ctx, &mut app);
+    let small = Rect::from_min_size(Pos2::ZERO, vec2(700.0, 520.0));
+    for _ in 0..2 {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(small),
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx),
+        );
+    }
+    let menu = task_menu_rect(&ctx);
+    assert!(
+        small.contains_rect(menu),
+        "the menu fits the minimum window: {menu:?}"
+    );
+}
+
+#[test]
+fn task_menu_deletes_a_task_or_all_of_its_data() {
+    let dir = tempfile::tempdir().expect("private desktop deletion test directory");
+    let repo = dir.path().join("Observatory");
+    fixture_repository(&repo);
+    let paths = AppPaths::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_service(paths.clone());
+    let runtime = runtime().expect("client runtime");
+    let request = |operation| {
+        runtime
+            .block_on(client::request(&paths, operation))
+            .expect("fixture daemon response")
+    };
+    let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
+        repo_path: repo.to_string_lossy().into_owned(),
+        name: None,
+        hex: Some((0, 0)),
+    }) else {
+        panic!("expected a saved project");
+    };
+    let create = |title: &str, cell| {
+        let ResponseBody::Mutation { change, .. } = request(Operation::CreateTerritoryTask {
+            project_id: project.id.clone(),
+            title: title.into(),
+            objective: String::new(),
+            hex: Some(cell),
+        }) else {
+            panic!("expected a saved task");
+        };
+        change.todo
+    };
+    let hidden = create("Hide this task", (0, 1));
+    let erased = create("Erase this task", (1, 0));
+    let artifacts = paths.root.join("artifacts").join(&erased.id);
+    fs::create_dir_all(artifacts.join("executions/old")).expect("task artifacts");
+    fs::write(artifacts.join("executions/old/stdout.log"), "old output").expect("artifact log");
+
+    let ctx = UiContext::default();
+    let saved = SavedMap::new(paths.clone(), &ctx).expect("start the status feed");
+    let world = runtime.block_on(load(&paths)).expect("load saved map");
+    let mut app = App::new(Map::from_world(world), saved);
+    let select = |ctx: &UiContext, app: &mut App, cell, id: &str| {
+        app.map.select(ctx, Some(cell));
+        wait_for(ctx, app, "task menu", |app| {
+            app.saved.feed.run_state(id).is_some()
+        });
+    };
+    let database = rusqlite::Connection::open(paths.root.join("menda.db")).expect("read store");
+    let rows = |id: &str| -> (i64, i64) {
+        database
+            .query_row(
+                "SELECT count(*),count(deleted_at) FROM tasks WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("count saved task")
+    };
+
+    select(&ctx, &mut app, (0, 1), &hidden.id);
+    let overview = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        find_text(&overview, "Delete").is_none(),
+        "Overview has no Delete"
+    );
+    click_tab(&ctx, &mut app, SETTINGS);
+    click(&ctx, &mut app, "Delete");
+    assert!(card_text(&ctx, &mut app, "Delete this task?"));
+    click_tab(&ctx, &mut app, OVERVIEW);
+    click_tab(&ctx, &mut app, SETTINGS);
+    assert!(
+        !card_text(&ctx, &mut app, "Delete this task?"),
+        "leaving Settings cancels the choices"
+    );
+    click(&ctx, &mut app, "Delete");
+    let choices = frame(&ctx, &mut app, Vec::new());
+    for label in [
+        "Delete this task?",
+        "Delete task",
+        "Delete all data",
+        "Cancel",
+    ] {
+        assert!(find_text(&choices, label).is_some(), "shows {label:?}");
+    }
+    click(&ctx, &mut app, "Cancel");
+    let menu = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        find_text(&menu, "Delete all data").is_none(),
+        "Cancel closes the choices"
+    );
+    assert!(find_text(&menu, "Delete").is_some());
+
+    click(&ctx, &mut app, "Delete");
+    click(&ctx, &mut app, "Delete task");
+    wait_for(&ctx, &mut app, "hidden task leaves the map", |app| {
+        app.map.selected.is_none() && app.map.world.tasks.len() == 1
+    });
+    assert_eq!(
+        rows(&hidden.id),
+        (1, 1),
+        "the task record stays, marked deleted"
+    );
+
+    select(&ctx, &mut app, (1, 0), &erased.id);
+    click_tab(&ctx, &mut app, SETTINGS);
+    click(&ctx, &mut app, "Delete");
+    click(&ctx, &mut app, "Delete all data");
+    wait_for(&ctx, &mut app, "erased task leaves the map", |app| {
+        app.map.selected.is_none() && app.map.world.tasks.is_empty()
+    });
+    assert_eq!(rows(&erased.id), (0, 0), "the task record is gone");
+    assert!(!artifacts.exists(), "task artifacts are gone");
+    assert!(repo.join(".git").exists(), "the repository stays");
+
+    drop(app);
+    daemon.stop().expect("stop isolated local service");
+}
