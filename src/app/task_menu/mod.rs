@@ -1,6 +1,7 @@
 //! Tabs for the selected task: launchers, sessions and plan, outputs, and deletion.
 
 mod outputs;
+pub(super) mod panel;
 mod plan;
 
 use std::collections::HashMap;

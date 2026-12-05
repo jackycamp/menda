@@ -5,20 +5,24 @@ mod executable;
 mod hex_button;
 pub mod map;
 mod map_forms;
+mod minimap;
+mod panel_style;
 mod plan_graph;
 mod task_feed;
 mod task_menu;
 mod terminal;
+mod window;
 
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use eframe::egui::{Context as UiContext, CursorIcon, Sense, Ui};
 
-use self::map::{Map, Selection, World, run_window, task_panel, terminal_panel};
+use self::map::{Map, Selection, World};
 use self::map_forms::{Draft, Form, Saved, name_text};
 use self::task_feed::Feed;
 use self::terminal::Sessions;
+use self::window::run_window;
 use crate::core::layout::{HexCell, in_bounds};
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::paths::AppPaths;
@@ -215,7 +219,7 @@ impl App {
         }
 
         let animation_time = confirmed.then(|| ctx.input(|input| input.time));
-        if let Some(cell) = self.map.draw(ctx, animation_time)
+        if let Some(cell) = draw_map_and_minimap(&mut self.map, ctx, animation_time)
             && !form_open
         {
             self.map.select(ctx, Some(cell));
@@ -233,7 +237,7 @@ impl App {
         });
 
         if self.terminals.shown() {
-            terminal_panel(ctx, |ui| {
+            terminal::panel::show(ctx, |ui| {
                 self.terminals.pane(ui, self.terminals.panel_size(ctx));
             });
             return;
@@ -241,7 +245,7 @@ impl App {
         let Some(cell) = self.map.selected else {
             return;
         };
-        task_panel(ctx, |ui| {
+        task_menu::panel::show(ctx, |ui| {
             if let Some(form) = &mut self.saved.form
                 && form.rename_id().is_none()
             {
@@ -253,6 +257,22 @@ impl App {
             }
         });
     }
+}
+
+// The examples use the same canvas and minimap composition as the desktop.
+fn draw_map_and_minimap(
+    map: &mut Map,
+    ctx: &UiContext,
+    animation_time: Option<f64>,
+) -> Option<HexCell> {
+    let clicked = map.draw_canvas(ctx, animation_time);
+    let (center, zoom_percent) = map.viewpoint();
+    if let Some(center) = minimap::show(ctx, &map.world, center, zoom_percent) {
+        map.recenter(center);
+        ctx.request_repaint();
+        return None;
+    }
+    clicked
 }
 
 struct NativeApp<'a> {

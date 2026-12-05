@@ -6,28 +6,16 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
 };
 
+use super::geometry::{CORNERS, ROOT_3, TILT, basis};
 use super::scene::{Status, World};
 use crate::app::task_feed::{Activity, RunAppearance};
 use crate::core::layout::{HexCell, neighbors};
 
-#[path = "minimap.rs"]
-mod minimap;
-
-const TILT: f32 = 0.64;
-const ROOT_3: f32 = 1.732_050_8;
 const LIFT: f32 = 0.23;
 const MIN_SCALE: f32 = 3.0;
 const GRID_SCALE: f32 = 12.0;
 const DEFAULT_SCALE: f32 = 60.0;
 const MAX_SCALE: f32 = 118.0;
-const CORNERS: [(f32, f32); 6] = [
-    (1.0, 0.0),
-    (0.5, ROOT_3 / 2.0),
-    (-0.5, ROOT_3 / 2.0),
-    (-1.0, 0.0),
-    (-0.5, -ROOT_3 / 2.0),
-    (0.5, -ROOT_3 / 2.0),
-];
 const PROJECT_COLORS: [Color32; 4] = [
     Color32::from_rgb(52, 88, 77),
     Color32::from_rgb(86, 68, 51),
@@ -67,6 +55,14 @@ impl Camera {
             pan_from: None,
             grid_texture: None,
         }
+    }
+
+    pub(super) fn viewpoint(&self) -> (Vec2, f32) {
+        (self.center, self.scale / DEFAULT_SCALE * 100.0)
+    }
+
+    pub(super) fn recenter(&mut self, center: Vec2) {
+        self.center = center;
     }
 
     fn origin(&self, rect: Rect) -> Pos2 {
@@ -423,10 +419,6 @@ fn reserve_frontier(world: &World, cell: HexCell) -> impl Iterator<Item = usize>
     neighbors(cell).enumerate().filter_map(move |(edge, next)| {
         (!world.tiles.contains_key(&next) && !world.reserves.contains_key(&next)).then_some(edge)
     })
-}
-
-fn basis((q, r): HexCell) -> Vec2 {
-    vec2(1.5 * q as f32, ROOT_3 * TILT * (r as f32 + q as f32 * 0.5))
 }
 
 // The projected lattice repeats every two columns and one row.

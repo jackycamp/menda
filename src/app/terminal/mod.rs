@@ -4,6 +4,7 @@ mod files;
 mod io;
 mod keys;
 mod open_file;
+pub(super) mod panel;
 pub(super) mod pty;
 mod scroll;
 mod selection;

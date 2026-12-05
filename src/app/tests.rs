@@ -122,30 +122,6 @@ fn minimap_surface(output: &FullOutput) -> Rect {
         .expect("the minimap has a map surface")
 }
 
-fn settings_button_center(output: &FullOutput, map_rect: Rect) -> Pos2 {
-    fn find(shape: &Shape, map_rect: Rect) -> Option<Pos2> {
-        match shape {
-            Shape::Path(path) if path.points.len() == 6 => {
-                let rect = Rect::from_points(&path.points);
-                (rect.width() > 23.0
-                    && rect.width() < 26.0
-                    && rect.height() > 27.0
-                    && rect.height() < 29.0
-                    && rect.bottom() < map_rect.top())
-                .then_some(rect.center())
-            }
-            Shape::Vec(children) => children.iter().find_map(|shape| find(shape, map_rect)),
-            _ => None,
-        }
-    }
-
-    output
-        .shapes
-        .iter()
-        .find_map(|shape| find(&shape.shape, map_rect))
-        .expect("the hex settings button is above the minimap")
-}
-
 fn task_face<'output>(
     output: &'output FullOutput,
     title: &str,
@@ -209,7 +185,7 @@ fn drag(ctx: &UiContext, app: &mut App, from: Pos2, to: Pos2) {
 }
 
 fn task_menu_rect(ctx: &UiContext) -> Rect {
-    ctx.memory(|memory| memory.area_rect(map::task_menu_id()))
+    ctx.memory(|memory| memory.area_rect(task_menu::panel::task_menu_id()))
         .expect("the task menu is shown")
 }
 
@@ -548,7 +524,7 @@ fn terminal_panel_stays_in_the_corner_after_the_menu_moves() {
                 ..Default::default()
             },
             |ctx| {
-                map::terminal_panel(ctx, |ui| {
+                super::terminal::panel::show(ctx, |ui| {
                     ui.allocate_space(vec2(400.0, 200.0));
                 });
             },
@@ -602,6 +578,7 @@ fn minimap_shows_the_world_and_repositions_the_canvas() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = map_fixture(&directory);
     let ctx = UiContext::default();
+    install_icon_font(&ctx);
     frame(&ctx, &mut app, Vec::new());
     let first = frame(&ctx, &mut app, Vec::new());
     let map_rect = minimap_surface(&first);
@@ -610,12 +587,7 @@ fn minimap_shows_the_world_and_repositions_the_canvas() {
         "the minimap fits in the bottom left of the window: {map_rect:?}"
     );
     assert!(find_text(&first, "WORLD MAP").is_none());
-    assert!(find_text(&first, "⚙ Settings").is_none());
-    let settings = settings_button_center(&first, map_rect);
-    assert!(
-        (settings.x - map_rect.left()).abs() < 10.0 && settings.y + 14.0 < map_rect.top() - 8.0,
-        "the separate settings button sits above the left edge"
-    );
+    assert!(find_text(&first, egui_phosphor::regular::GEAR_SIX).is_none());
     assert!(
         first
             .shapes
@@ -634,32 +606,6 @@ fn minimap_shows_the_world_and_repositions_the_canvas() {
     assert_eq!(
         app.map.selected, None,
         "the map click does not select a tile"
-    );
-
-    let settings = settings_button_center(&moved, minimap_surface(&moved));
-    let before_settings = text_position(&moved, "First task");
-    click_at(&ctx, &mut app, settings);
-    let after_settings = frame(&ctx, &mut app, Vec::new());
-    assert!(
-        text_position(&after_settings, "First task").distance(before_settings) < 1.0,
-        "the settings button does not change the camera"
-    );
-    assert_eq!(app.map.selected, None, "settings does not select a tile");
-}
-
-#[test]
-fn settings_button_shows_the_gear_icon_in_its_hexagon() {
-    let directory = tempfile::tempdir().expect("private map data");
-    let mut app = map_fixture(&directory);
-    let ctx = UiContext::default();
-    install_icon_font(&ctx);
-    frame(&ctx, &mut app, Vec::new());
-    let output = frame(&ctx, &mut app, Vec::new());
-    let settings = settings_button_center(&output, minimap_surface(&output));
-    let icon = text_position(&output, egui_phosphor::regular::GEAR_SIX);
-    assert!(
-        icon.distance(settings) < 2.0,
-        "the gear icon is centered in the hexagon: {icon:?} and {settings:?}"
     );
 }
 
@@ -727,8 +673,6 @@ fn minimap_shows_two_distant_territories() {
         map.draw(ctx, None);
     });
     let small_map = minimap_surface(&small_output);
-    let small_settings = settings_button_center(&small_output, small_map);
-    assert!(small_settings.y > 14.0, "settings fits above the minimap");
     assert!(
         small_map.bottom() < 520.0,
         "the minimap fits the minimum window"

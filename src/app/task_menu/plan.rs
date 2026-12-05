@@ -261,7 +261,7 @@ fn load(ctx: egui::Context, id: String, paths: AppPaths) -> Result<mpsc::Receive
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::map::task_panel;
+    use crate::app::task_menu::panel::show as task_panel;
     use crate::core::task_plan::{Plan, SavedPlan, Step};
     use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 
@@ -566,7 +566,7 @@ mod tests {
                 .memory(|memory| memory.area_rect(id))
                 .expect("the window is shown")
         };
-        let overlap = rect(expanded).intersect(rect(crate::app::map::task_menu_id()));
+        let overlap = rect(expanded).intersect(rect(crate::app::task_menu::panel::task_menu_id()));
         assert!(overlap.is_positive(), "the windows overlap: {overlap:?}");
         assert_eq!(
             harness.ctx.layer_id_at(overlap.center()),
