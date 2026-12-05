@@ -116,8 +116,7 @@ pub(crate) fn apply(connection: &mut Connection) -> Result<()> {
     if version < 12 {
         let transaction = connection.transaction()?;
         transaction.execute_batch(include_str!("migrations/012_hex_coordinates.sql"))?;
-        hex::backfill_v12(&transaction)
-            .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))?;
+        hex::backfill_v12(&transaction)?;
         transaction.commit()?;
     }
     if version < 13 {
