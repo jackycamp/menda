@@ -664,6 +664,17 @@ fn a_project_uses_its_exact_nested_folder_even_inside_git() {
     let config = daemon.directory.path().join("menda.conf");
     fs::write(&config,"default_base_branch current\nagent codex command /missing/codex\nagent claude command /missing/claude\nmax_process_retries 0\nstep_timeout_seconds 25\nunattended_execution yes\n").expect("fixture config");
     let repo = std::path::PathBuf::from(daemon.repo_path());
+    let git = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["init", "--quiet", "--initial-branch=main"])
+        .output()
+        .expect("create a Git root for the nested-folder test");
+    assert!(
+        git.status.success(),
+        "{}",
+        String::from_utf8_lossy(&git.stderr)
+    );
     fs::write(repo.join("dirty.txt"), b"user changes").expect("dirty source");
     let nested = repo.join("nested");
     fs::create_dir(&nested).expect("repository subdirectory");

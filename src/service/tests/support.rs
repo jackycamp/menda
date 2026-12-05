@@ -51,27 +51,7 @@ impl ServiceFixture {
             .expect("isolated data directory");
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
             .expect("private test directory");
-        let repo = directory.path().join("repo");
-        std::fs::create_dir(&repo).expect("fixture repo");
-        fixture_git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-        fixture_git(
-            &repo,
-            &[
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--quiet",
-                "--allow-empty",
-                "-m",
-                "Initial",
-            ],
-        );
+        fs::create_dir(directory.path().join("repo")).expect("fixture project folder");
         Self {
             directory,
             service: None,
@@ -251,18 +231,4 @@ pub fn create(daemon: &ServiceFixture, id: &str) -> Value {
     json!({"version":PROTOCOL_VERSION,"request_id":id,"kind":"create_todo","draft": {
         "repo_path":daemon.repo_path(), "title":"Greeting", "objective":"Add a greeting and a test", "acceptance":"Tests pass"
     }})
-}
-
-fn fixture_git(repo: &std::path::Path, args: &[&str]) {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .expect("fixture Git");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
