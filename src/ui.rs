@@ -4,7 +4,6 @@
 mod agents;
 mod executable;
 pub mod map;
-mod map_forms;
 mod minimap;
 mod plan_graph;
 mod task_feed;
@@ -19,8 +18,8 @@ use eframe::egui::{
     Stroke, Ui, WidgetInfo, WidgetType, vec2,
 };
 
+use self::map::forms::{Draft, Form, Saved, name_text};
 use self::map::{Map, Selection, World};
-use self::map_forms::{Draft, Form, Saved, name_text};
 use self::task_feed::Feed;
 use self::terminal::Sessions;
 use self::window::run_window;

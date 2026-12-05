@@ -4,8 +4,8 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
 };
 
-use super::geometry::{CORNERS, ROOT_3, TILT, basis};
 use super::scene::{Status, World};
+use super::{CORNERS, ROOT_3, TILT, basis};
 use crate::core::geom::{HexCell, neighbors};
 use crate::ui::task_feed::{Activity, RunAppearance};
 

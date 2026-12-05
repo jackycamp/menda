@@ -10,7 +10,7 @@ use eframe::egui::{
 use crate::app_data::AppData;
 use crate::daemon::Mendaemon;
 use crate::ui::map::Map;
-use crate::ui::map_forms::Form;
+use crate::ui::map::forms::Form;
 use crate::ui::task_feed::Feed;
 use crate::ui::{App, SavedMap, map, task_menu};
 

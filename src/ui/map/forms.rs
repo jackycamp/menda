@@ -1,3 +1,5 @@
+//! New project, new task, rename.
+
 use std::path::Path;
 use std::sync::mpsc;
 
@@ -10,9 +12,9 @@ use crate::core::geom::HexCell;
 use crate::core::task::title;
 use crate::ipc::{Cursor, Operation, Project, Request, ResponseBody, Task, client};
 
-use super::runtime;
+use crate::ui::runtime;
 
-pub(super) enum Draft {
+pub(crate) enum Draft {
     Project {
         cell: HexCell,
         folder: String,
@@ -33,7 +35,7 @@ pub(super) enum Draft {
 }
 
 impl Draft {
-    pub(super) fn project(cell: HexCell) -> Self {
+    pub(crate) fn project(cell: HexCell) -> Self {
         Self::Project {
             cell,
             folder: String::new(),
@@ -41,7 +43,7 @@ impl Draft {
         }
     }
 
-    pub(super) fn task(project_id: String, project_name: String, cell: HexCell) -> Self {
+    pub(crate) fn task(project_id: String, project_name: String, cell: HexCell) -> Self {
         let default_title = title::generate(Uuid::new_v4());
         Self::Task {
             project_id,
@@ -52,7 +54,7 @@ impl Draft {
         }
     }
 
-    pub(super) fn rename_task(id: String, expected_revision: i64, title: String) -> Self {
+    pub(crate) fn rename_task(id: String, expected_revision: i64, title: String) -> Self {
         Self::RenameTask {
             id,
             expected_revision,
@@ -103,14 +105,14 @@ impl Draft {
     }
 }
 
-pub(super) struct Created {
-    pub(super) project: Project,
-    pub(super) task: Option<Task>,
-    pub(super) cell: HexCell,
-    pub(super) cursor: Cursor,
+pub(crate) struct Created {
+    pub(crate) project: Project,
+    pub(crate) task: Option<Task>,
+    pub(crate) cell: HexCell,
+    pub(crate) cursor: Cursor,
 }
 
-pub(super) enum Saved {
+pub(crate) enum Saved {
     Placed(Box<Created>),
     Renamed,
 }
@@ -123,7 +125,7 @@ fn name_row<T>(ui: &mut Ui, value: impl FnOnce(&mut Ui, egui::Id) -> T) -> T {
     .inner
 }
 
-pub(super) fn name_text(ui: &mut Ui, name: &str, sense: egui::Sense) -> egui::Response {
+pub(crate) fn name_text(ui: &mut Ui, name: &str, sense: egui::Sense) -> egui::Response {
     name_row(ui, |ui, label| {
         ui.add(egui::Label::new(name).sense(sense))
             .labelled_by(label)
@@ -186,8 +188,8 @@ fn rename_row(ui: &mut Ui, title: &mut String, focus: bool) -> (bool, bool) {
     })
 }
 
-pub(super) struct Form {
-    pub(super) draft: Draft,
+pub(crate) struct Form {
+    pub(crate) draft: Draft,
     submission: Option<Request>,
     waiting: Option<mpsc::Receiver<Result<Saved>>>,
     error: Option<String>,
@@ -197,7 +199,7 @@ pub(super) struct Form {
 
 impl Form {
     #[cfg(test)]
-    pub(super) fn test_save_state(&self) -> (bool, bool, Option<&str>) {
+    pub(crate) fn test_save_state(&self) -> (bool, bool, Option<&str>) {
         (
             self.submission.is_some(),
             self.waiting.is_some(),
@@ -205,7 +207,7 @@ impl Form {
         )
     }
 
-    pub(super) fn new(draft: Draft) -> Self {
+    pub(crate) fn new(draft: Draft) -> Self {
         Self {
             draft,
             submission: None,
@@ -216,14 +218,14 @@ impl Form {
         }
     }
 
-    pub(super) fn rename_id(&self) -> Option<&str> {
+    pub(crate) fn rename_id(&self) -> Option<&str> {
         match &self.draft {
             Draft::RenameTask { id, .. } => Some(id),
             _ => None,
         }
     }
 
-    pub(super) fn cancel_draft_name_edit(&mut self) -> bool {
+    pub(crate) fn cancel_draft_name_edit(&mut self) -> bool {
         if let Draft::Task { title, .. } = &mut self.draft
             && let Some(previous) = self.name_before_edit.take()
         {
@@ -234,12 +236,12 @@ impl Form {
         false
     }
 
-    pub(super) fn is_saving(&self) -> bool {
+    pub(crate) fn is_saving(&self) -> bool {
         self.waiting.is_some()
     }
 
     // Returns true if the user cancels. The target stays fixed while the form is open.
-    pub(super) fn show(&mut self, ui: &mut Ui, app_data: &AppData) -> bool {
+    pub(crate) fn show(&mut self, ui: &mut Ui, app_data: &AppData) -> bool {
         let focus = std::mem::take(&mut self.focus);
         let saving = self.is_saving();
         let mut rename_actions = None;
@@ -361,7 +363,7 @@ impl Form {
         }
     }
 
-    pub(super) fn poll(&mut self) -> Option<Saved> {
+    pub(crate) fn poll(&mut self) -> Option<Saved> {
         let result = match self.waiting.as_ref()?.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,

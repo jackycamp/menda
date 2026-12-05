@@ -13,7 +13,7 @@ use super::support::{
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::Map;
-use crate::ui::map_forms::Draft;
+use crate::ui::map::forms::Draft;
 use crate::ui::task_feed::Activity;
 use crate::ui::{App, SavedMap, install_icon_font, load, map, runtime};
 
