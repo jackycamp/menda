@@ -62,7 +62,7 @@ impl Target {
             Self::Manual(provider) => InteractiveSession::start(task, provider, paths, reports)
                 .map(PreparedTerminal::tracked),
             Self::File(output) => {
-                open_file::prepare(task, output, paths).map(|command| PreparedTerminal {
+                open_file::prepare(task, output, &paths).map(|command| PreparedTerminal {
                     command,
                     session: None,
                 })

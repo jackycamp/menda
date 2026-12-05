@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+#[derive(Debug)]
 pub(super) struct ProcessCommand {
     pub(super) program: String,
     pub(super) args: Vec<String>,
