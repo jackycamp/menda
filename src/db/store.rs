@@ -277,12 +277,3 @@ impl Store {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod session_tests;
-
-#[cfg(test)]
-mod layout_tests;
-
-#[cfg(test)]
-mod deletion_tests;

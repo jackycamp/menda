@@ -1,18 +1,17 @@
 //! Restart fencing for runs that earlier daemon versions recorded and left active.
-use super::*;
-use crate::core::execution::Phase;
-use crate::ipc::TaskDraft;
-use crate::ipc::{Task, protocol::TaskStatus};
+
 use std::fs;
 use std::process::Command;
 
-fn request(id: &str, operation: Operation) -> Request {
-    Request {
-        version: crate::ipc::VERSION,
-        request_id: id.into(),
-        operation,
-    }
-}
+use rusqlite::params;
+
+use super::support::request;
+use crate::core::execution::Phase;
+use crate::db::sessions;
+use crate::db::store::Store;
+use crate::db::tasks::todo;
+use crate::ipc::protocol::TaskStatus;
+use crate::ipc::{Operation, ResponseBody, Task, TaskDraft};
 
 fn fixture() -> (tempfile::TempDir, Store, Task) {
     let root = tempfile::tempdir().expect("isolated data");

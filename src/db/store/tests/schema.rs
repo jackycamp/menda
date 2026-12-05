@@ -1,41 +1,117 @@
-use super::tests::{draft, request};
-use super::*;
-use crate::core::{
-    execution::{Execution, Phase, Spec},
-    layout::{Placement, Target},
-    workspace::Identity,
-};
+use std::path::Path;
+
+use rusqlite::{Connection, params};
+
+use super::support::{counts, draft, request};
+use crate::core::execution::{Execution, Phase, Spec};
+use crate::core::layout::{Placement, Target};
+use crate::core::workspace::Identity;
+use crate::db::layout;
 use crate::db::migrations::SCHEMA_VERSION;
+use crate::db::store::Store;
+use crate::db::tasks::todo;
+use crate::ipc::{Operation, ResponseBody};
 
 #[test]
-fn new_tasks_get_distinct_hex_positions_without_cartesian_allocation() {
-    let directory = tempfile::tempdir().expect("private app");
-    let mut store = Store::open(&directory.path().join("db")).expect("store");
-    for number in 0..5 {
-        store
-            .handle(&request(
-                &format!("create-{number}"),
-                Operation::CreateTodo {
-                    draft: draft(directory.path()),
-                },
-            ))
-            .expect("create");
-    }
-    let placements = layout::list(&store.connection).expect("positions");
-    let tasks: Vec<_> = placements
-        .iter()
-        .filter(|p| matches!(p.target, Target::Task { .. }))
-        .collect();
-    let unique: std::collections::HashSet<_> =
-        tasks.iter().map(|p| p.hex.expect("hex position")).collect();
-    assert!(tasks.iter().all(|p| (p.x, p.y) == (0, 0)));
-    assert_eq!(tasks.len(), 5);
-    assert_eq!(unique.len(), 5);
-    let projects: Vec<_> = placements
-        .iter()
-        .filter(|p| matches!(p.target, Target::Project { .. }))
-        .collect();
-    assert_eq!(projects.len(), 1);
+fn future_schema_is_rejected_without_migration() {
+    let directory = tempfile::tempdir().expect("temporary data");
+    let path = directory.path().join("db");
+    let store = Store::open(&path).expect("database");
+    store
+        .connection
+        .pragma_update(None, "user_version", 1000)
+        .expect("future schema");
+    drop(store);
+    assert!(
+        Store::open(&path)
+            .err()
+            .expect("must reject future schema")
+            .to_string()
+            .contains("unsupported database schema")
+    );
+    let connection = Connection::open(path).expect("inspect schema");
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .expect("schema version"),
+        1000
+    );
+}
+
+#[test]
+fn schema_one_upgrade_preserves_records_events_and_deduplication() {
+    let directory = tempfile::tempdir().expect("fixture data");
+    let path = directory.path().join("db");
+    drop(crate::paths::private_file(&path).expect("private fixture database"));
+    let connection = Connection::open(&path).expect("schema one fixture");
+    connection
+        .execute_batch(include_str!("../../migrations/001_initial_schema.sql"))
+        .expect("old schema");
+    connection
+        .execute(
+            "INSERT INTO metadata VALUES('database_id','original-database')",
+            [],
+        )
+        .expect("identity");
+    let draft = draft(directory.path());
+    let operation = Operation::CreateTodo {
+        draft: draft.clone(),
+    };
+    let change = serde_json::json!({"project":{"id":"project","name":"repo","repo_path":draft.repo_path,"created_at":1},"todo":{"id":"todo","project_id":"project","title":draft.title,"objective":draft.objective,"acceptance":draft.acceptance,"status":"todo","revision":1,"created_at":1,"updated_at":1}});
+    let original = serde_json::json!({"kind":"mutation","change":change,"cursor":{"database_id":"original-database","sequence":7}});
+    connection
+        .execute(
+            "INSERT INTO projects VALUES('project','repo',?1,1)",
+            [&draft.repo_path],
+        )
+        .expect("legacy project");
+    connection
+        .execute(
+            "INSERT INTO todos VALUES('todo','project',?1,?2,?3,'todo',1,1,1)",
+            params![draft.title, draft.objective, draft.acceptance],
+        )
+        .expect("legacy Todo");
+    connection
+        .execute(
+            "INSERT INTO events VALUES(7,'event','todo','WorkstreamCreated',1,?1)",
+            [change.to_string()],
+        )
+        .expect("legacy event");
+    connection
+        .execute(
+            "INSERT INTO requests VALUES('legacy-create',?1,?2)",
+            params![
+                serde_json::to_string(&operation).expect("operation"),
+                original.to_string()
+            ],
+        )
+        .expect("legacy request");
+    drop(connection);
+    let mut store = Store::open(&path).expect("upgrade");
+    let replay = store
+        .handle(&request("legacy-create", operation))
+        .expect("replay legacy request");
+    assert_eq!(serde_json::to_value(replay).expect("legacy JSON"), original);
+    let ResponseBody::Snapshot { todos, cursor, .. } = store
+        .handle(&request("snapshot", Operation::Snapshot))
+        .expect("snapshot")
+    else {
+        panic!("expected snapshot")
+    };
+    assert_eq!(cursor.sequence, 7);
+    assert_eq!(todos[0].id, "todo");
+    assert!(todos[0].planned.is_none());
+    let ResponseBody::Mutation { cursor, .. } = store
+        .handle(&request("new-create", Operation::CreateTodo { draft }))
+        .expect("post-migration save")
+    else {
+        panic!("expected mutation")
+    };
+    assert_eq!(
+        cursor.sequence, 8,
+        "event sequence must continue across migration"
+    );
+    assert_eq!(counts(&store), (1, 2, 2, 2));
 }
 
 #[test]
@@ -99,18 +175,18 @@ fn populated_schema_twelve(path: &Path, repo_path: &str) -> (Connection, Identit
         .pragma_update(None, "foreign_keys", "OFF")
         .expect("allow historical table replacements");
     for sql in [
-        include_str!("../migrations/001_initial_schema.sql"),
-        include_str!("../migrations/002_registration_planning_and_events.sql"),
-        include_str!("../migrations/003_task_soft_deletion.sql"),
-        include_str!("../migrations/004_workflow_and_attempts.sql"),
-        include_str!("../migrations/005_managed_workspaces.sql"),
-        include_str!("../migrations/006_executions_and_cancellation.sql"),
-        include_str!("../migrations/007_checkout_identity.sql"),
-        include_str!("../migrations/008_review_snapshots.sql"),
-        include_str!("../migrations/009_execution_history.sql"),
-        include_str!("../migrations/010_map_positions.sql"),
-        include_str!("../migrations/011_main_sessions.sql"),
-        include_str!("../migrations/012_hex_coordinates.sql"),
+        include_str!("../../migrations/001_initial_schema.sql"),
+        include_str!("../../migrations/002_registration_planning_and_events.sql"),
+        include_str!("../../migrations/003_task_soft_deletion.sql"),
+        include_str!("../../migrations/004_workflow_and_attempts.sql"),
+        include_str!("../../migrations/005_managed_workspaces.sql"),
+        include_str!("../../migrations/006_executions_and_cancellation.sql"),
+        include_str!("../../migrations/007_checkout_identity.sql"),
+        include_str!("../../migrations/008_review_snapshots.sql"),
+        include_str!("../../migrations/009_execution_history.sql"),
+        include_str!("../../migrations/010_map_positions.sql"),
+        include_str!("../../migrations/011_main_sessions.sql"),
+        include_str!("../../migrations/012_hex_coordinates.sql"),
     ] {
         connection.execute_batch(sql).expect("historical schema");
     }
@@ -318,7 +394,7 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
         .expect("schema thirteen transaction");
     migration
         .execute_batch(include_str!(
-            "../migrations/013_allow_blank_task_objectives.sql"
+            "../../migrations/013_allow_blank_task_objectives.sql"
         ))
         .expect("build populated schema thirteen");
     migration.commit().expect("commit schema thirteen");
@@ -434,161 +510,19 @@ fn fresh_database_uses_tasks_and_reads_saved_task_after_reopen() {
     );
 }
 
-#[test]
-fn named_project_comes_before_its_tasks_and_creation_uses_the_project_id() {
-    let temp = tempfile::tempdir().expect("private app");
-    let path = temp.path().join("db");
-    let mut store = Store::open(&path).expect("store");
-    let repo_path = draft(temp.path()).repo_path;
-    let registration = request(
-        "register",
-        Operation::RegisterProject {
-            hex: None,
-            name: Some("Night market".into()),
-            repo_path: repo_path.clone(),
-        },
-    );
-    let response = store.handle(&registration).expect("save empty project");
-    assert_eq!(store.handle(&registration).expect("retry"), response);
-    let ResponseBody::Project { project, .. } = response else {
-        panic!("registered project");
-    };
-    assert_eq!(project.name, "Night market");
-    assert!(todos(&store.connection).expect("tasks").is_empty());
-    let duplicate = request(
-        "duplicate",
-        Operation::RegisterProject {
-            hex: None,
-            name: Some("Different name".into()),
-            repo_path,
-        },
-    );
-    assert_eq!(
-        store
-            .handle(&duplicate)
-            .expect_err("one territory per repository")
-            .code,
-        "project_exists"
-    );
-    let task = |project_id| Operation::CreateTerritoryTask {
-        project_id,
-        title: "A defined task".into(),
-        objective: "Read the file".into(),
-        hex: None,
-    };
-    assert_eq!(
-        store
-            .handle(&request("missing", task("missing".into())))
-            .expect_err("unknown project")
-            .code,
-        "not_found"
-    );
-    let ResponseBody::Mutation { change, .. } = store
-        .handle(&request("task", task(project.id.clone())))
-        .expect("add first task")
-    else {
-        panic!("task created");
-    };
-    assert_eq!(change.todo.project_id, project.id);
-    assert_eq!(&change.project, project.as_ref());
-}
-
-#[test]
-fn registration_uses_the_requested_hex_and_rejects_occupied_hexes_atomically() {
-    let temp = tempfile::tempdir().expect("private app");
-    let path = temp.path().join("db");
-    let mut store = Store::open(&path).expect("store");
-    let first = draft(temp.path()).repo_path;
-    let second = draft(&temp.path().join("neighbor")).repo_path;
-    let place = |repo_path: String, cell| Operation::RegisterProject {
-        repo_path,
-        name: None,
-        hex: Some(cell),
-    };
-    let ResponseBody::Project { project, .. } = store
-        .handle(&request("first", place(first, (2, -1))))
-        .expect("first territory")
-    else {
-        panic!("project registration");
-    };
-    let first_id = project.id.clone();
-    let original = layout::list(&store.connection).expect("first placement");
-    assert_eq!(original[0].hex, Some((2, -1)));
-    assert_eq!(
-        store
-            .handle(&request("occupied", place(second.clone(), (2, -1))))
-            .expect_err("occupied hex")
-            .code,
-        "hex_occupied"
-    );
-    assert_eq!(
-        projects(&store.connection).expect("registered projects"),
-        [*project]
-    );
-    assert_eq!(
-        layout::list(&store.connection).expect("unchanged map"),
-        original
-    );
-    assert_eq!(
-        store
-            .handle(&request("reserved", place(second.clone(), (1, -1))))
-            .expect_err("neighbor is reserved")
-            .code,
-        "hex_reserved"
-    );
-    let ResponseBody::Project {
-        project: second_project,
-        ..
-    } = store
-        .handle(&request("free", place(second, (0, -1))))
-        .expect("unreserved hex")
-    else {
-        panic!("second territory registration");
-    };
-    let task = |project_id, cell| Operation::CreateTerritoryTask {
-        project_id,
-        title: "Title only".into(),
-        objective: String::new(),
-        hex: Some(cell),
-    };
-    for (id, operation) in [
-        ("foreign", task(second_project.id, (2, 0))),
-        ("shared", task(first_id.clone(), (1, -1))),
-    ] {
-        assert_eq!(
-            store.handle(&request(id, operation)).expect_err(id).code,
-            "hex_not_available"
-        );
-    }
-    assert!(
-        todos(&store.connection)
-            .expect("no partial writes")
-            .is_empty()
-    );
-    store
-        .handle(&request("own", task(first_id, (2, 0))))
-        .expect("add title-only task on an owned reserve");
-    drop(store);
-    let store = Store::open(&path).expect("reopened map");
-    let saved = layout::list(&store.connection).expect("saved hexes");
-    assert!(saved.contains(&original[0]));
-    assert!(saved.iter().any(|placement| placement.hex == Some((0, -1))));
-    assert!(saved.iter().any(|placement| placement.hex == Some((2, 0))));
-}
-
 fn published_schema_nineteen(path: &Path, repo_path: &str) -> Connection {
     let (connection, workspace) = populated_schema_twelve(path, repo_path);
     connection
         .pragma_update(None, "foreign_keys", "OFF")
         .unwrap();
     for migration in [
-        include_str!("../migrations/013_allow_blank_task_objectives.sql"),
-        include_str!("../migrations/014_rename_todos_to_tasks.sql"),
-        include_str!("../migrations/015_task_status_report.sql"),
-        include_str!("../migrations/016_task_outputs.sql"),
-        include_str!("../migrations/017_task_workflows.sql"),
-        include_str!("../migrations/018_interactive_sessions.sql"),
-        include_str!("../migrations/019_session_attention.sql"),
+        include_str!("../../migrations/013_allow_blank_task_objectives.sql"),
+        include_str!("../../migrations/014_rename_todos_to_tasks.sql"),
+        include_str!("../../migrations/015_task_status_report.sql"),
+        include_str!("../../migrations/016_task_outputs.sql"),
+        include_str!("../../migrations/017_task_workflows.sql"),
+        include_str!("../../migrations/018_interactive_sessions.sql"),
+        include_str!("../../migrations/019_session_attention.sql"),
     ] {
         connection.execute_batch(migration).unwrap();
     }
@@ -661,7 +595,7 @@ fn schema_twenty_keeps_saved_plan_session_and_clock_with_or_without_the_old_repa
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("db");
         let old = published_schema_nineteen(&path, &draft(directory.path()).repo_path);
-        old.execute_batch(include_str!("../migrations/020_task_step_events.sql"))
+        old.execute_batch(include_str!("../../migrations/020_task_step_events.sql"))
             .unwrap();
         if let Some(clock) = clock {
             // The previous release could create this column and view without
