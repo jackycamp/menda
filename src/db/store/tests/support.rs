@@ -8,7 +8,7 @@ use crate::core::execution::{Execution, Phase, Spec};
 use crate::db::store::Store;
 use crate::ipc::{Operation, Request, ResponseBody, Task, TaskDraft, VERSION};
 
-pub(crate) fn draft(directory: &std::path::Path) -> TaskDraft {
+pub(crate) fn draft(directory: &Path) -> TaskDraft {
     let repo = directory.join("repo");
     if !repo.exists() {
         std::fs::create_dir_all(&repo).expect("fixture repo");
@@ -63,9 +63,9 @@ pub(crate) fn counts(store: &Store) -> (i64, i64, i64, i64) {
     store.connection.query_row("SELECT (SELECT count(*) FROM projects), (SELECT count(*) FROM tasks), (SELECT count(*) FROM events), (SELECT count(*) FROM requests)", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).expect("count fixture rows")
 }
 
-pub(crate) fn created_task(store: &mut Store, draft: TaskDraft) -> Task {
+pub(crate) fn created_task(store: &mut Store, request_id: &str, draft: TaskDraft) -> Task {
     let ResponseBody::Mutation { change, .. } = store
-        .handle(&request("create", Operation::CreateTodo { draft }))
+        .handle(&request(request_id, Operation::CreateTodo { draft }))
         .expect("create fixture task")
     else {
         panic!("creating a task must return a mutation")
@@ -87,7 +87,7 @@ pub(crate) fn deletable_task() -> (TempDir, Store, Task) {
     )
     .expect("dirty content");
     let mut store = Store::open(&root.path().join("db")).expect("database");
-    let task = created_task(&mut store, draft);
+    let task = created_task(&mut store, "save", draft);
     (root, store, task)
 }
 
@@ -144,6 +144,7 @@ pub(crate) fn count(store: &Store, table: &str) -> i64 {
 }
 
 pub(crate) fn execution(task: &Task, id: &str, phase: Phase, root: PathBuf) -> Execution {
+    let artifacts = root.join("artifacts");
     Execution {
         id: id.into(),
         task_id: task.id.clone(),
@@ -155,11 +156,11 @@ pub(crate) fn execution(task: &Task, id: &str, phase: Phase, root: PathBuf) -> E
         spec: Spec {
             executable: "/never-spawn".into(),
             arguments: Some(vec![]),
-            directory: root.clone(),
+            directory: root,
             prompt: Some(String::new()),
             timeout_seconds: Some(1),
             output_limit: Some(1024),
-            artifacts: Some(root.join("artifacts")),
+            artifacts: Some(artifacts),
             permission: Some("test record only".into()),
         },
         phase,
