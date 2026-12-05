@@ -3,13 +3,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::app::executable::{ProcessCommand, find_executable};
+use crate::app_data::AppData;
 use crate::core::task_output::{FileOutput, Output};
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::paths::AppPaths;
 
-pub(super) fn prepare(id: String, output_id: i64, paths: &AppPaths) -> Result<ProcessCommand> {
+pub(super) fn prepare(id: String, output_id: i64, app_data: &AppData) -> Result<ProcessCommand> {
     let ResponseBody::TaskOutput { output } = crate::app::runtime()?.block_on(client::request(
-        paths,
+        app_data,
         Operation::GetTaskOutput { id, output_id },
     ))?
     else {

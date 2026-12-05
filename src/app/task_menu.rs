@@ -9,9 +9,9 @@ use anyhow::{Result, bail};
 use eframe::egui::{self, Ui};
 use egui_phosphor::regular;
 
+use crate::app_data::AppData;
 use crate::core::settings::Provider;
 use crate::ipc::{Operation, ResponseBody, Task, client};
-use crate::paths::AppPaths;
 
 use super::hex_button::hex_button;
 use super::terminal::Sessions;
@@ -155,7 +155,7 @@ impl Menu {
         ui: &mut Ui,
         task: (&str, &str),
         state: Option<State>,
-        paths: &AppPaths,
+        app_data: &AppData,
         terminals: &mut Sessions,
     ) {
         let (id, title) = task;
@@ -202,14 +202,14 @@ impl Menu {
                     .latest_workflow_id
                     .map(|workflow| (workflow, state.latest_step_event_id))
             });
-            self.plan.sync(ui.ctx(), id, markers, paths);
+            self.plan.sync(ui.ctx(), id, markers, app_data);
         }
         let selected = Selected {
             id,
             title,
             state,
             connected,
-            paths,
+            app_data,
         };
         let operation = match chosen {
             Tab::Overview => {
@@ -218,7 +218,7 @@ impl Menu {
                     .as_ref()
                     .is_some_and(|command| command.task_id == id);
                 if state.is_some() && !command_for_task {
-                    terminals.manual_buttons(ui, id, paths, title);
+                    terminals.manual_buttons(ui, id, app_data, title);
                 }
                 None
             }
@@ -238,7 +238,7 @@ impl Menu {
         self.plan.show_expanded(ui.ctx(), id);
         if let Some(operation) = operation {
             self.errors.remove(id);
-            match start_command(ui.ctx().clone(), id.to_owned(), paths.clone(), operation) {
+            match start_command(ui.ctx().clone(), id.to_owned(), app_data.clone(), operation) {
                 Ok(command) => self.command = Some(command),
                 Err(error) => {
                     self.errors.insert(id.to_owned(), error.to_string());
@@ -253,7 +253,7 @@ struct Selected<'card> {
     title: &'card str,
     state: Option<&'card State>,
     connected: bool,
-    paths: &'card AppPaths,
+    app_data: &'card AppData,
 }
 
 fn monitoring(
@@ -262,7 +262,7 @@ fn monitoring(
     plan: &mut plan::Section,
     terminals: &mut Sessions,
 ) {
-    let (id, title, paths) = (task.id, task.title, task.paths);
+    let (id, title, app_data) = (task.id, task.title, task.app_data);
     let mut drawn = false;
     let sessions = task
         .state
@@ -275,7 +275,7 @@ fn monitoring(
             };
             let short_id: String = session.id.chars().take(8).collect();
             let label = format!("Resume {provider} session {short_id}");
-            terminals.resume_button(ui, id, &session.id, paths, title, &label);
+            terminals.resume_button(ui, id, &session.id, app_data, title, &label);
             drawn = true;
         }
     }
@@ -296,7 +296,7 @@ fn outputs(
     if let Some(latest_output) = task.state.and_then(|state| state.latest_output_id) {
         reported
             .get_or_insert_with(|| outputs::Results::new(task.id.to_owned()))
-            .show(ui, latest_output, task.paths, terminals);
+            .show(ui, latest_output, task.app_data, terminals);
     } else if !editors {
         ui.label("No outputs yet.");
     }
@@ -355,7 +355,7 @@ fn delete_controls(
 fn start_command(
     ctx: egui::Context,
     task_id: String,
-    paths: AppPaths,
+    app_data: AppData,
     operation: Operation,
 ) -> Result<Command> {
     let (send, reply) = mpsc::channel();
@@ -364,7 +364,7 @@ fn start_command(
         .spawn(move || {
             let result = super::runtime().and_then(|runtime| {
                 runtime.block_on(async {
-                    match client::request(&paths, operation).await? {
+                    match client::request(&app_data, operation).await? {
                         ResponseBody::Deleted { .. } => Ok(()),
                         _ => bail!("Expected a task deletion reply."),
                     }

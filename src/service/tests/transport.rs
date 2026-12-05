@@ -284,22 +284,22 @@ fn retired_ipc_shutdown_does_not_stop_the_desktop_service() {
 #[test]
 fn legacy_owner_fences_startup_before_database_and_socket_changes() {
     let mut fixture = ServiceFixture::new();
-    let paths = fixture.paths();
-    let lock = paths.root.join("run/mendad.lock");
-    let legacy_lock = crate::paths::private_file(&lock).expect("open the legacy lock file");
+    let app_data = fixture.app_data();
+    let lock = app_data.root.join("run/mendad.lock");
+    let legacy_lock = crate::app_data::private_file(&lock).expect("open the legacy lock file");
     FileExt::try_lock_exclusive(&legacy_lock).expect("act as the legacy owner");
-    let old_socket = UnixListener::bind(paths.socket()).expect("old service socket");
+    let old_socket = UnixListener::bind(app_data.socket()).expect("old service socket");
     let inode = |path: &std::path::Path| fs::metadata(path).expect("owner file exists").ino();
     let lock_inode = inode(&lock);
-    let socket_inode = inode(&paths.socket());
+    let socket_inode = inode(&app_data.socket());
 
-    let Err(error) = crate::service::LocalService::start(paths.clone()) else {
+    let Err(error) = crate::service::LocalService::start(app_data.clone()) else {
         panic!("opened the desktop service while the legacy owner held the lock");
     };
     assert!(format!("{error:#}").contains("older mendad"));
-    assert!(!paths.root.join("menda.db").exists());
+    assert!(!app_data.root.join("menda.db").exists());
     assert_eq!(inode(&lock), lock_inode);
-    assert_eq!(inode(&paths.socket()), socket_inode);
+    assert_eq!(inode(&app_data.socket()), socket_inode);
 
     drop(old_socket);
     FileExt::unlock(&legacy_lock).expect("release the fixture's legacy lock");
@@ -638,7 +638,7 @@ fn insecure_directories_and_symlink_database_are_rejected_before_services_start(
             fs::write(outside.path(), b"untouched").expect("fixture content");
             std::os::unix::fs::symlink(outside.path(), daemon.directory.path().join("menda.db"))
                 .expect("database symlink");
-            let Err(error) = crate::service::LocalService::start(daemon.paths()) else {
+            let Err(error) = crate::service::LocalService::start(daemon.app_data()) else {
                 panic!("service accepted a symlink database");
             };
             assert!(format!("{error:#}").contains("regular file"));
@@ -649,7 +649,7 @@ fn insecure_directories_and_symlink_database_are_rejected_before_services_start(
         } else {
             fs::set_permissions(daemon.directory.path(), fs::Permissions::from_mode(0o755))
                 .expect("insecure directory");
-            let error = crate::paths::AppPaths::prepare(daemon.directory.path())
+            let error = crate::app_data::AppData::prepare(daemon.directory.path())
                 .expect_err("reject insecure permissions");
             assert!(error.to_string().contains("no group or other access"));
             assert!(!daemon.directory.path().join("menda.db").exists());

@@ -21,20 +21,20 @@ use self::map_forms::{Draft, Form, Saved, name_text};
 use self::task_feed::Feed;
 use self::terminal::Sessions;
 use self::window::run_window;
+use crate::app_data::AppData;
 use crate::core::layout::{HexCell, in_bounds};
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::paths::AppPaths;
 use crate::service::LocalService;
 
 pub(crate) fn run(root: PathBuf) -> Result<()> {
-    let paths = AppPaths::prepare(&root)?;
-    let mut service = Some(LocalService::start(paths.clone())?);
+    let app_data = AppData::prepare(&root)?;
+    let mut service = Some(LocalService::start(app_data.clone())?);
     let mut shut_down = Ok(());
     let window = runtime()
-        .and_then(|rt| rt.block_on(load(&paths)))
+        .and_then(|rt| rt.block_on(load(&app_data)))
         .and_then(|world| {
             run_window(Box::new(|cc| {
-                let saved = SavedMap::new(paths, &cc.egui_ctx)?;
+                let saved = SavedMap::new(app_data, &cc.egui_ctx)?;
                 Ok(Box::new(NativeApp {
                     app: App::new(Map::from_world(world), saved),
                     service: &mut service,
@@ -59,13 +59,13 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .build()?)
 }
 
-async fn load(paths: &AppPaths) -> Result<World> {
+async fn load(app_data: &AppData) -> Result<World> {
     let ResponseBody::Snapshot {
         projects,
         todos,
         placements,
         ..
-    } = client::request(paths, Operation::Snapshot).await?
+    } = client::request(app_data, Operation::Snapshot).await?
     else {
         bail!("expected the saved map");
     };
@@ -73,16 +73,16 @@ async fn load(paths: &AppPaths) -> Result<World> {
 }
 
 struct SavedMap {
-    paths: AppPaths,
+    app_data: AppData,
     feed: Feed,
     form: Option<Form>,
 }
 
 impl SavedMap {
-    fn new(paths: AppPaths, ctx: &UiContext) -> Result<Self> {
+    fn new(app_data: AppData, ctx: &UiContext) -> Result<Self> {
         Ok(Self {
-            feed: Feed::start(paths.clone(), ctx.clone())?,
-            paths,
+            feed: Feed::start(app_data.clone(), ctx.clone())?,
+            app_data,
             form: None,
         })
     }
@@ -131,7 +131,7 @@ impl App {
                 let mut cancel = false;
                 selection.show_with_task_name(ui, |ui, name| {
                     if let Some(form) = &mut self.saved.form {
-                        cancel = form.show(ui, &self.saved.paths);
+                        cancel = form.show(ui, &self.saved.app_data);
                     } else if let Some(id) = &task.id
                         && state.is_some()
                     {
@@ -156,7 +156,7 @@ impl App {
                             ui,
                             (id, &task.title),
                             state,
-                            &self.saved.paths,
+                            &self.saved.app_data,
                             &mut self.terminals,
                         );
                     });
@@ -247,7 +247,7 @@ impl App {
             if let Some(form) = &mut self.saved.form
                 && form.rename_id().is_none()
             {
-                if form.show(ui, &self.saved.paths) {
+                if form.show(ui, &self.saved.app_data) {
                     self.saved.form = None;
                 }
             } else if let Some(draft) = self.selection_card(ui, cell) {

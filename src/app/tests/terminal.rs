@@ -12,15 +12,15 @@ use super::support::{
 };
 use crate::app::map::Map;
 use crate::app::{App, NativeApp, SavedMap, install_icon_font, load, runtime};
+use crate::app_data::AppData;
 use crate::core::settings::Provider;
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::paths::AppPaths;
 use crate::service::LocalService;
 
 struct Fixture {
     _directory: tempfile::TempDir,
     repo: PathBuf,
-    paths: AppPaths,
+    app_data: AppData,
     rt: tokio::runtime::Runtime,
     daemon: Option<LocalService>,
 }
@@ -31,12 +31,12 @@ impl Fixture {
         let repo = directory.path().join("Observatory");
         fixture_repository(&repo);
         let repo = repo.canonicalize().expect("canonical fixture checkout");
-        let paths =
-            AppPaths::prepare(&directory.path().join("data")).expect("prepare fixture data");
+        let app_data =
+            AppData::prepare(&directory.path().join("data")).expect("prepare fixture data");
         let codex = program(directory.path(), "codex");
         let claude = program(directory.path(), "claude");
         fs::write(
-            paths.root.join("menda.conf"),
+            app_data.root.join("menda.conf"),
             format!(
                 "agent codex command \"{}\"\nagent claude command \"{}\"\n",
                 codex.display(),
@@ -44,11 +44,11 @@ impl Fixture {
             ),
         )
         .expect("fixture agent commands");
-        let daemon = fixture_service(paths.clone());
+        let daemon = fixture_service(app_data.clone());
         Self {
             _directory: directory,
             repo,
-            paths,
+            app_data,
             rt: runtime().expect("test client runtime"),
             daemon: Some(daemon),
         }
@@ -56,7 +56,7 @@ impl Fixture {
 
     fn request(&self, operation: Operation) -> ResponseBody {
         self.rt
-            .block_on(client::request(&self.paths, operation))
+            .block_on(client::request(&self.app_data, operation))
             .expect("fixture daemon request")
     }
 
@@ -87,9 +87,9 @@ impl Fixture {
         install_icon_font(ctx);
         let world = self
             .rt
-            .block_on(load(&self.paths))
+            .block_on(load(&self.app_data))
             .expect("load fixture map");
-        let saved = SavedMap::new(self.paths.clone(), ctx).expect("start fixture feed");
+        let saved = SavedMap::new(self.app_data.clone(), ctx).expect("start fixture feed");
         App::new(Map::from_world(world), saved)
     }
 
@@ -105,11 +105,11 @@ impl Fixture {
         if let Some(service) = self.daemon.take() {
             service.stop().expect("stop isolated local service");
         }
-        let connection =
-            rusqlite::Connection::open(self.paths.root.join("menda.db")).expect("fixture database");
+        let connection = rusqlite::Connection::open(self.app_data.root.join("menda.db"))
+            .expect("fixture database");
         seed(&connection);
         drop(connection);
-        self.daemon = Some(fixture_service(self.paths.clone()));
+        self.daemon = Some(fixture_service(self.app_data.clone()));
     }
 
     fn registered(&self, task_id: &str, execution_id: &str) -> bool {
@@ -365,7 +365,7 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
     });
     let status = Status::Update("Preserve acknowledged status on quit".into());
     client::send_from_session(
-        &fixture.paths.socket(),
+        &fixture.app_data.socket(),
         Operation::ReportTask {
             execution_id,
             report: status.clone().into(),
@@ -384,7 +384,10 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
         shut_down: &mut shut_down,
     });
     shut_down.expect("drain final terminal reports and stop the service");
-    assert!(!fixture.paths.socket().exists(), "Quit removes the socket");
+    assert!(
+        !fixture.app_data.socket().exists(),
+        "Quit removes the socket"
+    );
     assert_eq!(test_kill_process(codex), Err(rustix::io::Errno::SRCH));
     assert!(!fixture.repo.join("claude-manual.pid").exists());
 

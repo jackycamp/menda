@@ -21,7 +21,7 @@ pub(super) struct Store {
 
 impl Store {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        drop(crate::paths::private_file(path)?);
+        drop(crate::app_data::private_file(path)?);
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;

@@ -16,8 +16,8 @@ use eframe::egui::{self, Color32, Context, Key, Modifiers, RichText, Ui, Vec2, v
 use self::pty::Terminal;
 use super::agents::{InteractiveSession, ReportDrain, ReportTicket};
 use super::executable::ProcessCommand;
+use crate::app_data::AppData;
 use crate::core::settings::Provider;
-use crate::paths::AppPaths;
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
@@ -51,16 +51,16 @@ impl Target {
     fn prepare(
         self,
         task: String,
-        paths: AppPaths,
+        app_data: AppData,
         reports: ReportTicket,
     ) -> Result<PreparedTerminal> {
         match self {
-            Self::Resume(session) => InteractiveSession::resume(task, session, paths, reports)
+            Self::Resume(session) => InteractiveSession::resume(task, session, app_data, reports)
                 .map(PreparedTerminal::tracked),
-            Self::Manual(provider) => InteractiveSession::start(task, provider, paths, reports)
+            Self::Manual(provider) => InteractiveSession::start(task, provider, app_data, reports)
                 .map(PreparedTerminal::tracked),
             Self::File(output) => {
-                open_file::prepare(task, output, &paths).map(|command| PreparedTerminal {
+                open_file::prepare(task, output, &app_data).map(|command| PreparedTerminal {
                     command,
                     session: None,
                 })
@@ -232,7 +232,7 @@ impl Sessions {
         &mut self,
         ui: &mut Ui,
         task: &str,
-        paths: &AppPaths,
+        app_data: &AppData,
         title: &str,
     ) {
         let choices = [
@@ -272,7 +272,7 @@ impl Sessions {
             }
         }
         if let Some((key, name)) = launch {
-            self.open(ui.ctx(), key, format!("{title} · {name}"), paths);
+            self.open(ui.ctx(), key, format!("{title} · {name}"), app_data);
         }
     }
 
@@ -281,7 +281,7 @@ impl Sessions {
         ui: &mut Ui,
         task: &str,
         session: &str,
-        paths: &AppPaths,
+        app_data: &AppData,
         title: &str,
         label: &str,
     ) {
@@ -311,7 +311,7 @@ impl Sessions {
             None => {}
         }
         if ui.button(label).clicked() {
-            self.start(ui.ctx(), key, title.to_owned(), paths.clone());
+            self.start(ui.ctx(), key, title.to_owned(), app_data.clone());
         }
     }
 
@@ -374,21 +374,21 @@ impl Sessions {
         ctx: &Context,
         task: &str,
         output: i64,
-        paths: &AppPaths,
+        app_data: &AppData,
         title: String,
     ) {
         let key = SlotKey {
             task: task.to_owned(),
             target: Target::File(output),
         };
-        self.open(ctx, key, title, paths);
+        self.open(ctx, key, title, app_data);
     }
 
-    fn open(&mut self, ctx: &Context, key: SlotKey, title: String, paths: &AppPaths) {
+    fn open(&mut self, ctx: &Context, key: SlotKey, title: String, app_data: &AppData) {
         match self.slots.get(&key) {
             Some(Slot::Open(session)) if !session.terminal.ended() => self.show(ctx, key),
             Some(Slot::Opening(_)) => {}
-            _ => self.start(ctx, key, title, paths.clone()),
+            _ => self.start(ctx, key, title, app_data.clone()),
         }
     }
 
@@ -510,7 +510,7 @@ impl Sessions {
         ctx.request_repaint();
     }
 
-    fn start(&mut self, ctx: &Context, key: SlotKey, title: String, paths: AppPaths) {
+    fn start(&mut self, ctx: &Context, key: SlotKey, title: String, app_data: AppData) {
         let Some(reports) = self.reports.as_ref().map(ReportDrain::ticket) else {
             return;
         };
@@ -520,7 +520,7 @@ impl Sessions {
         let spawn = std::thread::Builder::new()
             .name("menda-terminal-lookup".into())
             .spawn(move || {
-                let _ = send.send(lookup.target.prepare(lookup.task, paths, reports));
+                let _ = send.send(lookup.target.prepare(lookup.task, app_data, reports));
                 ctx.request_repaint();
             });
         let slot = match spawn {

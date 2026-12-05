@@ -42,7 +42,7 @@ fn future_schema_is_rejected_without_migration() {
 fn schema_one_upgrade_preserves_records_events_and_deduplication() {
     let directory = tempfile::tempdir().expect("fixture data");
     let path = directory.path().join("db");
-    drop(crate::paths::private_file(&path).expect("private fixture database"));
+    drop(crate::app_data::private_file(&path).expect("private fixture database"));
     let connection = Connection::open(&path).expect("schema one fixture");
     connection
         .execute_batch(include_str!("../../migrations/001_initial_schema.sql"))
@@ -169,7 +169,7 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
 }
 
 fn populated_schema_twelve(path: &Path, repo_path: &str) -> (Connection, Identity) {
-    drop(crate::paths::private_file(path).expect("private fixture database"));
+    drop(crate::app_data::private_file(path).expect("private fixture database"));
     let connection = Connection::open(path).expect("schema twelve fixture");
     connection
         .pragma_update(None, "foreign_keys", "OFF")

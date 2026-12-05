@@ -11,7 +11,7 @@ use crate::app::map::Map;
 use crate::app::map_forms::Form;
 use crate::app::task_feed::Feed;
 use crate::app::{App, SavedMap, map, task_menu};
-use crate::paths::AppPaths;
+use crate::app_data::AppData;
 use crate::service::LocalService;
 
 pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
@@ -33,7 +33,7 @@ pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
     }])
     .expect("fixture scene");
     let saved = SavedMap {
-        paths: AppPaths::prepare(&directory.path().join("data")).expect("fixture paths"),
+        app_data: AppData::prepare(&directory.path().join("data")).expect("fixture app_data"),
         feed: Feed::confirmed_for_test(),
         form: None,
     };
@@ -224,8 +224,8 @@ pub(super) fn fixture_repository(repo: &Path) {
     ]);
 }
 
-pub(super) fn fixture_service(paths: AppPaths) -> LocalService {
-    LocalService::start(paths).expect("start isolated local service")
+pub(super) fn fixture_service(app_data: AppData) -> LocalService {
+    LocalService::start(app_data).expect("start isolated local service")
 }
 
 pub(super) fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> bool) {

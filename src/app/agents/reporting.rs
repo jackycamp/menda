@@ -1,5 +1,5 @@
+use crate::app_data::AppData;
 use crate::ipc::{Operation, Request, ResponseBody, client};
-use crate::paths::AppPaths;
 use anyhow::Result;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,7 +92,7 @@ fn enqueue(queue: &mut VecDeque<Operation>, operation: Operation) {
     queue.push_back(operation);
 }
 impl Reporter {
-    pub(super) fn start(paths: AppPaths, ticket: ReportTicket) -> Result<Self> {
+    pub(super) fn start(app_data: AppData, ticket: ReportTicket) -> Result<Self> {
         let (wake, rx) = mpsc::sync_channel(1);
         let pending = Arc::new(Mutex::new(VecDeque::new()));
         let queue = Arc::clone(&pending);
@@ -104,7 +104,7 @@ impl Reporter {
                     process_pending(
                         &queue,
                         &ticket,
-                        |request| runtime.block_on(client::exchange_raw(&paths, request)),
+                        |request| runtime.block_on(client::exchange_raw(&app_data, request)),
                         std::thread::sleep,
                     );
                     if ticket.cancelled() {

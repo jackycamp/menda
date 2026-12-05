@@ -2,36 +2,36 @@ use anyhow::{Context, Result, bail};
 
 use super::reporting::{ReportTicket, Reporter};
 use crate::app::executable::{ProcessCommand, find_executable};
+use crate::app_data::AppData;
 use crate::core::settings::Provider;
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::paths::AppPaths;
 
 impl InteractiveSession {
     pub(crate) fn start(
         id: String,
         provider: Provider,
-        paths: AppPaths,
+        app_data: AppData,
         reports: ReportTicket,
     ) -> Result<(ProcessCommand, Self)> {
-        Self::interactive(id, provider, None, paths, reports)
+        Self::interactive(id, provider, None, app_data, reports)
     }
     // Menda uses the provider saved with that session.
     pub(crate) fn resume(
         id: String,
         execution_id: String,
-        paths: AppPaths,
+        app_data: AppData,
         reports: ReportTicket,
     ) -> Result<(ProcessCommand, Self)> {
-        Self::interactive(id, Provider::Codex, Some(execution_id), paths, reports)
+        Self::interactive(id, Provider::Codex, Some(execution_id), app_data, reports)
     }
     fn interactive(
         id: String,
         provider: Provider,
         parent_execution_id: Option<String>,
-        paths: AppPaths,
+        app_data: AppData,
         reports: ReportTicket,
     ) -> Result<(ProcessCommand, Self)> {
-        let reports = Reporter::start(paths.clone(), reports)?;
+        let reports = Reporter::start(app_data.clone(), reports)?;
         let resume = parent_execution_id.is_some();
         let ResponseBody::InteractiveLaunch {
             provider,
@@ -40,7 +40,7 @@ impl InteractiveSession {
             directory,
             command,
         } = crate::app::runtime()?.block_on(client::request(
-            &paths,
+            &app_data,
             Operation::StartInteractive {
                 id,
                 provider,
@@ -55,7 +55,7 @@ impl InteractiveSession {
             settings: None,
             reports,
             provider,
-            paths,
+            app_data,
             id: execution_id,
             exit_code: None,
         };
@@ -87,7 +87,7 @@ impl InteractiveSession {
                 instructions,
             ],
         };
-        session.settings = super::hooks::configure(provider, &mut args, &session.paths)?;
+        session.settings = super::hooks::configure(provider, &mut args, &session.app_data)?;
         let command = ProcessCommand {
             program: program
                 .to_str()
@@ -102,7 +102,7 @@ impl InteractiveSession {
 
 pub(crate) struct InteractiveSession {
     settings: Option<tempfile::NamedTempFile>,
-    paths: AppPaths,
+    app_data: AppData,
     id: String,
     pub(crate) provider: Provider,
     reports: Reporter,
@@ -117,7 +117,7 @@ impl InteractiveSession {
             ),
             (
                 crate::core::task_report::SOCKET_ENV.into(),
-                self.paths
+                self.app_data
                     .socket()
                     .to_str()
                     .context("Socket path is not UTF-8.")?
@@ -163,8 +163,8 @@ mod tests {
     #[test]
     fn terminal_runs_and_closes_while_daemon_withholds_registration_reply() {
         let root = tempfile::tempdir_in("/tmp").unwrap();
-        let paths = AppPaths::prepare(&root.path().join("data")).unwrap();
-        let listener = UnixListener::bind(paths.socket()).unwrap();
+        let app_data = AppData::prepare(&root.path().join("data")).unwrap();
+        let listener = UnixListener::bind(app_data.socket()).unwrap();
         let (observed, first) = mpsc::channel();
         let (release, held) = mpsc::channel();
         let server = std::thread::spawn(move || {
@@ -204,10 +204,10 @@ mod tests {
             }
         });
         let reports =
-            Reporter::start(paths.clone(), super::super::ReportDrain::new().ticket()).unwrap();
+            Reporter::start(app_data.clone(), super::super::ReportDrain::new().ticket()).unwrap();
         let session = InteractiveSession {
             settings: None,
-            paths,
+            app_data,
             id: "fixture".into(),
             reports,
             provider: Provider::Codex,

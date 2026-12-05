@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub(super) use crate::PROTOCOL_VERSION;
-use crate::{paths::AppPaths, service::LocalService};
+use crate::{app_data::AppData, service::LocalService};
 use serde_json::{Value, json};
 
 pub(super) struct Client {
@@ -70,11 +70,11 @@ impl ServiceFixture {
     pub(super) fn socket(&self) -> PathBuf {
         self.directory.path().join("run/menda.sock")
     }
-    pub(super) fn paths(&self) -> AppPaths {
-        AppPaths::prepare(self.directory.path()).expect("fixture data directory")
+    pub(super) fn app_data(&self) -> AppData {
+        AppData::prepare(self.directory.path()).expect("fixture data directory")
     }
     pub(super) fn start(&mut self) {
-        self.service = Some(LocalService::start(self.paths()).expect("open fixture service"));
+        self.service = Some(LocalService::start(self.app_data()).expect("open fixture service"));
     }
     pub(super) fn start_crash_worker(&mut self) {
         self.start_worker_with_stderr(Stdio::inherit());
@@ -179,8 +179,8 @@ fn service_fixture() {
     let Some(root) = std::env::var_os("MENDA_TEST_SERVICE_DIR") else {
         return;
     };
-    let paths = AppPaths::prepare(Path::new(&root)).expect("fixture data directory");
-    let service = LocalService::start(paths).expect("start test-owned service");
+    let app_data = AppData::prepare(Path::new(&root)).expect("fixture data directory");
+    let service = LocalService::start(app_data).expect("start test-owned service");
     std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).expect("wait for fixture parent");
     service.stop().expect("close test-owned service");
 }

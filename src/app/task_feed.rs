@@ -5,11 +5,11 @@ use anyhow::{Result, bail};
 use eframe::egui;
 use tokio::sync::watch;
 
+use crate::app_data::AppData;
 use crate::core::task_report::Status as ReportStatus;
 use crate::core::{execution, status::TaskStatus};
 use crate::ipc::protocol::EventPayload;
 use crate::ipc::{Cursor, ResponseBody, Task, client};
-use crate::paths::AppPaths;
 
 use super::map::{Status, World};
 use super::task_menu;
@@ -118,12 +118,12 @@ impl Feed {
         }
     }
 
-    pub(super) fn start(paths: AppPaths, ctx: egui::Context) -> Result<Self> {
+    pub(super) fn start(app_data: AppData, ctx: egui::Context) -> Result<Self> {
         let (send, updates) = watch::channel(None);
         let runtime = super::runtime()?;
         std::thread::Builder::new()
             .name("menda-map-status".into())
-            .spawn(move || runtime.block_on(watch_status(paths, send, ctx)))?;
+            .spawn(move || runtime.block_on(watch_status(app_data, send, ctx)))?;
         Ok(Self {
             updates,
             pending_creates: HashMap::new(),
@@ -176,11 +176,15 @@ impl Feed {
     }
 }
 
-async fn watch_status(paths: AppPaths, send: watch::Sender<Option<Statuses>>, ctx: egui::Context) {
+async fn watch_status(
+    app_data: AppData,
+    send: watch::Sender<Option<Statuses>>,
+    ctx: egui::Context,
+) {
     loop {
         tokio::select! {
             () = send.closed() => break,
-            _ = subscribe(&paths, &send, &ctx) => {}
+            _ = subscribe(&app_data, &send, &ctx) => {}
         }
         if send.send_if_modified(|state| state.take().is_some()) {
             ctx.request_repaint();
@@ -193,11 +197,11 @@ async fn watch_status(paths: AppPaths, send: watch::Sender<Option<Statuses>>, ct
 }
 
 async fn subscribe(
-    paths: &AppPaths,
+    app_data: &AppData,
     send: &watch::Sender<Option<Statuses>>,
     ctx: &egui::Context,
 ) -> Result<()> {
-    let mut subscription = client::Subscription::open(paths).await?;
+    let mut subscription = client::Subscription::open(app_data).await?;
     loop {
         match subscription.next().await? {
             ResponseBody::Snapshot { todos, cursor, .. } => {

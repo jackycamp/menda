@@ -1,5 +1,5 @@
+use crate::app_data::AppData;
 use crate::core::settings::Provider;
-use crate::paths::AppPaths;
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::io::Write;
@@ -7,7 +7,7 @@ use std::io::Write;
 pub(super) fn configure(
     provider: Provider,
     args: &mut Vec<String>,
-    paths: &AppPaths,
+    app_data: &AppData,
 ) -> Result<Option<tempfile::NamedTempFile>> {
     let executable = std::env::current_exe()?.with_file_name("menda");
     let exe = executable
@@ -40,7 +40,7 @@ pub(super) fn configure(
                 "Notification":[{"matcher":"permission_prompt|idle_prompt","hooks":[{"type":"command","command":command("waiting")}]}],
                 "Stop":hook("idle"),"UserPromptSubmit":hook("working")
             }});
-            let mut file = tempfile::NamedTempFile::new_in(paths.root.join("run"))?;
+            let mut file = tempfile::NamedTempFile::new_in(app_data.root.join("run"))?;
             serde_json::to_writer(file.as_file_mut(), &settings)?;
             file.flush()?;
             args.extend([
@@ -61,10 +61,10 @@ mod tests {
     #[test]
     fn provider_hooks_only_use_the_launch_context() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = AppPaths::prepare(&dir.path().join("data")).unwrap();
+        let app_data = AppData::prepare(&dir.path().join("data")).unwrap();
         let mut args = Vec::new();
         assert!(
-            configure(Provider::Codex, &mut args, &paths)
+            configure(Provider::Codex, &mut args, &app_data)
                 .unwrap()
                 .is_none()
         );
@@ -80,7 +80,7 @@ mod tests {
                 && arg.contains("session event idle --bind-session")
         }));
         let mut args = Vec::new();
-        let file = configure(Provider::Claude, &mut args, &paths)
+        let file = configure(Provider::Claude, &mut args, &app_data)
             .unwrap()
             .unwrap();
         assert_eq!(args, ["--settings", file.path().to_str().unwrap()]);

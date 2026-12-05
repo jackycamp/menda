@@ -5,10 +5,10 @@ use anyhow::{Result, bail};
 use eframe::egui::{self, Color32, Context as UiContext, Ui};
 use uuid::Uuid;
 
+use crate::app_data::AppData;
 use crate::core::layout::HexCell;
 use crate::core::task_title;
 use crate::ipc::{Cursor, Operation, Project, Request, ResponseBody, Task, client};
-use crate::paths::AppPaths;
 
 use super::runtime;
 
@@ -239,7 +239,7 @@ impl Form {
     }
 
     // Returns true if the user cancels. The target stays fixed while the form is open.
-    pub(super) fn show(&mut self, ui: &mut Ui, paths: &AppPaths) -> bool {
+    pub(super) fn show(&mut self, ui: &mut Ui, app_data: &AppData) -> bool {
         let focus = std::mem::take(&mut self.focus);
         let saving = self.is_saving();
         let mut rename_actions = None;
@@ -324,7 +324,7 @@ impl Form {
             && submit
             && let Some(operation) = operation
         {
-            self.submit(paths, operation, ui.ctx());
+            self.submit(app_data, operation, ui.ctx());
         }
         if saving {
             ui.spinner();
@@ -332,7 +332,7 @@ impl Form {
         cancel
     }
 
-    fn submit(&mut self, paths: &AppPaths, operation: Operation, ctx: &UiContext) {
+    fn submit(&mut self, app_data: &AppData, operation: Operation, ctx: &UiContext) {
         // Retry the same durable request if the write succeeded but the reply failed.
         if self
             .submission
@@ -344,7 +344,7 @@ impl Form {
         let Some(submission) = self.submission.clone() else {
             return;
         };
-        let paths = paths.clone();
+        let app_data = app_data.clone();
         let ctx = ctx.clone();
         let (send, receive) = mpsc::channel();
         self.error = None;
@@ -352,7 +352,7 @@ impl Form {
             .name("menda-map-save".into())
             .spawn(move || {
                 let result =
-                    runtime().and_then(|runtime| runtime.block_on(save(&paths, &submission)));
+                    runtime().and_then(|runtime| runtime.block_on(save(&app_data, &submission)));
                 let _ = send.send(result);
                 ctx.request_repaint();
             }) {
@@ -378,7 +378,7 @@ impl Form {
     }
 }
 
-async fn save(paths: &AppPaths, submission: &Request) -> Result<Saved> {
+async fn save(app_data: &AppData, submission: &Request) -> Result<Saved> {
     let cell = match &submission.operation {
         Operation::RegisterProject {
             hex: Some(cell), ..
@@ -389,7 +389,7 @@ async fn save(paths: &AppPaths, submission: &Request) -> Result<Saved> {
         Operation::RenameTodo { .. } => None,
         _ => bail!("Select an exact map hex before saving."),
     };
-    let reply = client::exchange_body(paths, submission).await?;
+    let reply = client::exchange_body(app_data, submission).await?;
     let (cell, project, task, cursor) = match (cell, &submission.operation, reply) {
         (
             Some(cell),
@@ -520,10 +520,10 @@ mod tests {
             ),
         ] {
             let temp = tempfile::tempdir().expect("private data directory");
-            let paths = AppPaths::prepare(&temp.path().join("data")).expect("prepare data");
+            let app_data = AppData::prepare(&temp.path().join("data")).expect("prepare data");
             let submission = client::new_request(operation);
             let created = runtime().expect("fixture runtime").block_on(async {
-                let listener = UnixListener::bind(paths.socket()).expect("fixture listener");
+                let listener = UnixListener::bind(app_data.socket()).expect("fixture listener");
                 let server = async {
                     let (request, mut writer) = receive_request(&listener).await;
                     assert_eq!(
@@ -539,7 +539,7 @@ mod tests {
                         .expect("acknowledge the exact placement");
                 };
                 let (created, ()) = timeout(Duration::from_secs(5), async {
-                    tokio::join!(save(&paths, &submission), server)
+                    tokio::join!(save(&app_data, &submission), server)
                 })
                 .await
                 .expect("a map write must finish at its acknowledgement");

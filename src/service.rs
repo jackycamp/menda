@@ -10,10 +10,10 @@ use tokio::sync::{Semaphore, broadcast, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use crate::app_data::AppData;
 use crate::db::Database;
 use crate::ipc::protocol::MAX_REQUEST;
 use crate::ipc::{Fault, Operation, Request, Response, ResponseBody, read_frame, write_response};
-use crate::paths::AppPaths;
 
 // Caps per-connection input buffers, database waiters, and subscriber tasks.
 const MAX_CLIENTS: usize = 64;
@@ -29,7 +29,7 @@ pub(crate) struct LocalService {
 
 impl LocalService {
     // Return only when the socket and database can accept requests.
-    pub(crate) fn start(paths: AppPaths) -> Result<Self> {
+    pub(crate) fn start(app_data: AppData) -> Result<Self> {
         let (ready, startup) = mpsc::sync_channel(1);
         let (shutdown, stop) = oneshot::channel();
         let (pause_liveness, pause) = oneshot::channel();
@@ -39,7 +39,7 @@ impl LocalService {
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?
-                    .block_on(run(paths, ready, stop, pause))
+                    .block_on(run(app_data, ready, stop, pause))
             })?;
         if startup.recv().is_err() {
             join_service(thread)?;
@@ -80,29 +80,29 @@ fn join_service(thread: JoinHandle<Result<()>>) -> Result<()> {
 }
 
 async fn run(
-    paths: AppPaths,
+    app_data: AppData,
     ready: mpsc::SyncSender<()>,
     stop: oneshot::Receiver<()>,
     pause: oneshot::Receiver<mpsc::SyncSender<()>>,
 ) -> Result<()> {
     // Lock before opening SQLite, removing sockets, or starting runtime services.
-    let _owner = paths.lock()?;
-    let (database, worker) = Database::start(paths.root.join("menda.db")).await?;
-    let result = serve(&paths, &database, ready, stop, pause).await;
+    let _owner = app_data.lock()?;
+    let (database, worker) = Database::start(app_data.root.join("menda.db")).await?;
+    let result = serve(&app_data, &database, ready, stop, pause).await;
     drop(database);
     worker.await.context("joining the Menda database worker")?;
     result
 }
 
 async fn serve(
-    paths: &AppPaths,
+    app_data: &AppData,
     database: &Database,
     ready: mpsc::SyncSender<()>,
     mut stop: oneshot::Receiver<()>,
     pause: oneshot::Receiver<mpsc::SyncSender<()>>,
 ) -> Result<()> {
-    let listener = UnixListener::bind(paths.socket()).context("binding the Menda socket")?;
-    std::fs::set_permissions(paths.socket(), std::fs::Permissions::from_mode(0o600))?;
+    let listener = UnixListener::bind(app_data.socket()).context("binding the Menda socket")?;
+    std::fs::set_permissions(app_data.socket(), std::fs::Permissions::from_mode(0o600))?;
     let (changes, _) = broadcast::channel(NOTIFICATION_QUEUE);
     let capacity = Arc::new(Semaphore::new(MAX_CLIENTS));
     let mut clients = JoinSet::new();

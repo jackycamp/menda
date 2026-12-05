@@ -14,8 +14,8 @@ use crate::app::map::Map;
 use crate::app::map_forms::Draft;
 use crate::app::task_feed::Activity;
 use crate::app::{App, SavedMap, install_icon_font, load, map, runtime};
+use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::paths::AppPaths;
 
 fn minimap_surface(output: &FullOutput) -> Rect {
     fn find(shape: &Shape) -> Option<Rect> {
@@ -342,12 +342,12 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     let folder = dir.path().join("Observatory ");
     fs::create_dir(&sibling).expect("distinct folder without a trailing space");
     fs::create_dir(&folder).expect("project folder with a trailing space");
-    let paths = AppPaths::prepare(&dir.path().join("data")).expect("prepare fixture data");
-    let daemon = fixture_service(paths.clone());
+    let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_service(app_data.clone());
     let runtime = runtime().expect("client runtime");
-    let world = runtime.block_on(load(&paths)).expect("load empty map");
+    let world = runtime.block_on(load(&app_data)).expect("load empty map");
     let ctx = UiContext::default();
-    let saved = SavedMap::new(paths.clone(), &ctx).expect("start the status feed");
+    let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
     let mut app = App::new(Map::from_world(world), saved);
 
     frame(&ctx, &mut app, Vec::new());
@@ -464,7 +464,7 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     assert!(find_text(&card, "Plan the visit").is_some());
     assert!(find_text(&card, &generated_title).is_none());
 
-    let persisted = runtime.block_on(load(&paths)).expect("reload saved map");
+    let persisted = runtime.block_on(load(&app_data)).expect("reload saved map");
     assert_eq!(persisted.projects[0].name, "Observatory ");
     assert_eq!(persisted.tiles[&(0, 0)].task, None, "anchor is still empty");
     let task = &persisted.tasks[persisted.tiles[&(0, 1)].task.expect("task on reserve")];
@@ -544,12 +544,12 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     let dir = tempfile::tempdir().expect("private desktop deletion test directory");
     let repo = dir.path().join("Observatory");
     fixture_repository(&repo);
-    let paths = AppPaths::prepare(&dir.path().join("data")).expect("prepare fixture data");
-    let daemon = fixture_service(paths.clone());
+    let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_service(app_data.clone());
     let runtime = runtime().expect("client runtime");
     let request = |operation| {
         runtime
-            .block_on(client::request(&paths, operation))
+            .block_on(client::request(&app_data, operation))
             .expect("fixture daemon response")
     };
     let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
@@ -575,8 +575,8 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     let survivor = create("Keep this task", (1, 0));
 
     let ctx = UiContext::default();
-    let saved = SavedMap::new(paths.clone(), &ctx).expect("start the status feed");
-    let world = runtime.block_on(load(&paths)).expect("load saved map");
+    let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
+    let world = runtime.block_on(load(&app_data)).expect("load saved map");
     let mut app = App::new(Map::from_world(world), saved);
     let wait_for_link = |app: &mut App, connected| {
         let until = Instant::now() + crate::app::TEST_DEADLINE;
@@ -627,7 +627,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     // Delete through the real store while the feed has no connection. The next
     // snapshot, not a live deletion event, must remove this task from the map.
     runtime.block_on(async {
-        let (database, worker) = crate::db::Database::start(paths.root.join("menda.db"))
+        let (database, worker) = crate::db::Database::start(app_data.root.join("menda.db"))
             .await
             .expect("open the isolated store offline");
         let reply = database
@@ -641,7 +641,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
         drop(database);
         worker.await.expect("close isolated store");
     });
-    let daemon = fixture_service(paths.clone());
+    let daemon = fixture_service(app_data.clone());
     wait_for(&ctx, &mut app, "deletion in reconnect snapshot", |app| {
         app.map.world.tiles[&(0, 0)].task.is_none()
     });

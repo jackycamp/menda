@@ -12,8 +12,8 @@ use super::support::{
 };
 use crate::app::map::Map;
 use crate::app::{App, SavedMap, hex_button, install_icon_font, load, runtime};
+use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::paths::AppPaths;
 
 fn card_fixture(directory: &tempfile::TempDir) -> App {
     let mut app = map_fixture(directory);
@@ -372,12 +372,12 @@ fn task_menu_deletes_a_task_or_all_of_its_data() {
     let dir = tempfile::tempdir().expect("private desktop deletion test directory");
     let repo = dir.path().join("Observatory");
     fixture_repository(&repo);
-    let paths = AppPaths::prepare(&dir.path().join("data")).expect("prepare fixture data");
-    let daemon = fixture_service(paths.clone());
+    let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_service(app_data.clone());
     let runtime = runtime().expect("client runtime");
     let request = |operation| {
         runtime
-            .block_on(client::request(&paths, operation))
+            .block_on(client::request(&app_data, operation))
             .expect("fixture daemon response")
     };
     let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
@@ -400,13 +400,13 @@ fn task_menu_deletes_a_task_or_all_of_its_data() {
     };
     let hidden = create("Hide this task", (0, 1));
     let erased = create("Erase this task", (1, 0));
-    let artifacts = paths.root.join("artifacts").join(&erased.id);
+    let artifacts = app_data.root.join("artifacts").join(&erased.id);
     fs::create_dir_all(artifacts.join("executions/old")).expect("task artifacts");
     fs::write(artifacts.join("executions/old/stdout.log"), "old output").expect("artifact log");
 
     let ctx = UiContext::default();
-    let saved = SavedMap::new(paths.clone(), &ctx).expect("start the status feed");
-    let world = runtime.block_on(load(&paths)).expect("load saved map");
+    let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
+    let world = runtime.block_on(load(&app_data)).expect("load saved map");
     let mut app = App::new(Map::from_world(world), saved);
     let select = |ctx: &UiContext, app: &mut App, cell, id: &str| {
         app.map.select(ctx, Some(cell));
@@ -414,7 +414,7 @@ fn task_menu_deletes_a_task_or_all_of_its_data() {
             app.saved.feed.run_state(id).is_some()
         });
     };
-    let database = rusqlite::Connection::open(paths.root.join("menda.db")).expect("read store");
+    let database = rusqlite::Connection::open(app_data.root.join("menda.db")).expect("read store");
     let rows = |id: &str| -> (i64, i64) {
         database
             .query_row(

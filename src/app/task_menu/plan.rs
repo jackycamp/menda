@@ -1,7 +1,7 @@
 use crate::app::plan_graph::{graph, layout};
+use crate::app_data::AppData;
 use crate::core::task_plan::{Graph, StepState};
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::paths::AppPaths;
 use anyhow::{Result, bail};
 use eframe::egui::{self, Color32, CursorIcon, Response, Sense, Stroke, Ui, vec2};
 use std::ops::RangeInclusive;
@@ -46,7 +46,7 @@ impl Section {
         ctx: &egui::Context,
         id: &str,
         latest: Option<Markers>,
-        paths: &AppPaths,
+        app_data: &AppData,
     ) {
         let Some(latest) = latest else {
             self.plan = TaskPlan::default();
@@ -73,7 +73,7 @@ impl Section {
         }
         if self.plan.loading.is_none() && self.plan.requested != Some(latest) {
             self.plan.requested = Some(latest);
-            match load(ctx.clone(), id.to_owned(), paths.clone()) {
+            match load(ctx.clone(), id.to_owned(), app_data.clone()) {
                 Ok(rx) => self.plan.loading = Some(rx),
                 Err(error) => self.plan.result = Some(Err(error)),
             }
@@ -230,7 +230,7 @@ fn height_handle(
     );
     response
 }
-fn load(ctx: egui::Context, id: String, paths: AppPaths) -> Result<mpsc::Receiver<Load>> {
+fn load(ctx: egui::Context, id: String, app_data: AppData) -> Result<mpsc::Receiver<Load>> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("menda-task-plan".into())
@@ -238,7 +238,7 @@ fn load(ctx: egui::Context, id: String, paths: AppPaths) -> Result<mpsc::Receive
             let result = crate::app::runtime().and_then(|runtime| {
                 runtime.block_on(async {
                     let ResponseBody::TaskPlan { graph } =
-                        client::request(&paths, Operation::GetTaskPlan { id }).await?
+                        client::request(&app_data, Operation::GetTaskPlan { id }).await?
                     else {
                         bail!("Expected latest task plan")
                     };
@@ -292,7 +292,7 @@ mod tests {
     struct Harness {
         ctx: Context,
         _directory: tempfile::TempDir,
-        paths: AppPaths,
+        app_data: AppData,
         section: Section,
         task: &'static str,
         latest: Option<Markers>,
@@ -305,11 +305,11 @@ mod tests {
     impl Harness {
         fn new(steps: usize, size: egui::Vec2, host: Host) -> Self {
             let directory = tempfile::tempdir().expect("private plan data");
-            let paths = AppPaths::prepare(&directory.path().join("data")).expect("plan paths");
+            let app_data = AppData::prepare(&directory.path().join("data")).expect("plan app_data");
             let mut harness = Self {
                 ctx: Context::default(),
                 _directory: directory,
-                paths,
+                app_data,
                 section: loaded_section("task", steps),
                 task: "task",
                 latest: Some(LATEST),
@@ -327,7 +327,7 @@ mod tests {
         fn frame(&mut self, events: Vec<Event>) {
             let Self {
                 ctx,
-                paths,
+                app_data,
                 section,
                 task,
                 latest,
@@ -342,7 +342,7 @@ mod tests {
                 }
                 *top = ui.cursor().top();
                 if *inline || section.is_expanded_for(task) {
-                    section.sync(ui.ctx(), task, *latest, paths);
+                    section.sync(ui.ctx(), task, *latest, app_data);
                 }
                 if *inline {
                     section.show(ui, task);

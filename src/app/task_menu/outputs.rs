@@ -3,9 +3,9 @@ use std::sync::mpsc;
 use anyhow::{Result, bail};
 use eframe::egui::{self, Ui};
 
+use crate::app_data::AppData;
 use crate::core::task_output::{Output, SavedOutput};
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::paths::AppPaths;
 
 use super::Sessions;
 
@@ -55,7 +55,7 @@ impl Results {
         &mut self,
         ui: &mut Ui,
         latest: i64,
-        paths: &AppPaths,
+        app_data: &AppData,
         terminals: &mut Sessions,
     ) {
         if let Some((key, receiver)) = &self.pending {
@@ -79,7 +79,12 @@ impl Results {
                 .as_ref()
                 .is_none_or(|(saved, _)| *saved != key)
         {
-            match request(ui.ctx().clone(), self.task_id.clone(), key, paths.clone()) {
+            match request(
+                ui.ctx().clone(),
+                self.task_id.clone(),
+                key,
+                app_data.clone(),
+            ) {
                 Ok(receiver) => self.pending = Some((key, receiver)),
                 Err(error) => self.received = Some((key, Err(error))),
             }
@@ -99,7 +104,7 @@ impl Results {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for output in &page.outputs {
-                            show_output(ui, &self.task_id, output, paths, terminals);
+                            show_output(ui, &self.task_id, output, app_data, terminals);
                         }
                     });
                 ui.horizontal(|ui| {
@@ -127,7 +132,7 @@ fn request(
     ctx: egui::Context,
     id: String,
     key: PageKey,
-    paths: AppPaths,
+    app_data: AppData,
 ) -> Result<mpsc::Receiver<Result<Page>>> {
     let (send, receive) = mpsc::channel();
     std::thread::Builder::new()
@@ -136,7 +141,7 @@ fn request(
             let result = super::super::runtime().and_then(|runtime| {
                 runtime.block_on(async {
                     let ResponseBody::TaskOutputs { outputs, next } = client::request(
-                        &paths,
+                        &app_data,
                         Operation::GetTaskOutputs {
                             id,
                             before: key.before(),
@@ -159,7 +164,7 @@ fn show_output(
     ui: &mut Ui,
     task_id: &str,
     saved: &SavedOutput,
-    paths: &AppPaths,
+    app_data: &AppData,
     terminals: &mut Sessions,
 ) {
     ui.push_id(saved.id, |ui| {
@@ -186,7 +191,7 @@ fn show_output(
                 ui.label(format!("File · {title}"))
                     .on_hover_text(path.display().to_string());
                 if ui.small_button("Open in Neovim").clicked() {
-                    terminals.open_file(ui.ctx(), task_id, saved.id, paths, title);
+                    terminals.open_file(ui.ctx(), task_id, saved.id, app_data, title);
                 }
             }
         }
@@ -202,7 +207,7 @@ mod tests {
 
     fn list_height(in_menu: bool) -> f32 {
         let directory = tempfile::tempdir().expect("private output data");
-        let paths = AppPaths::prepare(&directory.path().join("data")).expect("output paths");
+        let app_data = AppData::prepare(&directory.path().join("data")).expect("output app_data");
         let outputs = (0..20)
             .map(|id| SavedOutput {
                 id,
@@ -229,7 +234,7 @@ mod tests {
                 ui.allocate_space(vec2(10.0, 600.0));
             }
             let top = ui.cursor().top();
-            results.show(ui, 1, &paths, &mut terminals);
+            results.show(ui, 1, &app_data, &mut terminals);
             height = ui.cursor().top() - top;
         };
         for _ in 0..8 {
