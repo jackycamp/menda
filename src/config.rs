@@ -63,7 +63,7 @@ impl Config {
                     .create_new(true)
                     .mode(0o600)
                     .open(&temporary)?;
-                file.write_all(include_bytes!("default.conf"))?;
+                file.write_all(include_bytes!("config/default.conf"))?;
                 file.sync_all()?;
                 match fs::hard_link(&temporary, &path) {
                     Ok(()) => Ok(()),

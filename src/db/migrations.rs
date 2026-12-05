@@ -36,7 +36,7 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     }
     if version == 0 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("001_initial_schema.sql"))?;
+        transaction.execute_batch(include_str!("migrations/001_initial_schema.sql"))?;
         transaction.execute(
             "INSERT INTO metadata(key,value) VALUES('database_id', ?1)",
             [Uuid::new_v4().to_string()],
@@ -45,18 +45,20 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     }
     if version < 2 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("002_registration_planning_and_events.sql"))?;
+        transaction.execute_batch(include_str!(
+            "migrations/002_registration_planning_and_events.sql"
+        ))?;
         transaction.commit()?;
     }
     if version < 3 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("003_task_soft_deletion.sql"))?;
+        transaction.execute_batch(include_str!("migrations/003_task_soft_deletion.sql"))?;
         transaction.commit()?;
     }
     if version < 4 {
         connection.pragma_update(None, "foreign_keys", "OFF")?;
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("004_workflow_and_attempts.sql"))?;
+        transaction.execute_batch(include_str!("migrations/004_workflow_and_attempts.sql"))?;
         transaction.commit()?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let violations: i64 =
@@ -69,13 +71,15 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     }
     if version < 5 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("005_managed_workspaces.sql"))?;
+        transaction.execute_batch(include_str!("migrations/005_managed_workspaces.sql"))?;
         transaction.commit()?;
     }
     if version < 6 {
         connection.pragma_update(None, "foreign_keys", "OFF")?;
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("006_executions_and_cancellation.sql"))?;
+        transaction.execute_batch(include_str!(
+            "migrations/006_executions_and_cancellation.sql"
+        ))?;
         transaction.commit()?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let violations: i64 =
@@ -88,32 +92,32 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     }
     if version < 7 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("007_checkout_identity.sql"))?;
+        transaction.execute_batch(include_str!("migrations/007_checkout_identity.sql"))?;
         transaction.commit()?;
     }
     if version < 8 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("008_review_snapshots.sql"))?;
+        transaction.execute_batch(include_str!("migrations/008_review_snapshots.sql"))?;
         transaction.commit()?;
     }
     if version < 9 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("009_execution_history.sql"))?;
+        transaction.execute_batch(include_str!("migrations/009_execution_history.sql"))?;
         transaction.commit()?;
     }
     if version < 10 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("010_map_positions.sql"))?;
+        transaction.execute_batch(include_str!("migrations/010_map_positions.sql"))?;
         transaction.commit()?;
     }
     if version < 11 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("011_main_sessions.sql"))?;
+        transaction.execute_batch(include_str!("migrations/011_main_sessions.sql"))?;
         transaction.commit()?;
     }
     if version < 12 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("012_hex_coordinates.sql"))?;
+        transaction.execute_batch(include_str!("migrations/012_hex_coordinates.sql"))?;
         hex::backfill_v12(&transaction)
             .map_err(|fault| anyhow::anyhow!("{}: {}", fault.code, fault.message))?;
         transaction.commit()?;
@@ -121,7 +125,9 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     if version < 13 {
         connection.pragma_update(None, "foreign_keys", "OFF")?;
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("013_allow_blank_task_objectives.sql"))?;
+        transaction.execute_batch(include_str!(
+            "migrations/013_allow_blank_task_objectives.sql"
+        ))?;
         let valid: bool = transaction.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
             [],
@@ -135,37 +141,37 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     }
     if version < 14 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("014_rename_todos_to_tasks.sql"))?;
+        transaction.execute_batch(include_str!("migrations/014_rename_todos_to_tasks.sql"))?;
         transaction.commit()?;
     }
     if version < 15 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("015_task_status_report.sql"))?;
+        transaction.execute_batch(include_str!("migrations/015_task_status_report.sql"))?;
         transaction.commit()?;
     }
     if version < 16 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("016_task_outputs.sql"))?;
+        transaction.execute_batch(include_str!("migrations/016_task_outputs.sql"))?;
         transaction.commit()?;
     }
     if version < 17 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("017_task_workflows.sql"))?;
+        transaction.execute_batch(include_str!("migrations/017_task_workflows.sql"))?;
         transaction.commit()?;
     }
     if version < 18 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("018_interactive_sessions.sql"))?;
+        transaction.execute_batch(include_str!("migrations/018_interactive_sessions.sql"))?;
         transaction.commit()?;
     }
     if version < 19 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("019_session_attention.sql"))?;
+        transaction.execute_batch(include_str!("migrations/019_session_attention.sql"))?;
         transaction.commit()?;
     }
     if version < 20 {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(include_str!("020_task_step_events.sql"))?;
+        transaction.execute_batch(include_str!("migrations/020_task_step_events.sql"))?;
         transaction.commit()?;
     }
     // Published schemas 19 and 20 can have the original attention table.
@@ -182,7 +188,7 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
                 "ALTER TABLE executions ADD COLUMN attention_observed_at INTEGER NOT NULL DEFAULT 0",
             )?;
         }
-        transaction.execute_batch(include_str!("021_session_status.sql"))?;
+        transaction.execute_batch(include_str!("migrations/021_session_status.sql"))?;
         transaction.commit()?;
     }
     connection.execute(

@@ -6,6 +6,7 @@ rust-version = "1.89"
 description = "Desktop map and interactive agent sessions for coding workstreams"
 license = "MIT"
 default-run = "menda"
+autoexamples = false
 
 [[example]]
 name = "simple_map"
