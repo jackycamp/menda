@@ -1,4 +1,3 @@
-//! Hide stopped tasks or purge their records and application-owned artifacts.
 use super::todo;
 use crate::core::execution::{Execution, Phase};
 use crate::db::clock::timestamp;

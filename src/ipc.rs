@@ -1,5 +1,3 @@
-//! Versioned, bounded newline-delimited JSON transport.
-
 pub(crate) mod client;
 pub(crate) mod framing;
 pub(crate) mod protocol;

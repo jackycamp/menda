@@ -1,5 +1,3 @@
-//! The native Surveyor window and its map panels.
-
 mod agents;
 mod executable;
 mod hex_button;
@@ -275,7 +273,6 @@ impl Map {
     }
 }
 
-// The examples use the same canvas and minimap composition as the desktop.
 fn draw_map_and_minimap(
     map: &mut Map,
     ctx: &UiContext,

@@ -1,5 +1,3 @@
-//! Draw raised hexes in a fixed, tilted projection with stable click targets.
-
 use std::time::Duration;
 
 use eframe::egui::{
@@ -81,7 +79,6 @@ impl Camera {
 
     fn visible(&self, rect: Rect) -> Vec<HexCell> {
         let origin = self.origin(rect);
-        // Derive the visible ranges analytically. Empty land requires no data or cache.
         let q_min = ((rect.left() - origin.x) / (1.5 * self.scale)).floor() as i32 - 1;
         let q_max = ((rect.right() - origin.x) / (1.5 * self.scale)).ceil() as i32 + 1;
         let dy = ROOT_3 * TILT * self.scale;
@@ -478,7 +475,7 @@ fn tile_color(activity: Option<&Activity>, territory: Color32) -> Color32 {
     }
 }
 
-/// Returns true when a symbol occupies the center behind the task title.
+// Returns true when a symbol occupies the center behind the task title.
 fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Status) -> bool {
     if scale < 7.0 {
         return false;

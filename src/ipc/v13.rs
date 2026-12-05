@@ -1,7 +1,3 @@
-//! Reply fields that published version 13 clients still require.
-//!
-//! These adapters do not read configuration or change durable session records.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 

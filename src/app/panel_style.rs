@@ -1,5 +1,3 @@
-//! Shared frame for the task menu and the terminal pane.
-
 use eframe::egui::{self, Color32, Frame};
 
 pub(crate) const GAP: f32 = 18.0;

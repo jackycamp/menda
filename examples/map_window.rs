@@ -1,5 +1,3 @@
-//! Window and selection behavior shared by the two map examples.
-
 use std::path::Path;
 
 use anyhow::{Result, ensure};

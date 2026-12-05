@@ -1,5 +1,3 @@
-//! Exercise map selection, the minimap, and task creation on the canvas.
-
 use std::fs;
 use std::time::{Duration, Instant};
 

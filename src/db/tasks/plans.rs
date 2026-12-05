@@ -1,5 +1,3 @@
-//! Append-only plan revisions. The task feed carries only the latest revision ID.
-
 use rusqlite::{Connection, Row, Transaction, params};
 
 use crate::core::execution::Execution;

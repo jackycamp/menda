@@ -1,10 +1,8 @@
-//! Saved presentation positions, independent of task execution and approval revisions.
 use serde::{Deserialize, Serialize};
 
 /// Axial coordinates on the hex map.
 pub type HexCell = (i32, i32);
 
-/// Return the six neighboring cells in axial coordinates.
 pub fn neighbors((q, r): HexCell) -> impl Iterator<Item = HexCell> {
     [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)]
         .into_iter()
@@ -16,7 +14,7 @@ pub(crate) fn in_bounds((q, r): HexCell) -> bool {
     bound.contains(&q) && bound.contains(&r)
 }
 
-/// An empty hex is reserved only when it touches exactly one territory.
+// An empty hex is reserved only when it touches exactly one territory.
 pub(crate) fn reserve_owner<T: Copy + Eq>(
     cell: HexCell,
     owner_at: impl Fn(HexCell) -> Option<T>,

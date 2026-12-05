@@ -1,5 +1,3 @@
-//! Persist title-only changes.
-
 use rusqlite::{Transaction, params};
 
 use super::{read_project, todo};

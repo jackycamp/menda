@@ -1,5 +1,3 @@
-//! Append-only output records. The task feed carries only the latest record ID.
-
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::core::execution::Execution;

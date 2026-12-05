@@ -12,7 +12,7 @@ use super::protocol::{MAX_REQUEST, MAX_RESPONSE};
 use super::{Operation, Request, Response, ResponseBody, VERSION};
 use crate::paths::AppPaths;
 
-/// Send one JSON request from stdin, or keep reading a subscription until disconnect.
+// A subscription keeps reading until the service disconnects.
 pub(crate) fn command(root: PathBuf) -> Result<()> {
     // Read outside the async runtime and bound input before opening application data.
     let mut frame = Vec::new();
@@ -113,7 +113,7 @@ async fn exchange_on(mut stream: UnixStream, request: &Request) -> Result<Respon
     Ok(response)
 }
 
-/// Make a request with a unique ID. Keep that ID when a mutation is retried.
+// Keep the request ID when a mutation is retried.
 pub(crate) fn new_request(operation: Operation) -> Request {
     Request {
         version: VERSION,
@@ -137,7 +137,6 @@ pub(crate) async fn exchange_raw(paths: &AppPaths, request: &Request) -> Result<
     Ok(exchange_on(connect(paths).await?, request).await?.body)
 }
 
-/// Read the saved snapshot followed by its ordered event stream.
 pub(crate) struct Subscription {
     reader: BufReader<UnixStream>,
     request_id: String,
@@ -178,8 +177,7 @@ async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
     Ok(())
 }
 
-/// Send an operation from an agent session and wait for Menda to acknowledge it.
-/// Menda can acknowledge a provider event without changing state.
+// Menda can acknowledge a provider event without changing state.
 pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<()> {
     let request = new_request(operation);
     tokio::runtime::Builder::new_current_thread()

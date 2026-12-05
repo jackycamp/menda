@@ -1,5 +1,3 @@
-//! The desktop owns each interactive session, even when its pane is hidden.
-
 mod files;
 mod io;
 mod keys;
@@ -317,7 +315,7 @@ impl Sessions {
         }
     }
 
-    /// List live resumed terminals. Each one outlives the closed session that it resumed.
+    // Each resumed terminal outlives the closed session that it resumed.
     pub(crate) fn earlier_buttons(&mut self, ui: &mut Ui, task: &str) -> bool {
         let mut live: Vec<_> = self
             .slots

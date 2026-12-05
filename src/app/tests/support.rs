@@ -1,5 +1,3 @@
-//! Build a desktop window and a local service, then drive egui input frames.
-
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -176,7 +174,6 @@ pub(crate) fn find_text_in(output: &FullOutput, area: Rect, label: &str) -> Opti
         .find_map(|shape| find(&shape.shape, area, label))
 }
 
-// Search only the card: the minimap settings button also shows a gear.
 pub(crate) fn click_tab(ctx: &UiContext, app: &mut App, icon: &str) {
     let output = frame(ctx, app, Vec::new());
     let tab = find_text_in(&output, task_menu_rect(ctx), icon)

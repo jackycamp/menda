@@ -1,5 +1,3 @@
-//! A small, live overview of the occupied map and the current camera view.
-
 use eframe::egui::{self, Align2, Color32, Frame, Rect, Sense, Stroke, vec2};
 
 use super::map::World;
@@ -43,7 +41,6 @@ impl Projection {
     }
 }
 
-/// Draw above the canvas and return a world position only when clicked.
 pub(super) fn show(
     ctx: &egui::Context,
     world: &World,

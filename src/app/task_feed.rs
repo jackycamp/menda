@@ -1,5 +1,3 @@
-//! Project saved tasks and execution records into desktop status.
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -23,7 +21,6 @@ pub(crate) struct Activity {
     pub(crate) run: RunAppearance,
 }
 
-/// The execution state that drives the map, separate from the reported task status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RunAppearance {
     Unstarted,

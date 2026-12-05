@@ -1,5 +1,3 @@
-//! Project and task rows and mutations.
-
 pub(crate) mod deletion;
 pub(crate) mod outputs;
 pub(crate) mod plans;
@@ -21,7 +19,6 @@ use super::feed::{cursor, record_change};
 use super::layout::{self, hex};
 use super::rows::{bounded_rows, read_json};
 
-/// Byte limit for a project name shown on the map.
 const MAX_PROJECT_NAME: usize = 120;
 
 pub(crate) fn register_project(

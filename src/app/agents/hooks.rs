@@ -1,4 +1,3 @@
-//! Launch-scoped hooks. A Claude settings file lives as long as its terminal.
 use crate::core::settings::Provider;
 use crate::paths::AppPaths;
 use anyhow::{Context, Result};

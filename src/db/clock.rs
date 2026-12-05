@@ -1,5 +1,3 @@
-//! Read the wall clock as the Unix seconds stored in task and session rows.
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ipc::Fault;

@@ -1,5 +1,3 @@
-//! Decode stored JSON columns and keep listed rows within one response.
-
 use rusqlite::Row;
 use rusqlite::types::Type;
 use serde::Serialize;

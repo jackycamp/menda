@@ -1,4 +1,3 @@
-//! Interactive executions are owned by a desktop PTY. The local service only observes their lifetime.
 use super::{load, persist, todo, workspace};
 use crate::core::execution::{Execution, Kind, Phase, ProcessIdentity, ProviderSession, Spec};
 use crate::core::settings::Provider;
@@ -96,8 +95,7 @@ fn active(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
     }
     Ok(run)
 }
-/// Return an active interactive session whose terminal process the desktop has registered.
-/// Reports and provider signals use this gate.
+// Reports and provider signals accept only a session whose terminal process the desktop registered.
 pub(crate) fn registered(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
     let run = active(tx, id)?;
     if run.phase == Phase::LaunchIntended {

@@ -1,4 +1,3 @@
-//! Report an interactive provider signal to the Menda desktop.
 use crate::core::execution::Attention;
 use crate::core::task_report::{EXECUTION_ID_ENV, SOCKET_ENV};
 use crate::ipc::{Operation, client};
@@ -7,7 +6,6 @@ use clap::Subcommand;
 use std::io::Read;
 use std::path::Path;
 
-/// Bounds the provider hook JSON read from stdin.
 const MAX_HOOK_PAYLOAD: u64 = 64 * 1024;
 
 #[derive(Subcommand)]

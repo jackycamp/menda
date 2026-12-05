@@ -1,5 +1,3 @@
-//! Prepare a provider process and track its reports for the life of its PTY.
-
 use anyhow::{Context, Result, bail};
 
 use super::reporting::{ReportTicket, Reporter};
@@ -17,7 +15,7 @@ impl InteractiveSession {
     ) -> Result<(ProcessCommand, Self)> {
         Self::interactive(id, provider, None, paths, reports)
     }
-    /// Resume a closed session. Menda uses the provider saved with that session.
+    // Menda uses the provider saved with that session.
     pub(crate) fn resume(
         id: String,
         execution_id: String,

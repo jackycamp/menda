@@ -1,5 +1,3 @@
-//! Convert native file drops to literal paths for the terminal's paste handling.
-
 use eframe::egui::DroppedFile;
 
 pub(crate) fn paths(files: &[DroppedFile]) -> Option<String> {

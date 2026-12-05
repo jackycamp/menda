@@ -1,5 +1,3 @@
-//! Exercise the task menu: its tabs, placement, resizing, and deletion.
-
 use std::fs;
 
 use eframe::egui::{

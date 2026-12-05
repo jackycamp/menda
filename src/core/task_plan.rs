@@ -1,5 +1,3 @@
-//! Optional agent-reported plans. Dependencies describe the plan and do not schedule work.
-
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, bail, ensure};
@@ -9,14 +7,14 @@ const MAX_STEPS: usize = 32;
 const MAX_ID_BYTES: usize = 64;
 const MAX_NAME_BYTES: usize = 160;
 
-/// One plan revision. An empty plan clears the current view, not the history.
+// An empty plan clears the current view, not the history.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Plan {
     pub(crate) steps: Vec<Step>,
 }
 
-/// A named step. Preserve its ID when the name or dependencies change.
+// Agents preserve a step ID when its name or dependencies change.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Step {
@@ -27,11 +25,7 @@ pub(crate) struct Step {
 }
 
 impl Plan {
-    /// Reject ambiguous or cyclic dependencies without reordering the reported steps.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the plan exceeds its limits or its IDs or dependencies are invalid.
+    // Keep the reported step order.
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
             self.steps.len() <= MAX_STEPS,
@@ -93,7 +87,6 @@ impl Plan {
     }
 }
 
-/// One immutable plan revision associated with the run that reported it.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct SavedPlan {
     #[serde(default)]

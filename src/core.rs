@@ -1,4 +1,3 @@
-//! Domain records without UI or storage dependencies.
 pub(crate) mod execution;
 pub(crate) mod layout;
 pub(crate) mod models;

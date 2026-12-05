@@ -1,5 +1,3 @@
-//! Keep the terminal pane anchored independently of the task menu.
-
 use eframe::egui::{self, Align2, Context, Ui};
 
 use crate::app::panel_style::{GAP, frame};

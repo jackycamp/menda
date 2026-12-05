@@ -1,5 +1,3 @@
-//! The desktop's local service for task records and interactive sessions.
-
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -17,9 +15,9 @@ use crate::ipc::protocol::MAX_REQUEST;
 use crate::ipc::{Fault, Operation, Request, Response, ResponseBody, read_frame, write_response};
 use crate::paths::AppPaths;
 
-/// Caps per-connection input buffers, database waiters, and subscriber tasks.
+// Caps per-connection input buffers, database waiters, and subscriber tasks.
 const MAX_CLIENTS: usize = 64;
-/// Notifications carry no state. Lagging subscribers replay durable database events.
+// Notifications carry no state. Lagging subscribers replay durable database events.
 const NOTIFICATION_QUEUE: usize = 16;
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(3);
 
@@ -30,7 +28,7 @@ pub(crate) struct LocalService {
 }
 
 impl LocalService {
-    /// Return only when the socket and database can accept requests.
+    // Return only when the socket and database can accept requests.
     pub(crate) fn start(paths: AppPaths) -> Result<Self> {
         let (ready, startup) = mpsc::sync_channel(1);
         let (shutdown, stop) = oneshot::channel();
@@ -54,7 +52,7 @@ impl LocalService {
         })
     }
 
-    /// Finish an in-flight liveness check and prevent new checks. Keep IPC open.
+    // Finish an in-flight liveness check and prevent new checks. Keep IPC open.
     pub(crate) fn quiesce_liveness(&mut self) -> Result<()> {
         if let Some(pause) = self.pause_liveness.take() {
             let (ready, paused) = mpsc::sync_channel(1);
@@ -68,7 +66,7 @@ impl LocalService {
         Ok(())
     }
 
-    /// Disconnect clients and finish queued database work before releasing the lock.
+    // Disconnect clients and finish queued database work before releasing the lock.
     pub(crate) fn stop(self) -> Result<()> {
         drop(self.shutdown);
         join_service(self.thread)
@@ -141,8 +139,6 @@ async fn serve(
             }
         }
     };
-    // Disconnect clients, then drain any already accepted database work before
-    // releasing ownership.
     drop(listener);
     clients.abort_all();
     while clients.join_next().await.is_some() {}

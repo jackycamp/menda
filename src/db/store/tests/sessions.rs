@@ -1,5 +1,3 @@
-//! Restart fencing for runs that earlier daemon versions recorded and left active.
-
 use std::fs;
 use std::process::Command;
 
@@ -66,7 +64,7 @@ fn fixture() -> (tempfile::TempDir, Store, Task) {
     (root, store, change.todo)
 }
 
-/// Save an active run in the shape that the retired run engine wrote.
+// Save an active run in the shape that the retired run engine wrote.
 fn legacy_run(store: &Store, task: &Task, lead: bool, phase: &str, pid: Option<u32>) -> String {
     let id = uuid::Uuid::new_v4().to_string();
     let repo: String = store
@@ -263,7 +261,7 @@ fn a_data_directory_from_the_retired_fixture_mode_is_refused() {
     assert!(error.to_string().contains("--fixture-execution"), "{error}");
 }
 
-/// Save a closed lead run with a provider session ID, as the retired run engine left it.
+// Save a closed lead run with a provider session ID, as the retired run engine left it.
 fn closed_legacy_session(store: &Store, task: &Task, phase: serde_json::Value) -> String {
     let id = legacy_run(store, task, true, "running", None);
     store

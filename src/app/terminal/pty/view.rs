@@ -1,5 +1,3 @@
-//! Paint the terminal grid in egui and turn egui input into PTY bytes.
-
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::term::{self, TermMode, cell::Flags};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};

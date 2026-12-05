@@ -1,5 +1,3 @@
-//! Main map canvas and selection details.
-
 use std::fmt;
 
 use anyhow::Result;
@@ -29,8 +27,6 @@ impl fmt::Debug for Map {
 }
 
 impl Map {
-    /// Build a map from territories supplied by the caller.
-    ///
     /// # Errors
     ///
     /// Returns an error if any hex is out of bounds or used twice.

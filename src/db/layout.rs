@@ -1,4 +1,3 @@
-//! Read stable map placements and record changes to their hex coordinates.
 pub(crate) mod hex;
 
 use crate::core::layout::{Placement, Target};

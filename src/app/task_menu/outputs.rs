@@ -1,5 +1,3 @@
-//! Load reported outputs on demand without putting result lists in the task feed.
-
 use std::sync::mpsc;
 
 use anyhow::{Result, bail};

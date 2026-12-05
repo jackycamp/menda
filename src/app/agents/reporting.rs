@@ -1,4 +1,3 @@
-//! Queue terminal lifecycle writes in order without blocking PTY I/O.
 use crate::ipc::{Operation, Request, ResponseBody, client};
 use crate::paths::AppPaths;
 use anyhow::Result;
@@ -26,7 +25,7 @@ impl ReportTicket {
     }
 }
 
-/// Each pending launch and reporter holds a sender until it finishes writing.
+// Each pending launch and reporter holds a sender until it finishes writing.
 pub(crate) struct ReportDrain {
     ticket: ReportTicket,
     finished: mpsc::Receiver<anyhow::Error>,

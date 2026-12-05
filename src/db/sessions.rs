@@ -1,4 +1,3 @@
-//! Saved session records, history pages, attention, and the restart fence for retired runs.
 pub(crate) mod interactive;
 mod workspace;
 
@@ -157,8 +156,7 @@ fn persist(
         timestamp()?,
     )
 }
-/// Fence retired runs that a daemon of an earlier version left active.
-/// Menda does not start a replacement or signal the recorded process.
+// Menda does not start a replacement or signal the recorded process.
 pub(crate) fn fence_historical(
     connection: &mut Connection,
     database_id: &str,

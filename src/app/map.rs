@@ -1,5 +1,3 @@
-//! Shared scene data, drawing, and interaction for the desktop map.
-
 mod canvas;
 pub(crate) mod geometry;
 mod scene;

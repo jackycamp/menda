@@ -1,5 +1,3 @@
-//! Ordered upgrades, including the compatibility repair for published schemas 19 and 20.
-
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;

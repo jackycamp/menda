@@ -1,4 +1,3 @@
-//! Providers supported by interactive agent sessions.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]

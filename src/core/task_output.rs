@@ -1,5 +1,3 @@
-//! Agent-reported output references. New file links use a canonical absolute path.
-
 use std::num::NonZeroU32;
 use std::path::{Component, Path, PathBuf};
 
@@ -8,9 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::workspace::Identity;
 
-/// Byte limit for a branch, pull request URL, or other one-line output value.
 const MAX_VALUE: usize = 2048;
-/// Byte limit for a reported file path.
 const MAX_PATH: usize = 4096;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -57,7 +53,7 @@ impl Output {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FileOutput {
-    /// Old reports and old clients used a path relative to a saved directory.
+    // Old reports and old clients used a path relative to a saved directory.
     #[serde(default, rename = "worktree", skip_serializing_if = "Option::is_none")]
     legacy_directory: Option<Identity>,
     path: PathBuf,
@@ -65,7 +61,6 @@ pub(crate) struct FileOutput {
 }
 
 impl FileOutput {
-    /// Resolve the submitted path from the caller's current directory.
     pub(crate) fn discover(path: &Path, line: Option<NonZeroU32>) -> Result<Self> {
         let output = Self {
             path: regular_file(path)?,
@@ -76,7 +71,7 @@ impl FileOutput {
         Ok(output)
     }
 
-    /// The path shown for this link, even if the file no longer exists.
+    // The path shown for this link, even if the file no longer exists.
     pub(crate) fn path(&self) -> PathBuf {
         self.legacy_directory
             .as_ref()
@@ -100,7 +95,6 @@ impl FileOutput {
         }
     }
 
-    /// Check that the saved path still points to a regular file, not a new target.
     pub(crate) fn verify(&self) -> Result<PathBuf> {
         self.validate()?;
         if let Some(directory) = &self.legacy_directory {
@@ -118,7 +112,6 @@ impl FileOutput {
         Ok(resolved)
     }
 
-    /// Normalize old inputs as well as current reports before they are saved.
     pub(crate) fn into_canonical(mut self) -> Result<Self> {
         self.path = self.verify()?;
         self.legacy_directory = None;

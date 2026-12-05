@@ -1,5 +1,3 @@
-//! Exercise interactive sessions and agent reports through the daemon and the report CLI.
-
 use std::fs;
 use std::path::Path;
 use std::process::{Output, Stdio};
@@ -8,7 +6,6 @@ use std::time::{Duration, Instant};
 use super::support::{PROTOCOL_VERSION, ServiceFixture, frontend_child, frontend_stdout, request};
 use serde_json::{Value, json};
 
-/// A run ID that no task owns.
 const FOREIGN_RUN: &str = "00000000-0000-0000-0000-000000000000";
 
 fn harness() -> ServiceFixture {
@@ -37,8 +34,7 @@ fn status(daemon: &ServiceFixture, task: &Value) -> Value {
     response["todo"].clone()
 }
 
-/// Open a session the way the desktop does: record the launch, then register the process.
-/// The test process stands in for the terminal, so liveness checks keep the session active.
+// The test process stands in for the terminal, so liveness checks keep the session active.
 fn open_session(daemon: &ServiceFixture, task: &Value, provider: &str, key: &str) -> String {
     let mut client = daemon.client();
     let launch = client.call(&json!({
@@ -203,7 +199,6 @@ fn renaming_a_task_keeps_its_active_session_and_placement() {
     daemon.stop();
 }
 
-/// Run `menda task …` as an agent inside the session would.
 fn report_in(
     daemon: &ServiceFixture,
     execution_id: &str,

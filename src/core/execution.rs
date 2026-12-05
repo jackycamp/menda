@@ -1,4 +1,3 @@
-//! Durable session records, provider identity, and attention state.
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -75,7 +74,7 @@ pub(crate) enum Attention {
     Finished,
     Failed,
 }
-/// Signals cross processes. Capture the time at observation, before queuing delivery.
+// Signals cross processes. Capture the time at observation, before queuing delivery.
 pub(crate) fn attention_time() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -109,7 +108,6 @@ impl Execution {
         self.kind == Kind::Interactive
     }
 }
-/// Provider session identity. Menda does not infer it from conversation text.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct ProviderSession {
     pub(crate) provider: super::settings::Provider,

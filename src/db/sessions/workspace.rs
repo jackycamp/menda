@@ -1,5 +1,3 @@
-//! Verify the task workspace that an interactive session opens in.
-
 use std::path::Path;
 
 use rusqlite::Connection;

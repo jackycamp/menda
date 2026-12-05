@@ -1,5 +1,3 @@
-//! A native terminal whose lifetime is independent of its egui panel.
-
 mod view;
 
 use std::collections::HashMap;

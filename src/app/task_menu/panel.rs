@@ -1,5 +1,3 @@
-//! Place and resize the task menu independently of the map camera.
-
 use eframe::egui::{self, Context, Ui};
 
 use crate::app::panel_style::{GAP, frame};
@@ -72,7 +70,7 @@ pub(crate) fn show(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
     ctx.data_mut(|data| data.insert_temp(fit_id, fit));
 }
 
-/// Copies the private edge IDs of `resize_interaction` in egui 0.31 `containers/window.rs`.
+// Copies the private edge IDs of `resize_interaction` in egui 0.31 `containers/window.rs`.
 fn height_edge_dragged(ctx: &Context, layer: egui::LayerId) -> bool {
     let edge = egui::Id::new(layer).with("edge_drag");
     [

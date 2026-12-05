@@ -1,5 +1,3 @@
-//! Selection, clipboard output, and interrupt delivery through the native view.
-
 use std::fs;
 
 use alacritty_terminal::grid::{Dimensions, Scroll};

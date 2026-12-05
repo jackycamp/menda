@@ -1,5 +1,3 @@
-//! Provider setup and session reports for the desktop.
-
 mod hooks;
 mod instructions;
 mod reporting;

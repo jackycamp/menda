@@ -1,4 +1,3 @@
-//! Stable dependency layout and native plan graph rendering.
 use crate::core::task_plan::{Plan, Step};
 use eframe::egui::{
     Color32, CornerRadius, FontId, Galley, Painter, Rect, RichText, Sense, Shape, Stroke,
@@ -6,7 +5,7 @@ use eframe::egui::{
 };
 use std::{collections::HashMap, sync::Arc};
 
-/// Input has passed Plan::validate, so every dependency exists and recursion is bounded to 32.
+// Input has passed Plan::validate, so every dependency exists and recursion is bounded to 32.
 pub(crate) fn layout(steps: &[Step]) -> Vec<Vec<usize>> {
     let index: HashMap<_, _> = steps
         .iter()
@@ -191,7 +190,6 @@ pub(crate) fn graph(
     }
 }
 
-/// Lay out one line, ending with an ellipsis if it is too wide.
 fn fit(painter: &Painter, text: &str, font: &FontId, color: Color32, max: f32) -> Arc<Galley> {
     let full = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
     if full.size().x <= max {

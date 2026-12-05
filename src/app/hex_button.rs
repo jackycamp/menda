@@ -1,5 +1,3 @@
-//! A hexagon button with a centered icon.
-
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Response, Sense, Stroke, Ui, WidgetInfo, WidgetType,
     vec2,

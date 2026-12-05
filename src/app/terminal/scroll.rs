@@ -1,10 +1,7 @@
-//! Preserve trackpad movement and encode wheel reports requested by the child.
-
 use alacritty_terminal::index::Point;
 use alacritty_terminal::term::TermMode;
 use eframe::egui::Modifiers;
 
-/// Caps the scroll lines that one wheel event sends to the PTY, however fast the trackpad moves.
 pub(crate) const MAX_WHEEL_LINES: u32 = 64;
 
 #[derive(Default)]

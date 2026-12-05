@@ -1,5 +1,3 @@
-//! Desktop scene data from a local service snapshot or caller-supplied territories.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -14,25 +12,17 @@ use crate::app::task_feed::Activity;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Status {
-    /// Ready to start.
     Idle,
-    /// Waiting to start.
     Queued,
-    /// Work is in progress.
     Running,
     /// The lead reported an outcome without closing the task.
     Updated,
     /// Needs user input.
     Waiting,
-    /// Cannot proceed.
     Blocked,
-    /// The last run failed.
     Failed,
-    /// Work is complete.
     Completed,
-    /// Work is stopping.
     Cancelling,
-    /// Work stopped before completion.
     Stopped,
 }
 
@@ -62,7 +52,6 @@ pub struct SceneTerritory {
     pub anchor: HexCell,
     /// The workspace shown in task details.
     pub workspace: PathBuf,
-    /// The tasks to place in this territory.
     pub tasks: Vec<SceneTask>,
 }
 
@@ -71,11 +60,9 @@ pub struct SceneTerritory {
 pub struct SceneTask {
     /// The task hex in axial coordinates.
     pub cell: HexCell,
-    /// The task label.
     pub title: String,
     /// The task objective shown in the details.
     pub objective: String,
-    /// The current visual status.
     pub status: Status,
     /// An optional explanation of the status.
     pub detail: Option<String>,
@@ -218,7 +205,7 @@ impl World {
         self.refresh_reserves();
     }
 
-    /// Remove missing tasks, remap the remaining tile indices, and restore empty anchors.
+    // Also remaps the remaining tile indices and restores empty anchors.
     pub(crate) fn sync_tasks(&mut self, mut keep: impl FnMut(&mut MapTask) -> bool) {
         let mut indices = Vec::with_capacity(self.tasks.len());
         let mut next = 0;

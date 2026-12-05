@@ -1,4 +1,3 @@
-//! Allocate durable map cells without moving existing territories.
 use crate::core::layout::{HexCell, Target, in_bounds, neighbors, reserve_owner};
 use crate::ipc::Fault;
 use rusqlite::{Transaction, params};
@@ -18,7 +17,7 @@ fn full() -> Fault {
     )
 }
 
-/// The hex backfill runs before migration 14 renames the task table.
+// The hex backfill runs before migration 14 renames the task table.
 pub(crate) fn backfill_v12(tx: &Transaction<'_>) -> Result<(), Fault> {
     let mut projects = tx.prepare("SELECT id FROM projects ORDER BY rowid")?;
     let mut tasks = tx.prepare(

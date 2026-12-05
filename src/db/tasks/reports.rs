@@ -1,5 +1,3 @@
-//! Agent reports from an active session: status, outputs, plan revisions, and step states.
-
 use rusqlite::{Transaction, params};
 
 use super::{read_project, todo};
@@ -11,8 +9,7 @@ use crate::db::feed::record_change;
 use crate::db::sessions::set_attention;
 use crate::ipc::{Change, Fault, ResponseBody};
 
-/// Save one report from a registered interactive session and publish the changed task.
-/// The caller gets `run` from `interactive::registered`.
+// The caller gets `run` from `interactive::registered`.
 pub(crate) fn record(
     transaction: &Transaction,
     database: &str,

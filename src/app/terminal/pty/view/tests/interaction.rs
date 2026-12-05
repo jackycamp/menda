@@ -1,5 +1,3 @@
-//! Exercise egui input through a real PTY with local programs, without providers.
-
 use std::fs;
 
 use alacritty_terminal::term::TermMode;

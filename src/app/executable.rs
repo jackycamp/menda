@@ -7,7 +7,7 @@ pub(crate) struct ProcessCommand {
     pub(crate) cwd: PathBuf,
 }
 
-/// Find an executable without searching relative PATH entries.
+// Relative PATH entries are skipped, so the current folder cannot supply the program.
 pub(crate) fn find_executable(path: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
 

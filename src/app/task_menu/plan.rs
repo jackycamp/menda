@@ -1,4 +1,3 @@
-//! Fetch the current plan when its feed ID changes. Keep terminal output visible below it.
 use crate::app::plan_graph::{graph, layout};
 use crate::core::task_plan::{Graph, StepState};
 use crate::ipc::{Operation, ResponseBody, client};
@@ -81,7 +80,7 @@ impl Section {
         }
     }
 
-    /// Call [`Section::sync`] first in the same frame.
+    // Call `Section::sync` first in the same frame.
     pub(super) fn show(&mut self, ui: &mut Ui, id: &str) -> bool {
         if self.plan.task != id {
             return false;

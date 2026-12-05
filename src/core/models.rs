@@ -1,4 +1,3 @@
-//! Persisted project and task records, independent of transport and rendering.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -6,7 +5,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct TaskDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) base_branch: Option<String>,
-    /// Project folder. The saved and wire field name predates folder support.
+    // Project folder. The saved and wire field name predates folder support.
     pub(crate) repo_path: String,
     pub(crate) title: String,
     pub(crate) objective: String,
@@ -29,12 +28,12 @@ impl TaskDraft {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Project {
-    /// Opaque branch metadata from older databases and saved replies.
+    // Opaque branch metadata from older databases and saved replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) registration: Option<serde_json::Value>,
     pub(crate) id: String,
     pub(crate) name: String,
-    /// Project folder. The saved and wire field name predates folder support.
+    // Project folder. The saved and wire field name predates folder support.
     pub(crate) repo_path: String,
     pub(crate) created_at: i64,
 }
@@ -45,7 +44,7 @@ pub(crate) struct Task {
     pub(crate) execution: Option<super::execution::Execution>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) sessions: Vec<super::execution::SessionStatus>,
-    /// Any session for this task, interactive or retired, has recorded a process.
+    // Any session for this task, interactive or retired, has recorded a process.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) has_started_run: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,10 +55,10 @@ pub(crate) struct Task {
     pub(crate) latest_step_event_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) latest_workflow_id: Option<i64>,
-    /// Opaque launch metadata from older databases and saved replies.
+    // Opaque launch metadata from older databases and saved replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) planned: Option<serde_json::Value>,
-    /// Retired ownership metadata retained for older clients and saved replies.
+    // Retired ownership metadata retained for older clients and saved replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) managed: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,8 +75,8 @@ pub(crate) struct Task {
 }
 
 impl Task {
-    /// Keep the saved run record on explicit reads, not map snapshots and live events.
-    /// The desktop reads session state from `sessions`.
+    // Keep the saved run record on explicit reads, not map snapshots and live events.
+    // The desktop reads session state from `sessions`.
     pub(crate) fn strip_execution(&mut self) {
         self.execution = None;
     }

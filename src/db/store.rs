@@ -1,5 +1,3 @@
-//! Owns the SQLite connection and the transaction for each request.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

@@ -1,5 +1,3 @@
-//! Parse the Menda command line and dispatch one command.
-
 mod session;
 mod task;
 

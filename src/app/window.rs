@@ -1,12 +1,8 @@
-//! Start the native window with the app's renderer, fonts, and defaults.
-
 use anyhow::Result;
 use eframe::egui;
 
 use super::install_icon_font;
 
-/// Open a native Menda window.
-///
 /// # Errors
 ///
 /// Returns an error if the application or native renderer cannot start.

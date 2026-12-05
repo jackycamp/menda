@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IPC protocol that the client and the desktop must share.
 pub const VERSION: u32 = 13;
-/// Bound incoming JSON frames independently of socket buffering.
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
 pub(crate) const EVENT_BATCH: usize = 64;

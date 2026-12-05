@@ -1,5 +1,3 @@
-//! Tabs for the selected task: launchers, sessions and plan, outputs, and deletion.
-
 mod outputs;
 pub(crate) mod panel;
 mod plan;
@@ -88,7 +86,7 @@ pub(super) struct Menu {
     reported: Option<outputs::Results>,
     plan: plan::Section,
     confirm_delete: Option<String>,
-    /// Keyed by task ID, so another task starts on Overview.
+    // Keyed by task ID, so another task starts on Overview.
     tab: Option<(String, Tab)>,
 }
 

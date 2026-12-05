@@ -1,5 +1,3 @@
-//! An exact snapshot of the committed database and the durable changes after it.
-
 use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 

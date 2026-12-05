@@ -1,5 +1,3 @@
-//! Serialized SQLite work, isolated from the async socket runtime.
-
 mod clock;
 mod feed;
 mod layout;
@@ -18,7 +16,6 @@ use tokio::task::JoinHandle;
 use crate::ipc::{Fault, Request, Response};
 use store::Store;
 
-/// Bounds queued database work even when many clients connect together.
 const DATABASE_QUEUE: usize = 32;
 
 enum Job {
@@ -64,7 +61,7 @@ impl Database {
         Ok((Self { sender }, worker))
     }
 
-    /// A job fault can be retried. A channel error means the worker is gone.
+    // A job fault can be retried. A channel error means the worker is gone.
     pub(crate) async fn reconcile_interactive(&self) -> Result<Result<bool, Fault>> {
         let (tx, rx) = oneshot::channel();
         self.sender

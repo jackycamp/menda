@@ -1,5 +1,3 @@
-//! Exercise the desktop terminal against a real daemon and local test programs.
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -103,7 +101,6 @@ impl Fixture {
         *todo
     }
 
-    /// Stop the daemon, change its database directly, and start it again.
     fn restart_with(&mut self, seed: impl FnOnce(&rusqlite::Connection)) {
         if let Some(service) = self.daemon.take() {
             service.stop().expect("stop isolated local service");

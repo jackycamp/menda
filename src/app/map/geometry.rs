@@ -1,5 +1,3 @@
-//! The shared tilted hex projection, independent of any camera.
-
 use eframe::egui::{Vec2, vec2};
 
 use crate::core::layout::HexCell;

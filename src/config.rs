@@ -1,5 +1,3 @@
-//! Typed configuration, with separate tokenization and line validation.
-
 mod parser;
 
 use std::collections::BTreeSet;
@@ -25,7 +23,7 @@ pub(crate) struct AgentCommand {
 pub(crate) struct Config {
     pub(crate) codex: AgentCommand,
     pub(crate) claude: AgentCommand,
-    /// Accepted for older files, but never used to configure a launch.
+    // Accepted for older files, but never used to configure a launch.
     #[serde(skip)]
     pub(crate) retired: BTreeSet<String>,
 }

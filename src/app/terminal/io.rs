@@ -1,5 +1,3 @@
-//! Drive Alacritty's PTY without reaping the process before group cleanup.
-
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;

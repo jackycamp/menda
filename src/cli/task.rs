@@ -1,5 +1,3 @@
-//! Agent-facing report commands. Each report goes to the Menda desktop or fails.
-
 use std::io::Read;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};

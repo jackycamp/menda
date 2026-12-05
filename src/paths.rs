@@ -1,5 +1,3 @@
-//! Private application paths and exclusive data-directory ownership.
-
 use std::fs;
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::MetadataExt;

@@ -1,5 +1,3 @@
-//! Contextual forms for placing projects and managing task titles.
-
 use std::path::Path;
 use std::sync::mpsc;
 
@@ -240,7 +238,7 @@ impl Form {
         self.waiting.is_some()
     }
 
-    /// Return true if the user cancels. Keep the target fixed while the form is open.
+    // Returns true if the user cancels. The target stays fixed while the form is open.
     pub(super) fn show(&mut self, ui: &mut Ui, paths: &AppPaths) -> bool {
         let focus = std::mem::take(&mut self.focus);
         let saving = self.is_saving();
