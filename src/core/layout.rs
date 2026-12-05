@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 /// Axial coordinates on the hex map.
 pub type HexCell = (i32, i32);
 
+/// Yields the six adjacent cells in a fixed order.
+///
+/// Coordinates saturate at the `i32` limits instead of wrapping.
 pub fn neighbors((q, r): HexCell) -> impl Iterator<Item = HexCell> {
     [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)]
         .into_iter()

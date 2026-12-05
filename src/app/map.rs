@@ -1,3 +1,5 @@
+//! Scene data, drawing and selection for the native hex map.
+
 mod canvas;
 pub(crate) mod geometry;
 mod scene;
