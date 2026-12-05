@@ -1,22 +1,14 @@
 //! Exercise egui input through a real PTY with local programs, without providers.
 
 use std::fs;
-use std::thread;
-use std::time::{Duration, Instant};
 
-use eframe::egui::{DroppedFile, Event, Key, Modifiers, MouseWheelUnit, Pos2, RawInput};
+use alacritty_terminal::term::TermMode;
+use eframe::egui::{
+    self, DroppedFile, Event, FontId, Key, Modifiers, MouseWheelUnit, Pos2, RawInput, Rect, vec2,
+};
 
-use super::*;
-
-fn start(ctx: &egui::Context, directory: &Path, script: &str) -> Terminal {
-    Terminal::start(
-        ctx,
-        "/bin/sh".into(),
-        vec!["-c".into(), script.into()],
-        directory,
-    )
-    .expect("start local terminal fixture")
-}
+use super::support::{start, wait_for};
+use crate::app::terminal::pty::Terminal;
 
 fn frame(ctx: &egui::Context, terminal: &mut Terminal, mut input: RawInput) {
     input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(680.0, 400.0)));
@@ -24,21 +16,6 @@ fn frame(ctx: &egui::Context, terminal: &mut Terminal, mut input: RawInput) {
         let first_frame = terminal.input_id.is_none();
         egui::CentralPanel::default().show(ctx, |ui| terminal.show(ui, first_frame));
     });
-}
-
-fn wait_for(terminal: &mut Terminal, done: impl Fn(&Terminal) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        terminal.update();
-        if done(terminal) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "terminal fixture did not respond"
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
 }
 
 fn enter(modifiers: Modifiers) -> Event {

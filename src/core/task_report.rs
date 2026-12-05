@@ -94,7 +94,7 @@ impl From<Status> for Report {
 }
 
 #[cfg(test)]
-mod step_tests {
+mod tests {
     use super::*;
     #[test]
     fn step_reports_round_trip_and_share_plan_id_limits() {

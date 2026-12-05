@@ -1,39 +1,16 @@
 //! Selection, clipboard output, and interrupt delivery through the native view.
 
 use std::fs;
-use std::thread;
-use std::time::{Duration, Instant};
 
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use eframe::egui::{
-    Event, FullOutput, Key, Modifiers, OutputCommand, PointerButton, Pos2, RawInput, Vec2,
+    self, Event, FontId, FullOutput, Key, Modifiers, OutputCommand, PointerButton, Pos2, RawInput,
+    Rect, Vec2, vec2,
 };
 
-use super::*;
-
-fn start(ctx: &egui::Context, directory: &Path, script: &str) -> Terminal {
-    Terminal::start(
-        ctx,
-        "/bin/sh".into(),
-        vec!["-c".into(), script.into()],
-        directory,
-    )
-    .expect("local selection fixture")
-}
-
-fn wait_for(terminal: &mut Terminal, done: impl Fn(&Terminal) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        terminal.update();
-        if done(terminal) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "selection fixture did not respond"
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
-}
+use super::support::{start, wait_for};
+use crate::app::terminal::pty::Terminal;
+use crate::app::terminal::pty::view::SELECTION_BG;
 
 fn frame(
     ctx: &egui::Context,
@@ -553,4 +530,83 @@ fn dragging_past_the_top_edge_scrolls_into_history() {
             .selection_to_string()
             .is_some_and(|text| !text.is_empty())
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_plain_linux_ctrl_copy_interrupts_the_focused_pty() {
+    let directory = tempfile::tempdir().expect("private fixture workspace");
+    let ctx = egui::Context::default();
+    let mut terminal = shell(
+        &ctx,
+        directory.path(),
+        r#"trap 'printf "LOCAL INTERRUPT\n"; exit 42' INT
+stty -echo
+printf 'LOCAL FIXTURE READY\n'
+while IFS= read -r line; do printf 'REPLY:%s\n' "$line"; done"#,
+    );
+    wait_for(&mut terminal, "local fixture startup", |terminal| {
+        terminal.test_text().contains("LOCAL FIXTURE READY")
+    });
+    let frame = |terminal: &mut Terminal, modifiers, events| {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(680.0, 400.0))),
+                modifiers,
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| terminal.show(ui, true));
+            },
+        );
+    };
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+    for modifiers in [
+        egui::Modifiers::NONE,
+        egui::Modifiers {
+            shift: true,
+            ..ctrl
+        },
+    ] {
+        frame(
+            &mut terminal,
+            modifiers,
+            vec![egui::Event::Copy, egui::Event::Cut],
+        );
+    }
+    frame(
+        &mut terminal,
+        egui::Modifiers::NONE,
+        vec![
+            egui::Event::Text("still running".into()),
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    wait_for(
+        &mut terminal,
+        "input after clipboard commands",
+        |terminal| terminal.test_text().contains("REPLY:still running"),
+    );
+    assert!(
+        !terminal.ended(),
+        "copy commands must not interrupt the child"
+    );
+
+    frame(&mut terminal, ctrl, vec![egui::Event::Copy]);
+    wait_for(&mut terminal, "the PTY interrupt", |terminal| {
+        terminal.ended()
+            && terminal.exit_code == Some(42)
+            && terminal.test_text().contains("LOCAL INTERRUPT")
+    });
 }
