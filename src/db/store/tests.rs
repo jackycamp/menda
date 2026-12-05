@@ -3,7 +3,7 @@ use crate::ipc::Cursor;
 use crate::ipc::VERSION;
 use crate::ipc::protocol::EVENT_BATCH;
 
-pub(super) fn draft(directory: &std::path::Path) -> TodoDraft {
+pub(super) fn draft(directory: &std::path::Path) -> TaskDraft {
     let repo = directory.join("repo");
     if !repo.exists() {
         std::fs::create_dir_all(&repo).expect("fixture repo");
@@ -37,7 +37,7 @@ pub(super) fn draft(directory: &std::path::Path) -> TodoDraft {
         }
     }
 
-    TodoDraft {
+    TaskDraft {
         repo_path: repo.to_string_lossy().into_owned(),
         base_branch: None,
         title: "Greeting".into(),
@@ -182,7 +182,7 @@ fn reopen_replays_original_mutation_without_duplicate_events() {
     let conflict = request(
         "create-1",
         Operation::CreateTodo {
-            draft: TodoDraft {
+            draft: TaskDraft {
                 title: "Changed".into(),
                 ..draft(directory.path())
             },
@@ -225,7 +225,7 @@ fn event_or_request_failure_rolls_back_all_state() {
         assert_eq!(
             counts(&store),
             (0, 0, 0, 0),
-            "failure in {table} must roll back project, Todo, event and request"
+            "failure in {table} must roll back project, Task, event and request"
         );
         store
             .connection
@@ -258,7 +258,7 @@ fn stale_update_changes_neither_todo_nor_project_and_success_can_be_retried() {
     else {
         panic!("expected mutation")
     };
-    let edited = TodoDraft {
+    let edited = TaskDraft {
         repo_path: draft(&directory.path().join("other")).repo_path,
         title: "Edited".into(),
         ..draft(directory.path())
@@ -278,7 +278,7 @@ fn stale_update_changes_neither_todo_nor_project_and_success_can_be_retried() {
         Operation::UpdateTodo {
             id: change.todo.id,
             expected_revision: 1,
-            draft: TodoDraft {
+            draft: TaskDraft {
                 repo_path: "/must/not/be/created".into(),
                 ..edited
             },
@@ -391,7 +391,7 @@ fn snapshot_and_cursor_replay_produce_the_same_state_and_reset_unknown_cursors()
         .into_iter()
         .chain(tail)
         .map(|event| match event.payload {
-            crate::ipc::protocol::EventPayload::Todo(change) => change.todo,
+            crate::ipc::protocol::EventPayload::Task(change) => change.todo,
             _ => panic!("expected Todo event"),
         })
         .collect();
@@ -581,7 +581,7 @@ fn deletion_survives_restart_and_retry_without_removing_history_or_project() {
     };
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].event_type, "WorkstreamDeleted");
-    assert_eq!(events[0].workstream_id.as_deref(), Some(id.as_str()));
+    assert_eq!(events[0].task_id.as_deref(), Some(id.as_str()));
     assert!(
         matches!(&events[0].payload,crate::ipc::protocol::EventPayload::Deleted {deleted_todo_id} if deleted_todo_id==&id)
     );

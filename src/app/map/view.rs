@@ -6,7 +6,7 @@ use anyhow::Result;
 use eframe::egui::{self, Color32, Context, Frame, RichText, Ui};
 
 use super::canvas::{Camera, status_color};
-use super::scene::{SceneTerritory, Task, Territory, World};
+use super::scene::{MapTask, SceneTerritory, Territory, World};
 use crate::app::{draw_map_and_minimap, task_menu};
 use crate::core::layout::HexCell;
 
@@ -124,7 +124,7 @@ pub(in crate::app) enum Selection<'a> {
         project: &'a Territory,
         anchor: bool,
     },
-    Task(&'a Territory, &'a Task),
+    Task(&'a Territory, &'a MapTask),
 }
 
 impl Selection<'_> {

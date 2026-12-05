@@ -1,6 +1,6 @@
 //! Interactive executions are owned by a desktop PTY. The local service only observes their lifetime.
 use super::{load, persist, timestamp, todo, workspace};
-use crate::core::execution::{Execution, Kind, Lead, Phase, ProcessIdentity, Spec};
+use crate::core::execution::{Execution, Kind, Phase, ProcessIdentity, ProviderSession, Spec};
 use crate::core::settings::Provider;
 use crate::ipc::{Fault, ResponseBody};
 use rusqlite::{Transaction, params};
@@ -18,7 +18,7 @@ pub(in crate::db) fn start(
     let (provider, workspace, command, session_id) = if let Some(id) = parent {
         let prior = super::owned(tx, task_id, id)?;
         let lead = prior
-            .lead
+            .provider_session
             .ok_or_else(|| Fault::new("session", "Missing provider session."))?;
         if !prior.phase.stopped() {
             return Err(Fault::new(
@@ -48,12 +48,12 @@ pub(in crate::db) fn start(
     let session_id = session_id.or_else(|| (provider == Provider::Claude).then(|| id.clone()));
     let execution = Execution {
         id: id.clone(),
-        workstream_id: task_id.into(),
+        task_id: task_id.into(),
         launch_token: None,
         kind: Kind::Interactive,
         parent_execution_id: parent.map(str::to_owned),
         fixture: None,
-        lead: Some(Lead {
+        provider_session: Some(ProviderSession {
             provider,
             workspace: workspace.clone(),
             session_id: session_id.clone(),
@@ -136,7 +136,7 @@ pub(in crate::db) fn started(
         tx,
         db,
         &run,
-        todo(tx, &run.workstream_id)?.status,
+        todo(tx, &run.task_id)?.status,
         "InteractiveStarted",
     )
 }
@@ -170,7 +170,7 @@ pub(in crate::db) fn exited(
         tx,
         db,
         &run,
-        todo(tx, &run.workstream_id)?.status,
+        todo(tx, &run.task_id)?.status,
         "InteractiveExited",
     )
 }
@@ -210,7 +210,7 @@ pub(in crate::db) fn reconcile(store: &mut super::Store) -> Result<bool, Fault> 
                 &tx,
                 &store.database_id,
                 &run,
-                todo(&tx, &run.workstream_id)?.status,
+                todo(&tx, &run.task_id)?.status,
                 "InteractiveInterrupted",
             )?;
             changed = true;
@@ -234,7 +234,7 @@ pub(in crate::db) fn attention(
         uuid::Uuid::parse_str(id)
             .map_err(|_| Fault::new("validation", "Invalid provider session ID."))?;
         let lead = run
-            .lead
+            .provider_session
             .as_mut()
             .ok_or_else(|| Fault::new("session", "Missing interactive provider."))?;
         // Background Codex threads inherit the lead's notify command.
@@ -254,7 +254,7 @@ pub(in crate::db) fn attention(
             tx,
             db,
             &run,
-            todo(tx, &run.workstream_id)?.status,
+            todo(tx, &run.task_id)?.status,
             "SessionIdentified",
         );
     };
@@ -274,7 +274,7 @@ pub(in crate::db) fn attention(
         tx,
         db,
         &run,
-        todo(tx, &run.workstream_id)?.status,
+        todo(tx, &run.task_id)?.status,
         "SessionAttentionChanged",
     )
 }

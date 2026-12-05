@@ -8,9 +8,9 @@ use eframe::egui;
 use tokio::sync::watch;
 
 use crate::core::task_report::Status as ReportStatus;
-use crate::core::{execution, status::TodoStatus};
+use crate::core::{execution, status::TaskStatus};
 use crate::ipc::protocol::EventPayload;
-use crate::ipc::{Cursor, ResponseBody, Todo, client};
+use crate::ipc::{Cursor, ResponseBody, Task, client};
 use crate::paths::AppPaths;
 
 use super::map::{Status, World};
@@ -32,7 +32,7 @@ pub(super) enum RunAppearance {
 }
 
 impl Activity {
-    pub fn saved(task: &Todo) -> Self {
+    pub fn saved(task: &Task) -> Self {
         let mut activity = Self::saved_status(task);
         if task.has_started_run {
             activity.run = RunAppearance::Started;
@@ -55,7 +55,7 @@ impl Activity {
         activity
     }
 
-    fn saved_status(task: &Todo) -> Self {
+    fn saved_status(task: &Task) -> Self {
         if let Some(report) = &task.task_report {
             return match &report.status {
                 ReportStatus::Update(message) => Self::new(Status::Updated, Some(message.clone())),
@@ -63,15 +63,15 @@ impl Activity {
             };
         }
         match task.status {
-            TodoStatus::Todo => Self::new(Status::Idle, None),
+            TaskStatus::Todo => Self::new(Status::Idle, None),
             // No engine advances these retired run states, so they need attention.
-            TodoStatus::Queued
-            | TodoStatus::Running
-            | TodoStatus::Cancelling
-            | TodoStatus::Blocked => Self::new(Status::Blocked, None),
-            TodoStatus::NeedsReview => Self::new(Status::Waiting, None),
-            TodoStatus::Completed => Self::new(Status::Completed, None),
-            TodoStatus::Cancelled => Self::new(Status::Stopped, None),
+            TaskStatus::Queued
+            | TaskStatus::Running
+            | TaskStatus::Cancelling
+            | TaskStatus::Blocked => Self::new(Status::Blocked, None),
+            TaskStatus::NeedsReview => Self::new(Status::Waiting, None),
+            TaskStatus::Completed => Self::new(Status::Completed, None),
+            TaskStatus::Cancelled => Self::new(Status::Stopped, None),
         }
     }
 
@@ -217,7 +217,7 @@ async fn subscribe(
                     states.cursor = cursor;
                     for event in events {
                         match event.payload {
-                            EventPayload::Todo(change) => {
+                            EventPayload::Task(change) => {
                                 let (id, status) = project_status(change.todo);
                                 if states.by_task.get(&id) != Some(&status) {
                                     states.by_task.insert(id, status);
@@ -240,7 +240,7 @@ async fn subscribe(
     }
 }
 
-fn project_status(task: Todo) -> (String, SavedState) {
+fn project_status(task: Task) -> (String, SavedState) {
     let activity = Activity::saved(&task);
     let run = task_menu::State::saved(&task);
     (
@@ -269,7 +269,7 @@ mod tests {
             created_at: 1,
             registration: None,
         };
-        let task: Todo = serde_json::from_value(serde_json::json!({
+        let task: Task = serde_json::from_value(serde_json::json!({
             "id": "new-task", "project_id": project.id, "title": "Check status",
             "objective": "", "acceptance": "", "status": "todo", "revision": 1,
             "created_at": 1, "updated_at": 1,
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_stored_active_status_does_not_show_activity_without_live_execution() {
-        let mut task: Todo = serde_json::from_value(serde_json::json!({
+        let mut task: Task = serde_json::from_value(serde_json::json!({
             "id": "task", "project_id": "project", "title": "Saved task",
             "objective": "", "acceptance": "", "status": "running", "revision": 1,
             "created_at": 0, "updated_at": 0,
@@ -325,9 +325,9 @@ mod tests {
         }))
         .expect("saved task with retired metadata");
         for status in [
-            TodoStatus::Queued,
-            TodoStatus::Running,
-            TodoStatus::Cancelling,
+            TaskStatus::Queued,
+            TaskStatus::Running,
+            TaskStatus::Cancelling,
         ] {
             task.status = status;
             assert_eq!(Activity::saved(&task).kind, Status::Blocked);
@@ -336,7 +336,7 @@ mod tests {
 
     #[test]
     fn a_recorded_process_shows_as_started_without_a_live_session() {
-        let mut task: Todo = serde_json::from_value(serde_json::json!({
+        let mut task: Task = serde_json::from_value(serde_json::json!({
             "id": "task", "project_id": "project", "title": "Saved task",
             "objective": "", "acceptance": "", "status": "todo", "revision": 1,
             "created_at": 0, "updated_at": 0
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn retired_statuses_map_to_attention_and_a_saved_run_is_ignored() {
-        let mut task: Todo = serde_json::from_value(serde_json::json!({
+        let mut task: Task = serde_json::from_value(serde_json::json!({
             "id": "test-task", "project_id": "test-project", "title": "Check status",
             "objective": "", "acceptance": "", "status": "blocked", "revision": 1,
             "created_at": 0, "updated_at": 0,
@@ -371,15 +371,15 @@ mod tests {
         .expect("task with a saved retired run");
         assert_eq!(Activity::saved(&task).kind, Status::Blocked);
         assert_eq!(Activity::saved(&task).run, RunAppearance::Started);
-        task.status = TodoStatus::Running;
+        task.status = TaskStatus::Running;
         assert_eq!(
             Activity::saved(&task).kind,
             Status::Blocked,
             "a saved running phase does not show live activity"
         );
-        task.status = TodoStatus::Cancelled;
+        task.status = TaskStatus::Cancelled;
         assert_eq!(Activity::saved(&task).kind, Status::Stopped);
-        task.status = TodoStatus::NeedsReview;
+        task.status = TaskStatus::NeedsReview;
         assert_eq!(Activity::saved(&task).kind, Status::Waiting);
     }
 }

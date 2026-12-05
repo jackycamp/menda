@@ -18,12 +18,7 @@ pub(in crate::db) fn append(
 ) -> Result<i64, Fault> {
     transaction.execute(
         "INSERT INTO task_outputs(task_id,run_id,reported_at,output) VALUES(?1,?2,?3,?4)",
-        params![
-            run.workstream_id,
-            run.id,
-            now,
-            serde_json::to_string(output)?
-        ],
+        params![run.task_id, run.id, now, serde_json::to_string(output)?],
     )?;
     Ok(transaction.last_insert_rowid())
 }

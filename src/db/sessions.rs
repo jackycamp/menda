@@ -6,7 +6,7 @@ use super::feed::record_change;
 use super::store::{Store, timestamp};
 use super::tasks::{read_project, todo};
 use crate::core::execution::{Execution, Phase};
-use crate::core::models::TodoStatus;
+use crate::core::models::TaskStatus;
 use crate::ipc::{Change, Fault, ResponseBody};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -36,7 +36,7 @@ pub(super) fn owned(
         &record
             .ok_or_else(|| Fault::new("not_found", "Execution does not belong to this task."))?,
     )?;
-    if execution.workstream_id != id || execution.id != execution_id {
+    if execution.task_id != id || execution.id != execution_id {
         return Err(Fault::new(
             "execution",
             "Saved execution identity does not match its owner.",
@@ -92,7 +92,7 @@ fn persist(
     transaction: &Transaction<'_>,
     database: &str,
     execution: &Execution,
-    status: TodoStatus,
+    status: TaskStatus,
     kind: &str,
 ) -> Result<ResponseBody, Fault> {
     // Preserve unmodeled data in historical rows while recording process state.
@@ -103,14 +103,14 @@ fn persist(
              active=?5 WHERE id=?6",
         params![
             execution
-                .lead
+                .provider_session
                 .as_ref()
                 .map(serde_json::to_string)
                 .transpose()?,
             serde_json::to_string(&execution.phase)?,
             serde_json::to_string(&execution.process)?,
             serde_json::to_string(&execution.finished_at)?,
-            if execution.lead.is_some() {
+            if execution.provider_session.is_some() {
                 execution.phase.active()
             } else {
                 !execution.phase.stopped()
@@ -128,7 +128,7 @@ fn persist(
     if let Some(attention) = attention {
         set_attention(transaction, &execution.id, attention)?;
     }
-    let mut task = todo(transaction, &execution.workstream_id)?;
+    let mut task = todo(transaction, &execution.task_id)?;
     task.status = status;
     task.revision += 1;
     task.updated_at = timestamp()?;
@@ -172,7 +172,7 @@ impl Store {
             let mut execution: Execution = serde_json::from_str(&record)?;
             if matches!(execution.phase, Phase::Interrupted { .. }) {
                 // Earlier versions kept interrupted lead runs in the runtime slot.
-                if execution.lead.is_some() {
+                if execution.provider_session.is_some() {
                     self.connection.execute(
                         "UPDATE executions SET active=0 WHERE id=?1",
                         [&execution.id],
@@ -199,13 +199,13 @@ impl Store {
             };
             execution.finished_at = Some(timestamp()?);
             let transaction = self.connection.transaction()?;
-            let (status, kind) = if execution.lead.is_some() {
+            let (status, kind) = if execution.provider_session.is_some() {
                 (
-                    todo(&transaction, &execution.workstream_id)?.status,
+                    todo(&transaction, &execution.task_id)?.status,
                     "RunInterrupted",
                 )
             } else {
-                (TodoStatus::Blocked, "ExecutionInterrupted")
+                (TaskStatus::Blocked, "ExecutionInterrupted")
             };
             persist(&transaction, &self.database_id, &execution, status, kind)?;
             transaction.commit()?;

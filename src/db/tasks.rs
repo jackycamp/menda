@@ -12,8 +12,8 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
 use crate::core::task_title;
-use crate::ipc::protocol::TodoStatus;
-use crate::ipc::{Change, Fault, Project, ResponseBody, Todo, TodoDraft};
+use crate::ipc::protocol::TaskStatus;
+use crate::ipc::{Change, Fault, Project, ResponseBody, Task, TaskDraft};
 
 use super::feed::record_change;
 use super::layout::{self, hex};
@@ -98,7 +98,7 @@ pub(super) fn project(
 pub(super) fn create(
     transaction: &Transaction<'_>,
     database_id: &str,
-    draft: &TodoDraft,
+    draft: &TaskDraft,
     territory: Option<(&str, Option<crate::core::layout::HexCell>)>,
 ) -> Result<ResponseBody, Fault> {
     if territory.is_none() {
@@ -120,7 +120,7 @@ pub(super) fn create(
     } else {
         draft.title.clone()
     };
-    let todo = Todo {
+    let todo = Task {
         execution: None,
         sessions: Vec::new(),
         has_started_run: false,
@@ -134,7 +134,7 @@ pub(super) fn create(
         title,
         objective: draft.objective.clone(),
         acceptance: draft.acceptance.clone(),
-        status: TodoStatus::Todo,
+        status: TaskStatus::Todo,
         revision: 1,
         created_at: now,
         updated_at: now,
@@ -161,13 +161,13 @@ pub(super) fn update(
     database_id: &str,
     id: &str,
     revision: i64,
-    draft: &TodoDraft,
+    draft: &TaskDraft,
 ) -> Result<ResponseBody, Fault> {
     draft
         .validate()
         .map_err(|message| Fault::new("validation", message))?;
     let mut todo = todo(transaction, id)?;
-    if todo.status != TodoStatus::Todo || todo.execution.is_some() {
+    if todo.status != TaskStatus::Todo || todo.execution.is_some() {
         return Err(Fault::new(
             "invalid_state",
             "only unstarted Todos can be edited",
@@ -226,7 +226,7 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
         ORDER BY status.active DESC,status.ordinal DESC)),
     (SELECT max(id) FROM task_step_events WHERE task_id=tasks.id)";
 
-pub(super) fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
+pub(super) fn todo(connection: &Connection, id: &str) -> Result<Task, Fault> {
     connection
         .query_row(
             &format!("SELECT {TASK_FIELDS} FROM tasks WHERE id=?1 AND deleted_at IS NULL"),
@@ -237,8 +237,8 @@ pub(super) fn todo(connection: &Connection, id: &str) -> Result<Todo, Fault> {
         .ok_or_else(|| Fault::new("not_found", "Todo does not exist"))
 }
 
-fn read_todo(row: &Row<'_>) -> rusqlite::Result<Todo> {
-    Ok(Todo {
+fn read_todo(row: &Row<'_>) -> rusqlite::Result<Task> {
+    Ok(Task {
         execution: read_json(row, 10)?,
         sessions: read_json(row, 15)?.unwrap_or_default(),
         has_started_run: row.get(14)?,
@@ -277,7 +277,7 @@ pub(super) fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
-pub(super) fn todos(connection: &Connection) -> Result<Vec<Todo>, Fault> {
+pub(super) fn todos(connection: &Connection) -> Result<Vec<Task>, Fault> {
     let mut statement = connection.prepare(&format!(
         "SELECT {TASK_FIELDS} FROM tasks WHERE deleted_at IS NULL ORDER BY rowid"
     ))?;

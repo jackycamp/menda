@@ -109,9 +109,9 @@ impl Execution {
         self.kind == Kind::Interactive
     }
 }
-/// Session identity learned from the lead provider, not inferred from conversation text.
+/// Provider session identity. Menda does not infer it from conversation text.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Lead {
+pub(crate) struct ProviderSession {
     pub(crate) provider: super::settings::Provider,
     pub(crate) workspace: super::workspace::Identity,
     pub(crate) session_id: Option<String>,
@@ -120,7 +120,8 @@ pub(crate) struct Lead {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Execution {
     pub(crate) id: String,
-    pub(crate) workstream_id: String,
+    #[serde(rename = "workstream_id")]
+    pub(crate) task_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) launch_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,8 +130,8 @@ pub(crate) struct Execution {
     pub(crate) kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) parent_execution_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) lead: Option<Lead>,
+    #[serde(default, rename = "lead", skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_session: Option<ProviderSession>,
     pub(crate) spec: Spec,
     pub(crate) phase: Phase,
     pub(crate) process: Option<ProcessIdentity>,

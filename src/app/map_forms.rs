@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::core::layout::HexCell;
 use crate::core::task_title;
-use crate::ipc::{Cursor, Operation, Project, Request, ResponseBody, Todo, client};
+use crate::ipc::{Cursor, Operation, Project, Request, ResponseBody, Task, client};
 use crate::paths::AppPaths;
 
 use super::runtime;
@@ -107,7 +107,7 @@ impl Draft {
 
 pub(super) struct Created {
     pub project: Project,
-    pub task: Option<Todo>,
+    pub task: Option<Task>,
     pub cell: HexCell,
     pub cursor: Cursor,
 }
@@ -481,7 +481,7 @@ mod tests {
             created_at: 1,
             registration: None,
         };
-        let task: Todo = serde_json::from_value(json!({
+        let task: Task = serde_json::from_value(json!({
             "id": "test-task", "project_id": project.id, "title": "Read the map",
             "objective": "", "acceptance": "", "status": "todo", "revision": 1,
             "created_at": 1, "updated_at": 1,

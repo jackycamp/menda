@@ -24,7 +24,7 @@ pub(in crate::db) fn record(
     if matches!(&report, Report::Status(Status::Blocked(_))) {
         set_attention(transaction, &run.id, Attention::Waiting)?;
     }
-    let mut task = todo(transaction, &run.workstream_id)?;
+    let mut task = todo(transaction, &run.task_id)?;
     let now = timestamp()?;
     let kind = match report {
         Report::Status(status) => {

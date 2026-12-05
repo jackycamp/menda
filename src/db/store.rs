@@ -9,7 +9,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::ipc::protocol::MAX_RESPONSE;
-use crate::ipc::{Fault, Operation, Request, ResponseBody, TodoDraft};
+use crate::ipc::{Fault, Operation, Request, ResponseBody, TaskDraft};
 
 use super::feed::{cursor, events, snapshot};
 use super::tasks::{
@@ -197,7 +197,7 @@ impl Store {
                     .ok_or_else(|| {
                         Fault::new("not_found", "Project territory no longer exists.")
                     })?;
-                let draft = TodoDraft {
+                let draft = TaskDraft {
                     repo_path,
                     title: title.clone(),
                     objective: objective.clone(),
@@ -251,13 +251,13 @@ impl Store {
                 *expected_revision,
                 title,
             )?,
-            Operation::ListTodos => ResponseBody::Todos {
+            Operation::ListTodos => ResponseBody::Tasks {
                 todos: todos(&transaction)?,
             },
             Operation::ListProjects => ResponseBody::Projects {
                 projects: projects(&transaction)?,
             },
-            Operation::GetTodo { id } => ResponseBody::Todo {
+            Operation::GetTodo { id } => ResponseBody::Task {
                 todo: Box::new(todo(&transaction, id)?),
             },
             Operation::Snapshot | Operation::Subscribe { after: None } => {

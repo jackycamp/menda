@@ -61,7 +61,7 @@ impl Fixture {
         project.id
     }
 
-    fn task(&self, project_id: String, title: &str) -> crate::ipc::Todo {
+    fn task(&self, project_id: String, title: &str) -> crate::ipc::Task {
         let ResponseBody::Mutation { change, .. } = self.request(Operation::CreateTerritoryTask {
             project_id,
             title: title.into(),
@@ -83,8 +83,8 @@ impl Fixture {
         App::new(Map::from_world(world), saved)
     }
 
-    fn saved(&self, id: &str) -> crate::ipc::Todo {
-        let ResponseBody::Todo { todo } = self.request(Operation::GetTodo { id: id.to_owned() })
+    fn saved(&self, id: &str) -> crate::ipc::Task {
+        let ResponseBody::Task { todo } = self.request(Operation::GetTodo { id: id.to_owned() })
         else {
             panic!("saved fixture task");
         };
@@ -540,7 +540,7 @@ fn closed_claude_session_resumes_from_the_task_card() {
     assert!(child.interactive());
     assert_eq!(
         child
-            .lead
+            .provider_session
             .as_ref()
             .and_then(|lead| lead.session_id.as_deref()),
         Some(session_id.as_str())
@@ -664,7 +664,7 @@ fn codex_resume_requires_a_bound_session_id() {
     assert!(child.interactive());
     assert_eq!(
         child
-            .lead
+            .provider_session
             .as_ref()
             .and_then(|lead| lead.session_id.as_deref()),
         Some(session_id.as_str())

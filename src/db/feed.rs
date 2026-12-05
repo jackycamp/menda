@@ -68,12 +68,12 @@ pub(super) fn events(
         let mut event = Event {
             sequence: row.get(0)?,
             id: row.get(1)?,
-            workstream_id: row.get(2)?,
+            task_id: row.get(2)?,
             event_type: row.get(3)?,
             timestamp: row.get(4)?,
             payload: serde_json::from_str(&payload)?,
         };
-        if let crate::ipc::protocol::EventPayload::Todo(change) = &mut event.payload {
+        if let crate::ipc::protocol::EventPayload::Task(change) = &mut event.payload {
             change.todo.strip_execution();
         }
         bytes += serde_json::to_vec(&event)?.len() + 1;

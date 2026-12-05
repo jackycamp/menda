@@ -1,9 +1,9 @@
-//! Persisted project and workstream records, independent of transport and rendering.
+//! Persisted project and task records, independent of transport and rendering.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct TodoDraft {
+pub(crate) struct TaskDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) base_branch: Option<String>,
     pub(crate) repo_path: String,
@@ -13,7 +13,7 @@ pub(crate) struct TodoDraft {
     pub(crate) acceptance: String,
 }
 
-impl TodoDraft {
+impl TaskDraft {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.repo_path.trim().is_empty() || !std::path::Path::new(&self.repo_path).is_absolute()
         {
@@ -38,7 +38,7 @@ pub(crate) struct Project {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Todo {
+pub(crate) struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution: Option<super::execution::Execution>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -62,13 +62,13 @@ pub(crate) struct Todo {
     pub(crate) title: String,
     pub(crate) objective: String,
     pub(crate) acceptance: String,
-    pub(crate) status: TodoStatus,
+    pub(crate) status: TaskStatus,
     pub(crate) revision: i64,
     pub(crate) created_at: i64,
     pub(crate) updated_at: i64,
 }
 
-impl Todo {
+impl Task {
     /// Keep the saved run record on explicit reads, not map snapshots and live events.
     /// The desktop reads session state from `sessions`.
     pub(crate) fn strip_execution(&mut self) {
@@ -76,7 +76,7 @@ impl Todo {
     }
 }
 
-pub(crate) use super::status::TodoStatus;
+pub(crate) use super::status::TaskStatus;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

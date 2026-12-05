@@ -1,7 +1,7 @@
 use super::*;
 use crate::core::execution::{Execution, Phase, Spec};
 use crate::db::store::Store;
-use crate::ipc::{Operation, Request, TodoDraft, protocol::TodoStatus};
+use crate::ipc::{Operation, Request, TaskDraft, protocol::TaskStatus};
 use std::fs;
 use std::path::PathBuf;
 
@@ -12,7 +12,7 @@ fn request(id: &str, operation: Operation) -> Request {
         operation,
     }
 }
-fn fixture() -> (tempfile::TempDir, Store, Todo) {
+fn fixture() -> (tempfile::TempDir, Store, Task) {
     let root = tempfile::tempdir().expect("isolated application and repository");
     let repo = root.path().join("repo");
     fs::create_dir(&repo).expect("repo");
@@ -46,7 +46,7 @@ fn fixture() -> (tempfile::TempDir, Store, Todo) {
         .handle(&request(
             "save",
             Operation::CreateTodo {
-                draft: TodoDraft {
+                draft: TaskDraft {
                     repo_path: repo.to_string_lossy().into_owned(),
                     base_branch: None,
                     title: "Delete task".into(),
@@ -61,7 +61,7 @@ fn fixture() -> (tempfile::TempDir, Store, Todo) {
     };
     (root, store, change.todo)
 }
-fn seed_retired_ownership(store: &Store, task: &Todo) {
+fn seed_retired_ownership(store: &Store, task: &Task) {
     store
         .connection
         .execute(
@@ -95,7 +95,7 @@ fn git_state(repo: &Path) -> (Vec<u8>, Vec<u8>) {
         git(&["worktree", "list", "--porcelain"]),
     )
 }
-fn delete(task: &Todo) -> Request {
+fn delete(task: &Task) -> Request {
     request(
         "delete",
         Operation::DeleteTodo {
@@ -110,15 +110,15 @@ fn count(store: &Store, table: &str) -> i64 {
         .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
         .expect("count")
 }
-fn execution(task: &Todo, id: &str, phase: Phase, root: PathBuf) -> Execution {
+fn execution(task: &Task, id: &str, phase: Phase, root: PathBuf) -> Execution {
     Execution {
         id: id.into(),
-        workstream_id: task.id.clone(),
+        task_id: task.id.clone(),
         launch_token: Some(format!("token-{id}")),
         fixture: Some(true),
         kind: Default::default(),
         parent_execution_id: None,
-        lead: None,
+        provider_session: None,
         spec: Spec {
             executable: "/never-spawn".into(),
             arguments: Some(vec![]),
@@ -143,7 +143,7 @@ fn insert_execution(store: &Store, execution: &Execution, active: bool) {
             "INSERT INTO executions(id,workstream_id,record,active) VALUES(?1,?2,?3,?4)",
             params![
                 execution.id,
-                execution.workstream_id,
+                execution.task_id,
                 serde_json::to_string(execution).expect("execution"),
                 active
             ],
@@ -317,7 +317,7 @@ fn retired_workflow_data_stays_inert_and_does_not_block_a_new_session() {
         "startup must not archive the workflow"
     );
     let saved = todo(&store.connection, &task.id).expect("task remains readable");
-    assert_eq!(saved.status, TodoStatus::Running, "keep the saved status");
+    assert_eq!(saved.status, TaskStatus::Running, "keep the saved status");
     assert_eq!(
         store
             .handle(&delete(&saved))
@@ -398,7 +398,7 @@ fn an_opaque_retired_workflow_cannot_prove_a_task_stopped() {
     }
 }
 
-fn purge(task: &Todo) -> Request {
+fn purge(task: &Task) -> Request {
     request(
         "purge",
         Operation::PurgeTodo {
@@ -471,7 +471,7 @@ fn saved_requests(store: &Store, id: &str) -> Vec<String> {
         .collect::<Result<_, _>>()
         .expect("request IDs")
 }
-fn record_history(store: &Store, task: &Todo) -> PathBuf {
+fn record_history(store: &Store, task: &Task) -> PathBuf {
     let artifacts = store.root.join("artifacts").join(&task.id);
     let run_id = format!("{}-run", task.id);
     let mut run = execution(task, &run_id, finished(), store.root.clone());
@@ -529,12 +529,12 @@ fn record_history(store: &Store, task: &Todo) -> PathBuf {
     }
     artifacts
 }
-fn other_task(store: &mut Store, root: &std::path::Path) -> Todo {
+fn other_task(store: &mut Store, root: &std::path::Path) -> Task {
     let ResponseBody::Mutation { change, .. } = store
         .handle(&request(
             "save-other",
             Operation::CreateTodo {
-                draft: TodoDraft {
+                draft: TaskDraft {
                     repo_path: root.join("repo").to_string_lossy().into_owned(),
                     base_branch: None,
                     title: "Keep task".into(),

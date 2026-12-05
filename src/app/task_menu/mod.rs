@@ -12,7 +12,7 @@ use eframe::egui::{self, Ui};
 use egui_phosphor::regular;
 
 use crate::core::settings::Provider;
-use crate::ipc::{Operation, ResponseBody, Todo, client};
+use crate::ipc::{Operation, ResponseBody, Task, client};
 use crate::paths::AppPaths;
 
 use super::hex_button::hex_button;
@@ -28,7 +28,7 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn saved(task: &Todo) -> Self {
+    pub fn saved(task: &Task) -> Self {
         Self {
             revision: task.revision,
             latest_step_event_id: task.latest_step_event_id,

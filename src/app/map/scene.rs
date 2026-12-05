@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Result, ensure};
 
 use crate::core::layout::{HexCell, Placement, in_bounds, neighbors, reserve_owner};
-use crate::ipc::{Project, Todo};
+use crate::ipc::{Project, Task};
 
 use crate::app::task_feed::Activity;
 
@@ -83,7 +83,7 @@ pub struct SceneTask {
 
 pub(in crate::app) struct World {
     pub projects: Vec<Territory>,
-    pub tasks: Vec<Task>,
+    pub tasks: Vec<MapTask>,
     pub tiles: HashMap<HexCell, Tile>,
     pub reserves: HashMap<HexCell, usize>,
 }
@@ -95,7 +95,7 @@ pub(in crate::app) struct Territory {
     pub color: usize,
 }
 
-pub(in crate::app) struct Task {
+pub(in crate::app) struct MapTask {
     pub id: Option<String>,
     pub project: usize,
     pub title: String,
@@ -104,8 +104,8 @@ pub(in crate::app) struct Task {
     pub activity: Activity,
 }
 
-impl Task {
-    fn saved(task: Todo, project: usize, workspace: PathBuf) -> Self {
+impl MapTask {
+    fn saved(task: Task, project: usize, workspace: PathBuf) -> Self {
         let activity = Activity::saved(&task);
         Self {
             id: Some(task.id),
@@ -155,7 +155,7 @@ impl World {
                 );
                 world.add_task(
                     task.cell,
-                    Task {
+                    MapTask {
                         id: None,
                         project,
                         title: task.title,
@@ -170,7 +170,7 @@ impl World {
         Ok(world)
     }
 
-    pub fn saved(projects: Vec<Project>, todos: Vec<Todo>, placements: &[Placement]) -> Self {
+    pub fn saved(projects: Vec<Project>, todos: Vec<Task>, placements: &[Placement]) -> Self {
         let positions: HashMap<_, _> = placements
             .iter()
             .filter_map(|p| Some(((p.target.kind(), p.target.id()), p.hex?)))
@@ -188,14 +188,14 @@ impl World {
                 ids.get(&task.project_id),
                 positions.get(&("task", task.id.as_str())),
             ) {
-                world.add_task(cell, Task::saved(task, *project, workspace.clone()));
+                world.add_task(cell, MapTask::saved(task, *project, workspace.clone()));
             }
         }
         world.refresh_reserves();
         world
     }
 
-    pub fn insert_saved(&mut self, project: Project, task: Option<Todo>, cell: HexCell) {
+    pub fn insert_saved(&mut self, project: Project, task: Option<Task>, cell: HexCell) {
         if let Some(task) = task {
             let Some(index) = self
                 .projects
@@ -206,7 +206,7 @@ impl World {
             };
             self.add_task(
                 cell,
-                Task::saved(task, index, PathBuf::from(project.repo_path)),
+                MapTask::saved(task, index, PathBuf::from(project.repo_path)),
             );
         } else {
             self.add_project(Some(project.id), project.name, cell);
@@ -215,7 +215,7 @@ impl World {
     }
 
     /// Remove missing tasks, remap the remaining tile indices, and restore empty anchors.
-    pub fn sync_tasks(&mut self, mut keep: impl FnMut(&mut Task) -> bool) {
+    pub fn sync_tasks(&mut self, mut keep: impl FnMut(&mut MapTask) -> bool) {
         let mut indices = Vec::with_capacity(self.tasks.len());
         let mut next = 0;
         self.tasks.retain_mut(|task| {
@@ -278,7 +278,7 @@ impl World {
         project
     }
 
-    fn add_task(&mut self, cell: HexCell, task: Task) {
+    fn add_task(&mut self, cell: HexCell, task: MapTask) {
         self.tiles.insert(
             cell,
             Tile {

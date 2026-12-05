@@ -1,7 +1,7 @@
 //! Restart fencing for runs that earlier daemon versions recorded and left active.
 use super::*;
 use crate::core::execution::Phase;
-use crate::ipc::{Todo, protocol::TodoStatus};
+use crate::ipc::{Task, protocol::TaskStatus};
 use std::fs;
 use std::process::Command;
 
@@ -13,7 +13,7 @@ fn request(id: &str, operation: Operation) -> Request {
     }
 }
 
-fn fixture() -> (tempfile::TempDir, Store, Todo) {
+fn fixture() -> (tempfile::TempDir, Store, Task) {
     let root = tempfile::tempdir().expect("isolated data");
     let repo = root.path().join("repo");
     fs::create_dir(&repo).expect("repo");
@@ -50,7 +50,7 @@ fn fixture() -> (tempfile::TempDir, Store, Todo) {
         .handle(&request(
             "create",
             Operation::CreateTodo {
-                draft: TodoDraft {
+                draft: TaskDraft {
                     repo_path: repo.to_string_lossy().into_owned(),
                     base_branch: None,
                     title: "Fixture".into(),
@@ -67,7 +67,7 @@ fn fixture() -> (tempfile::TempDir, Store, Todo) {
 }
 
 /// Save an active run in the shape that the retired run engine wrote.
-fn legacy_run(store: &Store, task: &Todo, lead: bool, phase: &str, pid: Option<u32>) -> String {
+fn legacy_run(store: &Store, task: &Task, lead: bool, phase: &str, pid: Option<u32>) -> String {
     let id = uuid::Uuid::new_v4().to_string();
     let repo: String = store
         .connection
@@ -188,7 +188,7 @@ fn restart_fences_a_running_legacy_run_without_signalling_its_recorded_process()
     let recovered = todo(&reopened.connection, &task.id).expect("task");
     assert_eq!(
         recovered.status,
-        TodoStatus::Todo,
+        TaskStatus::Todo,
         "run state is not task status"
     );
     assert_eq!(
@@ -210,7 +210,7 @@ fn restart_fences_an_unlaunched_legacy_fixture_and_blocks_its_task() {
     drop(store);
     let reopened = Store::open(&root.path().join("menda.db")).expect("restart");
     let recovered = todo(&reopened.connection, &task.id).expect("blocked");
-    assert_eq!(recovered.status, TodoStatus::Blocked);
+    assert_eq!(recovered.status, TaskStatus::Blocked);
     let execution = recovered.execution.expect("fixture intent");
     assert!(execution.process.is_none());
     assert!(matches!(
@@ -264,7 +264,7 @@ fn a_data_directory_from_the_retired_fixture_mode_is_refused() {
 }
 
 /// Save a closed lead run with a provider session ID, as the retired run engine left it.
-fn closed_legacy_session(store: &Store, task: &Todo, phase: serde_json::Value) -> String {
+fn closed_legacy_session(store: &Store, task: &Task, phase: serde_json::Value) -> String {
     let id = legacy_run(store, task, true, "running", None);
     store
         .connection

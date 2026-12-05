@@ -3,14 +3,14 @@ use super::todo;
 use crate::core::execution::{Execution, Phase};
 use crate::db::feed::cursor;
 use crate::db::store::{task_artifacts, timestamp};
-use crate::ipc::{Fault, ResponseBody, Todo};
+use crate::ipc::{Fault, ResponseBody, Task};
 use rusqlite::{Transaction, params};
 use std::path::{Path, PathBuf};
 
 fn uncertain(message: &str) -> Fault {
     Fault::new("delete_uncertain", message)
 }
-fn stopped(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
+fn stopped(transaction: &Transaction<'_>, task: &Task) -> Result<(), Fault> {
     let mut statement =
         transaction.prepare("SELECT record,active FROM executions WHERE workstream_id=?1")?;
     for row in statement.query_map([&task.id], |r| {
@@ -18,7 +18,7 @@ fn stopped(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
     })? {
         let (json, active) = row?;
         let execution: Execution = serde_json::from_str(&json)?;
-        if execution.workstream_id != task.id {
+        if execution.task_id != task.id {
             return Err(uncertain(
                 "Execution ownership differs from this task. Keep it for inspection.",
             ));
@@ -62,8 +62,8 @@ fn stopped(transaction: &Transaction<'_>, task: &Todo) -> Result<(), Fault> {
             "A retired workflow does not prove execution stopped. Keep the task for inspection.",
         ));
     }
-    if task.status == crate::ipc::protocol::TodoStatus::Running
-        || task.status == crate::ipc::protocol::TodoStatus::Cancelling
+    if task.status == crate::ipc::protocol::TaskStatus::Running
+        || task.status == crate::ipc::protocol::TaskStatus::Cancelling
     {
         return Err(uncertain(
             "The task has no confirmed stopped state. Keep it until execution termination is confirmed.",
@@ -88,7 +88,7 @@ fn prepare_removal(
 
 fn record_deletion(
     transaction: &Transaction<'_>,
-    workstream_id: Option<&str>,
+    task_id: Option<&str>,
     event_type: &str,
     id: &str,
     now: i64,
@@ -100,7 +100,7 @@ fn record_deletion(
         "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,?3,?4,?5)",
         params![
             uuid::Uuid::new_v4().to_string(),
-            workstream_id,
+            task_id,
             event_type,
             now,
             serde_json::to_string(&payload)?

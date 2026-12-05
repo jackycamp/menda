@@ -7,8 +7,8 @@ pub(crate) const MAX_REQUEST: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 1024 * 1024;
 pub(crate) const EVENT_BATCH: usize = 64;
 
-pub(crate) use crate::core::models::TodoStatus;
-pub(crate) use crate::core::models::{Project, Todo, TodoDraft};
+pub(crate) use crate::core::models::TaskStatus;
+pub(crate) use crate::core::models::{Project, Task, TaskDraft};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Cursor {
@@ -19,14 +19,15 @@ pub(crate) struct Cursor {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Change {
     pub(crate) project: Project,
-    pub(crate) todo: Todo,
+    pub(crate) todo: Task,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Event {
     pub(crate) sequence: i64,
     pub(crate) id: String,
-    pub(crate) workstream_id: Option<String>,
+    #[serde(rename = "workstream_id")]
+    pub(crate) task_id: Option<String>,
     pub(crate) event_type: String,
     pub(crate) timestamp: i64,
     pub(crate) payload: EventPayload,
@@ -41,7 +42,7 @@ pub(crate) enum EventPayload {
     Deleted {
         deleted_todo_id: String,
     },
-    Todo(Box<Change>),
+    Task(Box<Change>),
     Project {
         project: Project,
     },
@@ -114,7 +115,7 @@ pub(crate) enum Operation {
     },
     Ping,
     CreateTodo {
-        draft: TodoDraft,
+        draft: TaskDraft,
     },
     CreateTerritoryTask {
         project_id: String,
@@ -136,7 +137,7 @@ pub(crate) enum Operation {
     UpdateTodo {
         id: String,
         expected_revision: i64,
-        draft: TodoDraft,
+        draft: TaskDraft,
     },
     RenameTodo {
         id: String,
@@ -283,11 +284,13 @@ pub(crate) enum ResponseBody {
         change: Box<Change>,
         cursor: Cursor,
     },
-    Todo {
-        todo: Box<Todo>,
+    #[serde(rename = "todo")]
+    Task {
+        todo: Box<Task>,
     },
-    Todos {
-        todos: Vec<Todo>,
+    #[serde(rename = "todos")]
+    Tasks {
+        todos: Vec<Task>,
     },
     Projects {
         projects: Vec<Project>,
@@ -295,7 +298,7 @@ pub(crate) enum ResponseBody {
     Snapshot {
         placements: Vec<crate::core::layout::Placement>,
         projects: Vec<Project>,
-        todos: Vec<Todo>,
+        todos: Vec<Task>,
         cursor: Cursor,
     },
     Events {

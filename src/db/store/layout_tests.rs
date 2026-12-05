@@ -212,7 +212,7 @@ fn assert_legacy_snapshot(store: &mut Store, workspace: Identity, latest: Option
         "objective": "First objective", "acceptance": "First proof", "status": "todo",
         "revision": 2, "created_at": 1, "updated_at": 2
     });
-    let ResponseBody::Todo { todo } = store
+    let ResponseBody::Task { todo } = store
         .handle(&request(
             "get-task",
             Operation::GetTodo {
@@ -336,12 +336,12 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
         [("first-run", 1, false), ("second-run", 4, true)].map(|(id, started, success)| {
             Execution {
                 id: id.into(),
-                workstream_id: "z-task".into(),
+                task_id: "z-task".into(),
                 launch_token: Some(format!("{id}-token")),
                 fixture: Some(true),
                 kind: Default::default(),
                 parent_execution_id: None,
-                lead: None,
+                provider_session: None,
                 spec: Spec {
                     executable: "/unused/fixture".into(),
                     arguments: Some(Vec::new()),
@@ -370,7 +370,7 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
                 "INSERT INTO executions (id,workstream_id,record,active) VALUES (?1,?2,?3,0)",
                 params![
                     record.id,
-                    record.workstream_id,
+                    record.task_id,
                     serde_json::to_string(record).expect("historical execution")
                 ],
             )
@@ -428,7 +428,7 @@ fn fresh_database_uses_tasks_and_reads_saved_task_after_reopen() {
                 }
             ))
             .expect("read the saved task"),
-        ResponseBody::Todo {
+        ResponseBody::Task {
             todo: Box::new(change.todo)
         }
     );
