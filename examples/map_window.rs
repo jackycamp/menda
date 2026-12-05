@@ -1,3 +1,5 @@
+//! Shared window setup for the two examples.
+
 use std::path::Path;
 
 use anyhow::{Result, ensure};

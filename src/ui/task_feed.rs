@@ -1,3 +1,5 @@
+//! Keeps the ui's copy of tasks in sync with daemon events.
+
 use std::collections::HashMap;
 use std::time::Duration;
 

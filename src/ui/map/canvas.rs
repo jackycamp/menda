@@ -1,3 +1,5 @@
+//! Painting.
+
 use std::time::Duration;
 
 use eframe::egui::{

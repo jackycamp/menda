@@ -1,4 +1,5 @@
-//! Entry points for the Menda desktop and its command-line clients.
+//! Module list + the public API: `pub use commands::run;`, `pub mod ui;` (only `ui::map` is pub
+//! inside), `pub use ipc::VERSION as PROTOCOL_VERSION;`.
 
 mod app_data;
 mod commands;

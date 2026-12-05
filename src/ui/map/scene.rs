@@ -1,3 +1,5 @@
+//! What is on the map: territories, tasks, status.
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 

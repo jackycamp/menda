@@ -1,3 +1,5 @@
+//! All stuff for drawing the minimap.
+
 use eframe::egui::{self, Align2, Color32, Frame, Rect, Sense, Stroke, vec2};
 
 use super::map::World;
