@@ -162,6 +162,7 @@ fn fresh_sessions_ignore_retired_ownership_and_use_the_registered_worktree() {
         let result = std::process::Command::new("git")
             .arg("-C")
             .arg(&repository)
+            .args(["-c", "core.hooksPath=/dev/null"])
             .args(args)
             .output()
             .expect("fixture Git operation");

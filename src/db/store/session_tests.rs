@@ -280,33 +280,78 @@ fn closed_legacy_session(store: &Store, task: &Task, phase: serde_json::Value) -
 
 #[test]
 fn only_a_confirmed_stopped_legacy_session_offers_resume() {
-    let (_root, mut store, task) = fixture();
+    let (root, mut store, task) = fixture();
     let stopped = closed_legacy_session(
         &store,
         &task,
         serde_json::json!({"phase": "finished", "success": true, "stopped": true,
             "reason": "Provider finished", "exit_code": 0}),
     );
-    let saved = todo(&store.connection, &task.id).expect("task");
-    assert_eq!(saved.sessions.len(), 1);
-    assert_eq!(saved.sessions[0].id, stopped);
-    assert!(!saved.sessions[0].active);
-    assert!(saved.sessions[0].resumable, "a confirmed stop can resume");
-    let launch = store
-        .handle(&request(
-            "resume-stopped",
+    let repo = root.path().join("repo");
+    let worktree = root.path().join("prior-worktree");
+    let git = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+        ])
+        .arg(&worktree)
+        .output()
+        .expect("create historical linked worktree");
+    assert!(
+        git.status.success(),
+        "{}",
+        String::from_utf8_lossy(&git.stderr)
+    );
+    let workspace = crate::core::workspace::Identity::read(&worktree).expect("saved workspace");
+    assert_ne!(workspace.path, repo.canonicalize().expect("project root"));
+    store.connection.execute(
+        "UPDATE executions SET record=json_set(record,'$.lead.workspace',json(?2),'$.spec.directory',?3) WHERE id=?1",
+        params![stopped, serde_json::to_string(&workspace).unwrap(), workspace.path.to_str().unwrap()],
+    ).expect("store the historical workspace");
+
+    let resume = |request_id| {
+        request(
+            request_id,
             Operation::StartInteractive {
                 parent_execution_id: Some(stopped.clone()),
                 owner_pid: std::process::id(),
                 id: task.id.clone(),
                 provider: crate::core::settings::Provider::Codex,
             },
-        ))
+        )
+    };
+    let moved = root.path().join("moved-worktree");
+    fs::rename(&worktree, &moved).expect("move the original directory out of the way");
+    fs::create_dir(&worktree).expect("put a replacement directory at the same path");
+    assert_eq!(
+        store
+            .handle(&resume("resume-replaced"))
+            .expect_err("reject a changed workspace identity")
+            .code,
+        "workspace"
+    );
+    fs::remove_dir(&worktree).expect("remove the replacement");
+    fs::rename(&moved, &worktree).expect("restore the original directory");
+
+    let saved = todo(&store.connection, &task.id).expect("task");
+    assert_eq!(saved.sessions.len(), 1);
+    assert_eq!(saved.sessions[0].id, stopped);
+    assert!(!saved.sessions[0].active);
+    assert!(saved.sessions[0].resumable, "a confirmed stop can resume");
+    let launch = store
+        .handle(&resume("resume-stopped"))
         .expect("resume the stopped legacy session");
     let ResponseBody::InteractiveLaunch {
         execution_id,
         session_id,
         command,
+        directory,
         ..
     } = launch
     else {
@@ -316,6 +361,9 @@ fn only_a_confirmed_stopped_legacy_session_offers_resume() {
     assert_eq!(command, std::path::Path::new("/retired/provider"));
     let child = sessions::load(&store.connection, &execution_id).expect("resumed session");
     assert_eq!(child.parent_execution_id.as_deref(), Some(stopped.as_str()));
+    assert_eq!(directory, workspace.path);
+    assert_eq!(child.spec.directory, workspace.path);
+    assert_eq!(child.provider_session.unwrap().workspace, workspace);
 
     let (_root, mut store, task) = fixture();
     let unconfirmed = closed_legacy_session(

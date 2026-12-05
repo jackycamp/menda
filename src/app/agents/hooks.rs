@@ -76,6 +76,10 @@ mod tests {
             args.iter()
                 .any(|arg| arg.starts_with("notify=") && arg.contains("idle"))
         );
+        assert!(args.iter().any(|arg| {
+            arg.starts_with("hooks.SessionStart=")
+                && arg.contains("session event idle --bind-session")
+        }));
         let mut args = Vec::new();
         let file = configure(Provider::Claude, &mut args, &paths)
             .unwrap()

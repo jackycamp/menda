@@ -656,44 +656,91 @@ fn published_attention_schema_upgrades_without_resetting_saved_sessions_or_obser
 }
 
 #[test]
-fn published_schema_twenty_keeps_plan_step_progress_when_session_status_is_added() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("db");
-    let old = published_schema_nineteen(&path, &draft(directory.path()).repo_path);
-    old.execute_batch(include_str!("../migrations/020_task_step_events.sql"))
+fn schema_twenty_keeps_saved_plan_session_and_clock_with_or_without_the_old_repair() {
+    for clock in [None, Some(921)] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("db");
+        let old = published_schema_nineteen(&path, &draft(directory.path()).repo_path);
+        old.execute_batch(include_str!("../migrations/020_task_step_events.sql"))
+            .unwrap();
+        if let Some(clock) = clock {
+            // The previous release could create this column and view without
+            // changing user_version. Keep that already repaired layout valid too.
+            old.execute_batch(
+                "ALTER TABLE executions ADD COLUMN attention_observed_at INTEGER NOT NULL DEFAULT 0;
+                 CREATE VIEW task_session_status AS
+                    SELECT workstream_id,rowid AS ordinal,active,
+                        json_object(
+                            'id',id, 'kind',kind, 'provider',json_extract(record,'$.lead.provider'),
+                            'attention',attention, 'active',json(CASE active WHEN 1 THEN 'true' ELSE 'false' END),
+                            'resumable',json(CASE WHEN json_type(record,'$.lead.session_id')='text' THEN 'true' ELSE 'false' END)
+                        ) AS summary
+                    FROM executions WHERE json_type(record,'$.lead')='object';"
+            ).expect("old unnumbered repair");
+            old.execute(
+                "UPDATE executions SET attention_observed_at=?1 WHERE id='old-run'",
+                [clock],
+            )
+            .expect("saved session observation");
+        }
+        old.execute(
+            "INSERT INTO task_workflows(task_id,run_id,reported_at,plan) VALUES('z-task','old-run',3,?1)",
+            [r#"{"steps":[{"id":"build","name":"Build"}]}"#],
+        ).unwrap();
+        old.execute(
+            "INSERT INTO task_step_events(id,task_id,run_id,step_id,state,reported_at)
+             VALUES(44,'z-task','old-run','build','done',4)",
+            [],
+        )
         .unwrap();
-    old.execute(
-        "INSERT INTO task_workflows(task_id,run_id,reported_at,plan) VALUES('z-task','old-run',3,?1)",
-        [r#"{"steps":[{"id":"build","name":"Build"}]}"#],
-    ).unwrap();
-    old.execute(
-        "INSERT INTO task_step_events(id,task_id,run_id,step_id,state,reported_at)
-         VALUES(44,'z-task','old-run','build','done',4)",
-        [],
-    )
-    .unwrap();
-    drop(old);
-
-    for _ in 0..2 {
-        let mut store = Store::open(&path).unwrap();
-        let ResponseBody::TaskPlan { graph: Some(graph) } = store
-            .handle(&request(
-                "get-plan",
-                Operation::GetTaskPlan {
-                    id: "z-task".into(),
-                },
-            ))
-            .unwrap()
-        else {
-            panic!("expected the published plan");
-        };
-        assert_eq!(graph.workflow.run_id, "old-run");
         assert_eq!(
-            graph.states["build"],
-            crate::core::task_plan::StepState::Done
+            old.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            20
         );
-        let task = todo(&store.connection, "z-task").unwrap();
-        assert_eq!(task.latest_step_event_id, Some(44));
-        assert_eq!(task.sessions[0].id, "old-run");
+        drop(old);
+
+        for _ in 0..2 {
+            let mut store = Store::open(&path).expect("upgrade or reopen database");
+            let ResponseBody::TaskPlan { graph: Some(graph) } = store
+                .handle(&request(
+                    "get-plan",
+                    Operation::GetTaskPlan {
+                        id: "z-task".into(),
+                    },
+                ))
+                .unwrap()
+            else {
+                panic!("expected the published plan");
+            };
+            assert_eq!(graph.workflow.run_id, "old-run");
+            assert_eq!(
+                graph.states["build"],
+                crate::core::task_plan::StepState::Done
+            );
+            let task = todo(&store.connection, "z-task").unwrap();
+            assert_eq!(task.latest_step_event_id, Some(44));
+            assert_eq!(task.sessions[0].id, "old-run");
+            assert_eq!(
+                task.sessions[0].attention,
+                crate::core::execution::Attention::Finished
+            );
+            let saved_clock: i64 = store
+                .connection
+                .query_row(
+                    "SELECT attention_observed_at FROM executions WHERE id='old-run'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(saved_clock, clock.unwrap_or_default());
+            assert_eq!(
+                store
+                    .connection
+                    .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                    .unwrap(),
+                21
+            );
+        }
     }
 }
