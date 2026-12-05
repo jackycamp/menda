@@ -1,6 +1,8 @@
 //! Hide stopped tasks or purge their records and application-owned artifacts.
-use super::{cursor, task_artifacts, timestamp, todo};
+use super::todo;
 use crate::core::execution::{Execution, Phase};
+use crate::db::feed::cursor;
+use crate::db::store::{task_artifacts, timestamp};
 use crate::ipc::{Fault, ResponseBody, Todo};
 use rusqlite::{Transaction, params};
 use std::path::{Path, PathBuf};
@@ -107,7 +109,7 @@ fn record_deletion(
     Ok(())
 }
 
-pub(super) fn delete(
+pub(in crate::db) fn delete(
     transaction: &Transaction<'_>,
     database_id: &str,
     id: &str,
@@ -150,7 +152,7 @@ const PURGED_ROWS: &[&str] = &[
 ];
 
 // The deletion event has no task reference, so it outlives the purge and tells subscribers.
-pub(super) fn purge(
+pub(in crate::db) fn purge(
     transaction: &Transaction<'_>,
     database_id: &str,
     root: &Path,
@@ -172,7 +174,7 @@ pub(super) fn purge(
 
 const TOMBSTONE_PREFIX: &str = ".purged-";
 
-pub(super) struct Tombstone {
+pub(in crate::db) struct Tombstone {
     original: PathBuf,
     moved: PathBuf,
     committed: bool,
@@ -199,7 +201,7 @@ impl Tombstone {
         }
     }
 
-    pub(super) fn discard(mut self) {
+    pub(in crate::db) fn discard(mut self) {
         self.committed = true;
         remove_tombstone(&self.moved);
     }
@@ -236,7 +238,7 @@ fn tombstone_task(name: &str) -> Option<&str> {
 }
 
 // A crash between rename and commit leaves a tombstone for a live task, so check the database first.
-pub(super) fn sweep_purged(connection: &rusqlite::Connection, root: &Path) {
+pub(in crate::db) fn sweep_purged(connection: &rusqlite::Connection, root: &Path) {
     let Ok(entries) = std::fs::read_dir(root.join("artifacts")) else {
         return;
     };
@@ -279,5 +281,4 @@ pub(super) fn sweep_purged(connection: &rusqlite::Connection, root: &Path) {
 }
 
 #[cfg(test)]
-#[path = "deletion_tests.rs"]
 mod tests;

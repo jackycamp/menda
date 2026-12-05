@@ -10,7 +10,7 @@ use super::todo;
 
 const PAGE_SIZE: u16 = 8;
 
-pub(super) fn append(
+pub(in crate::db) fn append(
     transaction: &Transaction<'_>,
     run: &Execution,
     plan: &Plan,
@@ -23,7 +23,7 @@ pub(super) fn append(
     Ok(transaction.last_insert_rowid())
 }
 
-pub(super) fn page(
+pub(in crate::db) fn page(
     connection: &Connection,
     task_id: &str,
     before: Option<i64>,
@@ -60,7 +60,7 @@ const SELECT_WORKFLOW: &str = "SELECT id,run_id,reported_at,plan,
     (SELECT count(*) FROM task_workflows prior WHERE prior.task_id=?1 AND prior.id<=task_workflows.id)
     FROM task_workflows WHERE task_id=?1";
 
-pub(super) fn graph(connection: &Connection, id: &str) -> Result<ResponseBody, Fault> {
+pub(in crate::db) fn graph(connection: &Connection, id: &str) -> Result<ResponseBody, Fault> {
     use crate::core::task_plan::Graph;
     use rusqlite::OptionalExtension;
     let _ = todo(connection, id)?;

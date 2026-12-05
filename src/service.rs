@@ -12,10 +12,10 @@ use tokio::sync::{Semaphore, broadcast, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use crate::db::Database;
 use crate::ipc::protocol::MAX_REQUEST;
 use crate::ipc::{Fault, Operation, Request, Response, ResponseBody, read_frame, write_response};
 use crate::paths::AppPaths;
-use crate::storage::Database;
 
 /// Caps per-connection input buffers, database waiters, and subscriber tasks.
 const MAX_CLIENTS: usize = 64;

@@ -10,7 +10,7 @@ use super::todo;
 
 const PAGE_SIZE: u16 = 8;
 
-pub(super) fn append(
+pub(in crate::db) fn append(
     transaction: &Transaction<'_>,
     run: &Execution,
     output: &Output,
@@ -28,7 +28,7 @@ pub(super) fn append(
     Ok(transaction.last_insert_rowid())
 }
 
-pub(super) fn page(
+pub(in crate::db) fn page(
     connection: &Connection,
     task_id: &str,
     before: Option<i64>,
@@ -51,7 +51,7 @@ pub(super) fn page(
     Ok(ResponseBody::TaskOutputs { outputs, next })
 }
 
-pub(super) fn get(
+pub(in crate::db) fn get(
     connection: &Connection,
     task_id: &str,
     output_id: i64,

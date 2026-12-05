@@ -1,6 +1,11 @@
 //! Serialized SQLite work, isolated from the async socket runtime.
 
+mod feed;
+mod layout;
+mod migrations;
+mod sessions;
 mod store;
+mod tasks;
 
 use std::path::PathBuf;
 

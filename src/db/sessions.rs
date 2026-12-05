@@ -1,8 +1,10 @@
 //! Saved session records, history pages, attention, and the restart fence for retired runs.
-#[path = "interactive.rs"]
 pub(super) mod interactive;
+mod workspace;
 
-use super::{Store, read_project, record_change, task_workspace, timestamp, todo};
+use super::feed::record_change;
+use super::store::{Store, timestamp};
+use super::tasks::{read_project, todo};
 use crate::core::execution::{Execution, Phase};
 use crate::core::models::TodoStatus;
 use crate::ipc::{Change, Fault, ResponseBody};

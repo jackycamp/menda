@@ -5,6 +5,7 @@ use crate::core::{
     layout::{Placement, Target},
     workspace::Identity,
 };
+use crate::db::migrations::SCHEMA_VERSION;
 
 #[test]
 fn new_tasks_get_distinct_hex_positions_without_cartesian_allocation() {
@@ -98,18 +99,18 @@ fn populated_schema_twelve(path: &Path, repo_path: &str) -> (Connection, Identit
         .pragma_update(None, "foreign_keys", "OFF")
         .expect("allow historical table replacements");
     for sql in [
-        include_str!("migrations/001_initial_schema.sql"),
-        include_str!("migrations/002_registration_planning_and_events.sql"),
-        include_str!("migrations/003_task_soft_deletion.sql"),
-        include_str!("migrations/004_workflow_and_attempts.sql"),
-        include_str!("migrations/005_managed_workspaces.sql"),
-        include_str!("migrations/006_executions_and_cancellation.sql"),
-        include_str!("migrations/007_checkout_identity.sql"),
-        include_str!("migrations/008_review_snapshots.sql"),
-        include_str!("migrations/009_execution_history.sql"),
-        include_str!("migrations/010_map_positions.sql"),
-        include_str!("migrations/011_main_sessions.sql"),
-        include_str!("migrations/012_hex_coordinates.sql"),
+        include_str!("../migrations/001_initial_schema.sql"),
+        include_str!("../migrations/002_registration_planning_and_events.sql"),
+        include_str!("../migrations/003_task_soft_deletion.sql"),
+        include_str!("../migrations/004_workflow_and_attempts.sql"),
+        include_str!("../migrations/005_managed_workspaces.sql"),
+        include_str!("../migrations/006_executions_and_cancellation.sql"),
+        include_str!("../migrations/007_checkout_identity.sql"),
+        include_str!("../migrations/008_review_snapshots.sql"),
+        include_str!("../migrations/009_execution_history.sql"),
+        include_str!("../migrations/010_map_positions.sql"),
+        include_str!("../migrations/011_main_sessions.sql"),
+        include_str!("../migrations/012_hex_coordinates.sql"),
     ] {
         connection.execute_batch(sql).expect("historical schema");
     }
@@ -155,7 +156,7 @@ fn assert_current_task_schema(connection: &Connection) {
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .expect("current schema version"),
-        super::SCHEMA_VERSION
+        SCHEMA_VERSION
     );
     let mut tables = connection
         .prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('todos','tasks')")
@@ -317,7 +318,7 @@ fn schema_thirteen_upgrade_preserves_tasks_positions_executions_and_main_session
         .expect("schema thirteen transaction");
     migration
         .execute_batch(include_str!(
-            "migrations/013_allow_blank_task_objectives.sql"
+            "../migrations/013_allow_blank_task_objectives.sql"
         ))
         .expect("build populated schema thirteen");
     migration.commit().expect("commit schema thirteen");
@@ -581,13 +582,13 @@ fn published_schema_nineteen(path: &Path, repo_path: &str) -> Connection {
         .pragma_update(None, "foreign_keys", "OFF")
         .unwrap();
     for migration in [
-        include_str!("migrations/013_allow_blank_task_objectives.sql"),
-        include_str!("migrations/014_rename_todos_to_tasks.sql"),
-        include_str!("migrations/015_task_status_report.sql"),
-        include_str!("migrations/016_task_outputs.sql"),
-        include_str!("migrations/017_task_workflows.sql"),
-        include_str!("migrations/018_interactive_sessions.sql"),
-        include_str!("migrations/019_session_attention.sql"),
+        include_str!("../migrations/013_allow_blank_task_objectives.sql"),
+        include_str!("../migrations/014_rename_todos_to_tasks.sql"),
+        include_str!("../migrations/015_task_status_report.sql"),
+        include_str!("../migrations/016_task_outputs.sql"),
+        include_str!("../migrations/017_task_workflows.sql"),
+        include_str!("../migrations/018_interactive_sessions.sql"),
+        include_str!("../migrations/019_session_attention.sql"),
     ] {
         connection.execute_batch(migration).unwrap();
     }
@@ -659,7 +660,7 @@ fn published_schema_twenty_keeps_plan_step_progress_when_session_status_is_added
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("db");
     let old = published_schema_nineteen(&path, &draft(directory.path()).repo_path);
-    old.execute_batch(include_str!("migrations/020_task_step_events.sql"))
+    old.execute_batch(include_str!("../migrations/020_task_step_events.sql"))
         .unwrap();
     old.execute(
         "INSERT INTO task_workflows(task_id,run_id,reported_at,plan) VALUES('z-task','old-run',3,?1)",

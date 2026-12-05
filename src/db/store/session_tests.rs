@@ -1,6 +1,7 @@
 //! Restart fencing for runs that earlier daemon versions recorded and left active.
 use super::*;
 use crate::core::execution::Phase;
+use crate::ipc::{Todo, protocol::TodoStatus};
 use std::fs;
 use std::process::Command;
 
@@ -313,7 +314,7 @@ fn only_a_confirmed_stopped_legacy_session_offers_resume() {
     };
     assert_eq!(session_id.as_deref(), Some("legacy-session"));
     assert_eq!(command, std::path::Path::new("/retired/provider"));
-    let child = execution::load(&store.connection, &execution_id).expect("resumed session");
+    let child = sessions::load(&store.connection, &execution_id).expect("resumed session");
     assert_eq!(child.parent_execution_id.as_deref(), Some(stopped.as_str()));
 
     let (_root, mut store, task) = fixture();

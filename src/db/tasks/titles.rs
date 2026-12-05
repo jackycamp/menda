@@ -2,10 +2,12 @@
 
 use rusqlite::{Transaction, params};
 
-use super::{read_project, record_change, timestamp, todo};
+use super::{read_project, todo};
+use crate::db::feed::record_change;
+use crate::db::store::timestamp;
 use crate::ipc::{Change, Fault, ResponseBody};
 
-pub(super) fn rename(
+pub(in crate::db) fn rename(
     transaction: &Transaction<'_>,
     database_id: &str,
     id: &str,

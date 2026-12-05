@@ -2,15 +2,17 @@
 
 use rusqlite::{Transaction, params};
 
-use super::execution::set_attention;
-use super::{read_project, record_change, timestamp, todo};
+use super::{read_project, todo};
 use crate::core::execution::{Attention, Execution};
 use crate::core::task_report::{Report, SavedStatus, Status, StepReport, WorkflowReport};
+use crate::db::feed::record_change;
+use crate::db::sessions::set_attention;
+use crate::db::store::timestamp;
 use crate::ipc::{Change, Fault, ResponseBody};
 
 /// Save one report from a registered interactive session and publish the changed task.
 /// The caller gets `run` from `interactive::registered`.
-pub(super) fn record(
+pub(in crate::db) fn record(
     transaction: &Transaction,
     database: &str,
     run: &Execution,
@@ -39,8 +41,7 @@ pub(super) fn record(
             "TaskStatusReported"
         }
         Report::Output(output) => {
-            task.latest_output_id =
-                Some(super::task_outputs::append(transaction, run, &output, now)?);
+            task.latest_output_id = Some(super::outputs::append(transaction, run, &output, now)?);
             "TaskOutputReported"
         }
         Report::Step(StepReport::Step { id, state }) => {
@@ -49,8 +50,7 @@ pub(super) fn record(
             "TaskStepReported"
         }
         Report::Workflow(WorkflowReport::SetWorkflow(plan)) => {
-            task.latest_workflow_id =
-                Some(super::task_workflows::append(transaction, run, &plan, now)?);
+            task.latest_workflow_id = Some(super::plans::append(transaction, run, &plan, now)?);
             "TaskWorkflowReported"
         }
     };

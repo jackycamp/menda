@@ -1,5 +1,7 @@
 use super::*;
+use crate::ipc::Cursor;
 use crate::ipc::VERSION;
+use crate::ipc::protocol::EVENT_BATCH;
 
 pub(super) fn draft(directory: &std::path::Path) -> TodoDraft {
     let repo = directory.join("repo");
@@ -448,7 +450,7 @@ fn schema_one_upgrade_preserves_records_events_and_deduplication() {
     drop(crate::paths::private_file(&path).expect("private fixture database"));
     let connection = Connection::open(&path).expect("schema one fixture");
     connection
-        .execute_batch(include_str!("migrations/001_initial_schema.sql"))
+        .execute_batch(include_str!("../migrations/001_initial_schema.sql"))
         .expect("old schema");
     connection
         .execute(

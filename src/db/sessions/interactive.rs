@@ -1,11 +1,11 @@
 //! Interactive executions are owned by a desktop PTY. The local service only observes their lifetime.
-use super::{load, persist, task_workspace, timestamp, todo};
+use super::{load, persist, timestamp, todo, workspace};
 use crate::core::execution::{Execution, Kind, Lead, Phase, ProcessIdentity, Spec};
 use crate::core::settings::Provider;
 use crate::ipc::{Fault, ResponseBody};
 use rusqlite::{Transaction, params};
 
-pub(in crate::storage::store) fn start(
+pub(in crate::db) fn start(
     tx: &Transaction,
     database: &str,
     config: &crate::config::Config,
@@ -29,7 +29,7 @@ pub(in crate::storage::store) fn start(
         let id = lead
             .session_id
             .ok_or_else(|| Fault::new("session", "Missing provider session ID."))?;
-        task_workspace::verify(&lead.workspace)?;
+        workspace::verify(&lead.workspace)?;
         (
             lead.provider,
             lead.workspace,
@@ -39,7 +39,7 @@ pub(in crate::storage::store) fn start(
     } else {
         (
             provider,
-            task_workspace::resolve(tx, &task.project_id)?,
+            workspace::resolve(tx, &task.project_id)?,
             config.agent_command(provider).to_path_buf(),
             None,
         )
@@ -97,10 +97,7 @@ fn active(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
 }
 /// Return an active interactive session whose terminal process the desktop has registered.
 /// Reports and provider signals use this gate.
-pub(in crate::storage::store) fn registered(
-    tx: &Transaction,
-    id: &str,
-) -> Result<Execution, Fault> {
+pub(in crate::db) fn registered(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
     let run = active(tx, id)?;
     if run.phase == Phase::LaunchIntended {
         return Err(Fault::new(
@@ -111,7 +108,7 @@ pub(in crate::storage::store) fn registered(
     Ok(run)
 }
 
-pub(in crate::storage::store) fn started(
+pub(in crate::db) fn started(
     tx: &Transaction,
     db: &str,
     id: &str,
@@ -143,7 +140,7 @@ pub(in crate::storage::store) fn started(
         "InteractiveStarted",
     )
 }
-pub(in crate::storage::store) fn exited(
+pub(in crate::db) fn exited(
     tx: &Transaction,
     db: &str,
     id: &str,
@@ -177,7 +174,7 @@ pub(in crate::storage::store) fn exited(
         "InteractiveExited",
     )
 }
-pub(in crate::storage::store) fn reconcile(store: &mut super::Store) -> Result<bool, Fault> {
+pub(in crate::db) fn reconcile(store: &mut super::Store) -> Result<bool, Fault> {
     let tx = store.connection.transaction()?;
     let mut query = tx
         .prepare("SELECT record,owner_pid FROM executions WHERE kind='interactive' AND active=1")?;
@@ -223,7 +220,7 @@ pub(in crate::storage::store) fn reconcile(store: &mut super::Store) -> Result<b
     Ok(changed)
 }
 
-pub(in crate::storage::store) fn attention(
+pub(in crate::db) fn attention(
     tx: &Transaction,
     db: &str,
     id: &str,
