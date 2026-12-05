@@ -11,7 +11,7 @@ use crate::db::rows::read_json;
 
 const PAGE_SIZE: u16 = 8;
 
-pub(in crate::db) fn append(
+pub(super) fn append(
     transaction: &Transaction<'_>,
     run: &Execution,
     output: &Output,
@@ -24,7 +24,7 @@ pub(in crate::db) fn append(
     Ok(transaction.last_insert_rowid())
 }
 
-pub(in crate::db) fn page(
+pub(crate) fn page(
     connection: &Connection,
     task_id: &str,
     before: Option<i64>,
@@ -47,7 +47,7 @@ pub(in crate::db) fn page(
     Ok(ResponseBody::TaskOutputs { outputs, next })
 }
 
-pub(in crate::db) fn get(
+pub(crate) fn get(
     connection: &Connection,
     task_id: &str,
     output_id: i64,

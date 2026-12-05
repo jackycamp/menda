@@ -99,7 +99,7 @@ pub(crate) struct SessionStatus {
     #[serde(default)]
     pub(crate) resumable: bool,
     pub(crate) id: String,
-    pub(crate) kind: Kind,
+    kind: Kind,
     pub(crate) provider: super::settings::Provider,
     pub(crate) attention: Attention,
     pub(crate) active: bool,

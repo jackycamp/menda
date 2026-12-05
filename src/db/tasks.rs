@@ -43,7 +43,7 @@ pub(super) fn register_project(
     })
 }
 
-pub(super) fn project(
+fn project(
     transaction: &Transaction<'_>,
     repo_path: &str,
     name: Option<&str>,

@@ -7,7 +7,7 @@ use crate::db::clock::timestamp;
 use crate::db::feed::record_change;
 use crate::ipc::{Change, Fault, ResponseBody};
 
-pub(in crate::db) fn rename(
+pub(crate) fn rename(
     transaction: &Transaction<'_>,
     database_id: &str,
     id: &str,

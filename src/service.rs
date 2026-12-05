@@ -23,7 +23,7 @@ const MAX_CLIENTS: usize = 64;
 const NOTIFICATION_QUEUE: usize = 16;
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(3);
 
-pub(crate) struct LocalService {
+pub(super) struct LocalService {
     shutdown: oneshot::Sender<()>,
     pause_liveness: Option<oneshot::Sender<mpsc::SyncSender<()>>>,
     thread: JoinHandle<Result<()>>,
@@ -31,7 +31,7 @@ pub(crate) struct LocalService {
 
 impl LocalService {
     /// Return only when the socket and database can accept requests.
-    pub(crate) fn start(paths: AppPaths) -> Result<Self> {
+    pub(super) fn start(paths: AppPaths) -> Result<Self> {
         let (ready, startup) = mpsc::sync_channel(1);
         let (shutdown, stop) = oneshot::channel();
         let (pause_liveness, pause) = oneshot::channel();
@@ -55,7 +55,7 @@ impl LocalService {
     }
 
     /// Finish an in-flight liveness check and prevent new checks. Keep IPC open.
-    pub(crate) fn quiesce_liveness(&mut self) -> Result<()> {
+    pub(super) fn quiesce_liveness(&mut self) -> Result<()> {
         if let Some(pause) = self.pause_liveness.take() {
             let (ready, paused) = mpsc::sync_channel(1);
             pause.send(ready).map_err(|_| {
@@ -69,7 +69,7 @@ impl LocalService {
     }
 
     /// Disconnect clients and finish queued database work before releasing the lock.
-    pub(crate) fn stop(self) -> Result<()> {
+    pub(super) fn stop(self) -> Result<()> {
         drop(self.shutdown);
         join_service(self.thread)
     }

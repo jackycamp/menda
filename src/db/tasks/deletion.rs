@@ -120,7 +120,7 @@ fn record_deletion(
     Ok(())
 }
 
-pub(in crate::db) fn delete(
+pub(crate) fn delete(
     transaction: &Transaction<'_>,
     database_id: &str,
     id: &str,
@@ -163,7 +163,7 @@ const PURGED_ROWS: &[&str] = &[
 ];
 
 // The deletion event has no task reference, so it outlives the purge and tells subscribers.
-pub(in crate::db) fn purge(
+pub(crate) fn purge(
     transaction: &Transaction<'_>,
     database_id: &str,
     root: &Path,
@@ -185,7 +185,7 @@ pub(in crate::db) fn purge(
 
 const TOMBSTONE_PREFIX: &str = ".purged-";
 
-pub(in crate::db) struct Tombstone {
+pub(crate) struct Tombstone {
     original: PathBuf,
     moved: PathBuf,
     committed: bool,
@@ -212,7 +212,7 @@ impl Tombstone {
         }
     }
 
-    pub(in crate::db) fn discard(mut self) {
+    pub(crate) fn discard(mut self) {
         self.committed = true;
         remove_tombstone(&self.moved);
     }
@@ -249,7 +249,7 @@ fn tombstone_task(name: &str) -> Option<&str> {
 }
 
 // A crash between rename and commit leaves a tombstone for a live task, so check the database first.
-pub(in crate::db) fn sweep_purged(connection: &rusqlite::Connection, root: &Path) {
+pub(crate) fn sweep_purged(connection: &rusqlite::Connection, root: &Path) {
     let Ok(entries) = std::fs::read_dir(root.join("artifacts")) else {
         return;
     };

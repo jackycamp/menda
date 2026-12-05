@@ -17,7 +17,7 @@ pub(crate) enum Output {
 }
 
 impl Output {
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         let value = match self {
             Self::Branch { name } => name,
             Self::Pr { url } => {

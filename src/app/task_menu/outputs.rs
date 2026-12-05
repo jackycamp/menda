@@ -37,14 +37,14 @@ struct Page {
 type Load = (PageKey, mpsc::Receiver<Result<Page>>);
 
 pub(super) struct Results {
-    pub task_id: String,
+    pub(super) task_id: String,
     before: Option<i64>,
     pending: Option<Load>,
     received: Option<(PageKey, Result<Page>)>,
 }
 
 impl Results {
-    pub fn new(task_id: String) -> Self {
+    pub(super) fn new(task_id: String) -> Self {
         Self {
             task_id,
             before: None,
@@ -53,7 +53,13 @@ impl Results {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, latest: i64, paths: &AppPaths, terminals: &mut Sessions) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        latest: i64,
+        paths: &AppPaths,
+        terminals: &mut Sessions,
+    ) {
         if let Some((key, receiver)) = &self.pending {
             let response = match receiver.try_recv() {
                 Ok(result) => Some(result),

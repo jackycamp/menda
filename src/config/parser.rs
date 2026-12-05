@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow};
 
 use super::{Config, Provider};
 
-pub(super) fn tokenize(line: &str) -> Result<Vec<String>, String> {
+fn tokenize(line: &str) -> Result<Vec<String>, String> {
     let mut chars = line.trim_matches([' ', '\t']).chars().peekable();
     let mut tokens = Vec::new();
     if chars.peek() == Some(&'#') {
@@ -52,7 +52,7 @@ pub(super) fn tokenize(line: &str) -> Result<Vec<String>, String> {
     Ok(tokens)
 }
 
-pub(crate) fn parse(path: &Path, text: &str) -> Result<Config> {
+pub(super) fn parse(path: &Path, text: &str) -> Result<Config> {
     let directory = path.parent().unwrap_or(Path::new("."));
     let mut config = Config::default();
     for (index, line) in text.lines().enumerate() {

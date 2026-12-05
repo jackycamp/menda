@@ -17,10 +17,10 @@ use super::map::{Status, World};
 use super::task_menu;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Activity {
-    pub kind: Status,
-    pub detail: Option<String>,
-    pub run: RunAppearance,
+pub(crate) struct Activity {
+    pub(super) kind: Status,
+    pub(super) detail: Option<String>,
+    pub(super) run: RunAppearance,
 }
 
 /// The execution state that drives the map, separate from the reported task status.
@@ -32,7 +32,7 @@ pub(super) enum RunAppearance {
 }
 
 impl Activity {
-    pub fn saved(task: &Task) -> Self {
+    pub(super) fn saved(task: &Task) -> Self {
         let mut activity = Self::saved_status(task);
         if task.has_started_run {
             activity.run = RunAppearance::Started;
@@ -75,7 +75,7 @@ impl Activity {
         }
     }
 
-    pub fn new(kind: Status, detail: Option<String>) -> Self {
+    pub(super) fn new(kind: Status, detail: Option<String>) -> Self {
         Self {
             kind,
             detail,
@@ -121,7 +121,7 @@ impl Feed {
         }
     }
 
-    pub fn start(paths: AppPaths, ctx: egui::Context) -> Result<Self> {
+    pub(super) fn start(paths: AppPaths, ctx: egui::Context) -> Result<Self> {
         let (send, updates) = watch::channel(None);
         let runtime = super::runtime()?;
         std::thread::Builder::new()
@@ -133,11 +133,11 @@ impl Feed {
         })
     }
 
-    pub fn note_task_creation(&mut self, id: String, cursor: Cursor) {
+    pub(super) fn note_task_creation(&mut self, id: String, cursor: Cursor) {
         self.pending_creates.insert(id, cursor);
     }
 
-    pub fn run_state(&self, id: &str) -> Option<task_menu::State> {
+    pub(super) fn run_state(&self, id: &str) -> Option<task_menu::State> {
         self.updates
             .borrow()
             .as_ref()?
@@ -146,7 +146,7 @@ impl Feed {
             .map(|state| state.run.clone())
     }
 
-    pub fn rename_source(&self, id: &str) -> Option<(i64, String)> {
+    pub(super) fn rename_source(&self, id: &str) -> Option<(i64, String)> {
         self.updates
             .borrow()
             .as_ref()?
@@ -155,7 +155,7 @@ impl Feed {
             .map(|state| (state.run.revision, state.title.clone()))
     }
 
-    pub fn sync(&mut self, world: &mut World) -> bool {
+    pub(super) fn sync(&mut self, world: &mut World) -> bool {
         let refresh =
             self.updates.has_changed().unwrap_or(false) || !self.pending_creates.is_empty();
         if refresh && let Some(statuses) = self.updates.borrow_and_update().as_ref() {

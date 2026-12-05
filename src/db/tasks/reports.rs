@@ -13,7 +13,7 @@ use crate::ipc::{Change, Fault, ResponseBody};
 
 /// Save one report from a registered interactive session and publish the changed task.
 /// The caller gets `run` from `interactive::registered`.
-pub(in crate::db) fn record(
+pub(crate) fn record(
     transaction: &Transaction,
     database: &str,
     run: &Execution,

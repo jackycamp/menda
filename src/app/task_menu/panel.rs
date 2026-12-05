@@ -15,7 +15,7 @@ struct TaskMenuFit {
     user_height: bool,
 }
 
-pub(in crate::app) fn show(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
+pub(crate) fn show(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
     let id = task_menu_id();
     let fit_id = id.with("fit");
     let screen = ctx.screen_rect();
@@ -87,6 +87,6 @@ fn height_edge_dragged(ctx: &Context, layer: egui::LayerId) -> bool {
     .any(|side| ctx.is_being_dragged(edge.with(side)))
 }
 
-pub(in crate::app) fn task_menu_id() -> egui::Id {
+pub(crate) fn task_menu_id() -> egui::Id {
     egui::Id::new("task-menu")
 }

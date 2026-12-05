@@ -34,3 +34,4 @@ clap = { version = "4", features = ["derive"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+unreachable_pub = "warn"

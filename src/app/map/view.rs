@@ -13,8 +13,8 @@ const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
 /// A native map, its camera, and its selection.
 pub struct Map {
-    pub(in crate::app) world: World,
-    pub(in crate::app) selected: Option<HexCell>,
+    pub(crate) world: World,
+    pub(crate) selected: Option<HexCell>,
     camera: Camera,
 }
 
@@ -39,7 +39,7 @@ impl Map {
         Ok(Self::from_world(World::from_territories(territories)?))
     }
 
-    pub(in crate::app) fn from_world(world: World) -> Self {
+    pub(crate) fn from_world(world: World) -> Self {
         Self {
             camera: Camera::new(&world),
             world,
@@ -47,7 +47,7 @@ impl Map {
         }
     }
 
-    pub(in crate::app) fn draw_canvas(
+    pub(crate) fn draw_canvas(
         &mut self,
         ctx: &Context,
         animation_time: Option<f64>,
@@ -61,11 +61,11 @@ impl Map {
             .inner
     }
 
-    pub(in crate::app) fn viewpoint(&self) -> (egui::Vec2, f32) {
+    pub(crate) fn viewpoint(&self) -> (egui::Vec2, f32) {
         self.camera.viewpoint()
     }
 
-    pub(in crate::app) fn recenter(&mut self, center: egui::Vec2) {
+    pub(crate) fn recenter(&mut self, center: egui::Vec2) {
         self.camera.recenter(center);
     }
 
@@ -77,7 +77,7 @@ impl Map {
         }
     }
 
-    pub(in crate::app) fn selection(&self, cell: HexCell) -> Selection<'_> {
+    pub(crate) fn selection(&self, cell: HexCell) -> Selection<'_> {
         let tile = self.world.tiles.get(&cell);
         let owner = tile
             .map(|tile| tile.project)
@@ -95,7 +95,7 @@ impl Map {
         }
     }
 
-    pub(in crate::app) fn selected_task_id(&self) -> Option<&str> {
+    pub(crate) fn selected_task_id(&self) -> Option<&str> {
         let Selection::Task(_, task) = self.selection(self.selected?) else {
             return None;
         };
@@ -103,7 +103,7 @@ impl Map {
     }
 }
 
-pub(in crate::app) enum Selection<'a> {
+pub(crate) enum Selection<'a> {
     Empty(HexCell),
     Territory {
         project: &'a Territory,
@@ -113,17 +113,13 @@ pub(in crate::app) enum Selection<'a> {
 }
 
 impl Selection<'_> {
-    pub(in crate::app) fn show(&self, ui: &mut Ui) {
+    pub(crate) fn show(&self, ui: &mut Ui) {
         self.show_with_task_name(ui, |ui, name| {
             ui.heading(name);
         });
     }
 
-    pub(in crate::app) fn show_with_task_name(
-        &self,
-        ui: &mut Ui,
-        show_name: impl FnOnce(&mut Ui, &str),
-    ) {
+    pub(crate) fn show_with_task_name(&self, ui: &mut Ui, show_name: impl FnOnce(&mut Ui, &str)) {
         match self {
             Self::Empty((q, r)) => {
                 ui.heading("Empty hex");

@@ -7,9 +7,9 @@ use eframe::egui::{
 
 const SIZE: f32 = 30.0;
 const RADIUS: f32 = 14.0;
-pub(in crate::app) const SELECTED_FILL: Color32 = Color32::from_gray(78);
+pub(super) const SELECTED_FILL: Color32 = Color32::from_gray(78);
 
-pub(in crate::app) fn hex_button(ui: &mut Ui, icon: &str, hover: &str, selected: bool) -> Response {
+pub(super) fn hex_button(ui: &mut Ui, icon: &str, hover: &str, selected: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, selected, hover));

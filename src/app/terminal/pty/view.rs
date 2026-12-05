@@ -19,20 +19,20 @@ const ANSI: [u32; 16] = [
 ];
 
 impl Terminal {
-    pub fn release_focus(&self, ctx: &egui::Context) {
+    pub(crate) fn release_focus(&self, ctx: &egui::Context) {
         if let Some(id) = self.input_id {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
     }
 
-    pub fn has_keyboard_focus(&self, ctx: &egui::Context) -> bool {
+    pub(crate) fn has_keyboard_focus(&self, ctx: &egui::Context) -> bool {
         !self.ended
             && self
                 .input_id
                 .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
     }
 
-    pub fn show(&mut self, ui: &mut Ui, take_focus: bool) {
+    pub(crate) fn show(&mut self, ui: &mut Ui, take_focus: bool) {
         let font = FontId::monospace(13.0);
         let step = ui.fonts(|fonts| {
             vec2(

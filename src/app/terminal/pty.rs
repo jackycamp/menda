@@ -79,7 +79,7 @@ impl From<Size> for WindowSize {
     }
 }
 
-pub(in crate::app) struct Terminal {
+pub(crate) struct Terminal {
     grid: Arc<FairMutex<Term<Listener>>>,
     io: Option<Io>,
     events: mpsc::Receiver<event::Event>,
@@ -93,15 +93,10 @@ pub(in crate::app) struct Terminal {
 
 impl Terminal {
     #[cfg(test)]
-    pub fn start(
-        ctx: &egui::Context,
-        program: String,
-        args: Vec<String>,
-        cwd: &Path,
-    ) -> Result<Self> {
+    fn start(ctx: &egui::Context, program: String, args: Vec<String>, cwd: &Path) -> Result<Self> {
         Self::start_tracked(ctx, program, args, cwd, None)
     }
-    pub fn start_tracked(
+    pub(crate) fn start_tracked(
         ctx: &egui::Context,
         program: String,
         args: Vec<String>,
@@ -167,7 +162,7 @@ impl Terminal {
         })
     }
 
-    pub fn update(&mut self) {
+    pub(super) fn update(&mut self) {
         let finished = self.io.as_ref().is_some_and(Io::finished);
         if finished {
             self.io.take();
@@ -204,11 +199,11 @@ impl Terminal {
         }
     }
 
-    pub fn ended(&self) -> bool {
+    pub(super) fn ended(&self) -> bool {
         self.ended
     }
 
-    pub fn exit_message(&self) -> String {
+    pub(super) fn exit_message(&self) -> String {
         self.exit_code.map_or_else(
             || "Agent exited".into(),
             |code| format!("Agent exited ({code})"),
@@ -216,7 +211,7 @@ impl Terminal {
     }
 
     #[cfg(test)]
-    pub fn test_text(&self) -> String {
+    pub(super) fn test_text(&self) -> String {
         let term = self.grid.lock();
         let mut text = String::new();
         for data in term.grid().display_iter() {

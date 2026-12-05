@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
-pub(in crate::app) struct ReportTicket {
+pub(crate) struct ReportTicket {
     errors: mpsc::SyncSender<anyhow::Error>,
     cancelled: Arc<AtomicBool>,
 }
@@ -27,13 +27,13 @@ impl ReportTicket {
 }
 
 /// Each pending launch and reporter holds a sender until it finishes writing.
-pub(in crate::app) struct ReportDrain {
+pub(crate) struct ReportDrain {
     ticket: ReportTicket,
     finished: mpsc::Receiver<anyhow::Error>,
 }
 
 impl ReportDrain {
-    pub(in crate::app) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (errors, finished) = mpsc::sync_channel(1);
         let ticket = ReportTicket {
             errors,
@@ -42,11 +42,11 @@ impl ReportDrain {
         Self { ticket, finished }
     }
 
-    pub(in crate::app) fn ticket(&self) -> ReportTicket {
+    pub(crate) fn ticket(&self) -> ReportTicket {
         self.ticket.clone()
     }
 
-    pub(in crate::app) fn finish(self) -> Result<()> {
+    pub(crate) fn finish(self) -> Result<()> {
         self.finish_within(SHUTDOWN_WAIT)
     }
 
@@ -77,7 +77,7 @@ impl ReportDrain {
     }
 }
 
-pub(in crate::app) struct Reporter {
+pub(super) struct Reporter {
     pending: Arc<Mutex<VecDeque<Operation>>>,
     wake: mpsc::SyncSender<()>,
 }
@@ -93,7 +93,7 @@ fn enqueue(queue: &mut VecDeque<Operation>, operation: Operation) {
     queue.push_back(operation);
 }
 impl Reporter {
-    pub(in crate::app) fn start(paths: AppPaths, ticket: ReportTicket) -> Result<Self> {
+    pub(super) fn start(paths: AppPaths, ticket: ReportTicket) -> Result<Self> {
         let (wake, rx) = mpsc::sync_channel(1);
         let pending = Arc::new(Mutex::new(VecDeque::new()));
         let queue = Arc::clone(&pending);
@@ -115,7 +115,7 @@ impl Reporter {
             })?;
         Ok(Self { pending, wake })
     }
-    pub(in crate::app) fn send(&self, operation: Operation) {
+    pub(super) fn send(&self, operation: Operation) {
         enqueue(
             &mut self.pending.lock().expect("terminal report queue"),
             operation,

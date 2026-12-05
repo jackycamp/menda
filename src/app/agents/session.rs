@@ -9,7 +9,7 @@ use crate::ipc::{Operation, ResponseBody, client};
 use crate::paths::AppPaths;
 
 impl InteractiveSession {
-    pub(in crate::app) fn start(
+    pub(crate) fn start(
         id: String,
         provider: Provider,
         paths: AppPaths,
@@ -18,7 +18,7 @@ impl InteractiveSession {
         Self::interactive(id, provider, None, paths, reports)
     }
     /// Resume a closed session. Menda uses the provider saved with that session.
-    pub(in crate::app) fn resume(
+    pub(crate) fn resume(
         id: String,
         execution_id: String,
         paths: AppPaths,
@@ -102,16 +102,16 @@ impl InteractiveSession {
     }
 }
 
-pub(in crate::app) struct InteractiveSession {
+pub(crate) struct InteractiveSession {
     settings: Option<tempfile::NamedTempFile>,
     paths: AppPaths,
     id: String,
-    pub(in crate::app) provider: Provider,
+    pub(crate) provider: Provider,
     reports: Reporter,
-    pub(in crate::app) exit_code: Option<i32>,
+    pub(crate) exit_code: Option<i32>,
 }
 impl InteractiveSession {
-    pub(in crate::app) fn environment(&self) -> Result<[(String, String); 2]> {
+    pub(crate) fn environment(&self) -> Result<[(String, String); 2]> {
         Ok([
             (
                 crate::core::task_report::EXECUTION_ID_ENV.into(),
@@ -128,7 +128,7 @@ impl InteractiveSession {
         ])
     }
 
-    pub(in crate::app) fn submitted(&self, observed_at: i64) {
+    pub(crate) fn submitted(&self, observed_at: i64) {
         self.reports.send(Operation::SessionEvent {
             provider_session_id: None,
             execution_id: self.id.clone(),
@@ -136,7 +136,7 @@ impl InteractiveSession {
             observed_at: Some(observed_at),
         });
     }
-    pub(in crate::app) fn started(&self, pid: u32) {
+    pub(crate) fn started(&self, pid: u32) {
         self.reports.send(Operation::InteractiveStarted {
             execution_id: self.id.clone(),
             pid,

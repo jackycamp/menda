@@ -29,7 +29,7 @@ pub(crate) fn reserve_owner<T: Copy + Eq>(
     adjacent.all(|owner| owner == first).then_some(first)
 }
 
-pub(crate) const MAX_COORDINATE: i32 = 1_000_000;
+const MAX_COORDINATE: i32 = 1_000_000;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

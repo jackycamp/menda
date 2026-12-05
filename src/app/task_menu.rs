@@ -20,15 +20,15 @@ use super::terminal::Sessions;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct State {
-    pub revision: i64,
-    pub latest_step_event_id: Option<i64>,
-    pub latest_workflow_id: Option<i64>,
-    pub sessions: Vec<crate::core::execution::SessionStatus>,
-    pub latest_output_id: Option<i64>,
+    pub(super) revision: i64,
+    latest_step_event_id: Option<i64>,
+    latest_workflow_id: Option<i64>,
+    pub(super) sessions: Vec<crate::core::execution::SessionStatus>,
+    latest_output_id: Option<i64>,
 }
 
 impl State {
-    pub fn saved(task: &Task) -> Self {
+    pub(super) fn saved(task: &Task) -> Self {
         Self {
             revision: task.revision,
             latest_step_event_id: task.latest_step_event_id,
@@ -93,7 +93,7 @@ pub(super) struct Menu {
 }
 
 impl Menu {
-    pub fn sync(&mut self) -> Option<String> {
+    pub(super) fn sync(&mut self) -> Option<String> {
         let command = self.command.as_ref()?;
         let reply = match command.reply.try_recv() {
             Ok(reply) => reply,
@@ -122,7 +122,7 @@ impl Menu {
         }
     }
 
-    pub fn deselect(&mut self) {
+    pub(super) fn deselect(&mut self) {
         self.reported = None;
         self.confirm_delete = None;
         self.tab = None;
@@ -152,7 +152,7 @@ impl Menu {
         chosen
     }
 
-    pub fn show(
+    pub(super) fn show(
         &mut self,
         ui: &mut Ui,
         task: (&str, &str),

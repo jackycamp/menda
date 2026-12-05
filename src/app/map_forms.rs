@@ -35,7 +35,7 @@ pub(super) enum Draft {
 }
 
 impl Draft {
-    pub fn project(cell: HexCell) -> Self {
+    pub(super) fn project(cell: HexCell) -> Self {
         Self::Project {
             cell,
             folder: String::new(),
@@ -43,7 +43,7 @@ impl Draft {
         }
     }
 
-    pub fn task(project_id: String, project_name: String, cell: HexCell) -> Self {
+    pub(super) fn task(project_id: String, project_name: String, cell: HexCell) -> Self {
         let default_title = task_title::generate(Uuid::new_v4());
         Self::Task {
             project_id,
@@ -54,7 +54,7 @@ impl Draft {
         }
     }
 
-    pub fn rename_task(id: String, expected_revision: i64, title: String) -> Self {
+    pub(super) fn rename_task(id: String, expected_revision: i64, title: String) -> Self {
         Self::RenameTask {
             id,
             expected_revision,
@@ -106,10 +106,10 @@ impl Draft {
 }
 
 pub(super) struct Created {
-    pub project: Project,
-    pub task: Option<Task>,
-    pub cell: HexCell,
-    pub cursor: Cursor,
+    pub(super) project: Project,
+    pub(super) task: Option<Task>,
+    pub(super) cell: HexCell,
+    pub(super) cursor: Cursor,
 }
 
 pub(super) enum Saved {
@@ -189,7 +189,7 @@ fn rename_row(ui: &mut Ui, title: &mut String, focus: bool) -> (bool, bool) {
 }
 
 pub(super) struct Form {
-    pub draft: Draft,
+    pub(super) draft: Draft,
     submission: Option<Request>,
     waiting: Option<mpsc::Receiver<Result<Saved>>>,
     error: Option<String>,
@@ -199,7 +199,7 @@ pub(super) struct Form {
 
 impl Form {
     #[cfg(test)]
-    pub fn test_save_state(&self) -> (bool, bool, Option<&str>) {
+    pub(super) fn test_save_state(&self) -> (bool, bool, Option<&str>) {
         (
             self.submission.is_some(),
             self.waiting.is_some(),
@@ -207,7 +207,7 @@ impl Form {
         )
     }
 
-    pub fn new(draft: Draft) -> Self {
+    pub(super) fn new(draft: Draft) -> Self {
         Self {
             draft,
             submission: None,
@@ -218,14 +218,14 @@ impl Form {
         }
     }
 
-    pub fn rename_id(&self) -> Option<&str> {
+    pub(super) fn rename_id(&self) -> Option<&str> {
         match &self.draft {
             Draft::RenameTask { id, .. } => Some(id),
             _ => None,
         }
     }
 
-    pub fn cancel_draft_name_edit(&mut self) -> bool {
+    pub(super) fn cancel_draft_name_edit(&mut self) -> bool {
         if let Draft::Task { title, .. } = &mut self.draft
             && let Some(previous) = self.name_before_edit.take()
         {
@@ -236,12 +236,12 @@ impl Form {
         false
     }
 
-    pub fn is_saving(&self) -> bool {
+    pub(super) fn is_saving(&self) -> bool {
         self.waiting.is_some()
     }
 
     /// Return true if the user cancels. Keep the target fixed while the form is open.
-    pub fn show(&mut self, ui: &mut Ui, paths: &AppPaths) -> bool {
+    pub(super) fn show(&mut self, ui: &mut Ui, paths: &AppPaths) -> bool {
         let focus = std::mem::take(&mut self.focus);
         let saving = self.is_saving();
         let mut rename_actions = None;
@@ -363,7 +363,7 @@ impl Form {
         }
     }
 
-    pub fn poll(&mut self) -> Option<Saved> {
+    pub(super) fn poll(&mut self) -> Option<Saved> {
         let result = match self.waiting.as_ref()?.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
@@ -380,7 +380,7 @@ impl Form {
     }
 }
 
-pub(super) async fn save(paths: &AppPaths, submission: &Request) -> Result<Saved> {
+async fn save(paths: &AppPaths, submission: &Request) -> Result<Saved> {
     let cell = match &submission.operation {
         Operation::RegisterProject {
             hex: Some(cell), ..

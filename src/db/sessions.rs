@@ -221,7 +221,7 @@ pub(super) fn set_attention(
 ) -> Result<(), Fault> {
     set_attention_at(tx, id, state, crate::core::execution::attention_time())
 }
-pub(super) fn set_attention_at(
+fn set_attention_at(
     tx: &Transaction,
     id: &str,
     state: crate::core::execution::Attention,

@@ -34,7 +34,7 @@ const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 
 const RUNNING_PULSE_PERIOD: f64 = 2.6;
 const SELECTED_PULSE_PERIOD: f64 = 3.2;
 
-pub(in crate::app) struct Camera {
+pub(super) struct Camera {
     center: Vec2,
     scale: f32,
     fit_on_open: bool,
@@ -43,7 +43,7 @@ pub(in crate::app) struct Camera {
 }
 
 impl Camera {
-    pub fn new(world: &World) -> Self {
+    pub(super) fn new(world: &World) -> Self {
         let center = world
             .projects
             .first()
@@ -117,7 +117,7 @@ impl Camera {
         });
     }
 
-    pub fn show(
+    pub(super) fn show(
         &mut self,
         ui: &mut Ui,
         world: &World,
@@ -539,7 +539,7 @@ fn paint_waiting_hand(painter: &Painter, center: Pos2, radius: f32) {
     );
 }
 
-pub(in crate::app) fn status_color(kind: Status) -> Color32 {
+pub(super) fn status_color(kind: Status) -> Color32 {
     match kind {
         Status::Running => Color32::from_rgb(128, 237, 161),
         Status::Waiting => Color32::from_rgb(255, 210, 92),

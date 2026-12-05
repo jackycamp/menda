@@ -6,7 +6,7 @@ use crate::db::clock::timestamp;
 use crate::ipc::{Fault, ResponseBody};
 use rusqlite::{Transaction, params};
 
-pub(in crate::db) fn start(
+pub(crate) fn start(
     tx: &Transaction,
     database: &str,
     config: &crate::config::Config,
@@ -98,7 +98,7 @@ fn active(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
 }
 /// Return an active interactive session whose terminal process the desktop has registered.
 /// Reports and provider signals use this gate.
-pub(in crate::db) fn registered(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
+pub(crate) fn registered(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
     let run = active(tx, id)?;
     if run.phase == Phase::LaunchIntended {
         return Err(Fault::new(
@@ -109,7 +109,7 @@ pub(in crate::db) fn registered(tx: &Transaction, id: &str) -> Result<Execution,
     Ok(run)
 }
 
-pub(in crate::db) fn started(
+pub(crate) fn started(
     tx: &Transaction,
     db: &str,
     id: &str,
@@ -141,7 +141,7 @@ pub(in crate::db) fn started(
         "InteractiveStarted",
     )
 }
-pub(in crate::db) fn exited(
+pub(crate) fn exited(
     tx: &Transaction,
     db: &str,
     id: &str,
@@ -175,7 +175,7 @@ pub(in crate::db) fn exited(
         "InteractiveExited",
     )
 }
-pub(in crate::db) fn reconcile(tx: &Transaction<'_>, database_id: &str) -> Result<bool, Fault> {
+pub(crate) fn reconcile(tx: &Transaction<'_>, database_id: &str) -> Result<bool, Fault> {
     let mut query = tx
         .prepare("SELECT record,owner_pid FROM executions WHERE kind='interactive' AND active=1")?;
     let records = query
@@ -219,7 +219,7 @@ pub(in crate::db) fn reconcile(tx: &Transaction<'_>, database_id: &str) -> Resul
     Ok(changed)
 }
 
-pub(in crate::db) fn attention(
+pub(crate) fn attention(
     tx: &Transaction,
     db: &str,
     id: &str,

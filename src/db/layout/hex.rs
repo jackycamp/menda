@@ -19,7 +19,7 @@ fn full() -> Fault {
 }
 
 /// The hex backfill runs before migration 14 renames the task table.
-pub(in crate::db) fn backfill_v12(tx: &Transaction<'_>) -> Result<(), Fault> {
+pub(crate) fn backfill_v12(tx: &Transaction<'_>) -> Result<(), Fault> {
     let mut projects = tx.prepare("SELECT id FROM projects ORDER BY rowid")?;
     let mut tasks = tx.prepare(
         "SELECT id FROM todos WHERE project_id=?1 AND deleted_at IS NULL ORDER BY rowid",
@@ -34,7 +34,7 @@ pub(in crate::db) fn backfill_v12(tx: &Transaction<'_>) -> Result<(), Fault> {
     Ok(())
 }
 
-pub(in crate::db) fn project(
+pub(crate) fn project(
     tx: &Transaction<'_>,
     id: &str,
     requested: Option<HexCell>,
@@ -89,7 +89,7 @@ fn place_project(
     set(tx, &target, candidate.ok_or_else(full)?)
 }
 
-pub(in crate::db) fn task(
+pub(crate) fn task(
     tx: &Transaction<'_>,
     id: &str,
     owner: &str,

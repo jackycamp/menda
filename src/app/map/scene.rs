@@ -81,27 +81,27 @@ pub struct SceneTask {
     pub detail: Option<String>,
 }
 
-pub(in crate::app) struct World {
-    pub projects: Vec<Territory>,
-    pub tasks: Vec<MapTask>,
-    pub tiles: HashMap<HexCell, Tile>,
-    pub reserves: HashMap<HexCell, usize>,
+pub(crate) struct World {
+    pub(crate) projects: Vec<Territory>,
+    pub(crate) tasks: Vec<MapTask>,
+    pub(crate) tiles: HashMap<HexCell, Tile>,
+    pub(crate) reserves: HashMap<HexCell, usize>,
 }
 
-pub(in crate::app) struct Territory {
-    pub id: Option<String>,
-    pub name: String,
-    pub anchor: HexCell,
-    pub color: usize,
+pub(crate) struct Territory {
+    pub(crate) id: Option<String>,
+    pub(crate) name: String,
+    pub(crate) anchor: HexCell,
+    pub(super) color: usize,
 }
 
-pub(in crate::app) struct MapTask {
-    pub id: Option<String>,
-    pub project: usize,
-    pub title: String,
-    pub objective: String,
-    pub workspace: PathBuf,
-    pub activity: Activity,
+pub(crate) struct MapTask {
+    pub(crate) id: Option<String>,
+    project: usize,
+    pub(crate) title: String,
+    pub(crate) objective: String,
+    pub(crate) workspace: PathBuf,
+    pub(crate) activity: Activity,
 }
 
 impl MapTask {
@@ -119,9 +119,9 @@ impl MapTask {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(in crate::app) struct Tile {
-    pub project: usize,
-    pub task: Option<usize>,
+pub(crate) struct Tile {
+    pub(crate) project: usize,
+    pub(crate) task: Option<usize>,
 }
 
 impl World {
@@ -170,7 +170,11 @@ impl World {
         Ok(world)
     }
 
-    pub fn saved(projects: Vec<Project>, todos: Vec<Task>, placements: &[Placement]) -> Self {
+    pub(crate) fn saved(
+        projects: Vec<Project>,
+        todos: Vec<Task>,
+        placements: &[Placement],
+    ) -> Self {
         let positions: HashMap<_, _> = placements
             .iter()
             .filter_map(|p| Some(((p.target.kind(), p.target.id()), p.hex?)))
@@ -195,7 +199,7 @@ impl World {
         world
     }
 
-    pub fn insert_saved(&mut self, project: Project, task: Option<Task>, cell: HexCell) {
+    pub(crate) fn insert_saved(&mut self, project: Project, task: Option<Task>, cell: HexCell) {
         if let Some(task) = task {
             let Some(index) = self
                 .projects
@@ -215,7 +219,7 @@ impl World {
     }
 
     /// Remove missing tasks, remap the remaining tile indices, and restore empty anchors.
-    pub fn sync_tasks(&mut self, mut keep: impl FnMut(&mut MapTask) -> bool) {
+    pub(crate) fn sync_tasks(&mut self, mut keep: impl FnMut(&mut MapTask) -> bool) {
         let mut indices = Vec::with_capacity(self.tasks.len());
         let mut next = 0;
         self.tasks.retain_mut(|task| {
