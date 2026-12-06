@@ -129,6 +129,10 @@ impl Map {
                 self.go_to(ctx, cursor::step(self.cursor.cell, direction), panel);
             }
             MapAction::Open => self.select(ctx, Some(self.cursor.cell)),
+            MapAction::Zoom(zoom) => {
+                let focus = (self.cursor.shown && on_screen).then_some(self.cursor.cell);
+                self.camera.zoom_step(zoom, focus);
+            }
         }
     }
 

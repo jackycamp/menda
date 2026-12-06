@@ -6,6 +6,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
 };
 
+use super::keys::Zoom;
 use super::scene::{Status, World};
 use super::{CORNERS, ROOT_3, TILT, basis};
 use crate::core::geom::{HexCell, neighbors};
@@ -16,6 +17,7 @@ const MIN_SCALE: f32 = 3.0;
 const GRID_SCALE: f32 = 12.0;
 const DEFAULT_SCALE: f32 = 60.0;
 const MAX_SCALE: f32 = 118.0;
+const ZOOM_STEP: f32 = 1.25;
 const PROJECT_COLORS: [Color32; 4] = [
     Color32::from_rgb(52, 88, 77),
     Color32::from_rgb(86, 68, 51),
@@ -134,6 +136,18 @@ impl Camera {
             clear.center()
         };
         self.center += (point - target) / self.scale;
+    }
+
+    pub(super) fn zoom_step(&mut self, zoom: Zoom, focus: Option<HexCell>) {
+        let Some(view) = self.view else {
+            return;
+        };
+        let pointer = focus.map_or(view.center(), |cell| self.center_of(view, cell));
+        let amount = match zoom {
+            Zoom::In => ZOOM_STEP,
+            Zoom::Out => ZOOM_STEP.recip(),
+        };
+        self.zoom(view, pointer, amount);
     }
 
     pub(super) fn viewpoint(&self) -> (Vec2, f32) {
@@ -758,6 +772,45 @@ mod tests {
             camera.center,
             Vec2::ZERO,
             "nothing moves before the first frame"
+        );
+    }
+
+    #[test]
+    fn zoom_steps_scale_by_a_quarter_around_the_focus() {
+        let mut camera = camera_over(VIEW);
+        let focus = camera.center_of(VIEW, (3, -1));
+        camera.zoom_step(Zoom::In, Some((3, -1)));
+        assert_eq!(camera.scale, 75.0);
+        assert_near(camera.center_of(VIEW, (3, -1)), focus);
+
+        camera.zoom_step(Zoom::Out, Some((3, -1)));
+        assert!((camera.scale - 60.0).abs() < 1e-3);
+        assert_near(camera.center_of(VIEW, (3, -1)), focus);
+
+        let mut camera = camera_over(VIEW);
+        camera.zoom_step(Zoom::Out, None);
+        assert_eq!(camera.scale, 48.0);
+        assert_near(camera.center_of(VIEW, (0, 0)), VIEW.center());
+        let spread = VIEW.center() + (focus - VIEW.center()) * 0.8;
+        assert_near(camera.center_of(VIEW, (3, -1)), spread);
+    }
+
+    #[test]
+    fn zoom_steps_stop_at_the_scale_limits() {
+        let mut camera = camera_over(VIEW);
+        for _ in 0..20 {
+            camera.zoom_step(Zoom::In, None);
+        }
+        assert_eq!(camera.scale, MAX_SCALE);
+        for _ in 0..40 {
+            camera.zoom_step(Zoom::Out, None);
+        }
+        assert_eq!(camera.scale, MIN_SCALE);
+        camera.view = None;
+        camera.zoom_step(Zoom::In, None);
+        assert_eq!(
+            camera.scale, MIN_SCALE,
+            "nothing changes before the first frame"
         );
     }
 

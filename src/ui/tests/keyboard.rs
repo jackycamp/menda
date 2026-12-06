@@ -4,8 +4,8 @@ use eframe::egui::{
 };
 
 use super::support::{
-    click, click_at, drag, escape, find_text_in, frame, map_fixture, press, task_menu_rect,
-    text_position,
+    click, click_at, drag, escape, find_text, find_text_in, frame, map_fixture, press,
+    task_menu_rect, text_position,
 };
 use crate::ui::map::forms::Draft;
 use crate::ui::map::{CURSOR, GOLD, HexCell};
@@ -134,6 +134,57 @@ fn enter_opens_the_cursor_hex_and_the_selection_follows_the_keys() {
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
     assert_eq!(shown_cursor(&app), Some((2, -1)));
     assert_eq!(app.map.selected, None, "a closed panel stays closed");
+}
+
+#[test]
+fn zoom_keys_change_the_readout_and_keep_the_cursor_in_place() {
+    let (_directory, ctx, mut app) = fixture();
+    frame(&ctx, &mut app, Vec::new());
+    let start = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text(&start, "Zoom 100%").is_some());
+    let steps = [
+        (Key::Plus, Modifiers::NONE, "Zoom 125%"),
+        (Key::Equals, Modifiers::NONE, "Zoom 156%"),
+        (Key::Minus, Modifiers::NONE, "Zoom 125%"),
+        (Key::Minus, Modifiers::NONE, "Zoom 100%"),
+        (Key::Minus, Modifiers::NONE, "Zoom 80%"),
+        (Key::Plus, Modifiers::SHIFT, "Zoom 100%"),
+    ];
+    for (key, modifiers, readout) in steps {
+        press(&ctx, &mut app, key, modifiers);
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(
+            find_text(&output, readout).is_some(),
+            "{key:?} gives {readout}"
+        );
+    }
+    let output = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        outline(&output, CURSOR).is_none(),
+        "zoom does not show the cursor"
+    );
+    let first = text_position(&output, "First task").x;
+    assert!(
+        (first - 600.0).abs() < 0.5,
+        "a hidden cursor zooms around the middle"
+    );
+
+    for key in [Key::L, Key::L, Key::K] {
+        press(&ctx, &mut app, key, Modifiers::NONE);
+    }
+    assert_eq!(shown_cursor(&app), Some((1, -1)));
+    let before = text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task").x;
+    press(&ctx, &mut app, Key::Plus, Modifiers::NONE);
+    let after = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text(&after, "Zoom 125%").is_some());
+    assert!(
+        (text_position(&after, "Neighbor task").x - before).abs() < 0.5,
+        "the cursor hex stays in place"
+    );
+    assert!(
+        (text_position(&after, "First task").x - (before - 1.25 * MARGIN)).abs() < 0.5,
+        "the other hexes spread out from the cursor"
+    );
 }
 
 #[test]
