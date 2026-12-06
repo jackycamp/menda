@@ -8,7 +8,7 @@ use eframe::egui::{
 
 use super::support::{
     click, click_at, escape, find_text, fixture_daemon, fixture_repository, frame, frame_at,
-    map_fixture, text_position, wait_for,
+    map_fixture, new_app, press, text_position, typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -348,7 +348,7 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     let world = runtime.block_on(load(&app_data)).expect("load empty map");
     let ctx = UiContext::default();
     let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
-    let mut app = App::new(Map::from_world(world), saved);
+    let mut app = new_app(Map::from_world(world), saved);
 
     frame(&ctx, &mut app, Vec::new());
     let anchor = Pos2::new(600.0, 405.0);
@@ -490,6 +490,62 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
 }
 
 #[test]
+fn r_n_renames_the_selected_task() {
+    let dir = tempfile::tempdir().expect("private desktop rename test directory");
+    let repo = dir.path().join("Observatory");
+    fixture_repository(&repo);
+    let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_daemon(app_data.clone());
+    let runtime = runtime().expect("client runtime");
+    let request = |operation| {
+        runtime
+            .block_on(client::request(&app_data, operation))
+            .expect("fixture daemon response")
+    };
+    let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
+        repo_path: repo.to_string_lossy().into_owned(),
+        name: None,
+        hex: Some((0, 0)),
+    }) else {
+        panic!("expected a saved project");
+    };
+    let ResponseBody::Mutation { change, .. } = request(Operation::CreateTerritoryTask {
+        project_id: project.id,
+        title: "Name by keys".into(),
+        objective: String::new(),
+        hex: Some((0, 1)),
+    }) else {
+        panic!("expected a saved task");
+    };
+    let task = change.todo;
+    let ctx = UiContext::default();
+    let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
+    let world = runtime.block_on(load(&app_data)).expect("load saved map");
+    let mut app = new_app(Map::from_world(world), saved);
+    app.map.select(&ctx, Some((0, 1)));
+    wait_for(&ctx, &mut app, "task data", |app| {
+        app.saved.feed.run_state(&task.id).is_some()
+    });
+
+    frame(&ctx, &mut app, typed("rn"));
+    let Some(Draft::RenameTask { title, .. }) = app.saved.form.as_ref().map(|form| &form.draft)
+    else {
+        panic!("expected the rename form");
+    };
+    assert_eq!(title, "Name by keys");
+    assert!(ctx.wants_keyboard_input(), "the name field has focus");
+    replace_focused_text(&ctx, &mut app, "Renamed by keys");
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "renamed task", |app| {
+        app.saved.form.is_none() && app.map.world.tasks[0].title == "Renamed by keys"
+    });
+    assert_eq!(app.map.selected, Some((0, 1)));
+
+    drop(app);
+    daemon.stop().expect("stop isolated local service");
+}
+
+#[test]
 fn dragging_the_canvas_moves_the_scene_without_selecting_a_hex() {
     for coalesced_release in [false, true] {
         let ctx = UiContext::default();
@@ -583,7 +639,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
         [Some(&*anchor.id), Some(&*live.id), Some(&*survivor.id)],
         "the map loads tasks in creation order"
     );
-    let mut app = App::new(Map::from_world(world), saved);
+    let mut app = new_app(Map::from_world(world), saved);
     let wait_for_link = |app: &mut App, connected| {
         let until = Instant::now() + crate::ui::TEST_DEADLINE;
         let saved = &mut app.saved;

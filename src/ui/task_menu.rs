@@ -13,6 +13,7 @@ use eframe::egui::{self, Context, Ui};
 use egui_phosphor::regular;
 
 use crate::app_data::AppData;
+use crate::core::agent::Provider;
 use crate::ipc::{Operation, ResponseBody, Task, client};
 
 use self::keys::TabStep;
@@ -194,6 +195,29 @@ impl Menu {
             .as_ref()
             .filter(|(selected, _)| selected == id && !delete_pending)
             .map(|(_, state)| state)
+    }
+
+    pub(super) fn open_agent(
+        &mut self,
+        ctx: &Context,
+        task: (&str, &str),
+        state: Option<State>,
+        provider_for_new_session: Provider,
+        app_data: &AppData,
+        terminals: &mut Sessions,
+    ) {
+        let connection = connection_status(state.as_ref());
+        self.refresh_state(task.0, state);
+        if let Some(state) = self.state_for_agent_controls(task.0) {
+            terminals.open_agent(
+                ctx,
+                task,
+                state.sessions.first(),
+                connection,
+                provider_for_new_session,
+                app_data,
+            );
+        }
     }
 
     pub(super) fn show(

@@ -315,6 +315,23 @@ impl Sessions {
         }
     }
 
+    pub(in crate::ui) fn open_agent(
+        &mut self,
+        ctx: &Context,
+        task: (&str, &str),
+        session: Option<&SessionStatus>,
+        connection: TaskConnectionStatus,
+        provider_for_new_session: Provider,
+        app_data: &AppData,
+    ) {
+        match self.agent_controls(task.0, session, connection).action {
+            AgentAction::ChooseProvider => {
+                self.start_agent(ctx, task, provider_for_new_session, app_data);
+            }
+            action => self.perform(ctx, task, action, app_data),
+        }
+    }
+
     fn perform(
         &mut self,
         ctx: &Context,

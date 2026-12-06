@@ -8,6 +8,7 @@ mod task_menu;
 mod terminal;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use eframe::egui::{
@@ -18,10 +19,11 @@ use eframe::egui::{
 use self::map::forms::{Draft, Form, Saved, name_text};
 use self::map::{Map, Selection, Territory, World};
 use self::task_feed::Feed;
-use self::task_menu::keys::MenuKeys;
+use self::task_menu::keys::{MenuKeyAction, MenuKeys};
 use self::terminal::Sessions;
 use self::window::run_window;
 use crate::app_data::AppData;
+use crate::config::Config;
 use crate::core::geom::{HexCell, in_bounds};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -34,10 +36,11 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
     let window = runtime()
         .and_then(|rt| rt.block_on(load(&app_data)))
         .and_then(|world| {
+            let key_sequence_timeout = Config::load_or_create(&app_data.root)?.key_sequence_timeout;
             run_window(Box::new(|cc| {
                 let saved = SavedMap::new(app_data, &cc.egui_ctx)?;
                 Ok(Box::new(NativeApp {
-                    app: App::new(Map::from_world(world), saved),
+                    app: App::new(Map::from_world(world), saved, key_sequence_timeout),
                     daemon: &mut daemon,
                     shut_down: &mut shut_down,
                 }))
@@ -107,13 +110,13 @@ struct App {
 }
 
 impl App {
-    fn new(map: Map, saved: SavedMap) -> Self {
+    fn new(map: Map, saved: SavedMap, key_sequence_timeout: Duration) -> Self {
         Self {
             map,
             saved,
             terminals: Sessions::default(),
             task_menu: task_menu::Menu::default(),
-            menu_keys: MenuKeys::default(),
+            menu_keys: MenuKeys::new(key_sequence_timeout),
         }
     }
 
@@ -125,16 +128,47 @@ impl App {
     }
 
     fn apply_menu_keys(&mut self, ctx: &UiContext) {
-        let task = self
+        let selected = self
             .map
-            .selected_task()
+            .selected
             .filter(|_| self.keyboard_owner(ctx) == KeyboardOwner::Map);
-        let Some((id, _)) = task else {
+        let Some(cell) = selected else {
             self.menu_keys.clear();
             return;
         };
-        for step in self.menu_keys.take_tab_steps() {
-            self.task_menu.step_tab(id, step);
+        let tab_steps = self.menu_keys.take_tab_steps();
+        if let Some((id, _)) = self.map.selected_task() {
+            for step in tab_steps {
+                self.task_menu.step_tab(id, step);
+            }
+        }
+        let action = ctx.input_mut(|input| {
+            self.menu_keys
+                .take_action(cell, &mut input.events, input.time)
+        });
+        match action {
+            Some(MenuKeyAction::OpenAgent(provider)) => {
+                if let Some(task) = self.map.selected_task() {
+                    self.task_menu.open_agent(
+                        ctx,
+                        task,
+                        self.saved.feed.run_state(task.0),
+                        provider,
+                        &self.saved.app_data,
+                        &mut self.terminals,
+                    );
+                }
+            }
+            Some(MenuKeyAction::RenameTask) => {
+                if let Some(draft) = self
+                    .map
+                    .selected_task()
+                    .and_then(|(id, _)| rename_draft(&self.saved.feed, id))
+                {
+                    self.saved.form = Some(Form::new(draft));
+                }
+            }
+            None => {}
         }
     }
 

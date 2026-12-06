@@ -31,13 +31,13 @@ pub(super) enum MapAction {
 }
 
 #[derive(Clone, Copy)]
-enum AllowedModifiers {
+pub(in crate::ui) enum AllowedModifiers {
     None,
     ShiftOrAlt,
 }
 
 impl AllowedModifiers {
-    fn accepts(self, modifiers: Modifiers) -> bool {
+    pub(in crate::ui) fn accepts(self, modifiers: Modifiers) -> bool {
         match self {
             Self::None => modifiers.matches_exact(Modifiers::NONE),
             Self::ShiftOrAlt => modifiers.matches_logically(Modifiers::NONE),
@@ -115,7 +115,10 @@ pub(super) fn take_actions(events: &mut Vec<Event>) -> Vec<MapAction> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
+    use crate::ui::task_menu::keys::{KeySequence, SEQUENCES, TAB_KEY};
 
     fn press(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {
@@ -240,14 +243,26 @@ mod tests {
     }
 
     #[test]
-    fn each_key_has_one_binding() {
-        for (index, binding) in BINDINGS.iter().enumerate() {
+    fn each_key_has_one_binding_in_the_map_and_the_task_menu() {
+        let alone: Vec<Key> = BINDINGS
+            .iter()
+            .map(|binding| binding.key)
+            .chain([TAB_KEY])
+            .collect();
+        let prefixes: HashSet<Key> = SEQUENCES.iter().map(|sequence| sequence.prefix).collect();
+        let mut bound = HashSet::new();
+        for key in alone.iter().chain(&prefixes) {
+            assert!(bound.insert(*key), "{key:?} is bound twice");
+        }
+        let mut sequences = HashSet::new();
+        for KeySequence { prefix, second, .. } in &SEQUENCES {
             assert!(
-                BINDINGS[index + 1..]
-                    .iter()
-                    .all(|other| other.key != binding.key),
-                "{:?} is bound twice",
-                binding.key
+                sequences.insert((prefix, second)),
+                "{prefix:?} {second:?} is bound twice"
+            );
+            assert!(
+                !alone.contains(second),
+                "{second:?} is bound alone and after {prefix:?}"
             );
         }
     }

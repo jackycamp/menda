@@ -16,6 +16,7 @@ pub use crate::core::geom::{HexCell, neighbors};
 pub(super) use canvas::{CURSOR, GOLD};
 use canvas::{Camera, status_color};
 use cursor::Cursor;
+pub(super) use keys::AllowedModifiers;
 use keys::MapAction;
 use scene::MapTask;
 
