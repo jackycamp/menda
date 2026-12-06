@@ -55,15 +55,14 @@ pub(super) fn frame_at(
     events: Vec<Event>,
     time: Option<f64>,
 ) -> FullOutput {
-    ctx.run(
-        RawInput {
-            screen_rect: Some(SCREEN),
-            events,
-            time,
-            ..Default::default()
-        },
-        |ctx| app.draw(ctx),
-    )
+    let mut input = RawInput {
+        screen_rect: Some(SCREEN),
+        events,
+        time,
+        ..Default::default()
+    };
+    app.raw_input_hook(ctx, &mut input);
+    ctx.run(input, |ctx| app.draw(ctx))
 }
 
 pub(super) fn find_text(output: &FullOutput, label: &str) -> Option<Pos2> {

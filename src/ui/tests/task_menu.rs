@@ -1,14 +1,14 @@
 use std::fs;
 
 use eframe::egui::{
-    Context as UiContext, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape,
-    WidgetType, vec2,
+    Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
+    Shape, WidgetType, vec2,
 };
 
 use super::support::{
     MONITORING, OUTPUTS, OVERVIEW, SETTINGS, card_text, click, click_tab, drag, escape, find_text,
-    find_text_in, fixture_daemon, fixture_repository, frame, frame_at, map_fixture, task_menu_rect,
-    text_position, wait_for,
+    find_text_in, fixture_daemon, fixture_repository, frame, frame_at, map_fixture, press,
+    task_menu_rect, text_position, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -231,6 +231,37 @@ fn task_card_returns_to_overview_for_another_task_and_after_reselection() {
     click(&ctx, &mut app, "Neighbor task");
     settle(&ctx, &mut app);
     assert_eq!(selected_tab(&ctx, &mut app), OVERVIEW, "a reselected task");
+}
+
+#[test]
+fn ctrl_tab_steps_through_the_tabs_without_moving_the_focus() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    open_task_menu(&ctx, &mut app);
+    let linux_ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    for (modifiers, shown) in [
+        (Modifiers::CTRL, MONITORING),
+        (linux_ctrl, OUTPUTS),
+        (Modifiers::CTRL, SETTINGS),
+        (Modifiers::CTRL, OVERVIEW),
+        (Modifiers::CTRL | Modifiers::SHIFT, SETTINGS),
+        (linux_ctrl | Modifiers::SHIFT, OUTPUTS),
+    ] {
+        press(&ctx, &mut app, Key::Tab, modifiers);
+        assert_eq!(selected_tab(&ctx, &mut app), shown, "after {modifiers:?}");
+        assert!(!ctx.wants_keyboard_input(), "{modifiers:?} moved the focus");
+    }
+
+    press(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+    assert!(ctx.wants_keyboard_input(), "Tab focused the task menu");
+    press(&ctx, &mut app, Key::Tab, Modifiers::CTRL);
+    assert_eq!(
+        selected_tab(&ctx, &mut app),
+        OUTPUTS,
+        "a focused widget keeps Ctrl+Tab"
+    );
 }
 
 #[test]

@@ -11,13 +11,14 @@ use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use eframe::egui::{
-    self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Frame, Response, Sense,
-    Stroke, Ui, WidgetInfo, WidgetType, vec2,
+    self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Frame, RawInput, Response,
+    Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2,
 };
 
 use self::map::forms::{Draft, Form, Saved, name_text};
 use self::map::{Map, Selection, Territory, World};
 use self::task_feed::Feed;
+use self::task_menu::keys::MenuKeys;
 use self::terminal::Sessions;
 use self::window::run_window;
 use crate::app_data::AppData;
@@ -102,6 +103,7 @@ struct App {
     saved: SavedMap,
     terminals: Sessions,
     task_menu: task_menu::Menu,
+    menu_keys: MenuKeys,
 }
 
 impl App {
@@ -111,6 +113,28 @@ impl App {
             saved,
             terminals: Sessions::default(),
             task_menu: task_menu::Menu::default(),
+            menu_keys: MenuKeys::default(),
+        }
+    }
+
+    fn raw_input_hook(&mut self, ctx: &UiContext, raw_input: &mut RawInput) {
+        if self.keyboard_owner(ctx) == KeyboardOwner::Map && self.map.selected_task().is_some() {
+            // egui 0.31 moves the focus on any Tab press in `Focus::begin_pass`, before `update` runs.
+            self.menu_keys.take_tab_keys(&mut raw_input.events);
+        }
+    }
+
+    fn apply_menu_keys(&mut self, ctx: &UiContext) {
+        let task = self
+            .map
+            .selected_task()
+            .filter(|_| self.keyboard_owner(ctx) == KeyboardOwner::Map);
+        let Some((id, _)) = task else {
+            self.menu_keys.clear();
+            return;
+        };
+        for step in self.menu_keys.take_tab_steps() {
+            self.task_menu.step_tab(id, step);
         }
     }
 
@@ -220,6 +244,7 @@ impl App {
         {
             self.saved.form = None;
         }
+        self.apply_menu_keys(ctx);
         let form_open = self.saved.form.is_some();
         let saving = self.saved.form.as_ref().is_some_and(Form::is_saving);
         if self.terminals.escape(ctx)
@@ -336,6 +361,10 @@ struct NativeApp<'a> {
 impl eframe::App for NativeApp<'_> {
     fn update(&mut self, ctx: &UiContext, _: &mut eframe::Frame) {
         self.app.draw(ctx);
+    }
+
+    fn raw_input_hook(&mut self, ctx: &UiContext, raw_input: &mut RawInput) {
+        self.app.raw_input_hook(ctx, raw_input);
     }
 
     fn on_exit(&mut self) {

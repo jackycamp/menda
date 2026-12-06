@@ -1,5 +1,6 @@
 //! The side panel for one task.
 
+pub(super) mod keys;
 mod outputs;
 mod plan;
 mod plan_graph;
@@ -14,6 +15,7 @@ use egui_phosphor::regular;
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, Task, client};
 
+use self::keys::TabStep;
 use super::terminal::{Sessions, TaskConnectionStatus};
 use super::{PANEL_GAP, hex_button, panel_frame};
 
@@ -77,6 +79,19 @@ impl Tab {
             Self::Settings => regular::GEAR_SIX,
         }
     }
+
+    fn stepped(self, step: TabStep) -> Self {
+        let count = Self::ALL.len();
+        let index = Self::ALL
+            .iter()
+            .position(|tab| *tab == self)
+            .expect("Tab::ALL lists every tab");
+        let stepped = match step {
+            TabStep::Next => index + 1,
+            TabStep::Previous => index + count - 1,
+        };
+        Self::ALL[stepped % count]
+    }
 }
 
 #[derive(Default)]
@@ -125,6 +140,14 @@ impl Menu {
         self.reported = None;
         self.confirm_delete = None;
         self.tab = None;
+    }
+
+    pub(super) fn step_tab(&mut self, id: &str, step: TabStep) {
+        let shown = match &self.tab {
+            Some((selected, tab)) if selected == id => *tab,
+            _ => Tab::Overview,
+        };
+        self.tab = Some((id.to_owned(), shown.stepped(step)));
     }
 
     fn tab_bar(&mut self, ui: &mut Ui, id: &str) -> Tab {
