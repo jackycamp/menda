@@ -87,6 +87,14 @@ impl SavedMap {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyboardOwner {
+    Terminal,
+    Form,
+    Widget,
+    Map,
+}
+
 struct App {
     map: Map,
     saved: SavedMap,
@@ -101,6 +109,18 @@ impl App {
             saved,
             terminals: Sessions::default(),
             task_menu: task_menu::Menu::default(),
+        }
+    }
+
+    fn keyboard_owner(&self, ctx: &UiContext) -> KeyboardOwner {
+        if self.terminals.shown() {
+            KeyboardOwner::Terminal
+        } else if self.saved.form.is_some() {
+            KeyboardOwner::Form
+        } else if ctx.wants_keyboard_input() {
+            KeyboardOwner::Widget
+        } else {
+            KeyboardOwner::Map
         }
     }
 
@@ -214,6 +234,9 @@ impl App {
             }
             self.saved.form = None;
         }
+        if self.keyboard_owner(ctx) == KeyboardOwner::Map {
+            self.map.handle_keys(ctx);
+        }
 
         let animation_time = confirmed.then(|| ctx.input(|input| input.time));
         if let Some(cell) = draw_map_and_minimap(&mut self.map, ctx, animation_time)
@@ -262,6 +285,12 @@ impl Map {
     /// Pass the elapsed time in seconds to animate selected and running tasks.
     pub fn draw(&mut self, ctx: &UiContext, animation_time: Option<f64>) -> Option<HexCell> {
         draw_map_and_minimap(self, ctx, animation_time)
+    }
+
+    /// Apply this frame's map key presses and remove them from the input.
+    pub fn handle_keys(&mut self, ctx: &UiContext) {
+        let panel = ctx.memory(|memory| memory.area_rect(task_menu::task_menu_id()));
+        self.apply_keys(ctx, panel);
     }
 
     /// Show the current selection in the standard map details panel.

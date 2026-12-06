@@ -51,6 +51,7 @@ pub(super) fn show(
     egui::Area::new(egui::Id::new("map-minimap"))
         .anchor(Align2::LEFT_BOTTOM, [18.0, -18.0])
         .order(egui::Order::Foreground)
+        .sense(Sense::click() - Sense::FOCUSABLE)
         .show(ctx, |ui| {
             Frame::new()
                 .fill(Color32::BLACK)
@@ -80,7 +81,7 @@ pub(super) fn show(
 
 fn surface(ui: &mut egui::Ui, world: &World, center: egui::Vec2) -> Option<egui::Vec2> {
     ui.set_width(MAP_SIZE.x);
-    let (rect, response) = ui.allocate_exact_size(MAP_SIZE, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(MAP_SIZE, Sense::click() - Sense::FOCUSABLE);
     let painter = ui.painter_at(rect);
     let Some(projection) = Projection::new(world, rect) else {
         painter.text(

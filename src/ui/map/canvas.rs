@@ -6,6 +6,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
 };
 
+use super::keys::Zoom;
 use super::scene::{Status, World};
 use super::{CORNERS, ROOT_3, TILT, basis};
 use crate::core::geom::{HexCell, neighbors};
@@ -16,6 +17,7 @@ const MIN_SCALE: f32 = 3.0;
 const GRID_SCALE: f32 = 12.0;
 const DEFAULT_SCALE: f32 = 60.0;
 const MAX_SCALE: f32 = 118.0;
+const ZOOM_STEP: f32 = 1.25;
 const PROJECT_COLORS: [Color32; 4] = [
     Color32::from_rgb(52, 88, 77),
     Color32::from_rgb(86, 68, 51),
@@ -23,7 +25,8 @@ const PROJECT_COLORS: [Color32; 4] = [
     Color32::from_rgb(83, 67, 88),
 ];
 const GRID_OUTLINE: Color32 = Color32::from_gray(58);
-const GOLD: Color32 = Color32::from_rgb(240, 187, 107);
+pub(crate) const GOLD: Color32 = Color32::from_rgb(240, 187, 107);
+pub(crate) const CURSOR: Color32 = Color32::from_rgb(118, 196, 255);
 const GREEN_HEX: Color32 = Color32::from_rgb(46, 132, 75);
 const RED_HEX: Color32 = Color32::from_rgb(165, 61, 70);
 const RED_MARK: Color32 = Color32::from_rgb(145, 54, 62);
@@ -40,6 +43,42 @@ pub(super) struct Camera {
     fit_on_open: bool,
     pan_from: Option<Pos2>,
     grid_texture: Option<egui::TextureHandle>,
+    view: Option<Rect>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HexHighlight {
+    Selected,
+    Cursor,
+    Hover,
+}
+
+// Highest rank first: a hex with two highlights shows the first one.
+struct HexHighlights([(Option<HexCell>, HexHighlight); 3]);
+
+impl HexHighlights {
+    fn new(selected: Option<HexCell>, cursor: Option<HexCell>, hover: Option<HexCell>) -> Self {
+        Self([
+            (selected, HexHighlight::Selected),
+            (cursor, HexHighlight::Cursor),
+            (hover, HexHighlight::Hover),
+        ])
+    }
+
+    fn of(&self, cell: HexCell) -> Option<HexHighlight> {
+        self.0
+            .iter()
+            .find(|&&(highlighted, _)| highlighted == Some(cell))
+            .map(|&(_, highlight)| highlight)
+    }
+
+    // Lowest rank first, so the selection is painted on top.
+    fn cells(&self) -> impl Iterator<Item = (HexCell, HexHighlight)> + '_ {
+        self.0.iter().rev().filter_map(|&(cell, highlight)| {
+            cell.filter(|&cell| self.of(cell) == Some(highlight))
+                .map(|cell| (cell, highlight))
+        })
+    }
 }
 
 impl Camera {
@@ -54,7 +93,53 @@ impl Camera {
             fit_on_open: world.projects.len() >= 10,
             pan_from: None,
             grid_texture: None,
+            view: None,
         }
+    }
+
+    pub(super) fn view(&self) -> Option<Rect> {
+        self.view
+    }
+
+    pub(super) fn shows(&self, cell: HexCell) -> bool {
+        self.view
+            .is_some_and(|view| view.contains(self.center_of(view, cell)))
+    }
+
+    pub(super) fn center_hex(&self) -> Option<HexCell> {
+        self.view.map(|view| self.ground_hex(view, view.center()))
+    }
+
+    pub(super) fn reveal(&mut self, cell: HexCell, covered: Option<Rect>) {
+        let Some(view) = self.view else {
+            return;
+        };
+        let clear = covered.map_or(view, |panel| uncovered(view, panel, 2.0 * self.scale));
+        if !clear.is_positive() {
+            return;
+        }
+        let point = self.center_of(view, cell);
+        let target = if clear.contains(point) {
+            // At most a quarter of each side, so `inner` cannot invert and make `clamp` panic.
+            let margin = (1.5 * self.scale).min(0.25 * clear.width().min(clear.height()));
+            let inner = clear.shrink(margin);
+            point.clamp(inner.min, inner.max)
+        } else {
+            clear.center()
+        };
+        self.center += (point - target) / self.scale;
+    }
+
+    pub(super) fn zoom_step(&mut self, zoom: Zoom, focus: Option<HexCell>) {
+        let Some(view) = self.view else {
+            return;
+        };
+        let pointer = focus.map_or(view.center(), |cell| self.center_of(view, cell));
+        let amount = match zoom {
+            Zoom::In => ZOOM_STEP,
+            Zoom::Out => ZOOM_STEP.recip(),
+        };
+        self.zoom(view, pointer, amount);
     }
 
     pub(super) fn viewpoint(&self) -> (Vec2, f32) {
@@ -121,10 +206,14 @@ impl Camera {
         ui: &mut Ui,
         world: &World,
         selected: Option<HexCell>,
+        cursor: Option<HexCell>,
         animation_time: Option<f64>,
     ) -> Option<HexCell> {
-        let (view, painter) =
-            ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
+        let (view, painter) = ui.allocate_painter(
+            ui.available_size(),
+            egui::Sense::click_and_drag() - egui::Sense::FOCUSABLE,
+        );
+        self.view = Some(view.rect);
         if self.fit_on_open && view.rect.is_positive() {
             self.fit_on_open = false;
             self.fit(view.rect, world);
@@ -198,21 +287,20 @@ impl Camera {
         } else {
             None
         };
-        self.paint_reserves(&painter, view.rect, world, hover, selected);
-        for cell in [hover, selected].into_iter().flatten() {
+        let highlights = HexHighlights::new(selected, cursor, hover);
+        self.paint_reserves(&painter, view.rect, world, &highlights);
+        for (cell, highlight) in highlights.cells() {
             if !world.tiles.contains_key(&cell) && !world.reserves.contains_key(&cell) {
+                let color = match highlight {
+                    HexHighlight::Selected => GOLD,
+                    HexHighlight::Cursor => CURSOR,
+                    HexHighlight::Hover => GRID_OUTLINE,
+                };
                 polygon(
                     &painter,
                     &self.top(view.rect, cell, 0.0),
                     Color32::TRANSPARENT,
-                    Stroke::new(
-                        1.6,
-                        if Some(cell) == selected {
-                            GOLD
-                        } else {
-                            GRID_OUTLINE
-                        },
-                    ),
+                    Stroke::new(1.6, color),
                 );
             }
         }
@@ -237,21 +325,19 @@ impl Camera {
                     Stroke::NONE,
                 );
             }
-            let highlighted = Some(cell) == selected || Some(cell) == hover;
-            let edge = if Some(cell) == selected {
-                GOLD
-            } else if highlighted {
-                Color32::WHITE
-            } else if color == UNSTARTED_HEX {
-                UNSTARTED_EDGE
-            } else {
-                color.gamma_multiply(1.5)
+            let highlight = highlights.of(cell);
+            let edge = match highlight {
+                Some(HexHighlight::Selected) => GOLD,
+                Some(HexHighlight::Cursor) => CURSOR,
+                Some(HexHighlight::Hover) => Color32::WHITE,
+                None if color == UNSTARTED_HEX => UNSTARTED_EDGE,
+                None => color.gamma_multiply(1.5),
             };
             polygon(
                 &painter,
                 &top,
                 color,
-                Stroke::new(if highlighted { 2.5 } else { 1.1 }, edge),
+                Stroke::new(if highlight.is_some() { 2.5 } else { 1.1 }, edge),
             );
             if let Some(task) = task {
                 let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
@@ -278,22 +364,19 @@ impl Camera {
         if animating {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
-        for cell in [hover.filter(|&cell| Some(cell) != selected), selected]
-            .into_iter()
-            .flatten()
-        {
+        for (cell, highlight) in highlights.cells() {
             if let Some(&owner) = world.reserves.get(&cell) {
                 let color = PROJECT_COLORS[world.projects[owner].color];
-                let (fill, border) = if Some(cell) == selected {
-                    (0.84, 1.55)
-                } else {
-                    (0.68, 1.35)
+                let (fill, border) = match highlight {
+                    HexHighlight::Selected => (0.84, color.gamma_multiply(1.55)),
+                    HexHighlight::Cursor => (0.68, CURSOR),
+                    HexHighlight::Hover => (0.68, color.gamma_multiply(1.35)),
                 };
                 polygon(
                     &painter,
                     &self.top(view.rect, cell, 0.0),
                     color.gamma_multiply(fill),
-                    Stroke::new(1.6, color.gamma_multiply(border)),
+                    Stroke::new(1.6, border),
                 );
             }
         }
@@ -317,17 +400,13 @@ impl Camera {
         painter: &Painter,
         rect: Rect,
         world: &World,
-        hover: Option<HexCell>,
-        selected: Option<HexCell>,
+        highlights: &HexHighlights,
     ) {
         let margin = rect.expand(self.scale * 2.0);
         let mut dashes = Vec::new();
         let width = if self.scale >= GRID_SCALE { 1.2 } else { 0.75 };
         for (&cell, &owner) in &world.reserves {
-            if Some(cell) == hover
-                || Some(cell) == selected
-                || !margin.contains(self.center_of(rect, cell))
-            {
+            if highlights.of(cell).is_some() || !margin.contains(self.center_of(rect, cell)) {
                 continue;
             }
             let points = self.top(rect, cell, 0.0);
@@ -411,6 +490,33 @@ impl Camera {
         let center = self.center_of(rect, cell);
         CORNERS.map(|(x, y)| center + self.scale * vec2(x, y * TILT - height))
     }
+}
+
+// The panel covers its whole column, because the task menu moves its top edge
+// one frame after the card changes. The strips above and below are a fallback
+// for narrow views, and the menu can still grow over them.
+fn uncovered(view: Rect, panel: Rect, hex_width: f32) -> Rect {
+    if !view.intersects(panel) {
+        return view;
+    }
+    let left = Rect::from_min_max(view.min, egui::pos2(panel.left(), view.bottom()));
+    let right = Rect::from_min_max(egui::pos2(panel.right(), view.top()), view.max);
+    let above = Rect::from_min_max(view.min, egui::pos2(view.right(), panel.top()));
+    let below = Rect::from_min_max(egui::pos2(view.left(), panel.bottom()), view.max);
+    let side = if left.width() >= right.width() {
+        left
+    } else {
+        right
+    };
+    let row = if above.height() >= below.height() {
+        above
+    } else {
+        below
+    };
+    [side, row]
+        .into_iter()
+        .find(|strip| strip.width().min(strip.height()) >= hex_width)
+        .unwrap_or(view)
 }
 
 fn reserve_frontier(world: &World, cell: HexCell) -> impl Iterator<Item = usize> + '_ {
@@ -561,8 +667,286 @@ fn contains(points: &[Pos2; 6], pointer: Pos2) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use eframe::egui::epaint::{ColorMode, PathShape};
+    use eframe::egui::{Event, RawInput};
+
     use super::*;
-    use crate::ui::map::scene::Tile;
+    use crate::ui::map::scene::{SceneTask, SceneTerritory, Tile};
+
+    const VIEW: Rect = Rect {
+        min: Pos2::ZERO,
+        max: Pos2::new(800.0, 500.0),
+    };
+
+    // A 60 point hex radius puts (0, 0) at the view center and each column 90 points apart.
+    fn camera_over(view: Rect) -> Camera {
+        Camera {
+            center: Vec2::ZERO,
+            scale: 60.0,
+            fit_on_open: false,
+            pan_from: None,
+            grid_texture: None,
+            view: Some(view),
+        }
+    }
+
+    fn revealed(cell: HexCell, covered: Option<Rect>) -> Pos2 {
+        let mut camera = camera_over(VIEW);
+        camera.reveal(cell, covered);
+        camera.center_of(VIEW, cell)
+    }
+
+    fn assert_near(actual: Pos2, expected: Pos2) {
+        assert!(
+            actual.distance(expected) < 0.01,
+            "{actual:?} is not at {expected:?}"
+        );
+    }
+
+    fn painted(
+        selected: Option<HexCell>,
+        cursor: Option<HexCell>,
+        hover: Option<HexCell>,
+    ) -> Vec<PathShape> {
+        let world = World::from_territories(vec![SceneTerritory {
+            name: "Fixture".into(),
+            anchor: (0, 0),
+            workspace: "/fixture".into(),
+            tasks: vec![SceneTask {
+                cell: (0, 0),
+                title: "Task".into(),
+                objective: String::new(),
+                status: Status::Idle,
+                detail: None,
+            }],
+        }])
+        .expect("fixture world");
+        let ctx = egui::Context::default();
+        let mut camera = Camera::new(&world);
+        let mut output = None;
+        for pointer in [
+            None,
+            hover.map(|cell| camera_over(VIEW).center_of(VIEW, cell)),
+        ] {
+            output = Some(ctx.run(
+                RawInput {
+                    screen_rect: Some(VIEW),
+                    events: pointer.map(Event::PointerMoved).into_iter().collect(),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| camera.show(ui, &world, selected, cursor, None));
+                },
+            ));
+        }
+        output
+            .expect("two frames ran")
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                Shape::Path(path) if path.points.len() == 6 => Some(path),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn stroked(paths: &[PathShape], color: Color32) -> Vec<&PathShape> {
+        paths
+            .iter()
+            .filter(|path| matches!(path.stroke.color, ColorMode::Solid(stroke) if stroke == color))
+            .collect()
+    }
+
+    fn center(path: &PathShape) -> Pos2 {
+        Rect::from_points(&path.points).center()
+    }
+
+    #[test]
+    fn reveal_pans_only_as_far_as_the_margin() {
+        assert_near(revealed((2, -1), None), Pos2::new(580.0, 250.0));
+        assert_near(revealed((4, -2), None), Pos2::new(800.0 - 90.0, 250.0));
+        assert_near(revealed((-4, 2), None), Pos2::new(90.0, 250.0));
+        let below = revealed((0, 3), None);
+        assert_near(below, Pos2::new(400.0, 500.0 - 90.0));
+    }
+
+    #[test]
+    fn reveal_centers_a_hex_that_is_out_of_sight() {
+        assert_near(revealed((10, -5), None), VIEW.center());
+        assert_near(revealed((0, -40), None), VIEW.center());
+    }
+
+    #[test]
+    fn reveal_keeps_the_hex_clear_of_the_panel() {
+        let right = Rect::from_min_max(Pos2::new(600.0, 0.0), Pos2::new(800.0, 500.0));
+        assert_near(
+            revealed((2, -1), Some(right)),
+            Pos2::new(600.0 - 90.0, 250.0),
+        );
+        assert_near(revealed((4, -2), Some(right)), Pos2::new(300.0, 250.0));
+        let short = Rect::from_min_max(Pos2::new(600.0, 400.0), Pos2::new(800.0, 500.0));
+        assert_near(revealed((4, -2), Some(short)), Pos2::new(300.0, 250.0));
+        let left = Rect::from_min_max(Pos2::ZERO, Pos2::new(200.0, 500.0));
+        assert_near(
+            revealed((-2, 1), Some(left)),
+            Pos2::new(200.0 + 90.0, 250.0),
+        );
+        let elsewhere = Rect::from_min_max(Pos2::new(900.0, 0.0), Pos2::new(1000.0, 100.0));
+        assert_near(revealed((4, -2), Some(elsewhere)), Pos2::new(710.0, 250.0));
+    }
+
+    #[test]
+    fn uncovered_is_the_wider_side_beside_the_panel_column() {
+        let left_part = Rect::from_min_max(Pos2::ZERO, Pos2::new(600.0, 500.0));
+        let tall = Rect::from_min_max(Pos2::new(600.0, 100.0), Pos2::new(780.0, 480.0));
+        assert_eq!(uncovered(VIEW, tall, 120.0), left_part);
+        let short = Rect::from_min_max(Pos2::new(600.0, 420.0), Pos2::new(780.0, 480.0));
+        assert_eq!(
+            uncovered(VIEW, short, 120.0),
+            left_part,
+            "the column above counts too"
+        );
+        let top_left = Rect::from_min_max(Pos2::new(-20.0, -20.0), Pos2::new(300.0, 100.0));
+        assert_eq!(
+            uncovered(VIEW, top_left, 120.0),
+            Rect::from_min_max(Pos2::new(300.0, 0.0), VIEW.max)
+        );
+    }
+
+    #[test]
+    fn a_panel_with_no_room_beside_it_leaves_the_strip_above_or_below() {
+        let view = Rect::from_min_max(Pos2::ZERO, Pos2::new(360.0, 300.0));
+        let low = Rect::from_min_max(Pos2::new(0.0, 183.0), Pos2::new(352.0, 282.0));
+        let above = Rect::from_min_max(Pos2::ZERO, Pos2::new(360.0, 183.0));
+        assert_eq!(uncovered(view, low, 120.0), above);
+        let high = Rect::from_min_max(Pos2::new(50.0, 10.0), Pos2::new(402.0, 100.0));
+        assert_eq!(
+            uncovered(view, high, 120.0),
+            Rect::from_min_max(Pos2::new(0.0, 100.0), view.max)
+        );
+        let tall = Rect::from_min_max(Pos2::new(0.0, 8.0), Pos2::new(352.0, 292.0));
+        assert_eq!(uncovered(view, tall, 120.0), view, "no strip has room");
+
+        let mut camera = camera_over(view);
+        camera.reveal((0, 0), Some(low));
+        let margin = 0.25 * above.height();
+        assert_near(
+            camera.center_of(view, (0, 0)),
+            Pos2::new(180.0, above.bottom() - margin),
+        );
+    }
+
+    #[test]
+    fn reveal_survives_tiny_and_covered_views() {
+        let tiny = Rect::from_min_size(Pos2::ZERO, vec2(10.0, 10.0));
+        let mut camera = camera_over(tiny);
+        camera.reveal((0, 0), None);
+        assert_near(camera.center_of(tiny, (0, 0)), tiny.center());
+        camera.reveal((1, 0), None);
+        assert_near(camera.center_of(tiny, (1, 0)), tiny.center());
+
+        let all = VIEW.expand(10.0);
+        assert_near(revealed((4, -2), Some(all)), Pos2::new(710.0, 250.0));
+
+        let empty = Rect::from_min_size(Pos2::new(5.0, 5.0), Vec2::ZERO);
+        let mut camera = camera_over(empty);
+        camera.reveal((3, 0), None);
+        assert_eq!(camera.center, Vec2::ZERO, "an empty view does not move");
+
+        let mut camera = camera_over(VIEW);
+        camera.view = None;
+        camera.reveal((30, 0), None);
+        assert_eq!(
+            camera.center,
+            Vec2::ZERO,
+            "nothing moves before the first frame"
+        );
+    }
+
+    #[test]
+    fn zoom_steps_scale_by_a_quarter_around_the_focus() {
+        let mut camera = camera_over(VIEW);
+        let focus = camera.center_of(VIEW, (3, -1));
+        camera.zoom_step(Zoom::In, Some((3, -1)));
+        assert_eq!(camera.scale, 75.0);
+        assert_near(camera.center_of(VIEW, (3, -1)), focus);
+
+        camera.zoom_step(Zoom::Out, Some((3, -1)));
+        assert!((camera.scale - 60.0).abs() < 1e-3);
+        assert_near(camera.center_of(VIEW, (3, -1)), focus);
+
+        let mut camera = camera_over(VIEW);
+        camera.zoom_step(Zoom::Out, None);
+        assert_eq!(camera.scale, 48.0);
+        assert_near(camera.center_of(VIEW, (0, 0)), VIEW.center());
+        let spread = VIEW.center() + (focus - VIEW.center()) * 0.8;
+        assert_near(camera.center_of(VIEW, (3, -1)), spread);
+    }
+
+    #[test]
+    fn zoom_steps_stop_at_the_scale_limits() {
+        let mut camera = camera_over(VIEW);
+        for _ in 0..20 {
+            camera.zoom_step(Zoom::In, None);
+        }
+        assert_eq!(camera.scale, MAX_SCALE);
+        for _ in 0..40 {
+            camera.zoom_step(Zoom::Out, None);
+        }
+        assert_eq!(camera.scale, MIN_SCALE);
+        camera.view = None;
+        camera.zoom_step(Zoom::In, None);
+        assert_eq!(
+            camera.scale, MIN_SCALE,
+            "nothing changes before the first frame"
+        );
+    }
+
+    #[test]
+    fn the_cursor_has_its_own_outline_on_each_kind_of_hex() {
+        let paths = painted(None, None, None);
+        assert!(stroked(&paths, CURSOR).is_empty(), "no cursor, no outline");
+
+        let camera = camera_over(VIEW);
+        let paths = painted(None, Some((0, 0)), None);
+        let [face] = stroked(&paths, CURSOR)[..] else {
+            panic!("one cursor outline on the task");
+        };
+        let lifted = camera.center_of(VIEW, (0, 0)) - vec2(0.0, LIFT * 60.0);
+        assert_near(center(face), lifted);
+        assert_eq!(face.stroke.width, 2.5, "as wide as the hover edge");
+
+        for cell in [(0, 1), (3, 0)] {
+            let paths = painted(None, Some(cell), None);
+            let [outline] = stroked(&paths, CURSOR)[..] else {
+                panic!("one cursor outline at {cell:?}");
+            };
+            assert_near(center(outline), camera.center_of(VIEW, cell));
+        }
+    }
+
+    #[test]
+    fn the_selection_outranks_the_cursor_and_the_cursor_outranks_hover() {
+        let paths = painted(Some((0, 0)), Some((0, 0)), None);
+        assert!(stroked(&paths, CURSOR).is_empty());
+        assert_eq!(stroked(&paths, GOLD).len(), 1);
+
+        let paths = painted(None, None, Some((3, 0)));
+        assert_eq!(
+            stroked(&paths, GRID_OUTLINE).len(),
+            1,
+            "hover outlines empty ground"
+        );
+        let paths = painted(None, Some((3, 0)), Some((3, 0)));
+        assert!(stroked(&paths, GRID_OUTLINE).is_empty());
+        assert_eq!(stroked(&paths, CURSOR).len(), 1);
+
+        let paths = painted(None, Some((0, 0)), Some((0, 0)));
+        assert!(stroked(&paths, Color32::WHITE).is_empty());
+        assert_eq!(stroked(&paths, CURSOR).len(), 1);
+    }
 
     #[test]
     fn reserve_frontier_excludes_edges_against_claims_and_reserves() {
@@ -596,6 +980,7 @@ mod tests {
             fit_on_open: false,
             pan_from: None,
             grid_texture: None,
+            view: None,
         };
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));
         let cell = (-7, 15);
@@ -615,6 +1000,7 @@ mod tests {
             fit_on_open: false,
             pan_from: None,
             grid_texture: None,
+            view: None,
         };
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));
         let cell = (-100, -50);
