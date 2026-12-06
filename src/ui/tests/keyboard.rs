@@ -9,7 +9,7 @@ use super::support::{
 };
 use crate::ui::map::forms::Draft;
 use crate::ui::map::{CURSOR, GOLD, HexCell, basis};
-use crate::ui::{App, install_icon_font};
+use crate::ui::{App, install_icon_font, task_menu};
 
 // The default zoom draws a hex with a 60 point radius, and the camera keeps
 // 1.5 hexes of margin.
@@ -401,6 +401,26 @@ fn enter_near_the_menu_moves_the_hex_clear_of_the_menu() {
 
     let task = text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task");
     press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.map.selected, Some((1, -1)));
+    for _ in 0..3 {
+        selection_clear_of_the_menu(&ctx, &frame(&ctx, &mut app, Vec::new()));
+    }
+    assert!(
+        task_menu_rect(&ctx).contains(task),
+        "the card covers where the task was"
+    );
+}
+
+#[test]
+fn the_first_enter_moves_the_hex_clear_of_the_menu_once_it_opens() {
+    let (_directory, ctx, mut app, _) = tall_card_in_the_menu_column();
+    let menu = ctx.memory(|memory| memory.area_rect(task_menu::task_menu_id()));
+    assert_eq!(menu, None, "the menu has not opened yet");
+    press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
+    assert_eq!(app.map.shown_cursor(), Some((1, -1)));
+
+    let task = text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task");
     press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
     assert_eq!(app.map.selected, Some((1, -1)));
     for _ in 0..3 {

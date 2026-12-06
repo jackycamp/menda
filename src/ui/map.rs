@@ -30,6 +30,10 @@ pub struct Map {
     pub(super) world: World,
     pub(super) selected: Option<HexCell>,
     cursor: Cursor,
+    // Enter finds no menu rect before the menu first opens, and a stale one
+    // after a window resize or a UI zoom. The next `apply_keys` call reveals
+    // this hex again with the rect of the open menu, if it is still selected.
+    reveal_after_open: Option<HexCell>,
     camera: Camera,
 }
 
@@ -66,6 +70,7 @@ impl Map {
                 cell: start,
                 shown: false,
             },
+            reveal_after_open: None,
         }
     }
 
@@ -109,6 +114,11 @@ impl Map {
         if self.camera.view().is_none() {
             return;
         }
+        if let Some(cell) = self.reveal_after_open.take()
+            && self.selected == Some(cell)
+        {
+            self.reveal(cell, panel);
+        }
         let actions = ctx.input_mut(|input| keys::take_actions(&mut input.events));
         for action in actions {
             self.apply(ctx, action, panel);
@@ -131,6 +141,7 @@ impl Map {
             MapAction::Open => {
                 self.select(ctx, Some(self.cursor.cell));
                 self.reveal(self.cursor.cell, panel);
+                self.reveal_after_open = Some(self.cursor.cell);
             }
             MapAction::Zoom(zoom) => {
                 let focus = self.cursor.shown_cell().filter(|_| on_screen);
@@ -152,7 +163,9 @@ impl Map {
         self.reveal(cell, panel);
     }
 
-    // egui keeps the last rect of a closed panel, so the rect counts only while a hex is selected.
+    // egui keeps the rect of a closed panel. It shows where the panel opens
+    // again, so it counts once a hex is selected, also on Enter, and is ignored
+    // while nothing is selected.
     fn reveal(&mut self, cell: HexCell, panel: Option<Rect>) {
         let covered = panel.filter(|_| self.selected.is_some());
         self.camera.reveal(cell, covered);
