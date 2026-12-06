@@ -29,6 +29,7 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
     let app_data = AppData::prepare(&root)?;
     let mut daemon = Some(Mendaemon::start(app_data.clone())?);
     let mut shut_down = Ok(());
+
     let window = runtime()
         .and_then(|rt| rt.block_on(load(&app_data)))
         .and_then(|world| {
@@ -41,6 +42,7 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
                 }))
             }))
         });
+
     // Startup errors can return before the window receives its exit callback.
     let stopped = daemon.map_or(Ok(()), Mendaemon::stop);
     window.and(shut_down).and(stopped)
