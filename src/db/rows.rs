@@ -1,10 +1,13 @@
+//! Shared row helpers, size limits, timestamps.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use rusqlite::Row;
 use rusqlite::types::Type;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::ipc::Fault;
-use crate::ipc::protocol::MAX_RESPONSE;
+use crate::ipc::{Fault, MAX_RESPONSE};
 
 pub(super) const MAX_LISTED_BYTES: usize = MAX_RESPONSE / 2;
 
@@ -40,4 +43,11 @@ pub(super) fn bounded_rows<T: Serialize>(
         result.push(value);
     }
     Ok(result)
+}
+
+pub(super) fn timestamp() -> Result<i64, Fault> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+        .map_err(|error| Fault::new("clock_error", error.to_string()))
 }

@@ -1,0 +1,109 @@
+//! Status reports from agents.
+
+use serde::{Deserialize, Serialize};
+
+use super::output::Output;
+use super::plan::Plan;
+
+// Each report stays small enough to include in task snapshots and status events.
+const MAX_MESSAGE_BYTES: usize = 512;
+pub(crate) const MAX_RECORD_BYTES: usize = 4096;
+
+// Supplied by the desktop to the provider and its commands.
+pub(crate) const SOCKET_ENV: &str = "MENDA_SOCKET";
+pub(crate) const EXECUTION_ID_ENV: &str = "MENDA_EXECUTION_ID";
+
+// Neither variant changes the provider run phase.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    content = "message",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub(crate) enum Status {
+    Update(String),
+    Blocked(String),
+}
+
+impl Status {
+    fn validate(&self) -> anyhow::Result<()> {
+        let (Self::Update(message) | Self::Blocked(message)) = self;
+        anyhow::ensure!(!message.trim().is_empty(), "a report message is required");
+        anyhow::ensure!(
+            message.len() <= MAX_MESSAGE_BYTES,
+            "a report message must be at most {MAX_MESSAGE_BYTES} bytes"
+        );
+        anyhow::ensure!(
+            !message.chars().any(char::is_control),
+            "a report message must be a single line without control characters"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct SavedStatus {
+    pub(crate) run_id: String,
+    pub(crate) reported_at: i64,
+    pub(crate) status: Status,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub(crate) enum Report {
+    Status(Status),
+    Output(Output),
+    Workflow(WorkflowReport),
+    Step(StepReport),
+}
+
+// A replacement keeps all earlier revisions.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum WorkflowReport {
+    SetWorkflow(Plan),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum StepReport {
+    Step {
+        id: String,
+        state: super::plan::StepState,
+    },
+}
+impl Report {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        match self {
+            Self::Step(StepReport::Step { id, .. }) => super::plan::validate_id(id),
+            Self::Status(status) => status.validate(),
+            Self::Output(output) => output.validate(),
+            Self::Workflow(WorkflowReport::SetWorkflow(plan)) => plan.validate(),
+        }
+    }
+}
+
+impl From<Status> for Report {
+    fn from(status: Status) -> Self {
+        Self::Status(status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn step_reports_round_trip_and_share_plan_id_limits() {
+        let wire = serde_json::json!({"kind":"step","id":"compile","state":"started"});
+        let report: Report = serde_json::from_value(wire.clone()).unwrap();
+        assert!(report.validate().is_ok());
+        assert_eq!(serde_json::to_value(report).unwrap(), wire);
+        for id in ["".to_owned(), "id\n".to_owned(), "a".repeat(65)] {
+            let report: Report =
+                serde_json::from_value(serde_json::json!({"kind":"step","id":id,"state":"failed"}))
+                    .unwrap();
+            assert!(report.validate().is_err());
+        }
+    }
+}

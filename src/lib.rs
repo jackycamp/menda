@@ -1,17 +1,14 @@
-//! Entry points for the Menda desktop and its command-line clients.
+//! Module list + the public API: `pub use commands::run;`, `pub mod ui;` (only `ui::map` is pub
+//! inside), `pub use ipc::VERSION as PROTOCOL_VERSION;`.
 
-mod app;
-pub use app::map;
-mod cli;
+mod app_data;
+mod commands;
 mod config;
 mod core;
-mod ipc;
-mod service;
-pub use ipc::VERSION as PROTOCOL_VERSION;
+mod daemon;
 mod db;
-mod paths;
+mod ipc;
+pub mod ui;
 
-/// Run the desktop or a command from this process's arguments.
-pub fn run() -> std::process::ExitCode {
-    cli::run(std::env::args_os())
-}
+pub use commands::run;
+pub use ipc::VERSION as PROTOCOL_VERSION;

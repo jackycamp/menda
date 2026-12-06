@@ -1,10 +1,12 @@
+//! Schema version, runs migrations in order.
+
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
-use crate::core::models::ExecutionMode;
+use crate::core::task::ExecutionMode;
 
-use super::layout::hex;
+use super::layout;
 
 pub(super) const SCHEMA_VERSION: u32 = 21;
 
@@ -22,7 +24,7 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
             )
             .optional()?;
         let saved_mode = saved_mode
-            .map(|json| serde_json::from_str::<crate::core::models::ExecutionMode>(&json))
+            .map(|json| serde_json::from_str::<ExecutionMode>(&json))
             .transpose()?
             .unwrap_or_default();
         // Archived simulation data opens normally. Retired fixture execution data does not.
@@ -116,7 +118,7 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     if version < 12 {
         let transaction = connection.transaction()?;
         transaction.execute_batch(include_str!("migrations/012_hex_coordinates.sql"))?;
-        hex::backfill_v12(&transaction)?;
+        layout::backfill_v12(&transaction)?;
         transaction.commit()?;
     }
     if version < 13 {

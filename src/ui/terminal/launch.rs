@@ -1,0 +1,389 @@
+//! Start or resume a provider agent: command, hook settings, report instructions.
+
+use std::io::Write;
+
+use anyhow::{Context, Result, bail};
+use serde_json::json;
+
+use super::reporting::{ReportTicket, Reporter};
+use super::{ProcessCommand, find_executable};
+use crate::app_data::AppData;
+use crate::core::agent::Provider;
+use crate::ipc::{Operation, ResponseBody, client};
+
+impl InteractiveSession {
+    pub(super) fn start(
+        id: String,
+        provider: Provider,
+        app_data: AppData,
+        reports: ReportTicket,
+    ) -> Result<(ProcessCommand, Self)> {
+        Self::interactive(id, provider, None, app_data, reports)
+    }
+    // Menda uses the provider saved with that session.
+    pub(super) fn resume(
+        id: String,
+        execution_id: String,
+        app_data: AppData,
+        reports: ReportTicket,
+    ) -> Result<(ProcessCommand, Self)> {
+        Self::interactive(id, Provider::Codex, Some(execution_id), app_data, reports)
+    }
+    fn interactive(
+        id: String,
+        provider: Provider,
+        parent_execution_id: Option<String>,
+        app_data: AppData,
+        reports: ReportTicket,
+    ) -> Result<(ProcessCommand, Self)> {
+        let reports = Reporter::start(app_data.clone(), reports)?;
+        let resume = parent_execution_id.is_some();
+        let ResponseBody::InteractiveLaunch {
+            provider,
+            execution_id,
+            session_id,
+            directory,
+            command,
+        } = crate::ui::runtime()?.block_on(client::request(
+            &app_data,
+            Operation::StartInteractive {
+                id,
+                provider,
+                parent_execution_id,
+                owner_pid: std::process::id(),
+            },
+        ))?
+        else {
+            bail!("Expected the interactive launch context.")
+        };
+        let mut session = InteractiveSession {
+            settings: None,
+            reports,
+            provider,
+            app_data,
+            id: execution_id,
+            exit_code: None,
+        };
+        let program = find_executable(&command).with_context(|| {
+            format!(
+                "Could not find {}. Install the provider or set its command in menda.conf.",
+                command.display()
+            )
+        })?;
+        let instructions = report_instructions();
+        let mut args = match provider {
+            Provider::Codex => {
+                let mut args = session_id
+                    .map(codex_resume_arguments)
+                    .unwrap_or_else(|| vec!["--no-daemon".into()]);
+                args.extend([
+                    "-c".into(),
+                    format!(
+                        "developer_instructions={}",
+                        serde_json::Value::String(instructions)
+                    ),
+                ]);
+                args
+            }
+            Provider::Claude => vec![
+                if resume { "--resume" } else { "--session-id" }.into(),
+                session_id.context("Claude session ID missing.")?,
+                "--append-system-prompt".into(),
+                instructions,
+            ],
+        };
+        session.settings = configure(provider, &mut args, &session.app_data)?;
+        let command = ProcessCommand {
+            program: program
+                .to_str()
+                .context("Agent executable path is not UTF-8.")?
+                .into(),
+            args,
+            cwd: directory,
+        };
+        Ok((command, session))
+    }
+}
+
+pub(super) struct InteractiveSession {
+    settings: Option<tempfile::NamedTempFile>,
+    app_data: AppData,
+    id: String,
+    pub(super) provider: Provider,
+    reports: Reporter,
+    pub(super) exit_code: Option<i32>,
+}
+impl InteractiveSession {
+    pub(super) fn environment(&self) -> Result<[(String, String); 2]> {
+        Ok([
+            (
+                crate::core::task::report::EXECUTION_ID_ENV.into(),
+                self.id.clone(),
+            ),
+            (
+                crate::core::task::report::SOCKET_ENV.into(),
+                self.app_data
+                    .socket()
+                    .to_str()
+                    .context("Socket path is not UTF-8.")?
+                    .into(),
+            ),
+        ])
+    }
+
+    pub(super) fn submitted(&self, observed_at: i64) {
+        self.reports.send(Operation::SessionEvent {
+            provider_session_id: None,
+            execution_id: self.id.clone(),
+            state: Some(crate::core::exec::Attention::Working),
+            observed_at: Some(observed_at),
+        });
+    }
+    pub(super) fn started(&self, pid: u32) {
+        self.reports.send(Operation::InteractiveStarted {
+            execution_id: self.id.clone(),
+            pid,
+        });
+    }
+}
+impl Drop for InteractiveSession {
+    fn drop(&mut self) {
+        self.reports.send(Operation::InteractiveExited {
+            execution_id: self.id.clone(),
+            exit_code: self.exit_code,
+        });
+    }
+}
+
+fn configure(
+    provider: Provider,
+    args: &mut Vec<String>,
+    app_data: &AppData,
+) -> Result<Option<tempfile::NamedTempFile>> {
+    let executable = std::env::current_exe()?.with_file_name("menda");
+    let exe = executable
+        .to_str()
+        .context("Menda executable path is not UTF-8.")?;
+    let quoted = format!("'{}'", exe.replace('\'', "'\"'\"'"));
+    let command = |state: &str| format!("{quoted} session event {state}");
+    match provider {
+        Provider::Codex => {
+            args.extend([
+                "-c".into(),
+                format!("notify={}", json!([exe, "session", "event", "idle"])),
+            ]);
+            for (event, state) in [
+                ("PermissionRequest", "waiting"),
+                ("SessionStart", "idle --bind-session"),
+            ] {
+                let command = json!(command(state));
+                args.extend([
+                    "-c".into(),
+                    format!("hooks.{event}=[{{hooks=[{{type=\"command\",command={command}}}]}}]"),
+                ]);
+            }
+            Ok(None)
+        }
+        Provider::Claude => {
+            let hook =
+                |state: &str| json!([{"hooks":[{"type":"command","command":command(state)}]}]);
+            let settings = json!({"hooks":{
+                "Notification":[{"matcher":"permission_prompt|idle_prompt","hooks":[{"type":"command","command":command("waiting")}]}],
+                "Stop":hook("idle"),"UserPromptSubmit":hook("working")
+            }});
+            let mut file = tempfile::NamedTempFile::new_in(app_data.root.join("run"))?;
+            serde_json::to_writer(file.as_file_mut(), &settings)?;
+            file.flush()?;
+            args.extend([
+                "--settings".into(),
+                file.path()
+                    .to_str()
+                    .context("Settings path is not UTF-8.")?
+                    .into(),
+            ]);
+            Ok(Some(file))
+        }
+    }
+}
+
+fn report_instructions() -> String {
+    let menda = std::env::current_exe()
+        .ok()
+        .and_then(|path| find_executable(&path.with_file_name("menda")))
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .map_or_else(
+            || "menda".into(),
+            |path| format!("'{}'", path.replace('\'', "'\\''")),
+        );
+    format!(
+        "Report meaningful task outcomes with `{menda} task update MESSAGE`. \
+         If you cannot proceed, use `{menda} task blocked MESSAGE` with the reason or question. \
+         Quote the message as one argument. Do not report routine progress. \
+         Report outputs with `{menda} task output branch NAME`, \
+         `{menda} task output pr URL`, or `{menda} task output file PATH [LINE]`. \
+         Report only known PR links. Quote a path as one argument. \
+         If you make or revise a plan, send the full JSON plan on stdin to `{menda} task set-workflow`. \
+         Example: {{\"steps\":[{{\"id\":\"inspect\",\"name\":\"Inspect the patch\"}},\
+         {{\"id\":\"verify\",\"name\":\"Verify the fix\",\"depends_on\":[\"inspect\"]}}]}}. \
+         Keep the same ID for a step when its name or dependencies change. \
+         Plans are optional. Mark each step with `{menda} task step ID started|done|failed|blocked`. \
+         For a blocked step also report `{menda} task blocked MESSAGE`."
+    )
+}
+
+// The provider handles workspace trust.
+fn codex_resume_arguments(session_id: String) -> Vec<String> {
+    vec!["--no-daemon".into(), "resume".into(), session_id]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::ipc::{Request, Response};
+    use crate::ui::terminal::pty::Terminal;
+    use crate::ui::terminal::reporting::ReportDrain;
+
+    #[test]
+    fn terminal_runs_and_closes_while_daemon_withholds_registration_reply() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let app_data = AppData::prepare(&root.path().join("data")).unwrap();
+        let listener = UnixListener::bind(app_data.socket()).unwrap();
+        let (observed, first) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for index in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut stream = BufReader::new(stream);
+                for handshake in [true, false] {
+                    let mut line = String::new();
+                    stream.read_line(&mut line).unwrap();
+                    let request: Request = serde_json::from_str(&line).unwrap();
+                    let reply = if handshake {
+                        ResponseBody::Pong { pid: 1 }
+                    } else {
+                        if index == 0 {
+                            assert!(matches!(
+                                request.operation,
+                                Operation::InteractiveStarted { .. }
+                            ));
+                            observed.send(()).unwrap();
+                            held.recv_timeout(Duration::from_secs(4))
+                                .expect("PTY must close before registration is acknowledged");
+                        } else {
+                            assert!(matches!(
+                                request.operation,
+                                Operation::InteractiveExited { .. }
+                            ));
+                        }
+                        ResponseBody::SessionEventIgnored
+                    };
+                    writeln!(
+                        stream.get_mut(),
+                        "{}",
+                        serde_json::to_string(&Response::new(request.request_id, reply)).unwrap()
+                    )
+                    .unwrap();
+                }
+            }
+        });
+        let reports = Reporter::start(app_data.clone(), ReportDrain::new().ticket()).unwrap();
+        let session = InteractiveSession {
+            settings: None,
+            app_data,
+            id: "fixture".into(),
+            reports,
+            provider: Provider::Codex,
+            exit_code: None,
+        };
+        let term = Terminal::start_tracked(
+            &eframe::egui::Context::default(),
+            "/bin/sh".into(),
+            vec!["-c".into(), "echo ready > ready; exec /bin/sleep 30".into()],
+            root.path(),
+            Some(session),
+        )
+        .unwrap();
+        first.recv_timeout(Duration::from_secs(2)).unwrap();
+        for _ in 0..100 {
+            if root.path().join("ready").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(root.path().join("ready").exists());
+        drop(term);
+        release.send(()).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn provider_hooks_only_use_the_launch_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = AppData::prepare(&dir.path().join("data")).unwrap();
+        let mut args = Vec::new();
+        assert!(
+            configure(Provider::Codex, &mut args, &app_data)
+                .unwrap()
+                .is_none()
+        );
+        assert!(args.iter().any(
+            |arg| arg.starts_with("hooks.PermissionRequest=") && arg.contains("event waiting")
+        ));
+        assert!(
+            args.iter()
+                .any(|arg| arg.starts_with("notify=") && arg.contains("idle"))
+        );
+        assert!(args.iter().any(|arg| {
+            arg.starts_with("hooks.SessionStart=")
+                && arg.contains("session event idle --bind-session")
+        }));
+        let mut args = Vec::new();
+        let file = configure(Provider::Claude, &mut args, &app_data)
+            .unwrap()
+            .unwrap();
+        assert_eq!(args, ["--settings", file.path().to_str().unwrap()]);
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+        for (event, state) in [
+            ("Stop", "idle"),
+            ("Notification", "waiting"),
+            ("UserPromptSubmit", "working"),
+        ] {
+            assert!(
+                settings["hooks"][event][0]["hooks"][0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("session event {state}"))
+            );
+        }
+    }
+
+    #[test]
+    fn instructions_name_every_report_command_and_keep_plans_optional() {
+        let instructions = report_instructions();
+        for command in [
+            "task update MESSAGE",
+            "task blocked MESSAGE",
+            "task output file PATH [LINE]",
+            "task set-workflow",
+            "task step ID started|done|failed|blocked",
+            "Plans are optional.",
+        ] {
+            assert!(instructions.contains(command), "{command}");
+        }
+        assert!(!instructions.contains("subagents"));
+    }
+
+    #[test]
+    fn codex_resume_never_starts_a_new_session() {
+        assert_eq!(
+            codex_resume_arguments("session".into()),
+            ["--no-daemon", "resume", "session"]
+        );
+    }
+}

@@ -1,3 +1,5 @@
+//! Socket client. Used by commands and ui.
+
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,9 +10,8 @@ use tokio::net::UnixStream;
 use tokio::time::{Instant, timeout};
 
 use super::framing::{IO_TIMEOUT, read_frame};
-use super::protocol::{MAX_REQUEST, MAX_RESPONSE};
-use super::{Operation, Request, Response, ResponseBody, VERSION};
-use crate::paths::AppPaths;
+use super::{MAX_REQUEST, MAX_RESPONSE, Operation, Request, Response, ResponseBody, VERSION};
+use crate::app_data::AppData;
 
 // A subscription keeps reading until the service disconnects.
 pub(crate) fn command(root: PathBuf) -> Result<()> {
@@ -27,12 +28,12 @@ pub(crate) fn command(root: PathBuf) -> Result<()> {
     request
         .validate()
         .map_err(|error| anyhow::anyhow!("{}: {}", error.code, error.message))?;
-    let paths = AppPaths::client(&root)?;
+    let app_data = AppData::client(&root)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let mut stream = connect(&paths).await?;
+        let mut stream = connect(&app_data).await?;
         timeout(IO_TIMEOUT, stream.write_all(&frame)).await??;
         let mut reader = BufReader::new(stream);
         loop {
@@ -79,8 +80,8 @@ async fn handshake(mut stream: UnixStream) -> Result<UnixStream> {
     }
 }
 
-async fn connect(paths: &AppPaths) -> Result<UnixStream> {
-    match UnixStream::connect(paths.socket()).await {
+async fn connect(app_data: &AppData) -> Result<UnixStream> {
+    match UnixStream::connect(app_data.socket()).await {
         Ok(stream) => handshake(stream).await,
         Err(error)
             if matches!(
@@ -90,7 +91,7 @@ async fn connect(paths: &AppPaths) -> Result<UnixStream> {
         {
             bail!(
                 "Menda is not listening at {}. Open the Menda desktop for this data directory.",
-                paths.socket().display()
+                app_data.socket().display()
             )
         }
         Err(error) => Err(error).context("connecting to the Menda desktop"),
@@ -122,19 +123,19 @@ pub(crate) fn new_request(operation: Operation) -> Request {
     }
 }
 
-pub(crate) async fn request(paths: &AppPaths, operation: Operation) -> Result<ResponseBody> {
-    exchange_body(paths, &new_request(operation)).await
+pub(crate) async fn request(app_data: &AppData, operation: Operation) -> Result<ResponseBody> {
+    exchange_body(app_data, &new_request(operation)).await
 }
 
-pub(crate) async fn exchange_body(paths: &AppPaths, request: &Request) -> Result<ResponseBody> {
-    match exchange_raw(paths, request).await? {
+pub(crate) async fn exchange_body(app_data: &AppData, request: &Request) -> Result<ResponseBody> {
+    match exchange_raw(app_data, request).await? {
         ResponseBody::Error { message, .. } => bail!("{message}"),
         body => Ok(body),
     }
 }
 
-pub(crate) async fn exchange_raw(paths: &AppPaths, request: &Request) -> Result<ResponseBody> {
-    Ok(exchange_on(connect(paths).await?, request).await?.body)
+pub(crate) async fn exchange_raw(app_data: &AppData, request: &Request) -> Result<ResponseBody> {
+    Ok(exchange_on(connect(app_data).await?, request).await?.body)
 }
 
 pub(crate) struct Subscription {
@@ -143,8 +144,8 @@ pub(crate) struct Subscription {
 }
 
 impl Subscription {
-    pub(crate) async fn open(paths: &AppPaths) -> Result<Self> {
-        let mut stream = connect(paths).await?;
+    pub(crate) async fn open(app_data: &AppData) -> Result<Self> {
+        let mut stream = connect(app_data).await?;
         let request = new_request(Operation::Subscribe { after: None });
         send(&mut stream, &request).await?;
         Ok(Self {

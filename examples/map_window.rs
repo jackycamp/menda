@@ -1,8 +1,10 @@
+//! Shared window setup for the two examples.
+
 use std::path::Path;
 
 use anyhow::{Result, ensure};
 use eframe::egui::{Context, Key, Modifiers};
-use menda::map::{Map, SceneTerritory, run_window};
+use menda::ui::map::{Map, SceneTerritory, run_window};
 
 pub(super) fn run(build_scene: impl FnOnce(&Path) -> Vec<SceneTerritory>) -> Result<()> {
     ensure!(

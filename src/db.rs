@@ -1,11 +1,15 @@
-mod clock;
-mod feed;
+//! Database: owns the worker thread and sends each call to the store.
+
+mod events;
 mod layout;
 mod migrations;
+mod project;
 mod rows;
-mod sessions;
+mod session;
 mod store;
-mod tasks;
+mod task;
+#[cfg(test)]
+mod tests;
 
 use std::path::PathBuf;
 
