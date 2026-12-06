@@ -1,4 +1,6 @@
-//! HexCell, territories, placements.
+//! HexCell, territories, placement search (no SQL).
+
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -62,4 +64,73 @@ pub(crate) struct Placement {
     pub(crate) revision: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) hex: Option<HexCell>,
+}
+
+const PROJECT_SPACING: i32 = 8;
+
+fn distance((q, r): HexCell, (x, y): HexCell) -> i32 {
+    let (dq, dr) = (q - x, r - y);
+    dq.abs().max(dr.abs()).max((dq + dr).abs())
+}
+
+// Rings of well-spaced sites let a second project appear near the first,
+// without reserving the empty land between them against future task growth.
+pub(crate) fn next_project<'a>(
+    occupied: impl Iterator<Item = &'a HexCell> + Clone,
+) -> Option<HexCell> {
+    (0_i32..=1_000).find_map(|ring| {
+        (-ring..=ring)
+            .rev()
+            .flat_map(|q| (-ring..=ring).map(move |r| (q, r)))
+            .filter(|&site| distance((0, 0), site) == ring)
+            .map(|(q, r)| (q * PROJECT_SPACING, r * PROJECT_SPACING))
+            .find(|&cell| occupied.clone().all(|&other| distance(cell, other) >= 5))
+    })
+}
+
+pub(crate) fn next_task(
+    anchor: HexCell,
+    own_tasks: &HashSet<HexCell>,
+    foreign: &HashSet<HexCell>,
+) -> Option<HexCell> {
+    if !own_tasks.contains(&anchor) {
+        return Some(anchor);
+    }
+    own_tasks
+        .iter()
+        .copied()
+        .flat_map(neighbors)
+        .filter(|cell| {
+            in_bounds(*cell)
+                && !own_tasks.contains(cell)
+                && !foreign.contains(cell)
+                && neighbors(*cell).all(|n| !foreign.contains(&n))
+        })
+        .min_by_key(|&(q, r)| (distance((q, r), anchor), -q, r))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn growing_territory_uses_connected_empty_cells_without_entering_neighboring_territory() {
+        let origin = (0, 0);
+        let foreign = HashSet::from([(2, 0), (2, 1), (1, 1)]);
+        let mut tasks = HashSet::from([origin]);
+        for _ in 0..40 {
+            let next = next_task(origin, &tasks, &foreign).expect("free frontier");
+            assert!(neighbors(next).any(|cell| tasks.contains(&cell)));
+            assert!(foreign.iter().all(|&cell| distance(cell, next) >= 2));
+            assert!(tasks.insert(next));
+        }
+        assert_eq!(tasks.len(), 41);
+    }
+
+    #[test]
+    fn fully_surrounded_territory_cannot_displace_anything() {
+        let anchor = (0, 0);
+        let foreign = neighbors(anchor).collect();
+        assert_eq!(next_task(anchor, &HashSet::from([anchor]), &foreign), None);
+    }
 }

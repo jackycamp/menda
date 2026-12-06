@@ -1,11 +1,13 @@
-//! Placement rows and the placement search.
+//! Placement rows (search itself lives in core/geom.rs).
 
 use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
-use crate::core::geom::{HexCell, Placement, Target, in_bounds, neighbors, reserve_owner};
+use crate::core::geom::{
+    HexCell, Placement, Target, in_bounds, next_project, next_task, reserve_owner,
+};
 use crate::ipc::Fault;
 
 pub(super) fn list(connection: &Connection) -> Result<Vec<Placement>, Fault> {
@@ -51,13 +53,6 @@ fn record_position(tx: &Transaction<'_>, placement: Placement, now: i64) -> Resu
         params![Uuid::new_v4().to_string(), now, serde_json::to_string(&crate::ipc::EventPayload::Layout { placement })?],
     )?;
     Ok(())
-}
-
-const PROJECT_SPACING: i32 = 8;
-
-fn distance((q, r): HexCell, (x, y): HexCell) -> i32 {
-    let (dq, dr) = (q - x, r - y);
-    dq.abs().max(dr.abs()).max((dq + dr).abs())
 }
 
 fn full() -> Fault {
@@ -125,17 +120,7 @@ fn place_project(
         return set(tx, &target, cell);
     }
 
-    // Rings of well-spaced sites let a second project appear near the first,
-    // without reserving the empty land between them against future task growth.
-    let candidate = (0_i32..=1_000).find_map(|ring| {
-        (-ring..=ring)
-            .rev()
-            .flat_map(|q| (-ring..=ring).map(move |r| (q, r)))
-            .filter(|&site| distance((0, 0), site) == ring)
-            .map(|(q, r)| (q * PROJECT_SPACING, r * PROJECT_SPACING))
-            .find(|&cell| occupied.keys().all(|&other| distance(cell, other) >= 5))
-    });
-    set(tx, &target, candidate.ok_or_else(full)?)
+    set(tx, &target, next_project(occupied.keys()).ok_or_else(full)?)
 }
 
 pub(super) fn task(
@@ -220,27 +205,6 @@ fn ownership(
     Ok(cells)
 }
 
-fn next_task(
-    anchor: HexCell,
-    own_tasks: &HashSet<HexCell>,
-    foreign: &HashSet<HexCell>,
-) -> Option<HexCell> {
-    if !own_tasks.contains(&anchor) {
-        return Some(anchor);
-    }
-    own_tasks
-        .iter()
-        .copied()
-        .flat_map(neighbors)
-        .filter(|cell| {
-            in_bounds(*cell)
-                && !own_tasks.contains(cell)
-                && !foreign.contains(cell)
-                && neighbors(*cell).all(|n| !foreign.contains(&n))
-        })
-        .min_by_key(|&(q, r)| (distance((q, r), anchor), -q, r))
-}
-
 fn set(tx: &Transaction<'_>, target: &Target, (q, r): HexCell) -> Result<(), Fault> {
     tx.execute(
         "INSERT INTO map_positions(kind,entity_id,x,y,revision,q,r) VALUES(?1,?2,0,0,1,?3,?4)
@@ -248,30 +212,4 @@ fn set(tx: &Transaction<'_>, target: &Target, (q, r): HexCell) -> Result<(), Fau
         params![target.kind(), target.id(), q, r],
     )?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn growing_territory_uses_connected_empty_cells_without_entering_neighboring_territory() {
-        let origin = (0, 0);
-        let foreign = HashSet::from([(2, 0), (2, 1), (1, 1)]);
-        let mut tasks = HashSet::from([origin]);
-        for _ in 0..40 {
-            let next = next_task(origin, &tasks, &foreign).expect("free frontier");
-            assert!(neighbors(next).any(|cell| tasks.contains(&cell)));
-            assert!(foreign.iter().all(|&cell| distance(cell, next) >= 2));
-            assert!(tasks.insert(next));
-        }
-        assert_eq!(tasks.len(), 41);
-    }
-
-    #[test]
-    fn fully_surrounded_territory_cannot_displace_anything() {
-        let anchor = (0, 0);
-        let foreign = neighbors(anchor).collect();
-        assert_eq!(next_task(anchor, &HashSet::from([anchor]), &foreign), None);
-    }
 }
