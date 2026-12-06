@@ -12,7 +12,18 @@ use crate::ui::map::AllowedModifiers;
 pub(in crate::ui) enum MenuKeyAction {
     OpenAgent(Provider),
     RenameTask,
+    AddTask,
 }
+
+pub(in crate::ui) struct SingleKey {
+    pub(in crate::ui) key: Key,
+    action: MenuKeyAction,
+}
+
+pub(in crate::ui) const SINGLE_KEYS: [SingleKey; 1] = [SingleKey {
+    key: Key::A,
+    action: MenuKeyAction::AddTask,
+}];
 
 pub(in crate::ui) struct KeySequence {
     pub(in crate::ui) prefix: Key,
@@ -169,7 +180,10 @@ impl MenuKeys {
                 return MenuPress::Action(sequence.action);
             }
         }
-        if unmodified_first_press && SEQUENCES.iter().any(|sequence| sequence.prefix == key) {
+        if !unmodified_first_press {
+            return MenuPress::Ignored;
+        }
+        if SEQUENCES.iter().any(|sequence| sequence.prefix == key) {
             self.wait = Some(PrefixWait {
                 prefix: key,
                 cell,
@@ -177,7 +191,12 @@ impl MenuKeys {
             });
             return MenuPress::Consumed;
         }
-        MenuPress::Ignored
+        SINGLE_KEYS
+            .iter()
+            .find(|single| single.key == key)
+            .map_or(MenuPress::Ignored, |single| {
+                MenuPress::Action(single.action)
+            })
     }
 }
 
@@ -217,7 +236,18 @@ mod tests {
     }
 
     #[test]
-    fn each_sequence_returns_its_action_and_removes_its_presses_and_text() {
+    fn each_binding_returns_its_action_and_removes_its_presses_and_text() {
+        for single in &SINGLE_KEYS {
+            let mut keys = MenuKeys::new(TIMEOUT);
+            let later = [down(Key::Enter)];
+            let events = [typed(single.key, "k").as_slice(), &later].concat();
+            assert_eq!(
+                take(&mut keys, events, 1.0),
+                (Some(single.action), later.to_vec()),
+                "{:?}",
+                single.key
+            );
+        }
         for sequence in &SEQUENCES {
             let mut keys = MenuKeys::new(TIMEOUT);
             let later = [down(Key::Enter), Event::Text("x".into())];
@@ -318,6 +348,11 @@ mod tests {
         assert_eq!(
             take(&mut keys, events, 1.0),
             (Some(MenuKeyAction::RenameTask), Vec::new())
+        );
+        let events = [down(Key::C), down(Key::A)];
+        assert_eq!(
+            take(&mut keys, events, 2.0),
+            (Some(MenuKeyAction::AddTask), Vec::new())
         );
     }
 

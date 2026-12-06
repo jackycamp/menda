@@ -490,6 +490,39 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
 }
 
 #[test]
+fn a_opens_the_new_task_form_only_on_a_free_hex_of_a_saved_project() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    let a_opens_a_form = |app: &mut App, cell| {
+        app.map.select(&ctx, Some(cell));
+        frame(&ctx, app, typed("a"));
+        app.saved.form.is_some()
+    };
+    assert!(
+        !a_opens_a_form(&mut app, (1, 0)),
+        "the project is not saved"
+    );
+    app.map.world.projects[0].id = Some("fixture-project".into());
+    assert!(!a_opens_a_form(&mut app, (4, -2)), "an empty hex");
+    assert!(!a_opens_a_form(&mut app, (0, 0)), "a task");
+
+    assert!(a_opens_a_form(&mut app, (1, 0)));
+    let Some(Draft::Task {
+        project_id,
+        default_title,
+        title,
+        cell,
+        ..
+    }) = app.saved.form.as_ref().map(|form| &form.draft)
+    else {
+        panic!("expected a new task draft");
+    };
+    assert_eq!((project_id.as_str(), *cell), ("fixture-project", (1, 0)));
+    assert_eq!(title, default_title, "the name has no extra a");
+}
+
+#[test]
 fn r_n_renames_the_selected_task() {
     let dir = tempfile::tempdir().expect("private desktop rename test directory");
     let repo = dir.path().join("Observatory");

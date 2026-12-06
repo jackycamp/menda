@@ -146,7 +146,7 @@ impl App {
             self.menu_keys
                 .take_action(cell, &mut input.events, input.time)
         });
-        match action {
+        let draft = match action {
             Some(MenuKeyAction::OpenAgent(provider)) => {
                 if let Some(task) = self.map.selected_task() {
                     self.task_menu.open_agent(
@@ -158,17 +158,20 @@ impl App {
                         &mut self.terminals,
                     );
                 }
+                None
             }
-            Some(MenuKeyAction::RenameTask) => {
-                if let Some(draft) = self
-                    .map
-                    .selected_task()
-                    .and_then(|(id, _)| rename_draft(&self.saved.feed, id))
-                {
-                    self.saved.form = Some(Form::new(draft));
-                }
-            }
-            None => {}
+            Some(MenuKeyAction::RenameTask) => self
+                .map
+                .selected_task()
+                .and_then(|(id, _)| rename_draft(&self.saved.feed, id)),
+            Some(MenuKeyAction::AddTask) => match self.map.selection(cell) {
+                Selection::Territory { project, .. } => new_task_draft(project, cell),
+                Selection::Empty(_) | Selection::Task(..) => None,
+            },
+            None => None,
+        };
+        if let Some(draft) = draft {
+            self.saved.form = Some(Form::new(draft));
         }
     }
 

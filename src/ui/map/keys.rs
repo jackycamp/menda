@@ -118,7 +118,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::ui::task_menu::keys::{KeySequence, SEQUENCES, TAB_KEY};
+    use crate::ui::task_menu::keys::{KeySequence, SEQUENCES, SINGLE_KEYS, TAB_KEY};
 
     fn press(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {
@@ -247,6 +247,7 @@ mod tests {
         let alone: Vec<Key> = BINDINGS
             .iter()
             .map(|binding| binding.key)
+            .chain(SINGLE_KEYS.iter().map(|single| single.key))
             .chain([TAB_KEY])
             .collect();
         let prefixes: HashSet<Key> = SEQUENCES.iter().map(|sequence| sequence.prefix).collect();
