@@ -45,18 +45,20 @@ impl InteractiveSession {
             parent_execution_id,
             owner_pid: std::process::id(),
         });
-        let (provider, execution_id, session_id, directory, command) =
-            match crate::ui::runtime()?.block_on(client::exchange_raw(&app_data, &request))? {
-                ResponseBody::InteractiveLaunch {
-                    provider,
-                    execution_id,
-                    session_id,
-                    directory,
-                    command,
-                } => (provider, execution_id, session_id, directory, command),
-                ResponseBody::Error { message, .. } => return Err(Refused(message).into()),
-                _ => bail!("Expected the interactive launch context."),
-            };
+        let body = crate::ui::runtime()?.block_on(client::exchange_raw(&app_data, &request))?;
+        if let ResponseBody::Error { code, message } = body {
+            return Err(launch_error(&code, message));
+        }
+        let ResponseBody::InteractiveLaunch {
+            provider,
+            execution_id,
+            session_id,
+            directory,
+            command,
+        } = body
+        else {
+            bail!("Expected the interactive launch context.")
+        };
         let mut session = InteractiveSession {
             settings: None,
             reports,
@@ -105,8 +107,8 @@ impl InteractiveSession {
     }
 }
 
-// Menda's own error reply to a launch request, unlike a transport or local failure.
-#[derive(Debug)]
+// Menda refused the launch for a reason that a retry does not fix.
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Refused(pub(super) String);
 
 impl fmt::Display for Refused {
@@ -116,6 +118,23 @@ impl fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+// A permanent refusal read as transient would leave only a retry that fails again, so only
+// these daemon faults, which can pass, stay retryable.
+const TRANSIENT_FAULTS: [&str; 4] = [
+    "storage_error",
+    "busy",
+    "clock_error",
+    "registration_pending",
+];
+
+fn launch_error(code: &str, message: String) -> anyhow::Error {
+    if TRANSIENT_FAULTS.contains(&code) {
+        anyhow::anyhow!("{message}")
+    } else {
+        Refused(message).into()
+    }
+}
 
 pub(super) struct InteractiveSession {
     settings: Option<tempfile::NamedTempFile>,
@@ -258,6 +277,21 @@ mod tests {
     use crate::ipc::{Request, Response};
     use crate::ui::terminal::pty::Terminal;
     use crate::ui::terminal::reporting::ReportDrain;
+
+    #[test]
+    fn only_permanent_daemon_faults_refuse_a_launch() {
+        let busy = "The saved session must be stopped before resume.";
+        let transient = launch_error("busy", busy.into());
+        assert_eq!(transient.downcast_ref::<Refused>(), None);
+        assert_eq!(transient.to_string(), busy);
+
+        let moved = "The original workspace no longer matches the saved directory.";
+        let permanent = launch_error("workspace", moved.into());
+        assert_eq!(
+            permanent.downcast_ref::<Refused>(),
+            Some(&Refused(moved.into()))
+        );
+    }
 
     #[test]
     fn terminal_runs_and_closes_while_daemon_withholds_registration_reply() {

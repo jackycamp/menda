@@ -117,16 +117,17 @@ enum Phase {
     Failed(Failure),
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Failure {
     Refused(String),
     Error(String),
 }
 
 impl Failure {
-    fn new(error: &anyhow::Error) -> Self {
-        match error.downcast_ref::<Refused>() {
-            Some(Refused(message)) => Self::Refused(message.clone()),
-            None => Self::Error(format!("{error:#}")),
+    fn new(error: anyhow::Error) -> Self {
+        match error.downcast::<Refused>() {
+            Ok(Refused(message)) => Self::Refused(message),
+            Err(error) => Self::Error(format!("{error:#}")),
         }
     }
 
@@ -215,7 +216,7 @@ impl Sessions {
                     }
                     Phase::Open(terminal)
                 }
-                Err(error) => Phase::Failed(Failure::new(&error)),
+                Err(error) => Phase::Failed(Failure::new(error)),
             };
         }
         if let Some(key) = show {

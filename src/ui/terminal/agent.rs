@@ -686,20 +686,17 @@ mod tests {
     #[test]
     fn only_a_daemon_error_reply_is_a_refusal() {
         let refused = anyhow::Error::from(Refused("Missing provider session ID.".into()));
-        assert!(matches!(
-            Failure::new(&refused),
-            Failure::Refused(message) if message == "Missing provider session ID."
-        ));
+        assert_eq!(
+            Failure::new(refused),
+            Failure::Refused("Missing provider session ID.".into())
+        );
         for error in [
             anyhow::anyhow!("Could not find /bin/claude."),
             anyhow::anyhow!("agent launch worker exited"),
             anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)),
         ] {
             let message = format!("{error:#}");
-            assert!(
-                matches!(Failure::new(&error), Failure::Error(found) if found == message),
-                "{message}"
-            );
+            assert_eq!(Failure::new(error), Failure::Error(message));
         }
     }
 }
