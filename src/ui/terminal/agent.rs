@@ -50,11 +50,13 @@ pub(super) enum SlotState<'slot> {
     Live(Provider),
     Ended,
     Failed(&'slot str),
+    Refused(&'slot str),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Notice {
-    Unresumable,
+    // `reason` explains why Menda refused the last resume in this window.
+    Unresumable { reason: Option<String> },
     Failed(String),
 }
 
@@ -106,6 +108,11 @@ pub(super) fn action(session: Option<&SessionStatus>, slot: SlotState<'_>) -> Ag
         SlotState::Failed(message) => {
             return AgentAction::Open(Some(Notice::Failed(message.to_owned())));
         }
+        SlotState::Refused(reason) => {
+            return AgentAction::Open(Some(Notice::Unresumable {
+                reason: Some(reason.to_owned()),
+            }));
+        }
         SlotState::Empty | SlotState::Ended => {}
     }
     match session {
@@ -115,7 +122,7 @@ pub(super) fn action(session: Option<&SessionStatus>, slot: SlotState<'_>) -> Ag
             provider: session.provider,
             execution_id: session.id.clone(),
         },
-        Some(_) => AgentAction::Open(Some(Notice::Unresumable)),
+        Some(_) => AgentAction::Open(Some(Notice::Unresumable { reason: None })),
     }
 }
 
@@ -133,6 +140,11 @@ impl Sessions {
                 Some(provider) if !session.terminal.ended() => SlotState::Live(provider),
                 _ => SlotState::Ended,
             },
+            Some(Slot::Failed {
+                request: Request::Agent(Launch::Resume(_)),
+                message,
+                ..
+            }) => SlotState::Refused(message),
             Some(Slot::Failed { message, .. }) => SlotState::Failed(message),
         }
     }
@@ -265,8 +277,23 @@ mod tests {
         for slot in [SlotState::Empty, SlotState::Ended] {
             assert_eq!(
                 action(Some(&closed), slot),
-                AgentAction::Open(Some(Notice::Unresumable)),
+                AgentAction::Open(Some(Notice::Unresumable { reason: None })),
                 "{slot:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_resume_warns_with_the_reason_and_offers_both_providers() {
+        let reason = "The original workspace no longer matches the saved directory.";
+        let closed = session("claude", false, true);
+        for session in [None, Some(&closed)] {
+            assert_eq!(
+                action(session, SlotState::Refused(reason)),
+                AgentAction::Open(Some(Notice::Unresumable {
+                    reason: Some(reason.into())
+                })),
+                "{session:?}"
             );
         }
     }

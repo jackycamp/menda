@@ -865,3 +865,73 @@ fn a_session_running_outside_this_window_disables_the_resume_button() {
     );
     assert!(button_enabled(&ctx, &mut app, RESUME));
 }
+
+#[test]
+fn a_refused_resume_warns_with_the_reason_until_a_new_session_starts() {
+    let fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Moved folder");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Moved folder");
+    click(&ctx, &mut app, "Open Claude Code");
+    wait_for(&ctx, &mut app, "first Claude session", |app| {
+        agent_contains(app, &task.id, "manual claude READY")
+    });
+    let first = fixture.saved(&task.id).sessions.remove(0);
+    let manual = fixture.pid("claude-manual");
+    click(&ctx, &mut app, "Close terminal");
+    assert_eq!(test_kill_process(manual), Err(rustix::io::Errno::SRCH));
+    wait_newest(
+        &ctx,
+        &mut app,
+        &task.id,
+        "closed Claude session",
+        |newest| newest.id == first.id && !newest.active && newest.resumable,
+    );
+
+    // A new folder at the same path has a new identity, so Menda refuses the resume.
+    fs::rename(
+        &fixture.repo,
+        fixture.repo.with_file_name("Observatory moved"),
+    )
+    .expect("move the session folder away");
+    fixture_repository(&fixture.repo);
+    click(&ctx, &mut app, RESUME);
+    wait_card(&ctx, &mut app, UNRESUMABLE);
+    assert_card(
+        &ctx,
+        &mut app,
+        &["Open Codex", "Open Claude Code"],
+        &[RESUME, "Resuming session…"],
+    );
+    assert!(hover_shows(
+        &ctx,
+        &mut app,
+        UNRESUMABLE,
+        "The original workspace no longer matches the saved directory."
+    ));
+    assert_eq!(fixture.executions(&task.id).len(), 1);
+
+    click(&ctx, &mut app, "Open Claude Code");
+    wait_for(&ctx, &mut app, "new Claude session", |app| {
+        app.terminals.shown() && agent_contains(app, &task.id, "manual claude READY")
+    });
+    let newest = fixture.saved(&task.id).sessions.remove(0);
+    assert!(newest.active && newest.id != first.id);
+    assert_ne!(fixture.pid("claude-manual"), manual);
+    let cwd = fs::read_to_string(fixture.repo.join("claude-manual.cwd")).expect("new session cwd");
+    assert_eq!(
+        cwd.trim_end(),
+        fixture.repo.to_str().expect("fixture workspace")
+    );
+    click(&ctx, &mut app, "Hide");
+    assert_card(
+        &ctx,
+        &mut app,
+        &[RESUME],
+        &[UNRESUMABLE, "Open Codex", "Open Claude Code"],
+    );
+    click(&ctx, &mut app, RESUME);
+    assert!(app.terminals.shown());
+    click(&ctx, &mut app, "Close terminal");
+}

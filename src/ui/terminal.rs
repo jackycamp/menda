@@ -129,7 +129,11 @@ impl Session {
 enum Slot {
     Opening(Pending),
     Open(Session),
-    Failed { title: String, message: String },
+    Failed {
+        request: Request,
+        title: String,
+        message: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -204,7 +208,8 @@ impl Sessions {
         }
         let mut show = None;
         for (key, result) in ready {
-            let Some(Slot::Opening(Pending { title, .. })) = self.slots.remove(&key) else {
+            let Some(Slot::Opening(Pending { request, title, .. })) = self.slots.remove(&key)
+            else {
                 continue;
             };
             let slot = match result.and_then(|prepared| prepared.start(ctx)) {
@@ -219,6 +224,7 @@ impl Sessions {
                     })
                 }
                 Err(error) => Slot::Failed {
+                    request,
                     title,
                     message: format!("{error:#}"),
                 },
@@ -264,8 +270,12 @@ impl Sessions {
         let clicked = match action.label() {
             None => {
                 match &action {
-                    AgentAction::Open(Some(Notice::Unresumable)) => {
-                        ui.colored_label(ui.visuals().warn_fg_color, agent::UNRESUMABLE);
+                    AgentAction::Open(Some(Notice::Unresumable { reason })) => {
+                        let warning =
+                            ui.colored_label(ui.visuals().warn_fg_color, agent::UNRESUMABLE);
+                        if let Some(reason) = reason {
+                            warning.on_hover_text(reason);
+                        }
                     }
                     AgentAction::Open(Some(Notice::Failed(message))) => {
                         ui.colored_label(Color32::LIGHT_RED, message);
@@ -359,7 +369,7 @@ impl Sessions {
                                     show = Some(key.clone());
                                 }
                             }
-                            Slot::Failed { title, message } => {
+                            Slot::Failed { title, message, .. } => {
                                 ui.label(title);
                                 ui.colored_label(Color32::LIGHT_RED, message);
                             }
@@ -474,6 +484,7 @@ impl Sessions {
                 result,
             }),
             Err(error) => Slot::Failed {
+                request,
                 title,
                 message: error.to_string(),
             },
