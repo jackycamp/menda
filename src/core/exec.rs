@@ -144,6 +144,8 @@ pub(crate) struct Execution {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+// Serde puts this name in the error text for malformed stored workspace data.
+#[serde(rename = "Identity")]
 pub(crate) struct WorkspaceIdentity {
     pub(crate) path: PathBuf,
     device: u64,
