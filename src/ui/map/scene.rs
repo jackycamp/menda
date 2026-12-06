@@ -72,6 +72,8 @@ pub struct SceneTask {
 
 pub(crate) struct World {
     pub(crate) projects: Vec<Territory>,
+    // Oldest first: saved tasks load in creation order and new tasks are
+    // appended. The `[` and `]` map keys step through tasks in this order.
     pub(crate) tasks: Vec<MapTask>,
     pub(crate) tiles: HashMap<HexCell, Tile>,
     pub(crate) reserves: HashMap<HexCell, usize>,
@@ -280,5 +282,85 @@ impl World {
             },
         );
         self.tasks.push(task);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::geom::Target;
+
+    fn project(id: &str) -> Project {
+        Project {
+            id: id.into(),
+            name: id.into(),
+            repo_path: "/fixture".into(),
+            created_at: 1,
+            registration: None,
+        }
+    }
+
+    fn task(id: &str, project_id: &str) -> Task {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "project_id": project_id, "title": id,
+            "objective": "", "acceptance": "", "status": "todo", "revision": 1,
+            "created_at": 1, "updated_at": 1,
+        }))
+        .expect("fixture task")
+    }
+
+    fn placed(target: Target, hex: HexCell) -> Placement {
+        Placement {
+            target,
+            x: 0,
+            y: 0,
+            revision: 1,
+            hex: Some(hex),
+        }
+    }
+
+    fn ids(world: &World) -> Vec<&str> {
+        world
+            .tasks
+            .iter()
+            .filter_map(|task| task.id.as_deref())
+            .collect()
+    }
+
+    #[test]
+    fn tasks_keep_creation_order_across_projects_and_changes() {
+        let placements = [
+            ("west", (0, 0), false),
+            ("east", (8, 0), false),
+            ("c", (8, 1), true),
+            ("b", (0, 1), true),
+            ("a", (9, 0), true),
+        ]
+        .map(|(id, hex, is_task)| {
+            let id = id.to_owned();
+            placed(
+                if is_task {
+                    Target::Task { id }
+                } else {
+                    Target::Project { id }
+                },
+                hex,
+            )
+        });
+        let mut world = World::saved(
+            vec![project("west"), project("east")],
+            vec![task("c", "east"), task("b", "west"), task("a", "east")],
+            &placements,
+        );
+        assert_eq!(ids(&world), ["c", "b", "a"], "the load order, not ID order");
+
+        world.insert_saved(project("west"), Some(task("new", "west")), (1, 0));
+        assert_eq!(ids(&world), ["c", "b", "a", "new"]);
+
+        world.sync_tasks(|task| task.id.as_deref() != Some("b"));
+        assert_eq!(ids(&world), ["c", "a", "new"]);
+        let at = |cell| world.tiles[&cell].task.map(|index| ids(&world)[index]);
+        assert_eq!(at((1, 0)), Some("new"), "tiles follow the remaining tasks");
+        assert_eq!(at((9, 0)), Some("a"));
     }
 }

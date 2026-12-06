@@ -133,6 +133,11 @@ impl Map {
                 let focus = (self.cursor.shown && on_screen).then_some(self.cursor.cell);
                 self.camera.zoom_step(zoom, focus);
             }
+            MapAction::Step(step) => {
+                if let Some(cell) = cursor::task_step(&self.world, self.cursor.cell, step) {
+                    self.go_to(ctx, cell, panel);
+                }
+            }
         }
     }
 

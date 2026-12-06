@@ -1,6 +1,7 @@
 //! The keyboard cursor and how it moves.
 
-use super::keys::Direction;
+use super::keys::{Direction, TaskStep};
+use super::scene::World;
 use crate::core::geom::HexCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,10 +25,24 @@ pub(super) fn step((q, r): HexCell, direction: Direction) -> HexCell {
     (q.saturating_add(dq), r.saturating_add(dr))
 }
 
+pub(super) fn task_step(world: &World, from: HexCell, step: TaskStep) -> Option<HexCell> {
+    let newest = world.tasks.len().checked_sub(1)?;
+    let index = match (world.tiles.get(&from).and_then(|tile| tile.task), step) {
+        (Some(index), TaskStep::Older) => index.saturating_sub(1),
+        (Some(index), TaskStep::Newer) => (index + 1).min(newest),
+        (None, _) => newest,
+    };
+    world
+        .tiles
+        .iter()
+        .find_map(|(&cell, tile)| (tile.task == Some(index)).then_some(cell))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::geom::neighbors;
+    use crate::ui::map::scene::{SceneTask, SceneTerritory, Status};
     use crate::ui::map::{ROOT_3, TILT, basis};
 
     const DIRECTIONS: [Direction; 4] = [
@@ -99,6 +114,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn scene(territories: &[(HexCell, &[HexCell])]) -> World {
+        World::from_territories(
+            territories
+                .iter()
+                .map(|&(anchor, cells)| SceneTerritory {
+                    name: format!("{anchor:?}"),
+                    anchor,
+                    workspace: "/fixture".into(),
+                    tasks: cells
+                        .iter()
+                        .map(|&cell| SceneTask {
+                            cell,
+                            title: format!("{cell:?}"),
+                            objective: String::new(),
+                            status: Status::Idle,
+                            detail: None,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        )
+        .expect("fixture world")
+    }
+
+    #[test]
+    fn brackets_follow_declaration_order_and_stop_at_each_end() {
+        let world = scene(&[((6, 0), &[(6, 0)]), ((0, 0), &[(1, 0), (0, 0)])]);
+        let older = |from| task_step(&world, from, TaskStep::Older);
+        let newer = |from| task_step(&world, from, TaskStep::Newer);
+        assert_eq!(newer((6, 0)), Some((1, 0)));
+        assert_eq!(newer((1, 0)), Some((0, 0)));
+        assert_eq!(newer((0, 0)), Some((0, 0)), "no wrap to the oldest");
+        assert_eq!(older((0, 0)), Some((1, 0)));
+        assert_eq!(older((1, 0)), Some((6, 0)));
+        assert_eq!(older((6, 0)), Some((6, 0)), "no wrap to the newest");
+    }
+
+    #[test]
+    fn brackets_off_a_task_go_to_the_newest_task() {
+        let world = scene(&[((6, 0), &[(6, 0)]), ((0, 0), &[(1, 0)])]);
+        for from in [(0, 0), (0, 1), (20, -3)] {
+            assert_eq!(task_step(&world, from, TaskStep::Older), Some((1, 0)));
+            assert_eq!(task_step(&world, from, TaskStep::Newer), Some((1, 0)));
+        }
+        let empty = scene(&[((0, 0), &[])]);
+        assert_eq!(task_step(&empty, (0, 0), TaskStep::Older), None);
+        assert_eq!(task_step(&empty, (0, 0), TaskStep::Newer), None);
+    }
+
+    #[test]
+    fn brackets_skip_a_removed_task() {
+        let mut world = scene(&[((0, 0), &[(0, 0), (1, 0), (0, 1)])]);
+        world.sync_tasks(|task| task.title != "(1, 0)");
+        assert_eq!(task_step(&world, (0, 0), TaskStep::Newer), Some((0, 1)));
+        assert_eq!(task_step(&world, (0, 1), TaskStep::Older), Some((0, 0)));
     }
 
     #[test]

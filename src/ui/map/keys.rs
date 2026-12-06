@@ -17,10 +17,17 @@ pub(super) enum Zoom {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TaskStep {
+    Older,
+    Newer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MapAction {
     Move(Direction),
     Zoom(Zoom),
     Open,
+    Step(TaskStep),
 }
 
 #[derive(Clone, Copy)]
@@ -62,7 +69,7 @@ const fn symbol(key: Key, action: MapAction) -> Binding {
 }
 
 // Escape is not bound: the host closes the panel or the terminal with it.
-const BINDINGS: [Binding; 12] = [
+const BINDINGS: [Binding; 14] = [
     plain(Key::H, MapAction::Move(Direction::Left)),
     plain(Key::J, MapAction::Move(Direction::Down)),
     plain(Key::K, MapAction::Move(Direction::Up)),
@@ -75,6 +82,8 @@ const BINDINGS: [Binding; 12] = [
     symbol(Key::Plus, MapAction::Zoom(Zoom::In)),
     symbol(Key::Equals, MapAction::Zoom(Zoom::In)),
     symbol(Key::Minus, MapAction::Zoom(Zoom::Out)),
+    symbol(Key::OpenBracket, MapAction::Step(TaskStep::Older)),
+    symbol(Key::CloseBracket, MapAction::Step(TaskStep::Newer)),
 ];
 
 fn action(key: Key, modifiers: Modifiers) -> Option<MapAction> {
@@ -153,6 +162,8 @@ mod tests {
             (Key::Plus, MapAction::Zoom(Zoom::In)),
             (Key::Equals, MapAction::Zoom(Zoom::In)),
             (Key::Minus, MapAction::Zoom(Zoom::Out)),
+            (Key::OpenBracket, MapAction::Step(TaskStep::Older)),
+            (Key::CloseBracket, MapAction::Step(TaskStep::Newer)),
         ];
         for (key, expected) in cases {
             for modifiers in [

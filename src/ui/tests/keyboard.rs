@@ -188,6 +188,45 @@ fn zoom_keys_change_the_readout_and_keep_the_cursor_in_place() {
 }
 
 #[test]
+fn brackets_step_through_tasks_in_creation_order() {
+    let (_directory, ctx, mut app) = fixture();
+    frame(&ctx, &mut app, Vec::new());
+    let steps = [
+        (Key::CloseBracket, (1, -1)),
+        (Key::CloseBracket, (1, -1)),
+        (Key::OpenBracket, (0, 0)),
+        (Key::OpenBracket, (0, 0)),
+        (Key::J, (0, 1)),
+        (Key::OpenBracket, (1, -1)),
+    ];
+    for (key, cell) in steps {
+        press(&ctx, &mut app, key, Modifiers::NONE);
+        assert_eq!(shown_cursor(&app), Some(cell), "after {key:?}");
+    }
+    assert_eq!(app.map.selected, None, "a closed panel stays closed");
+
+    drag(
+        &ctx,
+        &mut app,
+        Pos2::new(1000.0, 300.0),
+        Pos2::new(280.0, 300.0),
+    );
+    press(&ctx, &mut app, Key::OpenBracket, Modifiers::NONE);
+    let output = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        (text_position(&output, "First task").x - WINDOW.center().x).abs() < 0.5,
+        "the camera brings a task from out of sight to the middle"
+    );
+
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.map.selected, Some((0, 0)));
+    press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
+    assert_eq!(app.map.selected, Some((1, -1)), "the selection follows");
+    let card = frame(&ctx, &mut app, Vec::new());
+    assert!(find_text_in(&card, task_menu_rect(&ctx), "Neighbor task").is_some());
+}
+
+#[test]
 fn a_click_moves_the_cursor_to_the_clicked_hex() {
     let (_directory, ctx, mut app) = fixture();
     click(&ctx, &mut app, "Neighbor task");
