@@ -17,8 +17,8 @@ use std::sync::mpsc;
 use anyhow::Result;
 use eframe::egui::{self, Align2, Color32, Context, Key, Modifiers, RichText, Ui, Vec2, vec2};
 
-use self::agent::Launch;
-pub(super) use self::agent::SavedData;
+use self::agent::AgentLaunch;
+pub(super) use self::agent::TaskConnectionStatus;
 use self::launch::{InteractiveSession, Refused};
 use self::pty::Terminal;
 use self::reporting::{ReportDrain, ReportTicket};
@@ -34,12 +34,12 @@ enum Target {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Request {
-    Agent(Launch),
+enum TerminalRequest {
+    Agent(AgentLaunch),
     File(i64),
 }
 
-impl Request {
+impl TerminalRequest {
     fn target(&self) -> Target {
         match self {
             Self::Agent(_) => Target::Agent,
@@ -68,11 +68,11 @@ impl Request {
         reports: ReportTicket,
     ) -> Result<PreparedTerminal> {
         match self {
-            Self::Agent(Launch::Resume { execution_id, .. }) => {
+            Self::Agent(AgentLaunch::Resume { execution_id, .. }) => {
                 InteractiveSession::resume(task, execution_id, app_data, reports)
                     .map(PreparedTerminal::tracked)
             }
-            Self::Agent(Launch::Start(provider)) => {
+            Self::Agent(AgentLaunch::Start(provider)) => {
                 InteractiveSession::start(task, provider, app_data, reports)
                     .map(PreparedTerminal::tracked)
             }
@@ -106,34 +106,34 @@ impl PreparedTerminal {
 }
 
 struct Slot {
-    request: Request,
+    request: TerminalRequest,
     title: String,
-    phase: Phase,
+    state: TerminalState,
 }
 
-enum Phase {
-    Opening(mpsc::Receiver<Result<PreparedTerminal>>),
+enum TerminalState {
+    Launching(mpsc::Receiver<Result<PreparedTerminal>>),
     Open(Terminal),
-    Failed(Failure),
+    LaunchFailed(LaunchFailure),
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Failure {
-    Refused(String),
-    Error(String),
+enum LaunchFailure {
+    Permanent(String),
+    Retryable(String),
 }
 
-impl Failure {
+impl LaunchFailure {
     fn new(error: anyhow::Error) -> Self {
         match error.downcast::<Refused>() {
-            Ok(Refused(message)) => Self::Refused(message),
-            Err(error) => Self::Error(format!("{error:#}")),
+            Ok(Refused(message)) => Self::Permanent(message),
+            Err(error) => Self::Retryable(format!("{error:#}")),
         }
     }
 
     fn message(&self) -> &str {
         match self {
-            Self::Refused(message) | Self::Error(message) => message,
+            Self::Permanent(message) | Self::Retryable(message) => message,
         }
     }
 }
@@ -195,13 +195,13 @@ impl Sessions {
 
         let mut show = None;
         for (key, slot) in &mut self.slots {
-            let result = match &mut slot.phase {
-                Phase::Open(terminal) => {
+            let result = match &mut slot.state {
+                TerminalState::Open(terminal) => {
                     terminal.update();
                     continue;
                 }
-                Phase::Failed(_) => continue,
-                Phase::Opening(receiver) => match receiver.try_recv() {
+                TerminalState::LaunchFailed(_) => continue,
+                TerminalState::Launching(receiver) => match receiver.try_recv() {
                     Ok(result) => result,
                     Err(mpsc::TryRecvError::Empty) => continue,
                     Err(mpsc::TryRecvError::Disconnected) => {
@@ -209,14 +209,14 @@ impl Sessions {
                     }
                 },
             };
-            slot.phase = match result.and_then(|prepared| prepared.start(ctx)) {
+            slot.state = match result.and_then(|prepared| prepared.start(ctx)) {
                 Ok(terminal) => {
                     if self.shown.is_none() && selected == Some(key.task.as_str()) {
                         show = Some(key.clone());
                     }
-                    Phase::Open(terminal)
+                    TerminalState::Open(terminal)
                 }
-                Err(error) => Phase::Failed(Failure::new(error)),
+                Err(error) => TerminalState::LaunchFailed(LaunchFailure::new(error)),
             };
         }
         if let Some(key) = show {
@@ -234,7 +234,7 @@ impl Sessions {
             .as_ref()
             .and_then(|key| self.slots.get(key))
             .is_some_and(|slot| {
-                matches!(&slot.phase, Phase::Open(terminal) if terminal.has_keyboard_focus(ctx))
+                matches!(&slot.state, TerminalState::Open(terminal) if terminal.has_keyboard_focus(ctx))
             });
         let dismiss = ctx.input_mut(|input| {
             (self.shown() && input.consume_key(Modifiers::SHIFT, Key::Escape))
@@ -258,10 +258,16 @@ impl Sessions {
             task: task.to_owned(),
             target: Target::File(output),
         };
-        match self.slots.get(&key).map(|slot| &slot.phase) {
-            Some(Phase::Open(terminal)) if !terminal.ended() => self.show(ctx, key),
-            Some(Phase::Opening(_)) => {}
-            _ => self.start(ctx, task, Request::File(output), title, app_data.clone()),
+        match self.slots.get(&key).map(|slot| &slot.state) {
+            Some(TerminalState::Open(terminal)) if !terminal.ended() => self.show(ctx, key),
+            Some(TerminalState::Launching(_)) => {}
+            _ => self.start(
+                ctx,
+                task,
+                TerminalRequest::File(output),
+                title,
+                app_data.clone(),
+            ),
         }
     }
 
@@ -289,16 +295,16 @@ impl Sessions {
                 for (id, key, slot) in editors {
                     ui.push_id(id, |ui| {
                         ui.label(&slot.title);
-                        match &slot.phase {
-                            Phase::Opening(_) => {
+                        match &slot.state {
+                            TerminalState::Launching(_) => {
                                 ui.label(slot.request.preparing_label());
                             }
-                            Phase::Open(_) => {
+                            TerminalState::Open(_) => {
                                 if ui.button("Show Neovim").clicked() {
                                     show = Some(key.clone());
                                 }
                             }
-                            Phase::Failed(failure) => {
+                            TerminalState::LaunchFailed(failure) => {
                                 ui.colored_label(Color32::LIGHT_RED, failure.message());
                             }
                         }
@@ -330,7 +336,7 @@ impl Sessions {
         let Some(Slot {
             request,
             title,
-            phase: Phase::Open(terminal),
+            state: TerminalState::Open(terminal),
         }) = self.slots.get_mut(key)
         else {
             return;
@@ -376,7 +382,9 @@ impl Sessions {
 
     fn hide(&mut self, ctx: &Context) {
         if let Some(key) = self.shown.take() {
-            if let Some(Phase::Open(terminal)) = self.slots.get(&key).map(|slot| &slot.phase) {
+            if let Some(TerminalState::Open(terminal)) =
+                self.slots.get(&key).map(|slot| &slot.state)
+            {
                 terminal.release_focus(ctx);
             }
             ctx.request_repaint();
@@ -395,7 +403,7 @@ impl Sessions {
         &mut self,
         ctx: &Context,
         task: &str,
-        request: Request,
+        request: TerminalRequest,
         title: String,
         app_data: AppData,
     ) {
@@ -415,16 +423,16 @@ impl Sessions {
                 let _ = send.send(job.prepare(task, app_data, reports));
                 ctx.request_repaint();
             });
-        let phase = match spawn {
-            Ok(_) => Phase::Opening(result),
-            Err(error) => Phase::Failed(Failure::Error(error.to_string())),
+        let state = match spawn {
+            Ok(_) => TerminalState::Launching(result),
+            Err(error) => TerminalState::LaunchFailed(LaunchFailure::Retryable(error.to_string())),
         };
         self.slots.insert(
             key,
             Slot {
                 request,
                 title,
-                phase,
+                state,
             },
         );
     }
@@ -434,9 +442,9 @@ impl Sessions {
         match self
             .slots
             .get(&SlotKey::agent(task))
-            .map(|slot| &slot.phase)
+            .map(|slot| &slot.state)
         {
-            Some(Phase::Open(terminal)) => Some(terminal.test_text()),
+            Some(TerminalState::Open(terminal)) => Some(terminal.test_text()),
             _ => None,
         }
     }

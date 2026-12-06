@@ -14,7 +14,7 @@ use egui_phosphor::regular;
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, Task, client};
 
-use super::terminal::{SavedData, Sessions};
+use super::terminal::{Sessions, TaskConnectionStatus};
 use super::{PANEL_GAP, hex_button, panel_frame};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,12 +219,18 @@ impl Menu {
                 if let Some(state) = state
                     && !command_for_task
                 {
-                    let data = if connected {
-                        SavedData::Current
+                    let connection = if connected {
+                        TaskConnectionStatus::Connected
                     } else {
-                        SavedData::Waiting
+                        TaskConnectionStatus::Disconnected
                     };
-                    terminals.agent_controls(ui, task, state.sessions.first(), data, app_data);
+                    terminals.show_agent_controls(
+                        ui,
+                        task,
+                        state.sessions.first(),
+                        connection,
+                        app_data,
+                    );
                 }
                 None
             }
