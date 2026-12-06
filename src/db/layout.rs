@@ -26,10 +26,7 @@ pub(super) fn list(connection: &Connection) -> Result<Vec<Placement>, Fault> {
     })?)
 }
 
-fn read_hex(
-    row: &rusqlite::Row<'_>,
-    index: usize,
-) -> rusqlite::Result<Option<crate::core::geom::HexCell>> {
+fn read_hex(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<HexCell>> {
     Ok(row.get::<_, Option<i32>>(index)?.zip(row.get(index + 1)?))
 }
 

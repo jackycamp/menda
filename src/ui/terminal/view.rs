@@ -112,7 +112,7 @@ impl Terminal {
                     let submit = bytes == b"\r"
                         && matches!(
                             event,
-                            egui::Event::Key {
+                            Event::Key {
                                 key: egui::Key::Enter,
                                 ..
                             }
@@ -167,7 +167,7 @@ impl Terminal {
         }
     }
 
-    fn scroll_input(&mut self, ui: &Ui, area: &egui::Response, rect: Rect, step: egui::Vec2) {
+    fn scroll_input(&mut self, ui: &Ui, area: &Response, rect: Rect, step: Vec2) {
         if !area.hovered() {
             self.scroll = ScrollAccumulator::default();
             return;
@@ -195,7 +195,7 @@ impl Terminal {
             } else {
                 egui::Key::ArrowDown
             };
-            if let Some(bytes) = input::key_bytes(key, egui::Modifiers::NONE, mode) {
+            if let Some(bytes) = input::key_bytes(key, Modifiers::NONE, mode) {
                 self.write(bytes.repeat(lines.unsigned_abs().min(MAX_WHEEL_LINES) as usize));
             }
         } else {

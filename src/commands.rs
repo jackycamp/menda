@@ -261,11 +261,11 @@ fn send_task_report(command: TaskCommand) -> Result<()> {
     let socket = std::env::var_os(SOCKET_ENV)
         .context("run this command from a Menda agent session; MENDA_SOCKET is not set")?;
     report.validate()?;
-    let operation = crate::ipc::Operation::ReportTask {
+    let operation = Operation::ReportTask {
         execution_id: execution_id.to_string(),
         report,
     };
-    crate::ipc::client::send_from_session(Path::new(&socket), operation)
+    client::send_from_session(Path::new(&socket), operation)
 }
 
 fn plan(input: impl Read) -> Result<Plan> {

@@ -9,9 +9,9 @@ use std::fmt;
 use anyhow::Result;
 use eframe::egui::{self, Color32, Context, Frame, RichText, Ui, Vec2, vec2};
 
-use self::canvas::{Camera, status_color};
-use self::scene::{MapTask, Territory};
 pub use crate::core::geom::{HexCell, neighbors};
+use canvas::{Camera, status_color};
+use scene::{MapTask, Territory};
 
 pub use super::window::run_window;
 pub(super) use scene::World;
@@ -67,11 +67,11 @@ impl Map {
             .inner
     }
 
-    pub(super) fn viewpoint(&self) -> (egui::Vec2, f32) {
+    pub(super) fn viewpoint(&self) -> (Vec2, f32) {
         self.camera.viewpoint()
     }
 
-    pub(super) fn recenter(&mut self, center: egui::Vec2) {
+    pub(super) fn recenter(&mut self, center: Vec2) {
         self.camera.recenter(center);
     }
 

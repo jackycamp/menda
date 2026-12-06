@@ -4,8 +4,7 @@ use rusqlite::params;
 
 use super::support::{counts, draft, request};
 use crate::db::store::Store;
-use crate::ipc::EVENT_BATCH;
-use crate::ipc::{Cursor, Operation, ResponseBody, TaskDraft};
+use crate::ipc::{Cursor, EVENT_BATCH, Operation, ResponseBody, TaskDraft};
 
 #[test]
 fn archived_ownership_is_opaque_in_snapshots_reads_replays_and_receipts() {

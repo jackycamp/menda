@@ -14,10 +14,9 @@ use egui_phosphor::regular;
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
 use crate::ipc::{Operation, ResponseBody, Task, client};
-use crate::ui::{PANEL_GAP, panel_frame};
 
-use super::hex_button;
 use super::terminal::Sessions;
+use super::{PANEL_GAP, hex_button, panel_frame};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct State {

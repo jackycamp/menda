@@ -9,8 +9,7 @@ use super::support::{
 use crate::core::exec::Phase;
 use crate::db::store::Store;
 use crate::db::task::todo;
-use crate::ipc::TaskStatus;
-use crate::ipc::{Operation, ResponseBody};
+use crate::ipc::{Operation, ResponseBody, TaskStatus};
 
 #[test]
 fn blocked_deletion_keeps_dirty_files_git_state_and_audit() {

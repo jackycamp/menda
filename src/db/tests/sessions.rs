@@ -8,8 +8,7 @@ use crate::core::exec::Phase;
 use crate::db::session;
 use crate::db::store::Store;
 use crate::db::task::todo;
-use crate::ipc::TaskStatus;
-use crate::ipc::{Operation, ResponseBody, Task, TaskDraft};
+use crate::ipc::{Operation, ResponseBody, Task, TaskDraft, TaskStatus};
 
 fn fixture() -> (tempfile::TempDir, Store, Task) {
     let root = tempfile::tempdir().expect("isolated data");

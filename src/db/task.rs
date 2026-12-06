@@ -564,9 +564,7 @@ fn stopped(transaction: &Transaction<'_>, task: &Task) -> Result<(), Fault> {
             "A retired workflow does not prove execution stopped. Keep the task for inspection.",
         ));
     }
-    if task.status == crate::ipc::TaskStatus::Running
-        || task.status == crate::ipc::TaskStatus::Cancelling
-    {
+    if task.status == TaskStatus::Running || task.status == TaskStatus::Cancelling {
         return Err(uncertain(
             "The task has no confirmed stopped state. Keep it until execution termination is confirmed.",
         ));
@@ -601,7 +599,7 @@ fn record_deletion(
     transaction.execute(
         "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,?3,?4,?5)",
         params![
-            uuid::Uuid::new_v4().to_string(),
+            Uuid::new_v4().to_string(),
             task_id,
             event_type,
             now,
@@ -684,8 +682,7 @@ pub(super) struct Tombstone {
 
 impl Tombstone {
     fn new(original: PathBuf, id: &str) -> Result<Option<Self>, Fault> {
-        let moved =
-            original.with_file_name(format!("{TOMBSTONE_PREFIX}{id}-{}", uuid::Uuid::new_v4()));
+        let moved = original.with_file_name(format!("{TOMBSTONE_PREFIX}{id}-{}", Uuid::new_v4()));
         match std::fs::rename(&original, &moved) {
             Ok(()) => Ok(Some(Self {
                 original,
@@ -737,11 +734,11 @@ fn tombstone_task(name: &str) -> Option<&str> {
     let suffix_len = 1 + uuid::fmt::Hyphenated::LENGTH;
     let (id, suffix) = rest.split_at_checked(rest.len().checked_sub(suffix_len)?)?;
     let suffix = suffix.strip_prefix('-')?;
-    (!id.is_empty() && uuid::Uuid::try_parse(suffix).is_ok()).then_some(id)
+    (!id.is_empty() && Uuid::try_parse(suffix).is_ok()).then_some(id)
 }
 
 // A crash between rename and commit leaves a tombstone for a live task, so check the database first.
-pub(super) fn sweep_purged(connection: &rusqlite::Connection, root: &Path) {
+pub(super) fn sweep_purged(connection: &Connection, root: &Path) {
     let Ok(entries) = std::fs::read_dir(root.join("artifacts")) else {
         return;
     };

@@ -24,7 +24,7 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
             )
             .optional()?;
         let saved_mode = saved_mode
-            .map(|json| serde_json::from_str::<crate::core::task::ExecutionMode>(&json))
+            .map(|json| serde_json::from_str::<ExecutionMode>(&json))
             .transpose()?
             .unwrap_or_default();
         // Archived simulation data opens normally. Retired fixture execution data does not.

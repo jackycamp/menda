@@ -8,7 +8,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::event::{self, Event, EventListener, OnResize, WindowSize};
+use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
@@ -28,12 +28,12 @@ use super::view::{ScrollAccumulator, SelectionInput, TEXT, from_rgb, indexed};
 #[derive(Clone)]
 pub(super) struct Listener {
     ctx: egui::Context,
-    events: mpsc::Sender<event::Event>,
+    events: mpsc::Sender<Event>,
 }
 
 impl EventListener for Listener {
-    fn send_event(&self, event: event::Event) {
-        if !matches!(event, event::Event::Wakeup | event::Event::MouseCursorDirty) {
+    fn send_event(&self, event: Event) {
+        if !matches!(event, Event::Wakeup | Event::MouseCursorDirty) {
             let _ = self.events.send(event);
         }
         self.ctx.request_repaint();
@@ -86,7 +86,7 @@ impl From<Size> for WindowSize {
 pub(super) struct Terminal {
     pub(super) grid: Arc<FairMutex<Term<Listener>>>,
     pub(super) io: Option<Io>,
-    events: mpsc::Receiver<event::Event>,
+    events: mpsc::Receiver<Event>,
     pub(super) size: Size,
     pub(super) exit_code: Option<i32>,
     pub(super) ended: bool,
@@ -178,11 +178,11 @@ impl Terminal {
         }
         while let Ok(event) = self.events.try_recv() {
             match event {
-                event::Event::PtyWrite(text) => self.write(text.into_bytes()),
-                event::Event::TextAreaSizeRequest(reply) => {
+                Event::PtyWrite(text) => self.write(text.into_bytes()),
+                Event::TextAreaSizeRequest(reply) => {
                     self.write(reply(self.size.into()).into_bytes())
                 }
-                event::Event::ColorRequest(index, reply) => {
+                Event::ColorRequest(index, reply) => {
                     let color = if index < term::color::COUNT {
                         self.grid.lock().colors()[index].map_or_else(|| indexed(index), from_rgb)
                     } else {
@@ -197,9 +197,9 @@ impl Terminal {
                         .into_bytes(),
                     );
                 }
-                event::Event::ClipboardLoad(_, reply) => self.write(reply("").into_bytes()),
-                event::Event::ChildExit(code) => self.exit_code = Some(code),
-                event::Event::Exit => self.ended = true,
+                Event::ClipboardLoad(_, reply) => self.write(reply("").into_bytes()),
+                Event::ChildExit(code) => self.exit_code = Some(code),
+                Event::Exit => self.ended = true,
                 _ => {}
             }
         }

@@ -2,8 +2,7 @@
 
 use eframe::egui::{self, Align2, Color32, Frame, Rect, Sense, Stroke, vec2};
 
-use super::map::World;
-use super::map::{CORNERS, TILT, basis};
+use super::map::{CORNERS, TILT, World, basis};
 
 const MAP_SIZE: egui::Vec2 = vec2(230.0, 146.0);
 const BORDER: Color32 = Color32::from_gray(70);

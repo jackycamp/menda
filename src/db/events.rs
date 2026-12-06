@@ -3,8 +3,7 @@
 use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
-use crate::ipc::EVENT_BATCH;
-use crate::ipc::{Change, Cursor, Event, Fault, ResponseBody};
+use crate::ipc::{Change, Cursor, EVENT_BATCH, Event, Fault, ResponseBody};
 
 use super::layout;
 use super::project::projects;

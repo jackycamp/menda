@@ -3,8 +3,7 @@ use std::path::Path;
 use rusqlite::{Connection, params};
 
 use super::support::{counts, draft, request};
-use crate::core::exec::WorkspaceIdentity;
-use crate::core::exec::{Execution, Phase, Spec};
+use crate::core::exec::{Execution, Phase, Spec, WorkspaceIdentity};
 use crate::core::geom::{Placement, Target};
 use crate::db::layout;
 use crate::db::migrations::SCHEMA_VERSION;
@@ -211,8 +210,7 @@ fn populated_schema_twelve(path: &Path, repo_path: &str) -> (Connection, Workspa
                     ('task','a-task',60,150,2,8,-4);",
         )
         .expect("old tasks and positions");
-    let workspace =
-        crate::core::exec::WorkspaceIdentity::read(Path::new(repo_path)).expect("fixture checkout");
+    let workspace = WorkspaceIdentity::read(Path::new(repo_path)).expect("fixture checkout");
     connection
         .execute(
             "INSERT INTO main_sessions (task_id,session_id,workspace) VALUES('z-task',?1,?2)",
