@@ -465,11 +465,17 @@ fn seconds() -> i64 {
     i64::try_from(elapsed.as_secs()).expect("seconds fit in i64")
 }
 
-// Saved events in sequence order: event type, task ID, payload.
+struct SavedEvent {
+    kind: String,
+    task: Option<String>,
+    timestamp: i64,
+    payload: String,
+}
+
 #[derive(Default)]
 struct EventLog {
     seen: i64,
-    events: Vec<(String, Option<String>, String)>,
+    events: Vec<SavedEvent>,
 }
 
 impl EventLog {
@@ -477,20 +483,26 @@ impl EventLog {
         let mut statement = store
             .connection
             .prepare(
-                "SELECT sequence,event_type,workstream_id,payload FROM events
+                "SELECT sequence,event_type,workstream_id,timestamp,payload FROM events
                  WHERE sequence>?1 ORDER BY sequence",
             )
             .expect("read events");
-        let rows: Vec<(i64, String, Option<String>, String)> = statement
+        let rows: Vec<(i64, SavedEvent)> = statement
             .query_map([self.seen], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                let event = SavedEvent {
+                    kind: row.get(1)?,
+                    task: row.get(2)?,
+                    timestamp: row.get(3)?,
+                    payload: row.get(4)?,
+                };
+                Ok((row.get(0)?, event))
             })
             .expect("query events")
             .collect::<Result<_, _>>()
             .expect("event rows");
-        for (sequence, kind, task, payload) in rows {
+        for (sequence, event) in rows {
             self.seen = sequence;
-            self.events.push((kind, task, payload));
+            self.events.push(event);
         }
     }
 
@@ -501,7 +513,7 @@ impl EventLog {
     }
 }
 
-// Replaces generated IDs, temporary paths, and clock seconds, and keeps all other bytes.
+// Any integer inside the clock window counts as a time.
 fn normalized(text: &str, names: &[(String, &str)], times: &RangeInclusive<i64>) -> String {
     let mut text = text.to_owned();
     for (value, name) in names {
@@ -775,7 +787,7 @@ fn every_event_kind_keeps_its_saved_payload_json() {
                 .to_string(),
             "<root>",
         ),
-        (root.display().to_string(), "<root>"),
+        (root.display().to_string(), "<raw-root>"),
         (project.id.clone(), "<project-1>"),
         (other_project.id, "<project-2>"),
         (first.id, "<task-1>"),
@@ -788,37 +800,41 @@ fn every_event_kind_keeps_its_saved_payload_json() {
     let recorded: Vec<String> = log
         .events
         .iter()
-        .map(|(kind, task, payload)| {
+        .map(|event| {
+            let task = event.task.as_deref().unwrap_or("-");
             normalized(
-                &format!("{kind} {} {payload}", task.as_deref().unwrap_or("-")),
+                &format!(
+                    "{} {task} {} {}",
+                    event.kind, event.timestamp, event.payload
+                ),
                 &names,
                 &times,
             )
         })
         .collect();
     let expected = [
-        r#"ProjectRegistered - {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>}}"#,
-        r#"WorkstreamCreated <task-1> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"id":"<task-1>","project_id":"<project-1>","title":"Territory task","objective":"","acceptance":"","status":"todo","revision":1,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"WorkstreamCreated <task-2> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"id":"<task-2>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":1,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"MapPositionChanged - {"placement":{"target":{"kind":"task","id":"<task-2>"},"x":0,"y":0,"revision":2,"hex":[8,-8]}}"#,
-        r#"WorkstreamUpdated <task-2> {"project":{"id":"<project-2>","name":"repo","repo_path":"<root>/other/repo","created_at":<time>},"todo":{"id":"<task-2>","project_id":"<project-2>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":2,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"WorkstreamUpdated <task-1> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":2,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"InteractiveOpening <task-1> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"idle","active":true}],"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":3,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"InteractiveStarted <task-1> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"idle","active":true}],"has_started_run":true,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":4,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"SessionIdentified <task-1> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"idle","active":true}],"has_started_run":true,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":5,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"SessionAttentionChanged <task-1> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"working","active":true}],"has_started_run":true,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":6,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"TaskStatusReported <task-1> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"working","active":true}],"has_started_run":true,"task_report":{"run_id":"<run-1>","reported_at":<time>,"status":{"kind":"update","message":"Halfway"}},"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":7,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"TaskOutputReported <task-1> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"working","active":true}],"has_started_run":true,"task_report":{"run_id":"<run-1>","reported_at":<time>,"status":{"kind":"update","message":"Halfway"}},"latest_output_id":1,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":8,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"TaskWorkflowReported <task-1> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"working","active":true}],"has_started_run":true,"task_report":{"run_id":"<run-1>","reported_at":<time>,"status":{"kind":"update","message":"Halfway"}},"latest_output_id":1,"latest_workflow_id":1,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":9,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"TaskStepReported <task-1> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"working","active":true}],"has_started_run":true,"task_report":{"run_id":"<run-1>","reported_at":<time>,"status":{"kind":"update","message":"Halfway"}},"latest_output_id":1,"latest_step_event_id":1,"latest_workflow_id":1,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":10,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"InteractiveExited <task-1> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"finished","active":false}],"has_started_run":true,"task_report":{"run_id":"<run-1>","reported_at":<time>,"status":{"kind":"update","message":"Halfway"}},"latest_output_id":1,"latest_step_event_id":1,"latest_workflow_id":1,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":11,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"InteractiveOpening <task-2> {"project":{"id":"<project-2>","name":"repo","repo_path":"<root>/other/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-2>","kind":"interactive","provider":"claude","attention":"idle","active":true}],"id":"<task-2>","project_id":"<project-2>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":3,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"InteractiveInterrupted <task-2> {"project":{"id":"<project-2>","name":"repo","repo_path":"<root>/other/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-2>","kind":"interactive","provider":"claude","attention":"failed","active":false}],"id":"<task-2>","project_id":"<project-2>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":4,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"WorkstreamDeleted <task-2> {"deleted_todo_id":"<task-2>"}"#,
-        r#"WorkstreamPurged - {"deleted_todo_id":"<task-1>"}"#,
-        r#"WorkstreamCreated <task-3> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":1,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"RunInterrupted <task-3> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"legacy-lead","kind":"autonomous","provider":"codex","attention":"failed","active":false}],"id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":2,"created_at":<time>,"updated_at":<time>}}"#,
-        r#"ExecutionInterrupted <task-3> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"legacy-lead","kind":"autonomous","provider":"codex","attention":"failed","active":false}],"id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"blocked","revision":3,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"ProjectRegistered - <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>}}"#,
+        r#"WorkstreamCreated <task-1> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"id":"<task-1>","project_id":"<project-1>","title":"Territory task","objective":"","acceptance":"","status":"todo","revision":1,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"WorkstreamCreated <task-2> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"id":"<task-2>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":1,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"MapPositionChanged - <time> {"placement":{"target":{"kind":"task","id":"<task-2>"},"x":0,"y":0,"revision":2,"hex":[8,-8]}}"#,
+        r#"WorkstreamUpdated <task-2> <time> {"project":{"id":"<project-2>","name":"repo","repo_path":"<root>/other/repo","created_at":<time>},"todo":{"id":"<task-2>","project_id":"<project-2>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":2,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"WorkstreamUpdated <task-1> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":2,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"InteractiveOpening <task-1> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"idle","active":true}],"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":3,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"InteractiveStarted <task-1> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"idle","active":true}],"has_started_run":true,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":4,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"SessionIdentified <task-1> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"idle","active":true}],"has_started_run":true,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":5,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"SessionAttentionChanged <task-1> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"working","active":true}],"has_started_run":true,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":6,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"TaskStatusReported <task-1> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"working","active":true}],"has_started_run":true,"task_report":{"run_id":"<run-1>","reported_at":<time>,"status":{"kind":"update","message":"Halfway"}},"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":7,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"TaskOutputReported <task-1> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"working","active":true}],"has_started_run":true,"task_report":{"run_id":"<run-1>","reported_at":<time>,"status":{"kind":"update","message":"Halfway"}},"latest_output_id":1,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":8,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"TaskWorkflowReported <task-1> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"working","active":true}],"has_started_run":true,"task_report":{"run_id":"<run-1>","reported_at":<time>,"status":{"kind":"update","message":"Halfway"}},"latest_output_id":1,"latest_workflow_id":1,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":9,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"TaskStepReported <task-1> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"working","active":true}],"has_started_run":true,"task_report":{"run_id":"<run-1>","reported_at":<time>,"status":{"kind":"update","message":"Halfway"}},"latest_output_id":1,"latest_step_event_id":1,"latest_workflow_id":1,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":10,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"InteractiveExited <task-1> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-1>","kind":"interactive","provider":"codex","attention":"finished","active":false}],"has_started_run":true,"task_report":{"run_id":"<run-1>","reported_at":<time>,"status":{"kind":"update","message":"Halfway"}},"latest_output_id":1,"latest_step_event_id":1,"latest_workflow_id":1,"id":"<task-1>","project_id":"<project-1>","title":"Renamed task","objective":"","acceptance":"","status":"todo","revision":11,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"InteractiveOpening <task-2> <time> {"project":{"id":"<project-2>","name":"repo","repo_path":"<root>/other/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-2>","kind":"interactive","provider":"claude","attention":"idle","active":true}],"id":"<task-2>","project_id":"<project-2>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":3,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"InteractiveInterrupted <task-2> <time> {"project":{"id":"<project-2>","name":"repo","repo_path":"<root>/other/repo","created_at":<time>},"todo":{"sessions":[{"resumable":true,"id":"<run-2>","kind":"interactive","provider":"claude","attention":"failed","active":false}],"id":"<task-2>","project_id":"<project-2>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":4,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"WorkstreamDeleted <task-2> <time> {"deleted_todo_id":"<task-2>"}"#,
+        r#"WorkstreamPurged - <time> {"deleted_todo_id":"<task-1>"}"#,
+        r#"WorkstreamCreated <task-3> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":1,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"RunInterrupted <task-3> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"legacy-lead","kind":"autonomous","provider":"codex","attention":"failed","active":false}],"id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":2,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"ExecutionInterrupted <task-3> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"legacy-lead","kind":"autonomous","provider":"codex","attention":"failed","active":false}],"id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"blocked","revision":3,"created_at":<time>,"updated_at":<time>}}"#,
     ];
     assert_eq!(recorded.len(), expected.len(), "{recorded:#?}");
     for (index, (got, want)) in recorded.iter().zip(expected).enumerate() {
