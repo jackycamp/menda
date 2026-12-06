@@ -16,7 +16,7 @@ use eframe::egui::{
 };
 
 use self::map::forms::{Draft, Form, Saved, name_text};
-use self::map::{Map, Selection, World};
+use self::map::{Map, Selection, Territory, World};
 use self::task_feed::Feed;
 use self::terminal::Sessions;
 use self::window::run_window;
@@ -136,11 +136,11 @@ impl App {
             }
             Selection::Territory { project, .. } => {
                 selection.show(ui);
-                project.id.as_ref().and_then(|id| {
-                    ui.button("Add task")
-                        .clicked()
-                        .then(|| Draft::task(id.clone(), project.name.clone(), cell))
-                })
+                if project.id.is_some() && ui.button("Add task").clicked() {
+                    new_task_draft(project, cell)
+                } else {
+                    None
+                }
             }
             Selection::Task(_, task) => {
                 let editing = self.saved.form.is_some();
@@ -160,9 +160,8 @@ impl App {
                             .on_hover_cursor(CursorIcon::Text)
                             .on_hover_text("Click to edit name")
                             .clicked()
-                            && let Some((revision, title)) = self.saved.feed.rename_source(id)
                         {
-                            rename = Some(Draft::rename_task(id.clone(), revision, title));
+                            rename = rename_draft(&self.saved.feed, id);
                         }
                     } else {
                         name_text(ui, name, Sense::hover());
@@ -279,6 +278,16 @@ impl App {
             }
         });
     }
+}
+
+fn new_task_draft(project: &Territory, cell: HexCell) -> Option<Draft> {
+    let id = project.id.clone()?;
+    Some(Draft::task(id, project.name.clone(), cell))
+}
+
+fn rename_draft(feed: &Feed, id: &str) -> Option<Draft> {
+    let (revision, title) = feed.rename_source(id)?;
+    Some(Draft::rename_task(id.to_owned(), revision, title))
 }
 
 impl Map {

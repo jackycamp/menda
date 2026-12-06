@@ -200,9 +200,19 @@ pub(super) fn key_down(key: Key, modifiers: Modifiers) -> Event {
     }
 }
 
+pub(super) fn key_up(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers,
+    }
+}
+
 pub(super) fn press(ctx: &UiContext, app: &mut App, key: Key, modifiers: Modifiers) {
     frame(ctx, app, vec![key_down(key, modifiers)]);
-    frame(ctx, app, Vec::new());
+    frame(ctx, app, vec![key_up(key, modifiers)]);
 }
 
 pub(super) fn fixture_repository(repo: &Path) {

@@ -151,6 +151,28 @@ impl Menu {
         chosen
     }
 
+    fn refresh_state(&mut self, id: &str, state: Option<State>) {
+        if let Some(next) = state
+            && self
+                .state
+                .as_ref()
+                .is_none_or(|(selected, prior)| selected != id || next.revision >= prior.revision)
+        {
+            self.state = Some((id.to_owned(), next));
+        }
+    }
+
+    fn state_for_agent_controls(&self, id: &str) -> Option<&State> {
+        let delete_pending = self
+            .command
+            .as_ref()
+            .is_some_and(|command| command.task_id == id);
+        self.state
+            .as_ref()
+            .filter(|(selected, _)| selected == id && !delete_pending)
+            .map(|(_, state)| state)
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -160,15 +182,9 @@ impl Menu {
         terminals: &mut Sessions,
     ) {
         let (id, _) = task;
-        let connected = state.is_some();
-        if let Some(next) = state
-            && self
-                .state
-                .as_ref()
-                .is_none_or(|(selected, prior)| selected != id || next.revision >= prior.revision)
-        {
-            self.state = Some((id.to_owned(), next));
-        }
+        let connection = connection_status(state.as_ref());
+        let connected = connection == TaskConnectionStatus::Connected;
+        self.refresh_state(id, state);
         let chosen = self.tab_bar(ui, id);
         ui.separator();
 
@@ -212,18 +228,7 @@ impl Menu {
         };
         let operation = match chosen {
             Tab::Overview => {
-                let command_for_task = self
-                    .command
-                    .as_ref()
-                    .is_some_and(|command| command.task_id == id);
-                if let Some(state) = state
-                    && !command_for_task
-                {
-                    let connection = if connected {
-                        TaskConnectionStatus::Connected
-                    } else {
-                        TaskConnectionStatus::Disconnected
-                    };
+                if let Some(state) = self.state_for_agent_controls(id) {
                     terminals.show_agent_controls(
                         ui,
                         task,
@@ -259,6 +264,14 @@ impl Menu {
                 }
             }
         }
+    }
+}
+
+fn connection_status(feed_state: Option<&State>) -> TaskConnectionStatus {
+    if feed_state.is_some() {
+        TaskConnectionStatus::Connected
+    } else {
+        TaskConnectionStatus::Disconnected
     }
 }
 
@@ -443,4 +456,37 @@ fn height_edge_dragged(ctx: &Context, layer: egui::LayerId) -> bool {
 
 pub(super) fn task_menu_id() -> egui::Id {
     egui::Id::new("task-menu")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loaded_state() -> State {
+        State {
+            revision: 1,
+            latest_step_event_id: None,
+            latest_workflow_id: None,
+            sessions: Vec::new(),
+            latest_output_id: None,
+        }
+    }
+
+    #[test]
+    fn agent_controls_need_the_task_state_and_no_pending_delete_for_the_task() {
+        let mut menu = Menu::default();
+        menu.refresh_state("shown-task", Some(loaded_state()));
+        assert_eq!(
+            menu.state_for_agent_controls("shown-task"),
+            Some(&loaded_state())
+        );
+        assert_eq!(menu.state_for_agent_controls("other-task"), None);
+
+        let (_send, reply) = mpsc::channel();
+        menu.command = Some(Command {
+            task_id: "shown-task".into(),
+            reply,
+        });
+        assert_eq!(menu.state_for_agent_controls("shown-task"), None);
+    }
 }
