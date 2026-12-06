@@ -456,7 +456,7 @@ fn map_and_menu_keys_do_nothing_while_a_terminal_is_shown() {
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Manual check");
     wait_card(&ctx, &mut app, "Open Codex");
-    click(&ctx, &mut app, "Open Codex");
+    frame(&ctx, &mut app, typed("cx"));
     wait_for(&ctx, &mut app, "standalone Codex terminal", |app| {
         app.terminals.shown() && agent_contains(app, &task.id, "manual codex READY")
     });
@@ -532,6 +532,11 @@ fn menu_keys_start_show_and_resume_the_agent_from_another_tab() {
         app.terminals.shown()
             && agent_contains(app, &task.id, &format!("claude RESUMED {session_id}"))
     });
+    assert_eq!(
+        fixture.executions(&task.id).len(),
+        2,
+        "the c x during the launch does not resume again"
+    );
     fixture.pid(&session_id);
     assert!(!fixture.repo.join("codex-manual.pid").exists());
     click(&ctx, &mut app, "Close terminal");
