@@ -6,15 +6,14 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
 use crate::core::exec::{Attention, Execution, Phase};
-use crate::core::geom::HexCell;
+use crate::core::geom::{HexCell, Placement};
 use crate::core::task::output::{Output, SavedOutput};
-use crate::core::task::plan::{Plan, SavedPlan};
+use crate::core::task::plan::{Graph, Plan, SavedPlan};
 use crate::core::task::report::{Report, SavedStatus, Status, StepReport, WorkflowReport};
-use crate::core::task::title;
-use crate::ipc::{Change, EventPayload, Fault, ResponseBody, Task, TaskDraft, TaskStatus};
+use crate::core::task::{Task, TaskDraft, TaskStatus, title};
 
 use super::Error;
-use super::events::{cursor, record, record_change};
+use super::events::TaskChange;
 use super::layout;
 use super::project::{project, read_project};
 use super::rows::{bounded_rows, read_json, timestamp};
@@ -22,21 +21,17 @@ use super::session::set_attention;
 
 pub(crate) fn create(
     transaction: &Transaction<'_>,
-    database_id: &str,
     draft: &TaskDraft,
     territory: Option<(&str, Option<HexCell>)>,
-) -> Result<ResponseBody, Fault> {
+) -> Result<TaskChange, Error> {
     if territory.is_none() {
-        draft
-            .validate()
-            .map_err(|message| Fault::new("validation", message))?;
+        draft.validate().map_err(Error::Validation)?;
     }
     let now = timestamp()?;
     let project = project(transaction, &draft.repo_path, None, None, now)?;
     if territory.is_some_and(|(id, _)| id != project.id) {
-        return Err(Fault::new(
-            "folder",
-            "The selected project's folder now resolves to a different project.",
+        return Err(Error::Folder(
+            "The selected project's folder now resolves to a different project.".into(),
         ));
     }
     let id = Uuid::new_v4();
@@ -74,23 +69,21 @@ pub(crate) fn create(
         &todo.project_id,
         territory.and_then(|(_, hex)| hex),
     )?;
-    record_change(
-        transaction,
-        database_id,
-        "WorkstreamCreated",
-        Change { project, todo },
-        now,
-    )
+    Ok(TaskChange {
+        event_type: "WorkstreamCreated",
+        project,
+        task: todo,
+        timestamp: now,
+    })
 }
 
 pub(crate) fn create_in_territory(
     transaction: &Transaction<'_>,
-    database_id: &str,
     project_id: &str,
     title: &str,
     objective: &str,
     hex: Option<HexCell>,
-) -> Result<ResponseBody, Fault> {
+) -> Result<TaskChange, Error> {
     let repo_path = transaction
         .query_row(
             "SELECT repo_path FROM projects WHERE id=?1",
@@ -98,7 +91,7 @@ pub(crate) fn create_in_territory(
             |row| row.get(0),
         )
         .optional()?
-        .ok_or_else(|| Fault::new("not_found", "Project territory no longer exists."))?;
+        .ok_or(Error::NotFound("Project territory no longer exists."))?;
     let draft = TaskDraft {
         repo_path,
         title: title.to_owned(),
@@ -106,29 +99,23 @@ pub(crate) fn create_in_territory(
         acceptance: String::new(),
         base_branch: None,
     };
-    create(transaction, database_id, &draft, Some((project_id, hex)))
+    create(transaction, &draft, Some((project_id, hex)))
 }
 
+// The placement is the task's revised map position when the task moved to another project.
 pub(crate) fn update(
     transaction: &Transaction<'_>,
-    database_id: &str,
     id: &str,
     revision: i64,
     draft: &TaskDraft,
-) -> Result<ResponseBody, Fault> {
-    draft
-        .validate()
-        .map_err(|message| Fault::new("validation", message))?;
+) -> Result<(TaskChange, Option<Placement>), Error> {
+    draft.validate().map_err(Error::Validation)?;
     let mut todo = todo(transaction, id)?;
     if todo.status != TaskStatus::Todo || todo.execution.is_some() {
-        return Err(Fault::new(
-            "invalid_state",
-            "only unstarted Todos can be edited",
-        ));
+        return Err(Error::InvalidState("only unstarted Todos can be edited"));
     }
     if todo.revision != revision {
-        return Err(Fault::new(
-            "stale_revision",
+        return Err(Error::StaleRevision(
             "Todo changed; get the latest revision before editing",
         ));
     }
@@ -143,24 +130,19 @@ pub(crate) fn update(
     todo.updated_at = now;
     transaction.execute("UPDATE tasks SET project_id=?1,title=?2,objective=?3,acceptance=?4,revision=?5,updated_at=?6 WHERE id=?7 AND status='todo'",
         params![todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.updated_at, todo.id])?;
-    if project_changed {
+    let placement = if project_changed {
         layout::task(transaction, &todo.id, &todo.project_id, None)?;
-        let placement = layout::revise_task(transaction, &todo.id)?;
-        record(
-            transaction,
-            None,
-            "MapPositionChanged",
-            &serde_json::to_string(&EventPayload::Layout { placement })?,
-            now,
-        )?;
-    }
-    record_change(
-        transaction,
-        database_id,
-        "WorkstreamUpdated",
-        Change { project, todo },
-        now,
-    )
+        Some(layout::revise_task(transaction, &todo.id)?)
+    } else {
+        None
+    };
+    let change = TaskChange {
+        event_type: "WorkstreamUpdated",
+        project,
+        task: todo,
+        timestamp: now,
+    };
+    Ok((change, placement))
 }
 
 const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,created_at,updated_at,
@@ -188,7 +170,7 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     CASE WHEN json_valid(managed) THEN managed END,
     CASE WHEN json_valid(checkout) THEN checkout END";
 
-pub(crate) fn todo(connection: &Connection, id: &str) -> Result<Task, Fault> {
+pub(crate) fn todo(connection: &Connection, id: &str) -> Result<Task, Error> {
     connection
         .query_row(
             &format!("SELECT {TASK_FIELDS} FROM tasks WHERE id=?1 AND deleted_at IS NULL"),
@@ -196,7 +178,7 @@ pub(crate) fn todo(connection: &Connection, id: &str) -> Result<Task, Fault> {
             read_todo,
         )
         .optional()?
-        .ok_or_else(|| Fault::new("not_found", "Todo does not exist"))
+        .ok_or(Error::NotFound("Todo does not exist"))
 }
 
 fn read_todo(row: &Row<'_>) -> rusqlite::Result<Task> {
@@ -244,19 +226,17 @@ pub(crate) fn todos(connection: &Connection) -> Result<Vec<Task>, Error> {
 
 pub(crate) fn rename(
     transaction: &Transaction<'_>,
-    database_id: &str,
     id: &str,
     revision: i64,
     title: &str,
-) -> Result<ResponseBody, Fault> {
+) -> Result<TaskChange, Error> {
     let title = title.trim();
     if title.is_empty() {
-        return Err(Fault::new("validation", "A task title is required."));
+        return Err(Error::Validation("A task title is required.".into()));
     }
     let mut todo = todo(transaction, id)?;
     if todo.revision != revision {
-        return Err(Fault::new(
-            "stale_revision",
+        return Err(Error::StaleRevision(
             "The task changed. Reopen Rename task and try again.",
         ));
     }
@@ -273,13 +253,12 @@ pub(crate) fn rename(
         "UPDATE tasks SET title=?1,revision=?2,updated_at=?3 WHERE id=?4",
         params![todo.title, todo.revision, now, todo.id],
     )?;
-    record_change(
-        transaction,
-        database_id,
-        "WorkstreamUpdated",
-        Change { project, todo },
-        now,
-    )
+    Ok(TaskChange {
+        event_type: "WorkstreamUpdated",
+        project,
+        task: todo,
+        timestamp: now,
+    })
 }
 
 const OUTPUT_PAGE_SIZE: u16 = 8;
@@ -289,7 +268,7 @@ fn append_output(
     run: &Execution,
     output: &Output,
     now: i64,
-) -> Result<i64, Fault> {
+) -> Result<i64, Error> {
     transaction.execute(
         "INSERT INTO task_outputs(task_id,run_id,reported_at,output) VALUES(?1,?2,?3,?4)",
         params![run.task_id, run.id, now, serde_json::to_string(output)?],
@@ -301,7 +280,7 @@ pub(crate) fn output_page(
     connection: &Connection,
     task_id: &str,
     before: Option<i64>,
-) -> Result<ResponseBody, Fault> {
+) -> Result<(Vec<SavedOutput>, Option<i64>), Error> {
     let _ = todo(connection, task_id)?;
     let mut statement = connection.prepare(
         "SELECT id,run_id,reported_at,output FROM task_outputs
@@ -317,24 +296,23 @@ pub(crate) fn output_page(
     } else {
         None
     };
-    Ok(ResponseBody::TaskOutputs { outputs, next })
+    Ok((outputs, next))
 }
 
 pub(crate) fn output(
     connection: &Connection,
     task_id: &str,
     output_id: i64,
-) -> Result<ResponseBody, Fault> {
+) -> Result<SavedOutput, Error> {
     let _ = todo(connection, task_id)?;
-    let output = connection
+    connection
         .query_row(
             "SELECT id,run_id,reported_at,output FROM task_outputs WHERE task_id=?1 AND id=?2",
             params![task_id, output_id],
             read_output,
         )
         .optional()?
-        .ok_or_else(|| Fault::new("not_found", "Task output does not exist."))?;
-    Ok(ResponseBody::TaskOutput { output })
+        .ok_or(Error::NotFound("Task output does not exist."))
 }
 
 fn read_output(row: &Row<'_>) -> rusqlite::Result<SavedOutput> {
@@ -355,7 +333,7 @@ fn append_plan(
     run: &Execution,
     plan: &Plan,
     now: i64,
-) -> Result<i64, Fault> {
+) -> Result<i64, Error> {
     transaction.execute(
         "INSERT INTO task_workflows(task_id,run_id,reported_at,plan) VALUES(?1,?2,?3,?4)",
         params![run.task_id, run.id, now, serde_json::to_string(plan)?],
@@ -367,7 +345,7 @@ pub(crate) fn plan_page(
     connection: &Connection,
     task_id: &str,
     before: Option<i64>,
-) -> Result<ResponseBody, Fault> {
+) -> Result<(Vec<SavedPlan>, Option<i64>), Error> {
     let _ = todo(connection, task_id)?;
     let mut statement = connection.prepare(&format!(
         "{SELECT_WORKFLOW} AND (?2 IS NULL OR id<?2) ORDER BY id DESC LIMIT ?3"
@@ -381,7 +359,7 @@ pub(crate) fn plan_page(
     } else {
         None
     };
-    Ok(ResponseBody::TaskWorkflows { workflows, next })
+    Ok((workflows, next))
 }
 
 fn read_plan(row: &Row<'_>) -> rusqlite::Result<SavedPlan> {
@@ -400,8 +378,7 @@ const SELECT_WORKFLOW: &str = "SELECT id,run_id,reported_at,plan,
     (SELECT count(*) FROM task_workflows prior WHERE prior.task_id=?1 AND prior.id<=task_workflows.id)
     FROM task_workflows WHERE task_id=?1";
 
-pub(crate) fn plan_graph(connection: &Connection, id: &str) -> Result<ResponseBody, Fault> {
-    use crate::core::task::plan::Graph;
+pub(crate) fn plan_graph(connection: &Connection, id: &str) -> Result<Option<Graph>, Error> {
     let _ = todo(connection, id)?;
     let Some(workflow) = connection
         .query_row(
@@ -411,7 +388,7 @@ pub(crate) fn plan_graph(connection: &Connection, id: &str) -> Result<ResponseBo
         )
         .optional()?
     else {
-        return Ok(ResponseBody::TaskPlan { graph: None });
+        return Ok(None);
     };
     let mut query=connection.prepare(
         "SELECT state FROM task_step_events WHERE task_id=?1 AND step_id=?2 ORDER BY id DESC LIMIT 1",
@@ -428,21 +405,18 @@ pub(crate) fn plan_graph(connection: &Connection, id: &str) -> Result<ResponseBo
             );
         }
     }
-    Ok(ResponseBody::TaskPlan {
-        graph: Some(Graph { workflow, states }),
-    })
+    Ok(Some(Graph { workflow, states }))
 }
 
 // The caller gets `run` from `session::registered`.
 pub(crate) fn record_report(
     transaction: &Transaction,
-    database: &str,
     run: &Execution,
     report: Report,
-) -> Result<ResponseBody, Fault> {
+) -> Result<TaskChange, Error> {
     report
         .validate()
-        .map_err(|error| Fault::new("validation", error.to_string()))?;
+        .map_err(|error| Error::Validation(error.to_string()))?;
     if matches!(&report, Report::Status(Status::Blocked(_))) {
         set_attention(transaction, &run.id, Attention::Waiting)?;
     }
@@ -466,7 +440,7 @@ pub(crate) fn record_report(
             let output = match output {
                 Output::File(file) => Output::File(
                     file.into_canonical()
-                        .map_err(|error| Fault::new("validation", error.to_string()))?,
+                        .map_err(|error| Error::Validation(error.to_string()))?,
                 ),
                 other => other,
             };
@@ -494,33 +468,26 @@ pub(crate) fn record_report(
         [&task.project_id],
         read_project,
     )?;
-    record_change(
-        transaction,
-        database,
-        kind,
-        Change {
-            project,
-            todo: task,
-        },
-        now,
-    )
+    Ok(TaskChange {
+        event_type: kind,
+        project,
+        task,
+        timestamp: now,
+    })
 }
 
 // Rejecting a leading '.' keeps task directories apart from `.purged-*` tombstones.
-fn task_artifacts(root: &Path, id: &str) -> Result<PathBuf, Fault> {
+fn task_artifacts(root: &Path, id: &str) -> Result<PathBuf, Error> {
     let mut parts = Path::new(id).components();
     match (parts.next(), parts.next()) {
         (Some(Component::Normal(_)), None) if !id.starts_with('.') => {
             Ok(root.join("artifacts").join(id))
         }
-        _ => Err(Fault::new("invalid_task_id", "Task ID is not a file name.")),
+        _ => Err(Error::InvalidTaskId),
     }
 }
 
-fn uncertain(message: &str) -> Fault {
-    Fault::new("delete_uncertain", message)
-}
-fn stopped(transaction: &Transaction<'_>, task: &Task) -> Result<(), Fault> {
+fn stopped(transaction: &Transaction<'_>, task: &Task) -> Result<(), Error> {
     let mut statement =
         transaction.prepare("SELECT record,active FROM executions WHERE workstream_id=?1")?;
     for row in statement.query_map([&task.id], |r| {
@@ -529,20 +496,17 @@ fn stopped(transaction: &Transaction<'_>, task: &Task) -> Result<(), Fault> {
         let (json, active) = row?;
         let execution: Execution = serde_json::from_str(&json)?;
         if execution.task_id != task.id {
-            return Err(uncertain(
+            return Err(Error::DeleteUncertain(
                 "Execution ownership differs from this task. Keep it for inspection.",
             ));
         }
         match execution.phase {
             ref phase if phase.stopped() && !active => {}
             Phase::LaunchIntended | Phase::Running | Phase::Cancelling => {
-                return Err(Fault::new(
-                    "delete_active",
-                    "Close this task's terminal first.",
-                ));
+                return Err(Error::DeleteActive("Close this task's terminal first."));
             }
             _ => {
-                return Err(uncertain(
+                return Err(Error::DeleteUncertain(
                     "Execution termination is unproven. The task and its ownership must be kept; inspect its blocked reason.",
                 ));
             }
@@ -550,7 +514,7 @@ fn stopped(transaction: &Transaction<'_>, task: &Task) -> Result<(), Fault> {
     }
     let unexplained: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE workstream_id=?1 AND event_type IN ('StepStarted','WorkflowStarted')) AND NOT EXISTS(SELECT 1 FROM executions WHERE workstream_id=?1) AND NOT EXISTS(SELECT 1 FROM attempts WHERE workstream_id=?1)", [&task.id], |r| r.get(0))?;
     if unexplained {
-        return Err(uncertain(
+        return Err(Error::DeleteUncertain(
             "Execution history has no confirmed stopped record. Keep this task for inspection.",
         ));
     }
@@ -562,18 +526,17 @@ fn stopped(transaction: &Transaction<'_>, task: &Task) -> Result<(), Fault> {
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if unfinished {
-        return Err(Fault::new(
-            "delete_active",
+        return Err(Error::DeleteActive(
             "An earlier execution has no recorded result. Keep this task for inspection.",
         ));
     }
     if has_retired_workflow {
-        return Err(uncertain(
+        return Err(Error::DeleteUncertain(
             "A retired workflow does not prove execution stopped. Keep the task for inspection.",
         ));
     }
     if task.status == TaskStatus::Running || task.status == TaskStatus::Cancelling {
-        return Err(uncertain(
+        return Err(Error::DeleteUncertain(
             "The task has no confirmed stopped state. Keep it until execution termination is confirmed.",
         ));
     }
@@ -583,57 +546,29 @@ fn prepare_removal(
     transaction: &Transaction<'_>,
     id: &str,
     expected_revision: i64,
-) -> Result<(), Fault> {
+) -> Result<(), Error> {
     let task = todo(transaction, id)?;
     if task.revision != expected_revision {
-        return Err(Fault::new(
-            "stale_revision",
+        return Err(Error::StaleRevision(
             "Task changed; inspect its latest revision before deleting",
         ));
     }
     stopped(transaction, &task)
 }
 
-fn record_deletion(
-    transaction: &Transaction<'_>,
-    task_id: Option<&str>,
-    event_type: &str,
-    id: &str,
-    now: i64,
-) -> Result<(), Fault> {
-    let payload = EventPayload::Deleted {
-        deleted_todo_id: id.into(),
-    };
-    transaction.execute(
-        "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,?3,?4,?5)",
-        params![
-            Uuid::new_v4().to_string(),
-            task_id,
-            event_type,
-            now,
-            serde_json::to_string(&payload)?
-        ],
-    )?;
-    Ok(())
-}
-
+// Returns the deletion time.
 pub(crate) fn delete(
     transaction: &Transaction<'_>,
-    database_id: &str,
     id: &str,
     expected_revision: i64,
-) -> Result<ResponseBody, Fault> {
+) -> Result<i64, Error> {
     prepare_removal(transaction, id, expected_revision)?;
     let now = timestamp()?;
     transaction.execute(
         "UPDATE tasks SET deleted_at=?1 WHERE id=?2",
         params![now, id],
     )?;
-    record_deletion(transaction, Some(id), "WorkstreamDeleted", id, now)?;
-    Ok(ResponseBody::Deleted {
-        deleted_todo_id: id.into(),
-        cursor: cursor(transaction, database_id)?,
-    })
+    Ok(now)
 }
 
 // Order satisfies foreign keys.
@@ -659,25 +594,19 @@ const PURGED_ROWS: &[&str] = &[
     "DELETE FROM tasks WHERE id=?1",
 ];
 
-// The deletion event has no task reference, so it outlives the purge and tells subscribers.
+// Returns the task's artifact folder, which the caller sets aside.
 pub(crate) fn purge(
     transaction: &Transaction<'_>,
-    database_id: &str,
     root: &Path,
     id: &str,
     expected_revision: i64,
-) -> Result<(ResponseBody, PathBuf), Fault> {
+) -> Result<PathBuf, Error> {
     let artifacts = task_artifacts(root, id)?;
     prepare_removal(transaction, id, expected_revision)?;
     for statement in PURGED_ROWS {
         transaction.execute(statement, [id])?;
     }
-    record_deletion(transaction, None, "WorkstreamPurged", id, timestamp()?)?;
-    let body = ResponseBody::Deleted {
-        deleted_todo_id: id.into(),
-        cursor: cursor(transaction, database_id)?,
-    };
-    Ok((body, artifacts))
+    Ok(artifacts)
 }
 
 const TOMBSTONE_PREFIX: &str = ".purged-";
@@ -689,7 +618,7 @@ pub(super) struct Tombstone {
 }
 
 impl Tombstone {
-    pub(super) fn new(original: PathBuf, id: &str) -> Result<Option<Self>, Fault> {
+    pub(super) fn new(original: PathBuf, id: &str) -> Result<Option<Self>, Error> {
         let moved = original.with_file_name(format!("{TOMBSTONE_PREFIX}{id}-{}", Uuid::new_v4()));
         match std::fs::rename(&original, &moved) {
             Ok(()) => Ok(Some(Self {
@@ -698,13 +627,10 @@ impl Tombstone {
                 committed: false,
             })),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(Fault::new(
-                "purge_files",
-                format!(
-                    "Could not move {} aside, so the task was kept: {error}",
-                    original.display()
-                ),
-            )),
+            Err(error) => Err(Error::PurgeFiles(format!(
+                "Could not move {} aside, so the task was kept: {error}",
+                original.display()
+            ))),
         }
     }
 

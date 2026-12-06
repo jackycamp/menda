@@ -5,29 +5,16 @@ use std::ops::ControlFlow;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
-use crate::ipc::{Change, Cursor, Fault, ResponseBody};
+use crate::core::project::Project;
+use crate::core::task::Task;
 
 use super::Error;
 
-pub(super) fn record_change(
-    transaction: &Transaction<'_>,
-    database_id: &str,
-    kind: &str,
-    mut change: Change,
-    now: i64,
-) -> Result<ResponseBody, Fault> {
-    change.todo.strip_execution();
-    record(
-        transaction,
-        Some(&change.todo.id),
-        kind,
-        &serde_json::to_string(&change)?,
-        now,
-    )?;
-    Ok(ResponseBody::Mutation {
-        change: Box::new(change),
-        cursor: cursor(transaction, database_id)?,
-    })
+pub(crate) struct TaskChange {
+    pub(crate) event_type: &'static str,
+    pub(crate) project: Project,
+    pub(crate) task: Task,
+    pub(crate) timestamp: i64,
 }
 
 pub(crate) fn record(
@@ -48,13 +35,6 @@ pub(crate) fn record(
         ],
     )?;
     Ok(())
-}
-
-pub(super) fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
-    Ok(Cursor {
-        database_id: database_id.into(),
-        sequence: last_sequence(connection)?,
-    })
 }
 
 pub(crate) fn last_sequence(connection: &Connection) -> Result<i64, Error> {

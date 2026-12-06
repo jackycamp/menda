@@ -5,9 +5,10 @@ use rusqlite::params;
 
 use super::store::{Store, created_task, draft, request};
 use crate::core::exec::Phase;
+use crate::core::task::TaskStatus;
 use crate::db::session;
 use crate::db::task::todo;
-use crate::ipc::{Operation, ResponseBody, Task, TaskDraft, TaskStatus};
+use crate::ipc::{Operation, ResponseBody, Task, TaskDraft};
 
 fn fixture() -> (tempfile::TempDir, Store, Task) {
     let root = tempfile::tempdir().expect("isolated data");

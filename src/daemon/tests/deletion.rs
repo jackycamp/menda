@@ -7,8 +7,9 @@ use super::store::{
     insert_execution, request,
 };
 use crate::core::exec::Phase;
+use crate::core::task::TaskStatus;
 use crate::db::task::todo;
-use crate::ipc::{Operation, ResponseBody, TaskStatus};
+use crate::ipc::{Operation, ResponseBody};
 
 #[test]
 fn blocked_deletion_keeps_dirty_files_git_state_and_audit() {

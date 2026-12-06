@@ -7,7 +7,7 @@ pub(crate) mod framing;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::core::project::Project;
-pub(crate) use crate::core::task::{Task, TaskDraft, TaskStatus};
+pub(crate) use crate::core::task::{Task, TaskDraft};
 pub(crate) use client::command;
 pub(crate) use framing::{read_frame, write_response};
 

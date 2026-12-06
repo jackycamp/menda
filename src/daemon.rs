@@ -94,7 +94,8 @@ async fn run(
 ) -> Result<()> {
     // Lock before opening SQLite, removing sockets, or starting runtime services.
     let _owner = app_data.lock()?;
-    let (database, worker) = Database::start(app_data.root.join("menda.db")).await?;
+    let (database, worker) =
+        Database::start(app_data.root.join("menda.db"), dispatch::record_change).await?;
     let result = serve(&app_data, &database, ready, stop, pause).await;
     drop(database);
     worker.await.context("joining the Menda database worker")?;
@@ -171,7 +172,7 @@ async fn reconcile_sessions(
             _ = interval.tick() => match database.reconcile_interactive().await? {
                 Ok(true) => { let _ = changes.send(()); }
                 Ok(false) => {}
-                Err(fault) => eprintln!("menda: session liveness check failed: {}", fault.message),
+                Err(error) => eprintln!("menda: session liveness check failed: {error}"),
             },
         }
     }

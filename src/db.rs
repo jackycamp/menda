@@ -20,10 +20,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::config::Config;
-use crate::ipc::Fault;
+use events::TaskChange;
 use task::Tombstone;
 
 const DATABASE_QUEUE: usize = 32;
+
+// The daemon supplies the recorder, because it owns the event payload format.
+pub(crate) type RecordChange = fn(&Transaction<'_>, TaskChange) -> Result<(), Error>;
 
 #[derive(Debug)]
 pub(crate) enum Error {
@@ -34,10 +37,23 @@ pub(crate) enum Error {
     Validation(String),
     Folder(String),
     ProjectExists(String),
+    NotFound(&'static str),
+    InvalidState(&'static str),
+    StaleRevision(&'static str),
     LayoutFull,
     HexOccupied,
     HexReserved,
     HexNotAvailable,
+    InvalidTaskId,
+    DeleteActive(&'static str),
+    DeleteUncertain(&'static str),
+    PurgeFiles(String),
+    Session(&'static str),
+    Busy,
+    RegistrationPending,
+    Workspace(String),
+    Execution,
+    HistoryLimit,
 }
 
 impl fmt::Display for Error {
@@ -47,7 +63,16 @@ impl fmt::Display for Error {
             Self::Encoding(error) => error.fmt(f),
             Self::Clock(error) => error.fmt(f),
             Self::ProjectExists(name) => write!(f, "That folder already belongs to {name}."),
-            Self::Validation(message) | Self::Folder(message) => f.write_str(message),
+            Self::Validation(message)
+            | Self::Folder(message)
+            | Self::PurgeFiles(message)
+            | Self::Workspace(message) => f.write_str(message),
+            Self::NotFound(message)
+            | Self::InvalidState(message)
+            | Self::StaleRevision(message)
+            | Self::DeleteActive(message)
+            | Self::DeleteUncertain(message)
+            | Self::Session(message) => f.write_str(message),
             Self::ResultTooLarge => f.write_str(
                 "state exceeds snapshot/list size limit; pagination is not yet supported",
             ),
@@ -55,6 +80,13 @@ impl fmt::Display for Error {
             Self::HexOccupied => f.write_str("That hex is occupied. Choose an empty hex."),
             Self::HexReserved => f.write_str("That hex is reserved for an existing territory."),
             Self::HexNotAvailable => f.write_str("That hex is not available in this territory."),
+            Self::InvalidTaskId => f.write_str("Task ID is not a file name."),
+            Self::Busy => f.write_str("The saved session must be stopped before resume."),
+            Self::RegistrationPending => {
+                f.write_str("The desktop is registering the terminal process.")
+            }
+            Self::Execution => f.write_str("Saved execution identity does not match its owner."),
+            Self::HistoryLimit => f.write_str("A saved execution exceeds the history page size."),
         }
     }
 }
@@ -122,18 +154,18 @@ impl Store {
         })
     }
 
-    pub(crate) fn recover(&mut self) -> Result<()> {
-        session::fence_historical(&mut self.connection, &self.database_id)
-            .map_err(|f| anyhow!("{}", f.message))?;
-        self.reconcile_interactive()
-            .map_err(|e| anyhow!("{}", e.message))?;
+    pub(crate) fn recover(&mut self, record: RecordChange) -> Result<()> {
+        session::fence_historical(&mut self.connection, record)
+            .map_err(|error| anyhow!("{error}"))?;
+        self.reconcile_interactive(record)
+            .map_err(|error| anyhow!("{error}"))?;
         task::sweep_purged(&self.connection, &self.root);
         Ok(())
     }
 
-    pub(crate) fn reconcile_interactive(&mut self) -> Result<bool, Fault> {
+    pub(crate) fn reconcile_interactive(&mut self, record: RecordChange) -> Result<bool, Error> {
         self.transaction(Lock::Deferred, |scope| {
-            session::reconcile(&scope.transaction, scope.database_id)
+            session::reconcile(&scope.transaction, record)
         })
     }
 
@@ -197,7 +229,7 @@ impl<'a> Scope<'a> {
     }
 
     // The files return to their place if the transaction does not commit.
-    pub(crate) fn set_aside(&mut self, artifacts: PathBuf, id: &str) -> Result<(), Fault> {
+    pub(crate) fn set_aside(&mut self, artifacts: PathBuf, id: &str) -> Result<(), Error> {
         self.purged = Tombstone::new(artifacts, id)?;
         Ok(())
     }
@@ -206,7 +238,7 @@ impl<'a> Scope<'a> {
 type Work = Box<dyn FnOnce(&mut Store) + Send>;
 
 enum Job {
-    ReconcileInteractive(oneshot::Sender<Result<bool, Fault>>),
+    ReconcileInteractive(oneshot::Sender<Result<bool, Error>>),
     Run(Work),
 }
 
@@ -216,12 +248,15 @@ pub(crate) struct Database {
 }
 
 impl Database {
-    pub(crate) async fn start(path: PathBuf) -> Result<(Self, JoinHandle<()>)> {
+    pub(crate) async fn start(
+        path: PathBuf,
+        record: RecordChange,
+    ) -> Result<(Self, JoinHandle<()>)> {
         let (sender, mut receiver) = mpsc::channel::<Job>(DATABASE_QUEUE);
         let (ready_sender, ready_receiver) = oneshot::channel();
         let worker = tokio::task::spawn_blocking(move || {
             let opened = Store::open(&path).and_then(|mut store| {
-                store.recover()?;
+                store.recover(record)?;
                 Ok(store)
             });
             let mut store = match opened {
@@ -237,7 +272,7 @@ impl Database {
             while let Some(job) = receiver.blocking_recv() {
                 match job {
                     Job::ReconcileInteractive(reply) => {
-                        let _ = reply.send(store.reconcile_interactive());
+                        let _ = reply.send(store.reconcile_interactive(record));
                     }
                     Job::Run(work) => work(&mut store),
                 }
@@ -258,7 +293,7 @@ impl Database {
     }
 
     // A job fault can be retried. A channel error means the worker is gone.
-    pub(crate) async fn reconcile_interactive(&self) -> Result<Result<bool, Fault>> {
+    pub(crate) async fn reconcile_interactive(&self) -> Result<Result<bool, Error>> {
         let (tx, rx) = oneshot::channel();
         self.send(Job::ReconcileInteractive(tx))
             .await

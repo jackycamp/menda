@@ -1,6 +1,6 @@
 //! Agent run rows: start, resume, attention, stop, workspace.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -9,27 +9,27 @@ use crate::core::exec::{
     Execution, Kind, Phase, ProcessIdentity, ProviderSession, Spec, WorkspaceIdentity,
 };
 use crate::core::task::TaskStatus;
-use crate::ipc::{Change, Fault, ResponseBody};
 
-use super::events::record_change;
+use super::events::TaskChange;
 use super::project::read_project;
 use super::rows::timestamp;
 use super::task::todo;
+use super::{Error, RecordChange};
 
-pub(crate) fn load(connection: &Connection, id: &str) -> Result<Execution, Fault> {
+pub(crate) fn load(connection: &Connection, id: &str) -> Result<Execution, Error> {
     let json: String = connection
         .query_row("SELECT record FROM executions WHERE id=?1", [id], |r| {
             r.get(0)
         })
         .optional()?
-        .ok_or_else(|| Fault::new("not_found", "execution does not exist"))?;
+        .ok_or(Error::NotFound("execution does not exist"))?;
     Ok(serde_json::from_str(&json)?)
 }
 pub(crate) fn owned(
     connection: &Connection,
     id: &str,
     execution_id: &str,
-) -> Result<Execution, Fault> {
+) -> Result<Execution, Error> {
     let record: Option<String> = connection
         .query_row(
             "SELECT e.record FROM executions e JOIN tasks t ON t.id=e.workstream_id
@@ -39,14 +39,10 @@ pub(crate) fn owned(
         )
         .optional()?;
     let execution: Execution = serde_json::from_str(
-        &record
-            .ok_or_else(|| Fault::new("not_found", "Execution does not belong to this task."))?,
+        &record.ok_or(Error::NotFound("Execution does not belong to this task."))?,
     )?;
     if execution.task_id != id || execution.id != execution_id {
-        return Err(Fault::new(
-            "execution",
-            "Saved execution identity does not match its owner.",
-        ));
+        return Err(Error::Execution);
     }
 
     Ok(execution)
@@ -56,7 +52,7 @@ pub(crate) fn history(
     connection: &Connection,
     id: &str,
     after: Option<&str>,
-) -> Result<(Vec<Execution>, Option<String>), Fault> {
+) -> Result<(Vec<Execution>, Option<String>), Error> {
     let start = if let Some(after) = after {
         connection
             .query_row(
@@ -65,9 +61,9 @@ pub(crate) fn history(
                 |row| row.get::<_, i64>(0),
             )
             .optional()?
-            .ok_or_else(|| {
-                Fault::new("not_found", "History cursor does not belong to this task.")
-            })?
+            .ok_or(Error::NotFound(
+                "History cursor does not belong to this task.",
+            ))?
     } else {
         0
     };
@@ -80,12 +76,7 @@ pub(crate) fn history(
         let record: Execution = serde_json::from_str(&row?)?;
         let bytes = serde_json::to_vec(&record)?.len() + 1;
         if size + bytes > super::rows::MAX_LISTED_BYTES {
-            let previous = records.last().ok_or_else(|| {
-                Fault::new(
-                    "history_limit",
-                    "A saved execution exceeds the history page size.",
-                )
-            })?;
+            let previous = records.last().ok_or(Error::HistoryLimit)?;
             let next = previous.id.clone();
             return Ok((records, Some(next)));
         }
@@ -96,11 +87,10 @@ pub(crate) fn history(
 }
 fn persist(
     transaction: &Transaction<'_>,
-    database: &str,
     execution: &Execution,
     status: TaskStatus,
-    kind: &str,
-) -> Result<ResponseBody, Fault> {
+    kind: &'static str,
+) -> Result<TaskChange, Error> {
     // Preserve unmodeled data in historical rows while recording process state.
     transaction.execute(
         "UPDATE executions SET record=json_set(
@@ -152,22 +142,18 @@ fn persist(
         [&task.project_id],
         read_project,
     )?;
-    record_change(
-        transaction,
-        database,
-        kind,
-        Change {
-            project,
-            todo: task,
-        },
-        timestamp()?,
-    )
+    Ok(TaskChange {
+        event_type: kind,
+        project,
+        task,
+        timestamp: timestamp()?,
+    })
 }
 // Menda does not start a replacement or signal the recorded process.
 pub(super) fn fence_historical(
     connection: &mut Connection,
-    database_id: &str,
-) -> Result<(), Fault> {
+    record_change: RecordChange,
+) -> Result<(), Error> {
     let records = {
         let mut stmt = connection
             .prepare("SELECT record FROM executions WHERE active=1 AND kind='autonomous'")?;
@@ -213,7 +199,10 @@ pub(super) fn fence_historical(
         } else {
             (TaskStatus::Blocked, "ExecutionInterrupted")
         };
-        persist(&transaction, database_id, &execution, status, kind)?;
+        record_change(
+            &transaction,
+            persist(&transaction, &execution, status, kind)?,
+        )?;
         transaction.commit()?;
     }
     Ok(())
@@ -223,7 +212,7 @@ pub(super) fn set_attention(
     tx: &Transaction,
     id: &str,
     state: crate::core::exec::Attention,
-) -> Result<(), Fault> {
+) -> Result<(), Error> {
     set_attention_at(tx, id, state, crate::core::exec::attention_time())
 }
 fn set_attention_at(
@@ -231,36 +220,40 @@ fn set_attention_at(
     id: &str,
     state: crate::core::exec::Attention,
     observed_at: i64,
-) -> Result<(), Fault> {
+) -> Result<(), Error> {
     tx.execute("UPDATE executions SET attention=?1,attention_observed_at=?3 WHERE id=?2 AND attention_observed_at<=?3",
         params![state.as_str(),id,observed_at.min(crate::core::exec::attention_time())])?;
     Ok(())
 }
 
+pub(crate) struct Launch {
+    pub(crate) provider: Provider,
+    pub(crate) execution_id: String,
+    pub(crate) session_id: Option<String>,
+    pub(crate) directory: PathBuf,
+    pub(crate) command: PathBuf,
+}
+
 pub(crate) fn start(
     tx: &Transaction,
-    database: &str,
     config: &crate::config::Config,
     task_id: &str,
     provider: Provider,
     parent: Option<&str>,
     owner_pid: u32,
-) -> Result<ResponseBody, Fault> {
+) -> Result<(Launch, TaskChange), Error> {
     let task = todo(tx, task_id)?;
     let (provider, workspace, command, session_id) = if let Some(id) = parent {
         let prior = owned(tx, task_id, id)?;
         let lead = prior
             .provider_session
-            .ok_or_else(|| Fault::new("session", "Missing provider session."))?;
+            .ok_or(Error::Session("Missing provider session."))?;
         if !prior.phase.stopped() {
-            return Err(Fault::new(
-                "busy",
-                "The saved session must be stopped before resume.",
-            ));
+            return Err(Error::Busy);
         }
         let id = lead
             .session_id
-            .ok_or_else(|| Fault::new("session", "Missing provider session ID."))?;
+            .ok_or(Error::Session("Missing provider session ID."))?;
         verify(&lead.workspace)?;
         (
             lead.provider,
@@ -307,44 +300,36 @@ pub(crate) fn start(
         finished_at: None,
     };
     tx.execute("INSERT INTO executions(id,workstream_id,record,active,kind,parent_execution_id,owner_pid,attention) VALUES(?1,?2,?3,1,'interactive',?4,?5,'idle')",params![id,task_id,serde_json::to_string(&execution)?,parent,owner_pid])?;
-    persist(tx, database, &execution, task.status, "InteractiveOpening")?;
-    Ok(ResponseBody::InteractiveLaunch {
+    let change = persist(tx, &execution, task.status, "InteractiveOpening")?;
+    let launch = Launch {
         provider,
         execution_id: id,
         session_id,
         directory: workspace.path,
         command,
-    })
+    };
+    Ok((launch, change))
 }
 
-fn active(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
+fn active(tx: &Transaction, id: &str) -> Result<Execution, Error> {
     let run = load(tx, id)?;
     if !run.interactive() || !run.phase.active() {
-        return Err(Fault::new(
-            "invalid_state",
+        return Err(Error::InvalidState(
             "This interactive session is not active.",
         ));
     }
     Ok(run)
 }
 // Reports and provider signals accept only a session whose terminal process the desktop registered.
-pub(crate) fn registered(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
+pub(crate) fn registered(tx: &Transaction, id: &str) -> Result<Execution, Error> {
     let run = active(tx, id)?;
     if run.phase == Phase::LaunchIntended {
-        return Err(Fault::new(
-            "registration_pending",
-            "The desktop is registering the terminal process.",
-        ));
+        return Err(Error::RegistrationPending);
     }
     Ok(run)
 }
 
-pub(crate) fn started(
-    tx: &Transaction,
-    db: &str,
-    id: &str,
-    pid: u32,
-) -> Result<ResponseBody, Fault> {
+pub(crate) fn started(tx: &Transaction, id: &str, pid: u32) -> Result<TaskChange, Error> {
     let mut run = active(tx, id)?;
     if run.phase != Phase::LaunchIntended
         || i32::try_from(pid)
@@ -352,8 +337,7 @@ pub(crate) fn started(
             .and_then(rustix::process::Pid::from_raw)
             .is_none()
     {
-        return Err(Fault::new(
-            "invalid_state",
+        return Err(Error::InvalidState(
             "Invalid interactive process registration.",
         ));
     }
@@ -365,25 +349,18 @@ pub(crate) fn started(
     });
     persist(
         tx,
-        db,
         &run,
         todo(tx, &run.task_id)?.status,
         "InteractiveStarted",
     )
 }
-pub(crate) fn exited(
-    tx: &Transaction,
-    db: &str,
-    id: &str,
-    code: Option<i32>,
-) -> Result<ResponseBody, Fault> {
+pub(crate) fn exited(tx: &Transaction, id: &str, code: Option<i32>) -> Result<TaskChange, Error> {
     let mut run = load(tx, id)?;
     // Reconciliation can observe a dead PID before a delayed desktop exit arrives.
     if !run.interactive()
         || (!run.phase.active() && !matches!(run.phase, Phase::Interrupted { .. }))
     {
-        return Err(Fault::new(
-            "invalid_state",
+        return Err(Error::InvalidState(
             "This interactive session has already ended.",
         ));
     }
@@ -399,13 +376,12 @@ pub(crate) fn exited(
     run.finished_at = Some(timestamp()?);
     persist(
         tx,
-        db,
         &run,
         todo(tx, &run.task_id)?.status,
         "InteractiveExited",
     )
 }
-pub(super) fn reconcile(tx: &Transaction<'_>, database_id: &str) -> Result<bool, Fault> {
+pub(super) fn reconcile(tx: &Transaction<'_>, record_change: RecordChange) -> Result<bool, Error> {
     let mut query = tx
         .prepare("SELECT record,owner_pid FROM executions WHERE kind='interactive' AND active=1")?;
     let records = query
@@ -436,61 +412,60 @@ pub(super) fn reconcile(tx: &Transaction<'_>, database_id: &str) -> Result<bool,
                 reason: "Interactive terminal process disappeared.".into(),
             };
             run.finished_at = Some(timestamp()?);
-            persist(
+            let change = persist(
                 tx,
-                database_id,
                 &run,
                 todo(tx, &run.task_id)?.status,
                 "InteractiveInterrupted",
             )?;
+            record_change(tx, change)?;
             changed = true;
         }
     }
     Ok(changed)
 }
 
+// Returns None when the event belongs to a background thread and changes nothing.
 pub(crate) fn attention(
     tx: &Transaction,
-    db: &str,
     id: &str,
     state: Option<crate::core::exec::Attention>,
     provider_session_id: Option<&str>,
     observed_at: Option<i64>,
-) -> Result<ResponseBody, Fault> {
+) -> Result<Option<TaskChange>, Error> {
     use crate::core::exec::Attention;
     let mut run = registered(tx, id)?;
     if let Some(id) = provider_session_id {
         uuid::Uuid::parse_str(id)
-            .map_err(|_| Fault::new("validation", "Invalid provider session ID."))?;
+            .map_err(|_| Error::Validation("Invalid provider session ID.".into()))?;
         let lead = run
             .provider_session
             .as_mut()
-            .ok_or_else(|| Fault::new("session", "Missing interactive provider."))?;
+            .ok_or(Error::Session("Missing interactive provider."))?;
         // Background Codex threads inherit the lead's notify command.
         if state.is_some() && lead.session_id.as_deref() != Some(id) {
-            return Ok(ResponseBody::SessionEventIgnored);
+            return Ok(None);
         }
         if lead.session_id.as_deref().is_some_and(|saved| saved != id) {
-            return Err(Fault::new("session", "Provider session ID changed."));
+            return Err(Error::Session("Provider session ID changed."));
         }
         lead.session_id = Some(id.into());
     }
     let Some(state) = state else {
         if provider_session_id.is_none() {
-            return Err(Fault::new("validation", "Session identity is required."));
+            return Err(Error::Validation("Session identity is required.".into()));
         }
         return persist(
             tx,
-            db,
             &run,
             todo(tx, &run.task_id)?.status,
             "SessionIdentified",
-        );
+        )
+        .map(Some);
     };
     if matches!(state, Attention::Failed | Attention::Finished) {
-        return Err(Fault::new(
-            "validation",
-            "Session event must be working, idle, or waiting.",
+        return Err(Error::Validation(
+            "Session event must be working, idle, or waiting.".into(),
         ));
     }
     set_attention_at(
@@ -501,30 +476,29 @@ pub(crate) fn attention(
     )?;
     persist(
         tx,
-        db,
         &run,
         todo(tx, &run.task_id)?.status,
         "SessionAttentionChanged",
     )
+    .map(Some)
 }
 
-fn resolve(connection: &Connection, project_id: &str) -> Result<WorkspaceIdentity, Fault> {
+fn resolve(connection: &Connection, project_id: &str) -> Result<WorkspaceIdentity, Error> {
     let path: String = connection.query_row(
         "SELECT repo_path FROM projects WHERE id=?1",
         [project_id],
         |row| row.get(0),
     )?;
     let identity = WorkspaceIdentity::read(Path::new(&path))
-        .map_err(|error| Fault::new("workspace", error.to_string()))?;
+        .map_err(|error| Error::Workspace(error.to_string()))?;
     verify(&identity)?;
     Ok(identity)
 }
 
-fn verify(workspace: &WorkspaceIdentity) -> Result<(), Fault> {
+fn verify(workspace: &WorkspaceIdentity) -> Result<(), Error> {
     if !workspace.matches_directory() {
-        return Err(Fault::new(
-            "workspace",
-            "The original workspace no longer matches the saved directory.",
+        return Err(Error::Workspace(
+            "The original workspace no longer matches the saved directory.".into(),
         ));
     }
     Ok(())
@@ -543,9 +517,9 @@ mod tests {
         verify(&saved).expect("unchanged workspace");
         std::fs::rename(&path, directory.path().join("original")).expect("move the original");
         std::fs::create_dir(path).expect("replacement workspace");
-        assert_eq!(
-            verify(&saved).expect_err("reject the replacement").code,
-            "workspace"
-        );
+        assert!(matches!(
+            verify(&saved).expect_err("reject the replacement"),
+            Error::Workspace(_)
+        ));
     }
 }

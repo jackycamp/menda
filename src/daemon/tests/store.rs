@@ -15,7 +15,7 @@ pub(super) struct Store(db::Store);
 impl Store {
     pub(super) fn open(path: &Path) -> anyhow::Result<Self> {
         let mut store = db::Store::open(path)?;
-        store.recover()?;
+        store.recover(dispatch::record_change)?;
         Ok(Self(store))
     }
 
@@ -23,8 +23,8 @@ impl Store {
         dispatch::respond(&mut self.0, request)
     }
 
-    pub(super) fn reconcile_interactive(&mut self) -> Result<bool, Fault> {
-        self.0.reconcile_interactive()
+    pub(super) fn reconcile_interactive(&mut self) -> Result<bool, db::Error> {
+        self.0.reconcile_interactive(dispatch::record_change)
     }
 }
 

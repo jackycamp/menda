@@ -1,15 +1,16 @@
 //! One ipc Operation -> db calls -> ResponseBody or Fault.
 
 use anyhow::Result;
+use rusqlite::Transaction;
 
 use super::events::{cursor, events, snapshot};
 use crate::core::geom::HexCell;
-use crate::db::events::{receipt, record, save_receipt};
+use crate::db::events::{TaskChange, receipt, record, save_receipt};
 use crate::db::project::{self, projects};
 use crate::db::rows::timestamp;
-use crate::db::task::{self, create, todo, todos, update};
+use crate::db::task::{self, todo, todos};
 use crate::db::{self, Database, Lock, Scope, Store, layout, session};
-use crate::ipc::{EventPayload, Fault, Operation, Request, Response, ResponseBody};
+use crate::ipc::{Change, EventPayload, Fault, Operation, Request, Response, ResponseBody};
 
 impl From<db::Error> for Fault {
     fn from(error: db::Error) -> Self {
@@ -21,10 +22,23 @@ impl From<db::Error> for Fault {
             db::Error::Validation(_) => "validation",
             db::Error::Folder(_) => "folder",
             db::Error::ProjectExists(_) => "project_exists",
+            db::Error::NotFound(_) => "not_found",
+            db::Error::InvalidState(_) => "invalid_state",
+            db::Error::StaleRevision(_) => "stale_revision",
             db::Error::LayoutFull => "layout_full",
             db::Error::HexOccupied => "hex_occupied",
             db::Error::HexReserved => "hex_reserved",
             db::Error::HexNotAvailable => "hex_not_available",
+            db::Error::InvalidTaskId => "invalid_task_id",
+            db::Error::DeleteActive(_) => "delete_active",
+            db::Error::DeleteUncertain(_) => "delete_uncertain",
+            db::Error::PurgeFiles(_) => "purge_files",
+            db::Error::Session(_) => "session",
+            db::Error::Busy => "busy",
+            db::Error::RegistrationPending => "registration_pending",
+            db::Error::Workspace(_) => "workspace",
+            db::Error::Execution => "execution",
+            db::Error::HistoryLimit => "history_limit",
         };
         Fault::new(code, error.to_string())
     }
@@ -49,6 +63,43 @@ pub(super) fn respond(store: &mut Store, request: &Request) -> Result<ResponseBo
         Lock::Deferred
     };
     store.transaction(lock, |scope| handle(scope, request))
+}
+
+pub(crate) fn record_change(
+    transaction: &Transaction<'_>,
+    change: TaskChange,
+) -> Result<(), db::Error> {
+    store_change(transaction, change).map(drop)
+}
+
+fn store_change(transaction: &Transaction<'_>, change: TaskChange) -> Result<Change, db::Error> {
+    let TaskChange {
+        event_type,
+        project,
+        mut task,
+        timestamp,
+    } = change;
+    task.strip_execution();
+    let change = Change {
+        project,
+        todo: task,
+    };
+    record(
+        transaction,
+        Some(&change.todo.id),
+        event_type,
+        &serde_json::to_string(&change)?,
+        timestamp,
+    )?;
+    Ok(change)
+}
+
+fn mutation(scope: &Scope<'_>, change: TaskChange) -> Result<ResponseBody, Fault> {
+    let change = store_change(scope.transaction(), change)?;
+    Ok(ResponseBody::Mutation {
+        change: Box::new(change),
+        cursor: cursor(scope)?,
+    })
 }
 
 fn handle(scope: &mut Scope<'_>, request: &Request) -> Result<ResponseBody, Fault> {
@@ -76,56 +127,82 @@ fn handle(scope: &mut Scope<'_>, request: &Request) -> Result<ResponseBody, Faul
 
 fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody, Fault> {
     let transaction = scope.transaction();
-    let database_id = scope.database_id();
     Ok(match operation {
         Operation::ReportTask {
             execution_id,
             report,
         } => {
             let run = session::registered(transaction, execution_id)?;
-            task::record_report(transaction, database_id, &run, report.clone())?
+            mutation(
+                scope,
+                task::record_report(transaction, &run, report.clone())?,
+            )?
         }
         Operation::StartInteractive {
             id,
             provider,
             parent_execution_id,
             owner_pid,
-        } => session::start(
-            transaction,
-            database_id,
-            scope.config(),
-            id,
-            *provider,
-            parent_execution_id.as_deref(),
-            *owner_pid,
-        )?,
+        } => {
+            let (launch, change) = session::start(
+                transaction,
+                scope.config(),
+                id,
+                *provider,
+                parent_execution_id.as_deref(),
+                *owner_pid,
+            )?;
+            record_change(transaction, change)?;
+            ResponseBody::InteractiveLaunch {
+                provider: launch.provider,
+                execution_id: launch.execution_id,
+                session_id: launch.session_id,
+                directory: launch.directory,
+                command: launch.command,
+            }
+        }
         Operation::SessionEvent {
             observed_at,
             execution_id,
             state,
             provider_session_id,
-        } => session::attention(
+        } => match session::attention(
             transaction,
-            database_id,
             execution_id,
             *state,
             provider_session_id.as_deref(),
             *observed_at,
-        )?,
+        )? {
+            Some(change) => mutation(scope, change)?,
+            None => ResponseBody::SessionEventIgnored,
+        },
         Operation::InteractiveStarted { execution_id, pid } => {
-            session::started(transaction, database_id, execution_id, *pid)?
+            mutation(scope, session::started(transaction, execution_id, *pid)?)?
         }
         Operation::InteractiveExited {
             execution_id,
             exit_code,
-        } => session::exited(transaction, database_id, execution_id, *exit_code)?,
+        } => mutation(
+            scope,
+            session::exited(transaction, execution_id, *exit_code)?,
+        )?,
         Operation::GetLayout => ResponseBody::Placements {
             placements: layout::list(transaction)?,
         },
-        Operation::GetTaskOutputs { id, before } => task::output_page(transaction, id, *before)?,
-        Operation::GetTaskOutput { id, output_id } => task::output(transaction, id, *output_id)?,
-        Operation::GetTaskPlan { id } => task::plan_graph(transaction, id)?,
-        Operation::GetTaskWorkflows { id, before } => task::plan_page(transaction, id, *before)?,
+        Operation::GetTaskOutputs { id, before } => {
+            let (outputs, next) = task::output_page(transaction, id, *before)?;
+            ResponseBody::TaskOutputs { outputs, next }
+        }
+        Operation::GetTaskOutput { id, output_id } => ResponseBody::TaskOutput {
+            output: task::output(transaction, id, *output_id)?,
+        },
+        Operation::GetTaskPlan { id } => ResponseBody::TaskPlan {
+            graph: task::plan_graph(transaction, id)?,
+        },
+        Operation::GetTaskWorkflows { id, before } => {
+            let (workflows, next) = task::plan_page(transaction, id, *before)?;
+            ResponseBody::TaskWorkflows { workflows, next }
+        }
         Operation::GetExecutions { id, after } => {
             let _ = todo(transaction, id)?;
             let (executions, next) = session::history(transaction, id, after.as_deref())?;
@@ -148,30 +225,32 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
             name,
             hex,
         } => register(scope, repo_path, name.as_deref(), *hex)?,
-        Operation::CreateTodo { draft } => create(transaction, database_id, draft, None)?,
+        Operation::CreateTodo { draft } => {
+            mutation(scope, task::create(transaction, draft, None)?)?
+        }
         Operation::CreateTerritoryTask {
             project_id,
             title,
             objective,
             hex,
-        } => {
-            task::create_in_territory(transaction, database_id, project_id, title, objective, *hex)?
-        }
+        } => mutation(
+            scope,
+            task::create_in_territory(transaction, project_id, title, objective, *hex)?,
+        )?,
         Operation::DeleteTodo {
             id,
             expected_revision,
-        } => task::delete(transaction, database_id, id, *expected_revision)?,
+        } => {
+            let now = task::delete(transaction, id, *expected_revision)?;
+            deletion(scope, Some(id), "WorkstreamDeleted", id, now)?
+        }
         Operation::PurgeTodo {
             id,
             expected_revision,
         } => {
-            let (body, artifacts) = task::purge(
-                transaction,
-                database_id,
-                scope.root(),
-                id,
-                *expected_revision,
-            )?;
+            let artifacts = task::purge(transaction, scope.root(), id, *expected_revision)?;
+            // The deletion event has no task reference, so it outlives the purge and tells subscribers.
+            let body = deletion(scope, None, "WorkstreamPurged", id, timestamp()?)?;
             scope.set_aside(artifacts, id)?;
             body
         }
@@ -179,12 +258,27 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
             id,
             expected_revision,
             draft,
-        } => update(transaction, database_id, id, *expected_revision, draft)?,
+        } => {
+            let (change, placement) = task::update(transaction, id, *expected_revision, draft)?;
+            if let Some(placement) = placement {
+                record(
+                    transaction,
+                    None,
+                    "MapPositionChanged",
+                    &serde_json::to_string(&EventPayload::Layout { placement })?,
+                    change.timestamp,
+                )?;
+            }
+            mutation(scope, change)?
+        }
         Operation::RenameTodo {
             id,
             expected_revision,
             title,
-        } => task::rename(transaction, database_id, id, *expected_revision, title)?,
+        } => mutation(
+            scope,
+            task::rename(transaction, id, *expected_revision, title)?,
+        )?,
         Operation::ListTodos => ResponseBody::Tasks {
             todos: todos(transaction)?,
         },
@@ -236,6 +330,29 @@ fn register(
     )?;
     Ok(ResponseBody::Project {
         project: Box::new(project),
+        cursor: cursor(scope)?,
+    })
+}
+
+fn deletion(
+    scope: &Scope<'_>,
+    task_id: Option<&str>,
+    event_type: &str,
+    id: &str,
+    now: i64,
+) -> Result<ResponseBody, Fault> {
+    let payload = EventPayload::Deleted {
+        deleted_todo_id: id.into(),
+    };
+    record(
+        scope.transaction(),
+        task_id,
+        event_type,
+        &serde_json::to_string(&payload)?,
+        now,
+    )?;
+    Ok(ResponseBody::Deleted {
+        deleted_todo_id: id.into(),
         cursor: cursor(scope)?,
     })
 }
