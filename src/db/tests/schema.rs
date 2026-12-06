@@ -6,14 +6,14 @@ use crate::db::Store;
 fn future_schema_is_rejected_without_migration() {
     let directory = tempfile::tempdir().expect("temporary data");
     let path = directory.path().join("db");
-    let store = Store::open(&path).expect("database");
+    let store = Store::open(&path, |_, _| Ok(())).expect("database");
     store
         .connection
         .pragma_update(None, "user_version", 1000)
         .expect("future schema");
     drop(store);
     assert!(
-        Store::open(&path)
+        Store::open(&path, |_, _| Ok(()))
             .err()
             .expect("must reject future schema")
             .to_string()

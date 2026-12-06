@@ -133,7 +133,7 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    pub(crate) fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path, record: RecordChange) -> Result<Self> {
         drop(crate::app_data::private_file(path)?);
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
@@ -146,21 +146,19 @@ impl Store {
             [],
             |row| row.get(0),
         )?;
-        Ok(Self {
+        let mut store = Self {
             config,
             connection,
             database_id,
             root: path.parent().unwrap_or(Path::new(".")).into(),
-        })
-    }
-
-    pub(crate) fn recover(&mut self, record: RecordChange) -> Result<()> {
-        session::fence_historical(&mut self.connection, record)
+        };
+        session::fence_historical(&mut store.connection, record)
             .map_err(|error| anyhow!("{error}"))?;
-        self.reconcile_interactive(record)
+        store
+            .reconcile_interactive(record)
             .map_err(|error| anyhow!("{error}"))?;
-        task::sweep_purged(&self.connection, &self.root);
-        Ok(())
+        task::sweep_purged(&store.connection, &store.root);
+        Ok(store)
     }
 
     pub(crate) fn reconcile_interactive(&mut self, record: RecordChange) -> Result<bool, Error> {
@@ -255,11 +253,7 @@ impl Database {
         let (sender, mut receiver) = mpsc::channel::<Job>(DATABASE_QUEUE);
         let (ready_sender, ready_receiver) = oneshot::channel();
         let worker = tokio::task::spawn_blocking(move || {
-            let opened = Store::open(&path).and_then(|mut store| {
-                store.recover(record)?;
-                Ok(store)
-            });
-            let mut store = match opened {
+            let mut store = match Store::open(&path, record) {
                 Ok(store) => {
                     let _ = ready_sender.send(Ok(()));
                     store

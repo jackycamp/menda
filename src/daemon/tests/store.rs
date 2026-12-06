@@ -14,9 +14,7 @@ pub(super) struct Store(db::Store);
 
 impl Store {
     pub(super) fn open(path: &Path) -> anyhow::Result<Self> {
-        let mut store = db::Store::open(path)?;
-        store.recover(dispatch::record_change)?;
-        Ok(Self(store))
+        db::Store::open(path, dispatch::record_change).map(Self)
     }
 
     pub(super) fn handle(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
