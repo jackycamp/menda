@@ -627,16 +627,21 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     // Delete through the real store while the feed has no connection. The next
     // snapshot, not a live deletion event, must remove this task from the map.
     runtime.block_on(async {
-        let (database, worker) = crate::db::Database::start(app_data.root.join("menda.db"))
-            .await
-            .expect("open the isolated store offline");
-        let reply = database
-            .request(client::new_request(Operation::DeleteTodo {
+        let (database, worker) = crate::db::Database::start(
+            app_data.root.join("menda.db"),
+            crate::daemon::dispatch::record_change,
+        )
+        .await
+        .expect("open the isolated store offline");
+        let reply = crate::daemon::dispatch::request(
+            &database,
+            client::new_request(Operation::DeleteTodo {
                 id: anchor.id,
                 expected_revision: anchor.revision,
-            }))
-            .await
-            .expect("offline store response");
+            }),
+        )
+        .await
+        .expect("offline store response");
         assert!(matches!(reply.body, ResponseBody::Deleted { .. }));
         drop(database);
         worker.await.expect("close isolated store");

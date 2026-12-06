@@ -1,6 +1,9 @@
 //! Mendaemon: tokio runtime, socket accept loop, liveness checks, start/stop. Not a true daemon
 //! for now.
 
+pub(crate) mod dispatch;
+mod events;
+
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -91,7 +94,8 @@ async fn run(
 ) -> Result<()> {
     // Lock before opening SQLite, removing sockets, or starting runtime services.
     let _owner = app_data.lock()?;
-    let (database, worker) = Database::start(app_data.root.join("menda.db")).await?;
+    let (database, worker) =
+        Database::start(app_data.root.join("menda.db"), dispatch::record_change).await?;
     let result = serve(&app_data, &database, ready, stop, pause).await;
     drop(database);
     worker.await.context("joining the Menda database worker")?;
@@ -168,7 +172,7 @@ async fn reconcile_sessions(
             _ = interval.tick() => match database.reconcile_interactive().await? {
                 Ok(true) => { let _ = changes.send(()); }
                 Ok(false) => {}
-                Err(fault) => eprintln!("menda: session liveness check failed: {}", fault.message),
+                Err(error) => eprintln!("menda: session liveness check failed: {error}"),
             },
         }
     }
@@ -244,7 +248,7 @@ async fn connection(
                 let mut notifications = changes.subscribe();
                 let mut request = request;
                 loop {
-                    let response = database.request(request.clone()).await?;
+                    let response = dispatch::request(&database, request.clone()).await?;
                     let (cursor, more) = match &response.body {
                         ResponseBody::Snapshot { cursor, .. } => (Some(cursor.clone()), false),
                         ResponseBody::Events { cursor, more, .. } => (Some(cursor.clone()), *more),
@@ -273,7 +277,7 @@ async fn connection(
             }
             _ => {
                 let mutation = request.operation.is_mutation();
-                let response = database.request(request).await?;
+                let response = dispatch::request(&database, request).await?;
                 // A mutation may commit durable intent before a later transaction fails.
                 // Wake replay for errors too; an unchanged cursor is harmless.
                 if mutation {

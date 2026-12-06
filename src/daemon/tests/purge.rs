@@ -1,12 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::support::{
-    count, created_task, deletable_task, delete, draft, execution, finished, git_state,
+use super::store::{
+    Store, count, created_task, deletable_task, delete, draft, execution, finished, git_state,
     insert_execution, request, seed_retired_ownership,
 };
 use crate::core::exec::Phase;
-use crate::db::store::Store;
 use crate::ipc::{Operation, Request, ResponseBody, Task, TaskDraft};
 
 fn purge(task: &Task) -> Request {
@@ -376,6 +375,58 @@ fn a_failed_commit_puts_purged_artifacts_back() {
         })
         .count();
     assert_eq!(leftovers, 0);
+}
+
+fn tombstones(store: &Store) -> usize {
+    fs::read_dir(store.root.join("artifacts"))
+        .expect("artifacts")
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .is_ok_and(|entry| entry.file_name().to_string_lossy().starts_with(".purged-"))
+        })
+        .count()
+}
+
+#[test]
+fn a_purge_that_fails_at_commit_puts_artifacts_back_and_saves_no_receipt() {
+    let (_root, mut store, task) = deletable_task();
+    let artifacts = record_history(&store, &task);
+    let before = task_rows(&store, &task.id);
+    let receipts = count(&store, "requests");
+    // Every statement passes; the deferred foreign key fails only when COMMIT checks it.
+    store
+        .connection
+        .execute_batch(
+            "CREATE TABLE commit_parent(id INTEGER PRIMARY KEY);
+             CREATE TABLE commit_child(
+                 parent INTEGER REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER fail_at_commit AFTER INSERT ON requests
+             BEGIN INSERT INTO commit_child(parent) VALUES(1); END;",
+        )
+        .expect("inject commit failure");
+    let fault = store.handle(&purge(&task)).expect_err("commit must fail");
+    assert_eq!(fault.code, "storage_error");
+    assert_eq!(fault.message, "FOREIGN KEY constraint failed");
+    assert_eq!(task_rows(&store, &task.id), before);
+    assert!(
+        artifacts
+            .join(format!("executions/{}-run/stdout.log", task.id))
+            .exists()
+    );
+    assert_eq!(tombstones(&store), 0);
+    assert_eq!(count(&store, "requests"), receipts);
+    assert_eq!(
+        store
+            .connection
+            .query_row(
+                "SELECT count(*) FROM requests WHERE request_id='purge'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("purge receipt"),
+        0
+    );
 }
 
 #[test]

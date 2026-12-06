@@ -7,9 +7,9 @@ use rusqlite::types::Type;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::ipc::{Fault, MAX_RESPONSE};
+use super::Error;
 
-pub(super) const MAX_LISTED_BYTES: usize = MAX_RESPONSE / 2;
+pub(crate) const MAX_LISTED_BYTES: usize = 512 * 1024;
 
 pub(super) fn read_json<T: DeserializeOwned>(
     row: &Row<'_>,
@@ -28,26 +28,22 @@ pub(super) fn read_json<T: DeserializeOwned>(
 
 pub(super) fn bounded_rows<T: Serialize>(
     rows: impl Iterator<Item = rusqlite::Result<T>>,
-) -> Result<Vec<T>, Fault> {
+) -> Result<Vec<T>, Error> {
     let mut result = Vec::new();
     let mut bytes = 0;
     for row in rows {
         let value = row?;
         bytes += serde_json::to_vec(&value)?.len() + 1;
         if bytes > MAX_LISTED_BYTES {
-            return Err(Fault::new(
-                "result_too_large",
-                "state exceeds snapshot/list size limit; pagination is not yet supported",
-            ));
+            return Err(Error::ResultTooLarge);
         }
         result.push(value);
     }
     Ok(result)
 }
 
-pub(super) fn timestamp() -> Result<i64, Fault> {
-    SystemTime::now()
+pub(super) fn timestamp() -> Result<i64, Error> {
+    Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
-        .map_err(|error| Fault::new("clock_error", error.to_string()))
+        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))?)
 }

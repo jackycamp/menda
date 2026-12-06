@@ -1,93 +1,115 @@
-//! Change log rows and cursors.
+//! Change log rows, cursors, request receipts.
 
-use rusqlite::{Connection, Transaction, params};
+use std::ops::ControlFlow;
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
-use crate::ipc::{Change, Cursor, EVENT_BATCH, Event, Fault, ResponseBody};
+use crate::core::project::Project;
+use crate::core::task::Task;
 
-use super::layout;
-use super::project::projects;
-use super::rows::MAX_LISTED_BYTES;
-use super::task::todos;
+use super::Error;
 
-pub(super) fn record_change(
+#[must_use = "record it, or the change log misses this change"]
+pub(crate) struct TaskChange {
+    pub(crate) event_type: &'static str,
+    pub(crate) project: Project,
+    pub(crate) task: Task,
+    pub(crate) timestamp: i64,
+}
+
+pub(crate) fn record(
     transaction: &Transaction<'_>,
-    database_id: &str,
-    kind: &str,
-    mut change: Change,
-    now: i64,
-) -> Result<ResponseBody, Fault> {
-    change.todo.strip_execution();
+    task_id: Option<&str>,
+    event_type: &str,
+    payload: &str,
+    timestamp: i64,
+) -> Result<(), Error> {
     transaction.execute(
         "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,?2,?3,?4,?5)",
         params![
             Uuid::new_v4().to_string(),
-            change.todo.id,
-            kind,
-            now,
-            serde_json::to_string(&change)?
+            task_id,
+            event_type,
+            timestamp,
+            payload
         ],
     )?;
-    Ok(ResponseBody::Mutation {
-        change: Box::new(change),
-        cursor: cursor(transaction, database_id)?,
-    })
+    Ok(())
 }
 
-pub(super) fn cursor(connection: &Connection, database_id: &str) -> Result<Cursor, Fault> {
-    let sequence =
+pub(crate) fn last_sequence(connection: &Connection) -> Result<i64, Error> {
+    Ok(
         connection.query_row("SELECT coalesce(max(sequence),0) FROM events", [], |row| {
             row.get(0)
-        })?;
-    Ok(Cursor {
-        database_id: database_id.into(),
-        sequence,
-    })
+        })?,
+    )
 }
 
-pub(super) fn snapshot(connection: &Connection, database_id: &str) -> Result<ResponseBody, Fault> {
-    Ok(ResponseBody::Snapshot {
-        placements: layout::list(connection)?,
-        projects: projects(connection)?,
-        todos: todos(connection)?,
-        cursor: cursor(connection, database_id)?,
-    })
+pub(crate) struct Entry {
+    pub(crate) sequence: i64,
+    pub(crate) id: String,
+    pub(crate) task_id: Option<String>,
+    pub(crate) event_type: String,
+    pub(crate) timestamp: i64,
+    pub(crate) payload: String,
 }
 
-pub(super) fn events(
+pub(crate) fn replay<E: From<Error>>(
     connection: &Connection,
-    after: &Cursor,
-    high: i64,
-) -> Result<ResponseBody, Fault> {
-    let mut statement = connection.prepare("SELECT sequence,id,workstream_id,event_type,timestamp,payload FROM events WHERE sequence>?1 ORDER BY sequence LIMIT ?2")?;
-    let mut rows = statement.query(params![after.sequence, EVENT_BATCH as i64])?;
-    let mut events = Vec::new();
-    let mut bytes = 0;
-    let mut next = after.clone();
-    while let Some(row) = rows.next()? {
-        let payload: String = row.get(5)?;
-        let mut event = Event {
+    after: i64,
+    limit: usize,
+    mut visit: impl FnMut(Entry) -> Result<ControlFlow<()>, E>,
+) -> Result<(), E> {
+    let mut statement = connection.prepare("SELECT sequence,id,workstream_id,event_type,timestamp,payload FROM events WHERE sequence>?1 ORDER BY sequence LIMIT ?2").map_err(Error::from)?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let entries = statement.query_map(params![after, limit], |row| {
+        Ok(Entry {
             sequence: row.get(0)?,
             id: row.get(1)?,
             task_id: row.get(2)?,
             event_type: row.get(3)?,
             timestamp: row.get(4)?,
-            payload: serde_json::from_str(&payload)?,
-        };
-        if let crate::ipc::EventPayload::Task(change) = &mut event.payload {
-            change.todo.strip_execution();
-        }
-        bytes += serde_json::to_vec(&event)?.len() + 1;
-        if bytes > MAX_LISTED_BYTES {
+            payload: row.get(5)?,
+        })
+    });
+    for entry in entries.map_err(Error::from)? {
+        if visit(entry.map_err(Error::from)?)?.is_break() {
             break;
         }
-        next.sequence = event.sequence;
-        events.push(event);
     }
-    let more = next.sequence < high;
-    Ok(ResponseBody::Events {
-        events,
-        cursor: next,
-        more,
-    })
+    Ok(())
+}
+
+pub(crate) struct Receipt {
+    pub(crate) operation: String,
+    pub(crate) response: String,
+}
+
+pub(crate) fn receipt(connection: &Connection, request_id: &str) -> Result<Option<Receipt>, Error> {
+    Ok(connection
+        .query_row(
+            "SELECT operation,response FROM requests WHERE request_id=?1",
+            [request_id],
+            |row| {
+                Ok(Receipt {
+                    operation: row.get(0)?,
+                    response: row.get(1)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub(crate) fn save_receipt(
+    transaction: &Transaction<'_>,
+    request_id: &str,
+    operation: &str,
+    response: &str,
+) -> Result<(), Error> {
+    transaction.execute(
+        "INSERT INTO requests(request_id,operation,response) VALUES(?1,?2,?3)",
+        params![request_id, operation, response],
+    )?;
+    Ok(())
 }

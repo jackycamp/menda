@@ -1,6 +1,6 @@
 //! Schema version, runs migrations in order.
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
@@ -8,7 +8,7 @@ use crate::core::task::ExecutionMode;
 
 use super::layout;
 
-pub(super) const SCHEMA_VERSION: u32 = 21;
+pub(crate) const SCHEMA_VERSION: u32 = 21;
 
 pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -118,7 +118,7 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     if version < 12 {
         let transaction = connection.transaction()?;
         transaction.execute_batch(include_str!("migrations/012_hex_coordinates.sql"))?;
-        layout::backfill_v12(&transaction)?;
+        layout::backfill_v12(&transaction).map_err(|error| anyhow!("{error}"))?;
         transaction.commit()?;
     }
     if version < 13 {

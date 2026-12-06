@@ -7,7 +7,7 @@ pub(crate) mod framing;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::core::project::Project;
-pub(crate) use crate::core::task::{Task, TaskDraft, TaskStatus};
+pub(crate) use crate::core::task::{Task, TaskDraft};
 pub(crate) use client::command;
 pub(crate) use framing::{read_frame, write_response};
 
@@ -351,12 +351,6 @@ impl From<Fault> for ResponseBody {
             code: value.code,
             message: value.message,
         }
-    }
-}
-
-impl From<rusqlite::Error> for Fault {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::new("storage_error", error.to_string())
     }
 }
 

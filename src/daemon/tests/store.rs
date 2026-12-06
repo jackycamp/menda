@@ -1,12 +1,38 @@
 use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 use rusqlite::params;
 use tempfile::TempDir;
 
 use crate::core::exec::{Execution, Phase, Spec};
-use crate::db::store::Store;
-use crate::ipc::{Operation, Request, ResponseBody, Task, TaskDraft, VERSION};
+use crate::daemon::dispatch;
+use crate::db;
+use crate::ipc::{Fault, Operation, Request, ResponseBody, Task, TaskDraft, VERSION};
+
+pub(super) struct Store(db::Store);
+
+impl Store {
+    pub(super) fn open(path: &Path) -> anyhow::Result<Self> {
+        db::Store::open(path, dispatch::record_change).map(Self)
+    }
+
+    pub(super) fn handle(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
+        dispatch::respond(&mut self.0, request)
+    }
+
+    pub(super) fn reconcile_interactive(&mut self) -> Result<bool, db::Error> {
+        self.0.reconcile_interactive(dispatch::record_change)
+    }
+}
+
+impl Deref for Store {
+    type Target = db::Store;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 
 pub(super) fn draft(directory: &Path) -> TaskDraft {
     let repo = directory.join("repo");
