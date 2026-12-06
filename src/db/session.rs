@@ -16,7 +16,7 @@ use super::project::read_project;
 use super::rows::timestamp;
 use super::task::todo;
 
-pub(super) fn load(connection: &Connection, id: &str) -> Result<Execution, Fault> {
+pub(crate) fn load(connection: &Connection, id: &str) -> Result<Execution, Fault> {
     let json: String = connection
         .query_row("SELECT record FROM executions WHERE id=?1", [id], |r| {
             r.get(0)

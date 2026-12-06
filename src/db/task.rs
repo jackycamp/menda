@@ -180,7 +180,7 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     CASE WHEN json_valid(managed) THEN managed END,
     CASE WHEN json_valid(checkout) THEN checkout END";
 
-pub(super) fn todo(connection: &Connection, id: &str) -> Result<Task, Fault> {
+pub(crate) fn todo(connection: &Connection, id: &str) -> Result<Task, Fault> {
     connection
         .query_row(
             &format!("SELECT {TASK_FIELDS} FROM tasks WHERE id=?1 AND deleted_at IS NULL"),
@@ -223,7 +223,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Task> {
     })
 }
 
-pub(super) fn todos(connection: &Connection) -> Result<Vec<Task>, Fault> {
+pub(crate) fn todos(connection: &Connection) -> Result<Vec<Task>, Fault> {
     let mut statement = connection.prepare(&format!(
         "SELECT {TASK_FIELDS} FROM tasks WHERE deleted_at IS NULL ORDER BY rowid"
     ))?;

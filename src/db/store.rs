@@ -14,15 +14,15 @@ use super::project::{self, projects};
 use super::task::{self, create, todo, todos, update};
 use super::{layout, migrations, session};
 
-pub(super) struct Store {
+pub(crate) struct Store {
     config: crate::config::Config,
-    pub(super) connection: Connection,
+    pub(crate) connection: Connection,
     database_id: String,
-    pub(super) root: PathBuf,
+    pub(crate) root: PathBuf,
 }
 
 impl Store {
-    pub(super) fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         drop(crate::app_data::private_file(path)?);
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
@@ -51,13 +51,13 @@ impl Store {
         Ok(store)
     }
 
-    pub(super) fn reconcile_interactive(&mut self) -> Result<bool, Fault> {
+    pub(crate) fn reconcile_interactive(&mut self) -> Result<bool, Fault> {
         let transaction = self.connection.transaction()?;
         let changed = session::reconcile(&transaction, &self.database_id)?;
         transaction.commit()?;
         Ok(changed)
     }
-    pub(super) fn handle(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
+    pub(crate) fn handle(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
         request.validate()?;
         // Reads, snapshots, state changes, durable events, and idempotency records all
         // pass through this single owner. A snapshot's cursor describes its exact rows.

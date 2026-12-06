@@ -3,10 +3,9 @@ use std::process::Command;
 
 use rusqlite::params;
 
-use super::support::{created_task, draft, request};
+use super::store::{Store, created_task, draft, request};
 use crate::core::exec::Phase;
 use crate::db::session;
-use crate::db::store::Store;
 use crate::db::task::todo;
 use crate::ipc::{Operation, ResponseBody, Task, TaskDraft, TaskStatus};
 

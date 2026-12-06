@@ -4,8 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::params;
 
-use super::support::{counts, draft, request};
-use crate::db::store::Store;
+use super::store::{Store, counts, draft, request};
 use crate::ipc::{Cursor, EVENT_BATCH, Operation, ResponseBody, TaskDraft};
 
 #[test]

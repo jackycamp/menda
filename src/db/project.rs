@@ -135,7 +135,7 @@ pub(super) fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
-pub(super) fn projects(connection: &Connection) -> Result<Vec<Project>, Fault> {
+pub(crate) fn projects(connection: &Connection) -> Result<Vec<Project>, Fault> {
     let mut statement = connection
         .prepare("SELECT id,name,repo_path,created_at,registration FROM projects ORDER BY rowid")?;
     bounded_rows(statement.query_map([], read_project)?)

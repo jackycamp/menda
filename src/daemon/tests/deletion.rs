@@ -2,12 +2,11 @@ use std::fs;
 
 use rusqlite::params;
 
-use super::support::{
-    count, counts, deletable_task, delete, draft, execution, finished, git_state, insert_execution,
-    request,
+use super::store::{
+    Store, count, counts, deletable_task, delete, draft, execution, finished, git_state,
+    insert_execution, request,
 };
 use crate::core::exec::Phase;
-use crate::db::store::Store;
 use crate::db::task::todo;
 use crate::ipc::{Operation, ResponseBody, TaskStatus};
 

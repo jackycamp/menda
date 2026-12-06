@@ -8,7 +8,7 @@ use crate::core::task::ExecutionMode;
 
 use super::layout;
 
-pub(super) const SCHEMA_VERSION: u32 = 21;
+pub(crate) const SCHEMA_VERSION: u32 = 21;
 
 pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;

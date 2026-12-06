@@ -1,4 +1,11 @@
+mod deletion;
 mod interactive;
+mod layout;
+mod purge;
+mod requests;
+mod schema;
+mod sessions;
 mod spatial;
+mod store;
 mod support;
 mod transport;

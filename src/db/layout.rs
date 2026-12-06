@@ -10,7 +10,7 @@ use crate::core::geom::{
 };
 use crate::ipc::Fault;
 
-pub(super) fn list(connection: &Connection) -> Result<Vec<Placement>, Fault> {
+pub(crate) fn list(connection: &Connection) -> Result<Vec<Placement>, Fault> {
     let mut query = connection.prepare("SELECT kind,entity_id,x,y,revision,q,r FROM map_positions WHERE kind='project' OR EXISTS(SELECT 1 FROM tasks WHERE tasks.id=entity_id AND deleted_at IS NULL) ORDER BY kind,entity_id")?;
     super::rows::bounded_rows(query.query_map([], |row| {
         let id = row.get(1)?;

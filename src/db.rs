@@ -1,13 +1,13 @@
 //! Database: owns the worker thread and sends each call to the store.
 
 mod events;
-mod layout;
-mod migrations;
-mod project;
+pub(crate) mod layout;
+pub(crate) mod migrations;
+pub(crate) mod project;
 mod rows;
-mod session;
-mod store;
-mod task;
+pub(crate) mod session;
+pub(crate) mod store;
+pub(crate) mod task;
 #[cfg(test)]
 mod tests;
 
