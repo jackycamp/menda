@@ -1,5 +1,6 @@
 //! Start or resume a provider agent: command, hook settings, report instructions.
 
+use std::fmt;
 use std::io::Write;
 
 use anyhow::{Context, Result, bail};
@@ -38,28 +39,29 @@ impl InteractiveSession {
     ) -> Result<(ProcessCommand, Self)> {
         let reports = Reporter::start(app_data.clone(), reports)?;
         let resume = parent_execution_id.is_some();
+        let request = client::new_request(Operation::StartInteractive {
+            id,
+            provider,
+            parent_execution_id,
+            owner_pid: std::process::id(),
+        });
+        let body = crate::ui::runtime()?.block_on(client::exchange_raw(&app_data, &request))?;
+        if let ResponseBody::Error { code, message } = body {
+            return Err(launch_error(&code, message));
+        }
         let ResponseBody::InteractiveLaunch {
             provider,
             execution_id,
             session_id,
             directory,
             command,
-        } = crate::ui::runtime()?.block_on(client::request(
-            &app_data,
-            Operation::StartInteractive {
-                id,
-                provider,
-                parent_execution_id,
-                owner_pid: std::process::id(),
-            },
-        ))?
+        } = body
         else {
             bail!("Expected the interactive launch context.")
         };
         let mut session = InteractiveSession {
             settings: None,
             reports,
-            provider,
             app_data,
             id: execution_id,
             exit_code: None,
@@ -105,11 +107,39 @@ impl InteractiveSession {
     }
 }
 
+// Menda refused the launch for a reason that a retry does not fix.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Refused(pub(super) String);
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+// A permanent refusal read as transient would leave only a retry that fails again, so only
+// these daemon faults, which can pass, stay retryable.
+const TRANSIENT_FAULTS: [&str; 4] = [
+    "storage_error",
+    "busy",
+    "clock_error",
+    "registration_pending",
+];
+
+fn launch_error(code: &str, message: String) -> anyhow::Error {
+    if TRANSIENT_FAULTS.contains(&code) {
+        anyhow::anyhow!("{message}")
+    } else {
+        Refused(message).into()
+    }
+}
+
 pub(super) struct InteractiveSession {
     settings: Option<tempfile::NamedTempFile>,
     app_data: AppData,
     id: String,
-    pub(super) provider: Provider,
     reports: Reporter,
     pub(super) exit_code: Option<i32>,
 }
@@ -249,6 +279,21 @@ mod tests {
     use crate::ui::terminal::reporting::ReportDrain;
 
     #[test]
+    fn only_permanent_daemon_faults_refuse_a_launch() {
+        let busy = "The saved session must be stopped before resume.";
+        let transient = launch_error("busy", busy.into());
+        assert_eq!(transient.downcast_ref::<Refused>(), None);
+        assert_eq!(transient.to_string(), busy);
+
+        let moved = "The original workspace no longer matches the saved directory.";
+        let permanent = launch_error("workspace", moved.into());
+        assert_eq!(
+            permanent.downcast_ref::<Refused>(),
+            Some(&Refused(moved.into()))
+        );
+    }
+
+    #[test]
     fn terminal_runs_and_closes_while_daemon_withholds_registration_reply() {
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let app_data = AppData::prepare(&root.path().join("data")).unwrap();
@@ -297,7 +342,6 @@ mod tests {
             app_data,
             id: "fixture".into(),
             reports,
-            provider: Provider::Codex,
             exit_code: None,
         };
         let term = Terminal::start_tracked(

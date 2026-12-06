@@ -12,10 +12,9 @@ use eframe::egui::{self, Context, Ui};
 use egui_phosphor::regular;
 
 use crate::app_data::AppData;
-use crate::core::agent::Provider;
 use crate::ipc::{Operation, ResponseBody, Task, client};
 
-use super::terminal::Sessions;
+use super::terminal::{Sessions, TaskConnectionStatus};
 use super::{PANEL_GAP, hex_button, panel_frame};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,7 +159,7 @@ impl Menu {
         app_data: &AppData,
         terminals: &mut Sessions,
     ) {
-        let (id, title) = task;
+        let (id, _) = task;
         let connected = state.is_some();
         if let Some(next) = state
             && self
@@ -208,9 +207,7 @@ impl Menu {
         }
         let selected = Selected {
             id,
-            title,
             state,
-            connected,
             app_data,
         };
         let operation = match chosen {
@@ -219,13 +216,28 @@ impl Menu {
                     .command
                     .as_ref()
                     .is_some_and(|command| command.task_id == id);
-                if state.is_some() && !command_for_task {
-                    terminals.manual_buttons(ui, id, app_data, title);
+                if let Some(state) = state
+                    && !command_for_task
+                {
+                    let connection = if connected {
+                        TaskConnectionStatus::Connected
+                    } else {
+                        TaskConnectionStatus::Disconnected
+                    };
+                    terminals.show_agent_controls(
+                        ui,
+                        task,
+                        state.sessions.first(),
+                        connection,
+                        app_data,
+                    );
                 }
                 None
             }
             Tab::Monitoring => {
-                monitoring(ui, &selected, &mut self.plan, terminals);
+                if !self.plan.show(ui, id) {
+                    ui.label("No plan yet.");
+                }
                 None
             }
             Tab::Outputs => {
@@ -252,40 +264,8 @@ impl Menu {
 
 struct Selected<'card> {
     id: &'card str,
-    title: &'card str,
     state: Option<&'card State>,
-    connected: bool,
     app_data: &'card AppData,
-}
-
-fn monitoring(
-    ui: &mut Ui,
-    task: &Selected<'_>,
-    plan: &mut plan::Section,
-    terminals: &mut Sessions,
-) {
-    let (id, title, app_data) = (task.id, task.title, task.app_data);
-    let mut drawn = false;
-    let sessions = task
-        .state
-        .map_or(&[][..], |state| state.sessions.as_slice());
-    for session in sessions {
-        if task.connected && !session.active && session.resumable {
-            let provider = match session.provider {
-                Provider::Codex => "Codex",
-                Provider::Claude => "Claude Code",
-            };
-            let short_id: String = session.id.chars().take(8).collect();
-            let label = format!("Resume {provider} session {short_id}");
-            terminals.resume_button(ui, id, &session.id, app_data, title, &label);
-            drawn = true;
-        }
-    }
-    drawn |= plan.show(ui, id);
-    drawn |= terminals.earlier_buttons(ui, id);
-    if !drawn {
-        ui.label("No sessions or plan yet.");
-    }
 }
 
 fn outputs(
