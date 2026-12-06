@@ -25,6 +25,9 @@ impl eframe::App for Demonstration {
         if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
             self.map.select(ctx, None);
         }
+        if !ctx.wants_keyboard_input() {
+            self.map.handle_keys(ctx);
+        }
         if let Some(cell) = self.map.draw(ctx, Some(ctx.input(|input| input.time))) {
             self.map.select(ctx, Some(cell));
         }
