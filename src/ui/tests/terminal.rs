@@ -7,7 +7,7 @@ use rustix::process::{Pid, test_kill_process};
 
 use super::support::{
     MONITORING, OVERVIEW, SETTINGS, card_text, card_text_matching, click, click_before_next_frame,
-    click_tab, find_text_matching, fixture_daemon, fixture_repository, frame, text_position,
+    click_tab, find_text_matching, fixture_daemon, fixture_repository, frame, press, text_position,
     wait_for,
 };
 use crate::app_data::AppData;
@@ -335,6 +335,36 @@ fn title_only_task_opens_and_reuses_each_manual_provider() {
             .iter()
             .all(|run| run.interactive() && run.phase.stopped() && run.process.is_some())
     );
+}
+
+#[test]
+fn map_keys_do_nothing_while_a_terminal_is_shown() {
+    let fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Manual check");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Manual check");
+    wait_card(&ctx, &mut app, "Open Codex");
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(&ctx, &mut app, "standalone Codex terminal", |app| {
+        app.terminals.shown()
+            && manual_contains(app, &task.id, Provider::Codex, "manual codex READY")
+    });
+    ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    frame(&ctx, &mut app, Vec::new());
+    assert!(
+        !ctx.wants_keyboard_input(),
+        "the terminal is shown without focus"
+    );
+
+    press(&ctx, &mut app, Key::J, Modifiers::NONE);
+    assert!(app.terminals.shown());
+    assert_eq!(app.map.selected, Some((0, 0)), "the selection stays");
+    click(&ctx, &mut app, "Close terminal");
 }
 
 #[test]

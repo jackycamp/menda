@@ -9,6 +9,9 @@ const BORDER: Color32 = Color32::from_gray(70);
 const RESERVED_HEX: Color32 = Color32::from_gray(48);
 const OCCUPIED_HEX: Color32 = Color32::from_gray(92);
 const VIEW_BORDER: Color32 = Color32::from_gray(190);
+// An anchored Area senses a focusable click by default. Tab focus on the
+// minimap would take the map keys away from the map.
+const UNFOCUSABLE_CLICK: Sense = Sense::CLICK;
 
 struct Projection {
     center: egui::Vec2,
@@ -51,6 +54,7 @@ pub(super) fn show(
     egui::Area::new(egui::Id::new("map-minimap"))
         .anchor(Align2::LEFT_BOTTOM, [18.0, -18.0])
         .order(egui::Order::Foreground)
+        .sense(UNFOCUSABLE_CLICK)
         .show(ctx, |ui| {
             Frame::new()
                 .fill(Color32::BLACK)
@@ -80,7 +84,7 @@ pub(super) fn show(
 
 fn surface(ui: &mut egui::Ui, world: &World, center: egui::Vec2) -> Option<egui::Vec2> {
     ui.set_width(MAP_SIZE.x);
-    let (rect, response) = ui.allocate_exact_size(MAP_SIZE, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(MAP_SIZE, UNFOCUSABLE_CLICK);
     let painter = ui.painter_at(rect);
     let Some(projection) = Projection::new(world, rect) else {
         painter.text(

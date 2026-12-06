@@ -196,6 +196,21 @@ pub(super) fn escape(ctx: &UiContext, app: &mut App, modifiers: Modifiers) {
     frame(ctx, app, Vec::new());
 }
 
+pub(super) fn press(ctx: &UiContext, app: &mut App, key: Key, modifiers: Modifiers) {
+    frame(
+        ctx,
+        app,
+        vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }],
+    );
+    frame(ctx, app, Vec::new());
+}
+
 pub(super) fn fixture_repository(repo: &Path) {
     fs::create_dir(repo).expect("fixture repository");
     let git = |args: &[&str]| {
