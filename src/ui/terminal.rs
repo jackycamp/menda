@@ -54,7 +54,7 @@ impl Request {
         }
     }
 
-    fn open_label(&self) -> String {
+    fn status_label(&self) -> String {
         match self {
             Self::Agent(launch) => format!("{} · session open", agent::name(launch.provider())),
             Self::File(_) => "Neovim · editor open".into(),
@@ -201,7 +201,7 @@ impl Sessions {
                     continue;
                 }
                 Phase::Failed(_) => continue,
-                Phase::Opening(result) => match result.try_recv() {
+                Phase::Opening(receiver) => match receiver.try_recv() {
                     Ok(result) => result,
                     Err(mpsc::TryRecvError::Empty) => continue,
                     Err(mpsc::TryRecvError::Disconnected) => {
@@ -350,7 +350,7 @@ impl Sessions {
                 let status = if terminal.ended() {
                     terminal.exit_message()
                 } else {
-                    request.open_label()
+                    request.status_label()
                 };
                 ui.label(RichText::new(status).color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

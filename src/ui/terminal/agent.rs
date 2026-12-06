@@ -73,7 +73,7 @@ enum SlotState<'slot> {
 struct Ending {
     resumed: bool,
     exit_code: Option<i32>,
-    received_input: bool,
+    submitted_input: bool,
 }
 
 impl Ending {
@@ -81,7 +81,7 @@ impl Ending {
         Self {
             resumed: matches!(launch, Launch::Resume { .. }),
             exit_code: terminal.exit_code,
-            received_input: terminal.received_input(),
+            submitted_input: terminal.submitted_input(),
         }
     }
 
@@ -92,7 +92,7 @@ impl Ending {
             Self {
                 resumed: true,
                 exit_code: Some(code),
-                received_input: false,
+                submitted_input: false,
             } if code != 0 => Some(pty::exit_message(Some(code))),
             _ => None,
         }
@@ -118,6 +118,28 @@ enum AgentAction {
     },
     Waiting,
     RunningElsewhere,
+}
+
+impl AgentAction {
+    // `Open` has an effect only through `start_agent`, with the provider the user chose.
+    fn enabled(&self) -> bool {
+        match self {
+            Self::Show(_) | Self::Resume { .. } => true,
+            Self::Open | Self::Opening(_) | Self::Waiting | Self::RunningElsewhere => false,
+        }
+    }
+
+    fn hover(&self) -> Option<String> {
+        match self {
+            Self::Open | Self::Opening(_) => None,
+            Self::Show(provider) => Some(format!("Show the hidden {} terminal.", name(*provider))),
+            Self::Resume { provider, .. } => {
+                Some(format!("Resume the {} conversation.", name(*provider)))
+            }
+            Self::Waiting => Some("Waiting for saved task data.".into()),
+            Self::RunningElsewhere => Some("The session is running outside this window.".into()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,7 +238,8 @@ impl Sessions {
         }
     }
 
-    // A closed failed resume stays refused, so the task does not offer the same resume again.
+    // Only a resumed agent that exited with an error before input stays refused after Close
+    // terminal, so the task does not offer that resume again.
     pub(super) fn close_slot(&mut self, key: SlotKey) {
         let Some(slot) = self.slots.get_mut(&key) else {
             return;
@@ -270,18 +293,10 @@ impl Sessions {
                 });
                 false
             }
-            AgentAction::Show(provider) => {
-                let hover = format!("Show the hidden {} terminal.", name(*provider));
-                resume_button(ui, true, &hover)
-            }
-            AgentAction::Resume { provider, .. } => {
-                let hover = format!("Resume the {} conversation.", name(*provider));
-                resume_button(ui, true, &hover)
-            }
-            AgentAction::Waiting => resume_button(ui, false, "Waiting for saved task data."),
-            AgentAction::RunningElsewhere => {
-                resume_button(ui, false, "The session is running outside this window.")
-            }
+            AgentAction::Show(_)
+            | AgentAction::Resume { .. }
+            | AgentAction::Waiting
+            | AgentAction::RunningElsewhere => resume_button(ui, &action),
         };
         if clicked {
             self.perform(ui.ctx(), task, action, app_data);
@@ -295,6 +310,9 @@ impl Sessions {
         action: AgentAction,
         app_data: &AppData,
     ) {
+        if !action.enabled() {
+            return;
+        }
         match action {
             AgentAction::Show(_) => self.show(ctx, SlotKey::agent(task.0)),
             AgentAction::Resume {
@@ -355,11 +373,13 @@ fn provider_buttons(ui: &mut Ui) -> Option<Provider> {
     .inner
 }
 
-fn resume_button(ui: &mut Ui, enabled: bool, hover: &str) -> bool {
-    ui.add_enabled(enabled, egui::Button::new(RESUME))
-        .on_hover_text(hover)
-        .on_disabled_hover_text(hover)
-        .clicked()
+fn resume_button(ui: &mut Ui, action: &AgentAction) -> bool {
+    let button = ui.add_enabled(action.enabled(), egui::Button::new(RESUME));
+    match action.hover() {
+        Some(hover) => button.on_hover_text(&hover).on_disabled_hover_text(hover),
+        None => button,
+    }
+    .clicked()
 }
 
 #[cfg(test)]
@@ -374,7 +394,7 @@ mod tests {
     const EXITED: Ending = Ending {
         resumed: false,
         exit_code: Some(0),
-        received_input: false,
+        submitted_input: false,
     };
 
     #[derive(Clone, Copy, Debug)]
@@ -567,7 +587,7 @@ mod tests {
         let failed = SlotState::Ended(Ending {
             resumed: true,
             exit_code: Some(1),
-            received_input: false,
+            submitted_input: false,
         });
         // The exit can reach the daemon after the terminal ends.
         for record in [Record::Resumable, Record::Active] {
@@ -587,23 +607,23 @@ mod tests {
             Ending {
                 resumed: true,
                 exit_code: Some(1),
-                received_input: true,
+                submitted_input: true,
             },
             Ending {
                 resumed: true,
                 exit_code: Some(0),
-                received_input: false,
+                submitted_input: false,
             },
             // A signal ends the agent without an exit code.
             Ending {
                 resumed: true,
                 exit_code: None,
-                received_input: false,
+                submitted_input: false,
             },
             Ending {
                 resumed: false,
                 exit_code: Some(1),
-                received_input: false,
+                submitted_input: false,
             },
         ] {
             assert_eq!(
@@ -681,6 +701,55 @@ mod tests {
             AgentOffer::new(resume(Provider::Claude)),
             "a task without a slot"
         );
+    }
+
+    #[test]
+    fn each_action_owns_its_availability_and_hover() {
+        for (action, enabled, hover) in [
+            (AgentAction::Open, false, None),
+            (AgentAction::Opening("Resuming session…"), false, None),
+            (
+                AgentAction::Show(Provider::Claude),
+                true,
+                Some("Show the hidden Claude Code terminal."),
+            ),
+            (
+                resume(Provider::Codex),
+                true,
+                Some("Resume the Codex conversation."),
+            ),
+            (
+                AgentAction::Waiting,
+                false,
+                Some("Waiting for saved task data."),
+            ),
+            (
+                AgentAction::RunningElsewhere,
+                false,
+                Some("The session is running outside this window."),
+            ),
+        ] {
+            assert_eq!(action.enabled(), enabled, "{action:?}");
+            assert_eq!(action.hover().as_deref(), hover, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn performing_a_disabled_action_starts_nothing() {
+        let directory = tempfile::tempdir().expect("private test directory");
+        let app_data = AppData::prepare(&directory.path().join("data")).expect("prepare test data");
+        let ctx = Context::default();
+        let mut sessions = Sessions::default();
+        for action in [
+            AgentAction::Open,
+            AgentAction::Opening("Resuming session…"),
+            AgentAction::Waiting,
+            AgentAction::RunningElsewhere,
+        ] {
+            sessions.perform(&ctx, ("task", "Task"), action.clone(), &app_data);
+            assert!(sessions.slots.is_empty(), "{action:?} adds no slot");
+            assert!(sessions.shown.is_none(), "{action:?} shows nothing");
+        }
     }
 
     #[test]
