@@ -2,7 +2,7 @@
 
 use eframe::egui::Context;
 
-use super::{Request, Sessions, Slot, SlotKey};
+use super::{Request, Session, Sessions, Slot, SlotKey, pty};
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
 use crate::core::exec::SessionStatus;
@@ -48,9 +48,31 @@ pub(super) enum SlotState<'slot> {
     Empty,
     Opening(&'static str),
     Live(Provider),
-    Ended,
+    Ended(Ending),
     Failed(&'slot str),
     Refused(&'slot str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Ending {
+    pub(super) resumed: bool,
+    pub(super) exit_code: Option<i32>,
+    pub(super) submitted: bool,
+}
+
+impl Ending {
+    // A provider exits with an error when it cannot load the conversation, for example
+    // `codex resume` with an unknown session ID. Menda still records a confirmed stop.
+    fn refusal(self) -> Option<String> {
+        match self {
+            Self {
+                resumed: true,
+                exit_code: Some(code),
+                submitted: false,
+            } if code != 0 => Some(pty::exit_message(Some(code))),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,7 +135,14 @@ pub(super) fn action(session: Option<&SessionStatus>, slot: SlotState<'_>) -> Ag
                 reason: Some(reason.to_owned()),
             }));
         }
-        SlotState::Empty | SlotState::Ended => {}
+        SlotState::Ended(ending) => {
+            if let Some(reason) = ending.refusal() {
+                return AgentAction::Open(Some(Notice::Unresumable {
+                    reason: Some(reason),
+                }));
+            }
+        }
+        SlotState::Empty => {}
     }
     match session {
         None => AgentAction::Open(None),
@@ -123,6 +152,16 @@ pub(super) fn action(session: Option<&SessionStatus>, slot: SlotState<'_>) -> Ag
             execution_id: session.id.clone(),
         },
         Some(_) => AgentAction::Open(Some(Notice::Unresumable { reason: None })),
+    }
+}
+
+impl Session {
+    fn ending(&self) -> Ending {
+        Ending {
+            resumed: matches!(self.request, Request::Agent(Launch::Resume(_))),
+            exit_code: self.terminal.exit_code,
+            submitted: self.terminal.submitted(),
+        }
     }
 }
 
@@ -138,7 +177,7 @@ impl Sessions {
             Some(Slot::Opening(pending)) => SlotState::Opening(pending.request.preparing_label()),
             Some(Slot::Open(session)) => match session.provider {
                 Some(provider) if !session.terminal.ended() => SlotState::Live(provider),
-                _ => SlotState::Ended,
+                _ => SlotState::Ended(session.ending()),
             },
             Some(Slot::Failed {
                 request: Request::Agent(Launch::Resume(_)),
@@ -146,6 +185,23 @@ impl Sessions {
                 ..
             }) => SlotState::Refused(message),
             Some(Slot::Failed { message, .. }) => SlotState::Failed(message),
+        }
+    }
+
+    // A closed failed resume stays refused, so the task does not offer the same resume again.
+    pub(super) fn close_slot(&mut self, key: SlotKey) {
+        let Some(Slot::Open(session)) = self.slots.remove(&key) else {
+            return;
+        };
+        if session.terminal.ended()
+            && let Some(message) = session.ending().refusal()
+        {
+            let failed = Slot::Failed {
+                request: session.request,
+                title: session.title,
+                message,
+            };
+            self.slots.insert(key, failed);
         }
     }
 
@@ -184,6 +240,11 @@ mod tests {
     use super::*;
 
     const EXECUTION: &str = "newest-execution";
+    const EXITED: Ending = Ending {
+        resumed: false,
+        exit_code: Some(0),
+        submitted: false,
+    };
 
     fn session(provider: &str, active: bool, resumable: bool) -> SessionStatus {
         serde_json::from_value(serde_json::json!({
@@ -236,7 +297,7 @@ mod tests {
     #[test]
     fn a_closed_resumable_session_resumes_the_newest_execution() {
         let closed = session("codex", false, true);
-        for slot in [SlotState::Empty, SlotState::Ended] {
+        for slot in [SlotState::Empty, SlotState::Ended(EXITED)] {
             let resume = action(Some(&closed), slot);
             assert_eq!(
                 resume,
@@ -259,7 +320,7 @@ mod tests {
     fn an_active_session_without_a_live_terminal_here_is_disabled() {
         let running = session("claude", true, true);
         // An ended terminal's exit can still be on its way to the daemon.
-        for slot in [SlotState::Empty, SlotState::Ended] {
+        for slot in [SlotState::Empty, SlotState::Ended(EXITED)] {
             let elsewhere = action(Some(&running), slot);
             assert_eq!(elsewhere, AgentAction::RunningElsewhere, "{slot:?}");
             assert_eq!(elsewhere.label(), Some(RESUME));
@@ -274,7 +335,7 @@ mod tests {
     #[test]
     fn a_closed_session_that_cannot_resume_warns_and_offers_both_providers() {
         let closed = session("codex", false, false);
-        for slot in [SlotState::Empty, SlotState::Ended] {
+        for slot in [SlotState::Empty, SlotState::Ended(EXITED)] {
             assert_eq!(
                 action(Some(&closed), slot),
                 AgentAction::Open(Some(Notice::Unresumable { reason: None })),
@@ -307,6 +368,64 @@ mod tests {
                 action(session, SlotState::Failed("Could not find claude.")),
                 AgentAction::Open(Some(Notice::Failed("Could not find claude.".into()))),
                 "{session:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_resume_that_exits_with_an_error_before_any_input_warns_with_the_exit() {
+        let failed = SlotState::Ended(Ending {
+            resumed: true,
+            exit_code: Some(1),
+            submitted: false,
+        });
+        // The exit can reach the daemon after the terminal ends.
+        let sessions = [session("codex", false, true), session("codex", true, true)];
+        for session in &sessions {
+            assert_eq!(
+                action(Some(session), failed),
+                AgentAction::Open(Some(Notice::Unresumable {
+                    reason: Some("Agent exited (1)".into())
+                })),
+                "{session:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_ended_terminals_leave_the_choice_to_the_saved_session() {
+        let closed = session("codex", false, true);
+        let resume = AgentAction::Resume {
+            provider: Provider::Codex,
+            execution_id: EXECUTION.into(),
+        };
+        for ending in [
+            Ending {
+                resumed: true,
+                exit_code: Some(1),
+                submitted: true,
+            },
+            Ending {
+                resumed: true,
+                exit_code: Some(0),
+                submitted: false,
+            },
+            // A signal ends the agent without an exit code.
+            Ending {
+                resumed: true,
+                exit_code: None,
+                submitted: false,
+            },
+            Ending {
+                resumed: false,
+                exit_code: Some(1),
+                submitted: false,
+            },
+        ] {
+            assert_eq!(
+                action(Some(&closed), SlotState::Ended(ending)),
+                resume,
+                "{ending:?}"
             );
         }
     }

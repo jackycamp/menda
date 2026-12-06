@@ -90,6 +90,7 @@ pub(super) struct Terminal {
     pub(super) size: Size,
     pub(super) exit_code: Option<i32>,
     pub(super) ended: bool,
+    submitted: bool,
     pub(super) input_id: Option<egui::Id>,
     pub(super) scroll: ScrollAccumulator,
     pub(super) selection_input: SelectionInput,
@@ -165,6 +166,7 @@ impl Terminal {
             size,
             exit_code: None,
             ended: false,
+            submitted: false,
             input_id: None,
             scroll: ScrollAccumulator::default(),
             selection_input: SelectionInput::default(),
@@ -213,10 +215,11 @@ impl Terminal {
     }
 
     pub(super) fn exit_message(&self) -> String {
-        self.exit_code.map_or_else(
-            || "Agent exited".into(),
-            |code| format!("Agent exited ({code})"),
-        )
+        exit_message(self.exit_code)
+    }
+
+    pub(super) fn submitted(&self) -> bool {
+        self.submitted
     }
 
     #[cfg(test)]
@@ -232,10 +235,11 @@ impl Terminal {
         text
     }
 
-    pub(super) fn input(&self, bytes: Vec<u8>, submit: bool) {
+    pub(super) fn input(&mut self, bytes: Vec<u8>, submit: bool) {
         if bytes.is_empty() {
             return;
         }
+        self.submitted |= submit;
         {
             let mut term = self.grid.lock();
             term.selection = None;
@@ -257,6 +261,13 @@ impl Terminal {
             io.send(Message::Input(bytes));
         }
     }
+}
+
+pub(super) fn exit_message(code: Option<i32>) -> String {
+    code.map_or_else(
+        || "Agent exited".into(),
+        |code| format!("Agent exited ({code})"),
+    )
 }
 
 const CHILD_CHECK: Duration = Duration::from_millis(40);

@@ -175,6 +175,10 @@ if [ -z "$session" ]; then
     while IFS= read -r line; do printf 'manual %s REPLY=%s\n' "$agent" "$line"; done
     exit
 fi
+if [ -e "$session.missing" ]; then
+    printf 'ERROR: No saved session found with ID %s.\n' "$session"
+    exit 1
+fi
 stty -echo
 printf '%s\n' "$$" >> "$session.pid"
 printf '%s\n' "$PWD" > "$session.cwd"
@@ -933,5 +937,70 @@ fn a_refused_resume_warns_with_the_reason_until_a_new_session_starts() {
     );
     click(&ctx, &mut app, RESUME);
     assert!(app.terminals.shown());
+    click(&ctx, &mut app, "Close terminal");
+}
+
+#[test]
+fn a_resume_that_exits_with_an_error_before_any_input_warns_until_a_new_session_starts() {
+    let fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Lost conversation");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Lost conversation");
+    let fail_next_resume = |app: &mut App| {
+        click(&ctx, app, "Open Claude Code");
+        wait_for(&ctx, app, "new agent session", |app| {
+            app.terminals.shown() && agent_contains(app, &task.id, "READY")
+        });
+        let session = fixture.saved(&task.id).sessions.remove(0);
+        click(&ctx, app, "Close terminal");
+        wait_newest(&ctx, app, &task.id, "closed resumable session", |newest| {
+            newest.id == session.id && !newest.active && newest.resumable
+        });
+        fs::write(fixture.repo.join(format!("{}.missing", session.id)), "")
+            .expect("mark the provider conversation as lost");
+        click(&ctx, app, RESUME);
+        wait_for(&ctx, app, "failed resume", |app| {
+            app.terminals.shown() && agent_contains(app, &task.id, "ERROR: No saved session")
+        });
+        wait_card(&ctx, app, "Agent exited (1)");
+        session
+    };
+
+    let first = fail_next_resume(&mut app);
+    click(&ctx, &mut app, "Close terminal");
+    wait_newest(&ctx, &mut app, &task.id, "closed failed resume", |newest| {
+        newest.id != first.id && !newest.active && newest.resumable
+    });
+    wait_card(&ctx, &mut app, UNRESUMABLE);
+    assert_card(
+        &ctx,
+        &mut app,
+        &["Open Codex", "Open Claude Code"],
+        &[RESUME],
+    );
+    assert!(hover_shows(&ctx, &mut app, UNRESUMABLE, "Agent exited (1)"));
+
+    let second = fail_next_resume(&mut app);
+    assert_ne!(second.id, first.id);
+    click(&ctx, &mut app, "Hide");
+    assert_card(
+        &ctx,
+        &mut app,
+        &[UNRESUMABLE, "Open Codex", "Open Claude Code"],
+        &[RESUME],
+    );
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(&ctx, &mut app, "new Codex session", |app| {
+        app.terminals.shown() && agent_contains(app, &task.id, "manual codex READY")
+    });
+    click(&ctx, &mut app, "Hide");
+    assert_card(
+        &ctx,
+        &mut app,
+        &[RESUME],
+        &[UNRESUMABLE, "Open Codex", "Open Claude Code"],
+    );
+    click(&ctx, &mut app, RESUME);
     click(&ctx, &mut app, "Close terminal");
 }

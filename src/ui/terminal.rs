@@ -109,6 +109,7 @@ struct Pending {
 }
 
 struct Session {
+    request: Request,
     provider: Option<Provider>,
     title: String,
     terminal: Terminal,
@@ -218,6 +219,7 @@ impl Sessions {
                         show = Some(key.clone());
                     }
                     Slot::Open(Session {
+                        request,
                         provider,
                         title,
                         terminal,
@@ -424,7 +426,7 @@ impl Sessions {
         if close {
             let key = key.clone();
             self.hide(ui.ctx());
-            self.slots.remove(&key);
+            self.close_slot(key);
         } else if hide {
             self.hide(ui.ctx());
         } else {
