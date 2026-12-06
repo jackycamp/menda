@@ -1,16 +1,22 @@
 //! The main map: Map, selection, hex cell -> screen point.
 
 mod canvas;
+mod cursor;
 pub(super) mod forms;
+mod keys;
 mod scene;
 
 use std::fmt;
 
 use anyhow::Result;
-use eframe::egui::{self, Color32, Context, Frame, RichText, Ui, Vec2, vec2};
+use eframe::egui::{self, Color32, Context, Frame, Rect, RichText, Ui, Vec2, vec2};
 
 pub use crate::core::geom::{HexCell, neighbors};
+#[cfg(test)]
+pub(super) use canvas::{CURSOR, GOLD};
 use canvas::{Camera, status_color};
+use cursor::Cursor;
+use keys::MapAction;
 use scene::{MapTask, Territory};
 
 pub use super::window::run_window;
@@ -23,7 +29,14 @@ const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 pub struct Map {
     pub(super) world: World,
     pub(super) selected: Option<HexCell>,
+    cursor: Cursor,
+    reveal_after_open: Option<PendingReveal>,
     camera: Camera,
+}
+
+struct PendingReveal {
+    cell: HexCell,
+    due_pass: u64,
 }
 
 impl fmt::Debug for Map {
@@ -32,6 +45,7 @@ impl fmt::Debug for Map {
             .field("territories", &self.world.projects.len())
             .field("tasks", &self.world.tasks.len())
             .field("selected", &self.selected)
+            .field("cursor", &self.cursor)
             .finish_non_exhaustive()
     }
 }
@@ -46,10 +60,19 @@ impl Map {
     }
 
     pub(super) fn from_world(world: World) -> Self {
+        let start = world
+            .projects
+            .first()
+            .map_or((0, 0), |project| project.anchor);
         Self {
             camera: Camera::new(&world),
             world,
             selected: None,
+            cursor: Cursor {
+                cell: start,
+                shown: false,
+            },
+            reveal_after_open: None,
         }
     }
 
@@ -61,8 +84,9 @@ impl Map {
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show(ctx, |ui| {
+                let cursor = self.cursor.shown_cell();
                 self.camera
-                    .show(ui, &self.world, self.selected, animation_time)
+                    .show(ui, &self.world, self.selected, cursor, animation_time)
             })
             .inner
     }
@@ -76,11 +100,80 @@ impl Map {
     }
 
     /// Change the selected hex and request a redraw.
+    ///
+    /// A selected hex also moves the keyboard cursor, but a hidden cursor stays hidden.
     pub fn select(&mut self, ctx: &Context, cell: Option<HexCell>) {
+        if let Some(cell) = cell {
+            self.cursor.cell = cell;
+        }
         if self.selected != cell {
             self.selected = cell;
             ctx.request_repaint();
         }
+    }
+
+    pub(super) fn apply_keys(&mut self, ctx: &Context, panel: Option<Rect>) {
+        if self.camera.view().is_none() {
+            return;
+        }
+        if let Some(PendingReveal { cell, due_pass }) = self.reveal_after_open.take()
+            && due_pass == ctx.cumulative_pass_nr()
+            && self.selected == Some(cell)
+        {
+            self.reveal(cell, panel);
+        }
+        let actions = ctx.input_mut(|input| keys::take_actions(&mut input.events));
+        for action in actions {
+            self.apply(ctx, action, panel);
+        }
+    }
+
+    fn apply(&mut self, ctx: &Context, action: MapAction, panel: Option<Rect>) {
+        let on_screen = self.camera.shows(self.cursor.cell);
+        let wake = self.selected.is_none() && !(self.cursor.shown && on_screen);
+        match action {
+            MapAction::Move(_) | MapAction::Open if wake => {
+                if !on_screen && let Some(center) = self.camera.center_hex() {
+                    self.cursor.cell = center;
+                }
+                self.cursor.shown = true;
+            }
+            MapAction::Move(direction) => {
+                self.go_to(ctx, cursor::step(self.cursor.cell, direction), panel);
+            }
+            MapAction::Open => {
+                self.select(ctx, Some(self.cursor.cell));
+                self.reveal(self.cursor.cell, panel);
+                self.reveal_after_open = Some(PendingReveal {
+                    cell: self.cursor.cell,
+                    due_pass: ctx.cumulative_pass_nr() + 1,
+                });
+            }
+            MapAction::Zoom(zoom) => {
+                let focus = self.cursor.shown_cell().filter(|_| on_screen);
+                self.camera.zoom_step(zoom, focus);
+            }
+            MapAction::Step(step) => {
+                if let Some(cell) = cursor::task_step(&self.world, self.cursor.cell, step) {
+                    self.go_to(ctx, cell, panel);
+                }
+            }
+        }
+    }
+
+    fn go_to(&mut self, ctx: &Context, cell: HexCell, panel: Option<Rect>) {
+        self.cursor = Cursor { cell, shown: true };
+        if self.selected.is_some() {
+            self.select(ctx, Some(cell));
+        }
+        self.reveal(cell, panel);
+    }
+
+    // egui keeps the rect of a closed panel, so the rect alone does not mean
+    // the panel is open. On Enter it shows where the panel opens.
+    fn reveal(&mut self, cell: HexCell, panel: Option<Rect>) {
+        let covered = panel.filter(|_| self.selected.is_some());
+        self.camera.reveal(cell, covered);
     }
 
     pub(super) fn selection(&self, cell: HexCell) -> Selection<'_> {
@@ -99,6 +192,11 @@ impl Map {
                 anchor: tile.is_some(),
             },
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn shown_cursor(&self) -> Option<HexCell> {
+        self.cursor.shown_cell()
     }
 
     pub(super) fn selected_task_id(&self) -> Option<&str> {

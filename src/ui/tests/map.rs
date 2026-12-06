@@ -577,6 +577,12 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     let ctx = UiContext::default();
     let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
     let world = runtime.block_on(load(&app_data)).expect("load saved map");
+    let loaded: Vec<_> = world.tasks.iter().map(|task| task.id.as_deref()).collect();
+    assert_eq!(
+        loaded,
+        [Some(&*anchor.id), Some(&*live.id), Some(&*survivor.id)],
+        "the map loads tasks in creation order"
+    );
     let mut app = App::new(Map::from_world(world), saved);
     let wait_for_link = |app: &mut App, connected| {
         let until = Instant::now() + crate::ui::TEST_DEADLINE;

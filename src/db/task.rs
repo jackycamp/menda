@@ -214,6 +214,8 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Task> {
 }
 
 pub(crate) fn todos(connection: &Connection) -> Result<Vec<Task>, Error> {
+    // New rows take increasing rowids and the table rebuilds kept row order, so
+    // rowid order is creation order. The map steps through tasks in this order.
     let mut statement = connection.prepare(&format!(
         "SELECT {TASK_FIELDS} FROM tasks WHERE deleted_at IS NULL ORDER BY rowid"
     ))?;

@@ -24,6 +24,21 @@ Codex session if the hook cannot report its session ID.
 If an older `mendad` still owns the data directory, stop that process before you
 open Menda. Keep the data directory and the existing `run/mendad.lock` file.
 
+## Map keys
+
+The map reads these keys only when no terminal or form is open and no other
+control has focus. The first key shows the cursor. While the task panel is
+open, the selected hex moves with the cursor.
+
+| Key | Action |
+| --- | --- |
+| `h` `j` `k` `l` or the arrow keys | Move the cursor one hex |
+| `Enter` | Open the hex at the cursor |
+| `[` and `]` | Go to the next older or newer task |
+| `+` or `=` | Zoom in |
+| `-` | Zoom out |
+| `Esc` | Close the task panel |
+
 ## Release build
 
 ```

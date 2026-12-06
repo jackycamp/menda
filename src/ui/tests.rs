@@ -1,3 +1,4 @@
+mod keyboard;
 mod map;
 mod support;
 mod task_menu;
