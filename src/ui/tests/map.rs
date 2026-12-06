@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::net::UnixListener;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -12,8 +13,8 @@ use super::support::{
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::ui::map::Map;
-use crate::ui::map::forms::Draft;
+use crate::ui::map::forms::{Draft, Form};
+use crate::ui::map::{HexCell, Map};
 use crate::ui::task_feed::Activity;
 use crate::ui::{App, SavedMap, install_icon_font, load, map, runtime};
 
@@ -522,60 +523,142 @@ fn a_opens_the_new_task_form_only_on_a_free_hex_of_a_saved_project() {
     assert_eq!(title, default_title, "the name has no extra a");
 }
 
+fn new_task_title(app: &App) -> String {
+    let Some(Draft::Task { title, .. }) = app.saved.form.as_ref().map(|form| &form.draft) else {
+        panic!("expected a new task draft");
+    };
+    title.clone()
+}
+
+fn title_at(app: &App, cell: HexCell) -> Option<&str> {
+    let index = app.map.world.tiles.get(&cell)?.task?;
+    Some(&app.map.world.tasks[index].title)
+}
+
+fn tab_to(ctx: &UiContext, app: &mut App, label: &str) {
+    let target = text_position(&frame(ctx, app, Vec::new()), label);
+    let button = ctx.viewport(|viewport| {
+        viewport
+            .prev_pass
+            .widgets
+            .layers()
+            .flat_map(|(_, widgets)| widgets.iter())
+            .filter(|widget| widget.sense.senses_click() && widget.rect.contains(target))
+            .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+            .map(|widget| widget.id)
+    });
+    for _ in 0..20 {
+        press(ctx, app, Key::Tab, Modifiers::NONE);
+        if button.is_some() && ctx.memory(|memory| memory.focused()) == button {
+            return;
+        }
+    }
+    panic!("Tab does not reach {label:?}");
+}
+
 #[test]
-fn r_n_renames_the_selected_task() {
-    let dir = tempfile::tempdir().expect("private desktop rename test directory");
+fn keys_create_tasks_with_enter_and_rename_a_task() {
+    let dir = tempfile::tempdir().expect("private desktop key test directory");
     let repo = dir.path().join("Observatory");
     fixture_repository(&repo);
     let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
     let daemon = fixture_daemon(app_data.clone());
     let runtime = runtime().expect("client runtime");
-    let request = |operation| {
-        runtime
-            .block_on(client::request(&app_data, operation))
-            .expect("fixture daemon response")
-    };
-    let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
-        repo_path: repo.to_string_lossy().into_owned(),
-        name: None,
-        hex: Some((0, 0)),
-    }) else {
-        panic!("expected a saved project");
-    };
-    let ResponseBody::Mutation { change, .. } = request(Operation::CreateTerritoryTask {
-        project_id: project.id,
-        title: "Name by keys".into(),
-        objective: String::new(),
-        hex: Some((0, 1)),
-    }) else {
-        panic!("expected a saved task");
-    };
-    let task = change.todo;
+    let registered = runtime.block_on(client::request(
+        &app_data,
+        Operation::RegisterProject {
+            repo_path: repo.to_string_lossy().into_owned(),
+            name: None,
+            hex: Some((0, 0)),
+        },
+    ));
+    assert!(matches!(registered, Ok(ResponseBody::Project { .. })));
     let ctx = UiContext::default();
     let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
     let world = runtime.block_on(load(&app_data)).expect("load saved map");
     let mut app = new_app(Map::from_world(world), saved);
+
     app.map.select(&ctx, Some((0, 1)));
-    wait_for(&ctx, &mut app, "task data", |app| {
-        app.saved.feed.run_state(&task.id).is_some()
+    frame(&ctx, &mut app, typed("a"));
+    let generated = new_task_title(&app);
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "task with the generated name", |app| {
+        title_at(app, (0, 1)) == Some(generated.as_str())
     });
 
+    app.map.select(&ctx, Some((1, 0)));
+    frame(&ctx, &mut app, typed("a"));
+    let generated = new_task_title(&app);
+    click(&ctx, &mut app, &generated);
+    replace_focused_text(&ctx, &mut app, "Edited by keys");
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "task with the edited name", |app| {
+        title_at(app, (1, 0)) == Some("Edited by keys")
+    });
+    assert_eq!(app.map.world.tasks.len(), 2, "Enter creates each task once");
+    assert_eq!(app.map.selected, Some((1, 0)));
+
+    let id = app
+        .map
+        .selected_task_id()
+        .expect("saved task ID")
+        .to_owned();
+    wait_for(&ctx, &mut app, "task data", |app| {
+        app.saved.feed.run_state(&id).is_some()
+    });
     frame(&ctx, &mut app, typed("rn"));
     let Some(Draft::RenameTask { title, .. }) = app.saved.form.as_ref().map(|form| &form.draft)
     else {
         panic!("expected the rename form");
     };
-    assert_eq!(title, "Name by keys");
+    assert_eq!(title, "Edited by keys");
     assert!(ctx.wants_keyboard_input(), "the name field has focus");
     replace_focused_text(&ctx, &mut app, "Renamed by keys");
     press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
     wait_for(&ctx, &mut app, "renamed task", |app| {
-        app.saved.form.is_none() && app.map.world.tasks[0].title == "Renamed by keys"
+        app.saved.form.is_none() && title_at(app, (1, 0)) == Some("Renamed by keys")
     });
-    assert_eq!(app.map.selected, Some((0, 1)));
 
     drop(app);
     daemon.stop().expect("stop isolated local service");
+}
+
+#[test]
+fn enter_saves_a_new_task_once_and_not_from_a_focused_button() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    app.map.world.projects[0].id = Some("fixture-project".into());
+    let ctx = UiContext::default();
+    // The service never answers, so the first save stays in progress.
+    let service = UnixListener::bind(app.saved.app_data.socket()).expect("silent service socket");
+    service.set_nonblocking(true).expect("nonblocking socket");
+    let connection = || match service.accept() {
+        Ok((stream, _)) => Some(stream),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
+        Err(error) => panic!("accept a save: {error}"),
+    };
+
+    app.map.select(&ctx, Some((1, 0)));
+    frame(&ctx, &mut app, typed("a"));
+    tab_to(&ctx, &mut app, "Cancel");
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert!(app.saved.form.is_none(), "Enter clicks the focused Cancel");
+
+    frame(&ctx, &mut app, typed("a"));
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    let until = Instant::now() + crate::ui::TEST_DEADLINE;
+    let _first = loop {
+        if let Some(stream) = connection() {
+            break stream;
+        }
+        assert!(Instant::now() < until, "the first Enter did not save");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(app.saved.form.as_ref().is_some_and(Form::is_saving));
+
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(connection().is_none(), "a second save started");
 }
 
 #[test]
