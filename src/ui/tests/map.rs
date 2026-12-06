@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 
 use super::support::{
-    click, click_at, escape, find_text, fixture_repository, fixture_service, frame, frame_at,
+    click, click_at, escape, find_text, fixture_daemon, fixture_repository, frame, frame_at,
     map_fixture, text_position, wait_for,
 };
 use crate::app_data::AppData;
@@ -343,7 +343,7 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     fs::create_dir(&sibling).expect("distinct folder without a trailing space");
     fs::create_dir(&folder).expect("project folder with a trailing space");
     let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
-    let daemon = fixture_service(app_data.clone());
+    let daemon = fixture_daemon(app_data.clone());
     let runtime = runtime().expect("client runtime");
     let world = runtime.block_on(load(&app_data)).expect("load empty map");
     let ctx = UiContext::default();
@@ -545,7 +545,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     let repo = dir.path().join("Observatory");
     fixture_repository(&repo);
     let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
-    let daemon = fixture_service(app_data.clone());
+    let daemon = fixture_daemon(app_data.clone());
     let runtime = runtime().expect("client runtime");
     let request = |operation| {
         runtime
@@ -641,7 +641,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
         drop(database);
         worker.await.expect("close isolated store");
     });
-    let daemon = fixture_service(app_data.clone());
+    let daemon = fixture_daemon(app_data.clone());
     wait_for(&ctx, &mut app, "deletion in reconnect snapshot", |app| {
         app.map.world.tiles[&(0, 0)].task.is_none()
     });

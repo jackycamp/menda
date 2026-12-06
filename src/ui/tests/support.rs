@@ -224,7 +224,7 @@ pub(super) fn fixture_repository(repo: &Path) {
     ]);
 }
 
-pub(super) fn fixture_service(app_data: AppData) -> Mendaemon {
+pub(super) fn fixture_daemon(app_data: AppData) -> Mendaemon {
     Mendaemon::start(app_data).expect("start isolated local service")
 }
 

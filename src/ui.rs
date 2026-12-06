@@ -27,7 +27,7 @@ use crate::ipc::{Operation, ResponseBody, client};
 
 pub(crate) fn run(root: PathBuf) -> Result<()> {
     let app_data = AppData::prepare(&root)?;
-    let mut service = Some(Mendaemon::start(app_data.clone())?);
+    let mut daemon = Some(Mendaemon::start(app_data.clone())?);
     let mut shut_down = Ok(());
     let window = runtime()
         .and_then(|rt| rt.block_on(load(&app_data)))
@@ -36,13 +36,13 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
                 let saved = SavedMap::new(app_data, &cc.egui_ctx)?;
                 Ok(Box::new(NativeApp {
                     app: App::new(Map::from_world(world), saved),
-                    service: &mut service,
+                    daemon: &mut daemon,
                     shut_down: &mut shut_down,
                 }))
             }))
         });
     // Startup errors can return before the window receives its exit callback.
-    let stopped = service.map_or(Ok(()), Mendaemon::stop);
+    let stopped = daemon.map_or(Ok(()), Mendaemon::stop);
     window.and(shut_down).and(stopped)
 }
 
@@ -289,7 +289,7 @@ fn draw_map_and_minimap(
 
 struct NativeApp<'a> {
     app: App,
-    service: &'a mut Option<Mendaemon>,
+    daemon: &'a mut Option<Mendaemon>,
     shut_down: &'a mut Result<()>,
 }
 
@@ -302,11 +302,11 @@ impl eframe::App for NativeApp<'_> {
         // On macOS, Quit runs this callback and does not return from the event loop.
         // Queued session events still need an active record after the PTY closes.
         let paused = self
-            .service
+            .daemon
             .as_mut()
             .map_or(Ok(()), Mendaemon::quiesce_liveness);
         let reports = self.app.terminals.close();
-        let stopped = self.service.take().map_or(Ok(()), Mendaemon::stop);
+        let stopped = self.daemon.take().map_or(Ok(()), Mendaemon::stop);
         *self.shut_down = paused.and(reports).and(stopped);
         if let Err(error) = self.shut_down {
             eprintln!("menda: shutdown did not finish cleanly: {error:#}");

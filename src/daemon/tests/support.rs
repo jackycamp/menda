@@ -37,13 +37,13 @@ impl Client {
     }
 }
 
-pub(super) struct ServiceFixture {
+pub(super) struct DaemonFixture {
     pub(super) directory: tempfile::TempDir,
-    service: Option<Mendaemon>,
+    daemon: Option<Mendaemon>,
     crash_worker: Option<Child>,
 }
 
-impl ServiceFixture {
+impl DaemonFixture {
     pub(super) fn new() -> Self {
         let directory = tempfile::Builder::new()
             .prefix("menda-")
@@ -54,7 +54,7 @@ impl ServiceFixture {
         fs::create_dir(directory.path().join("repo")).expect("fixture project folder");
         Self {
             directory,
-            service: None,
+            daemon: None,
             crash_worker: None,
         }
     }
@@ -74,14 +74,14 @@ impl ServiceFixture {
         AppData::prepare(self.directory.path()).expect("fixture data directory")
     }
     pub(super) fn start(&mut self) {
-        self.service = Some(Mendaemon::start(self.app_data()).expect("open fixture service"));
+        self.daemon = Some(Mendaemon::start(self.app_data()).expect("open fixture service"));
     }
     pub(super) fn start_crash_worker(&mut self) {
         self.start_worker_with_stderr(Stdio::inherit());
     }
     pub(super) fn start_worker_with_stderr(&mut self, stderr: Stdio) {
         self.crash_worker = Some(
-            service_child(self.directory.path())
+            daemon_child(self.directory.path())
                 .stderr(stderr)
                 .spawn()
                 .expect("start test-owned service process"),
@@ -126,11 +126,11 @@ impl ServiceFixture {
         assert!(self.socket().exists(), "crash leaves a stale socket");
     }
     pub(super) fn stop(&mut self) {
-        let mut service = self.service.take().expect("running fixture service");
-        service
+        let mut daemon = self.daemon.take().expect("running fixture service");
+        daemon
             .quiesce_liveness()
             .expect("pause live fixture service");
-        service.stop().expect("clean service shutdown");
+        daemon.stop().expect("clean service shutdown");
         assert!(!self.socket().exists(), "clean shutdown removes the socket");
     }
     pub(super) fn cli(&self, value: &Value) -> Child {
@@ -150,10 +150,10 @@ impl ServiceFixture {
     }
 }
 
-impl Drop for ServiceFixture {
+impl Drop for DaemonFixture {
     fn drop(&mut self) {
-        if let Some(service) = self.service.take() {
-            let _ = service.stop();
+        if let Some(daemon) = self.daemon.take() {
+            let _ = daemon.stop();
         }
         if let Some(mut child) = self.crash_worker.take() {
             let _ = child.kill();
@@ -164,7 +164,7 @@ impl Drop for ServiceFixture {
 
 // Only this test binary can start a service without the desktop. Close its
 // stdin for clean shutdown or kill this fixture process to model a crash.
-pub(super) fn service_child(root: &Path) -> Command {
+pub(super) fn daemon_child(root: &Path) -> Command {
     let mut child = fixture_child("service_fixture");
     child
         .env("MENDA_TEST_SERVICE_DIR", root)
@@ -180,9 +180,9 @@ fn service_fixture() {
         return;
     };
     let app_data = AppData::prepare(Path::new(&root)).expect("fixture data directory");
-    let service = Mendaemon::start(app_data).expect("start test-owned service");
+    let daemon = Mendaemon::start(app_data).expect("start test-owned service");
     std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).expect("wait for fixture parent");
-    service.stop().expect("close test-owned service");
+    daemon.stop().expect("close test-owned service");
 }
 
 pub(super) fn frontend_child<'a>(args: impl IntoIterator<Item = &'a str>) -> Command {
@@ -227,7 +227,7 @@ pub(super) fn request(kind: &str, id: &str) -> Value {
     json!({"version":PROTOCOL_VERSION,"request_id":id,"kind":kind})
 }
 
-pub(super) fn create(daemon: &ServiceFixture, id: &str) -> Value {
+pub(super) fn create(daemon: &DaemonFixture, id: &str) -> Value {
     json!({"version":PROTOCOL_VERSION,"request_id":id,"kind":"create_todo","draft": {
         "repo_path":daemon.repo_path(), "title":"Greeting", "objective":"Add a greeting and a test", "acceptance":"Tests pass"
     }})

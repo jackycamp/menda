@@ -1,9 +1,9 @@
-use super::support::{ServiceFixture, create, request};
+use super::support::{DaemonFixture, create, request};
 use serde_json::json;
 
 #[test]
 fn a_placed_task_reaches_a_subscriber_and_keeps_its_hex_after_restart() {
-    let mut fixture = ServiceFixture::new();
+    let mut fixture = DaemonFixture::new();
     fixture.start();
     let original = fixture.client().call(&create(&fixture, "save"));
     let project = &original["change"]["project"];

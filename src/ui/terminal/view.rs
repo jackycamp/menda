@@ -73,7 +73,7 @@ impl Terminal {
                 && ui.input(|input| input.pointer.hover_pos().is_none()));
         if drop_target && !self.ended {
             let dropped = ui.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-            if let Some(text) = input::paths(&dropped) {
+            if let Some(text) = input::dropped_paths(&dropped) {
                 area.request_focus();
                 let mode = *self.grid.lock().mode();
                 self.input(input::paste(&text, mode), false);

@@ -110,7 +110,7 @@ pub(super) fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec
     Some(bytes)
 }
 
-pub(super) fn paths(files: &[DroppedFile]) -> Option<String> {
+pub(super) fn dropped_paths(files: &[DroppedFile]) -> Option<String> {
     if files.is_empty() {
         return None;
     }
@@ -248,14 +248,14 @@ mod tests {
         })
         .collect();
         assert_eq!(
-            paths(&files).as_deref(),
+            dropped_paths(&files).as_deref(),
             Some("'/tmp/a b.png' '/tmp/Jack'\\''s café.txt' '/tmp/$(touch marker).txt' ")
         );
     }
 
     #[test]
     fn unsupported_paths_do_not_produce_partial_or_executable_input() {
-        assert_eq!(paths(&[]), None);
+        assert_eq!(dropped_paths(&[]), None);
         for path in [
             "relative.txt",
             "/tmp/new\nline",
@@ -272,8 +272,8 @@ mod tests {
                     ..Default::default()
                 },
             ];
-            assert_eq!(paths(&files), None);
+            assert_eq!(dropped_paths(&files), None);
         }
-        assert_eq!(paths(&[DroppedFile::default()]), None);
+        assert_eq!(dropped_paths(&[DroppedFile::default()]), None);
     }
 }

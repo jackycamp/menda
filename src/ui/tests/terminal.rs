@@ -7,7 +7,7 @@ use rustix::process::{Pid, test_kill_process};
 
 use super::support::{
     MONITORING, OVERVIEW, SETTINGS, card_text, card_text_matching, click, click_before_next_frame,
-    click_tab, find_text_matching, fixture_repository, fixture_service, frame, text_position,
+    click_tab, find_text_matching, fixture_daemon, fixture_repository, frame, text_position,
     wait_for,
 };
 use crate::app_data::AppData;
@@ -44,7 +44,7 @@ impl Fixture {
             ),
         )
         .expect("fixture agent commands");
-        let daemon = fixture_service(app_data.clone());
+        let daemon = fixture_daemon(app_data.clone());
         Self {
             _directory: directory,
             repo,
@@ -102,14 +102,14 @@ impl Fixture {
     }
 
     fn restart_with(&mut self, seed: impl FnOnce(&rusqlite::Connection)) {
-        if let Some(service) = self.daemon.take() {
-            service.stop().expect("stop isolated local service");
+        if let Some(daemon) = self.daemon.take() {
+            daemon.stop().expect("stop isolated local service");
         }
         let connection = rusqlite::Connection::open(self.app_data.root.join("menda.db"))
             .expect("fixture database");
         seed(&connection);
         drop(connection);
-        self.daemon = Some(fixture_service(self.app_data.clone()));
+        self.daemon = Some(fixture_daemon(self.app_data.clone()));
     }
 
     fn registered(&self, task_id: &str, execution_id: &str) -> bool {
@@ -137,8 +137,8 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        if let Some(service) = self.daemon.take() {
-            let _ = service.stop();
+        if let Some(daemon) = self.daemon.take() {
+            let _ = daemon.stop();
         }
     }
 }
@@ -374,7 +374,7 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
     let mut shut_down = Ok(());
     eframe::App::on_exit(&mut NativeApp {
         app,
-        service: &mut fixture.daemon,
+        daemon: &mut fixture.daemon,
         shut_down: &mut shut_down,
     });
     shut_down.expect("drain final terminal reports and stop the service");

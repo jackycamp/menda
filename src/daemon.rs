@@ -46,7 +46,7 @@ impl Mendaemon {
                     .block_on(run(app_data, ready, stop, pause))
             })?;
         if startup.recv().is_err() {
-            join_service(thread)?;
+            join_daemon(thread)?;
             bail!("Menda service stopped before startup completed");
         }
         Ok(Self {
@@ -73,11 +73,11 @@ impl Mendaemon {
     // Disconnect clients and finish queued database work before releasing the lock.
     pub(crate) fn stop(self) -> Result<()> {
         drop(self.shutdown);
-        join_service(self.thread)
+        join_daemon(self.thread)
     }
 }
 
-fn join_service(thread: JoinHandle<Result<()>>) -> Result<()> {
+fn join_daemon(thread: JoinHandle<Result<()>>) -> Result<()> {
     thread
         .join()
         .map_err(|_| anyhow::anyhow!("Menda service thread panicked"))?

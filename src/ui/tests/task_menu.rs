@@ -7,8 +7,8 @@ use eframe::egui::{
 
 use super::support::{
     MONITORING, OUTPUTS, OVERVIEW, SETTINGS, card_text, click, click_tab, drag, escape, find_text,
-    find_text_in, fixture_repository, fixture_service, frame, frame_at, map_fixture,
-    task_menu_rect, text_position, wait_for,
+    find_text_in, fixture_daemon, fixture_repository, frame, frame_at, map_fixture, task_menu_rect,
+    text_position, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -373,7 +373,7 @@ fn task_menu_deletes_a_task_or_all_of_its_data() {
     let repo = dir.path().join("Observatory");
     fixture_repository(&repo);
     let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
-    let daemon = fixture_service(app_data.clone());
+    let daemon = fixture_daemon(app_data.clone());
     let runtime = runtime().expect("client runtime");
     let request = |operation| {
         runtime
