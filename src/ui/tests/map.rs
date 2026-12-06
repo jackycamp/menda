@@ -9,7 +9,7 @@ use eframe::egui::{
 
 use super::support::{
     click, click_at, escape, find_text, fixture_daemon, fixture_repository, frame, frame_at,
-    map_fixture, new_app, press, text_position, typed, wait_for,
+    key_down, map_fixture, new_app, press, text_position, typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -521,6 +521,30 @@ fn a_opens_the_new_task_form_only_on_a_free_hex_of_a_saved_project() {
     };
     assert_eq!((project_id.as_str(), *cell), ("fixture-project", (1, 0)));
     assert_eq!(title, default_title, "the name has no extra a");
+}
+
+#[test]
+fn a_menu_key_does_not_act_before_an_earlier_press_in_the_same_frame() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    app.map.world.projects[0].id = Some("fixture-project".into());
+    let ctx = UiContext::default();
+
+    app.map.select(&ctx, Some((1, 0)));
+    let enter_then_a = [vec![key_down(Key::Enter, Modifiers::NONE)], typed("a")].concat();
+    frame(&ctx, &mut app, enter_then_a);
+    assert!(
+        app.saved
+            .form
+            .as_ref()
+            .is_none_or(|form| !form.test_save_state().0),
+        "the earlier Enter submits the form that the later a opens"
+    );
+
+    app.saved.form = None;
+    app.map.select(&ctx, Some((1, 0)));
+    frame(&ctx, &mut app, [typed("l"), typed("a")].concat());
+    assert_ne!(app.map.selected, Some((1, 0)), "the earlier l moves");
 }
 
 fn new_task_title(app: &App) -> String {

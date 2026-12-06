@@ -134,19 +134,21 @@ impl MenuKeys {
             .filter(|wait| wait.cell == cell && input_time - wait.started_at < timeout);
         let mut index = 0;
         while let Some(event) = events.get(index) {
-            let press = match *event {
-                Event::Key {
-                    key,
-                    pressed: true,
-                    repeat,
-                    modifiers,
-                    ..
-                } => self.press(key, repeat, modifiers, cell, input_time),
-                _ => MenuPress::Ignored,
-            };
-            if press == MenuPress::Ignored {
+            let &Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            else {
                 index += 1;
                 continue;
+            };
+            let press = self.press(key, repeat, modifiers, cell, input_time);
+            if press == MenuPress::Ignored {
+                // A later menu key must not act before the map or the host handles this press.
+                return None;
             }
             events.remove(index);
             if matches!(events.get(index), Some(Event::Text(_))) {
@@ -353,6 +355,21 @@ mod tests {
         assert_eq!(
             take(&mut keys, events, 2.0),
             (Some(MenuKeyAction::AddTask), Vec::new())
+        );
+    }
+
+    #[test]
+    fn the_first_press_that_is_not_a_menu_key_ends_the_scan() {
+        let mut keys = MenuKeys::new(TIMEOUT);
+        let events = [[down(Key::L)].as_slice(), &typed(Key::A, "a")].concat();
+        assert_eq!(take(&mut keys, events.clone(), 1.0), (None, events));
+
+        let release = key(Key::L, false, Modifiers::NONE);
+        let events = [[release].as_slice(), &typed(Key::A, "a")].concat();
+        assert_eq!(
+            take(&mut keys, events, 2.0).0,
+            Some(MenuKeyAction::AddTask),
+            "a release does not end the scan"
         );
     }
 
