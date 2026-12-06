@@ -8,7 +8,9 @@ use crate::db::layout;
 use crate::db::project::projects;
 use crate::db::rows::MAX_LISTED_BYTES;
 use crate::db::task::todos;
-use crate::ipc::{Cursor, EVENT_BATCH, Event, EventPayload, Fault, ResponseBody};
+use crate::ipc::{Cursor, EVENT_BATCH, Event, EventPayload, Fault, MAX_RESPONSE, ResponseBody};
+
+const _: () = assert!(MAX_LISTED_BYTES == MAX_RESPONSE / 2);
 
 pub(super) fn cursor(scope: &Scope<'_>) -> Result<Cursor, Fault> {
     Ok(Cursor {

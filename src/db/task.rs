@@ -11,9 +11,10 @@ use crate::core::task::output::{Output, SavedOutput};
 use crate::core::task::plan::{Plan, SavedPlan};
 use crate::core::task::report::{Report, SavedStatus, Status, StepReport, WorkflowReport};
 use crate::core::task::title;
-use crate::ipc::{Change, Fault, ResponseBody, Task, TaskDraft, TaskStatus};
+use crate::ipc::{Change, EventPayload, Fault, ResponseBody, Task, TaskDraft, TaskStatus};
 
-use super::events::{cursor, record_change};
+use super::Error;
+use super::events::{cursor, record, record_change};
 use super::layout;
 use super::project::{project, read_project};
 use super::rows::{bounded_rows, read_json, timestamp};
@@ -144,7 +145,14 @@ pub(crate) fn update(
         params![todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.updated_at, todo.id])?;
     if project_changed {
         layout::task(transaction, &todo.id, &todo.project_id, None)?;
-        layout::record_hex_change(transaction, &todo.id, now)?;
+        let placement = layout::revise_task(transaction, &todo.id)?;
+        record(
+            transaction,
+            None,
+            "MapPositionChanged",
+            &serde_json::to_string(&EventPayload::Layout { placement })?,
+            now,
+        )?;
     }
     record_change(
         transaction,
@@ -223,7 +231,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Task> {
     })
 }
 
-pub(crate) fn todos(connection: &Connection) -> Result<Vec<Task>, Fault> {
+pub(crate) fn todos(connection: &Connection) -> Result<Vec<Task>, Error> {
     let mut statement = connection.prepare(&format!(
         "SELECT {TASK_FIELDS} FROM tasks WHERE deleted_at IS NULL ORDER BY rowid"
     ))?;
@@ -593,7 +601,7 @@ fn record_deletion(
     id: &str,
     now: i64,
 ) -> Result<(), Fault> {
-    let payload = crate::ipc::EventPayload::Deleted {
+    let payload = EventPayload::Deleted {
         deleted_todo_id: id.into(),
     };
     transaction.execute(

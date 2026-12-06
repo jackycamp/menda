@@ -6,8 +6,25 @@ use super::events::{cursor, events, snapshot};
 use crate::db::events::{receipt, save_receipt};
 use crate::db::project::{self, projects};
 use crate::db::task::{self, create, todo, todos, update};
-use crate::db::{Database, Lock, Scope, Store, layout, session};
+use crate::db::{self, Database, Lock, Scope, Store, layout, session};
 use crate::ipc::{Fault, Operation, Request, Response, ResponseBody};
+
+impl From<db::Error> for Fault {
+    fn from(error: db::Error) -> Self {
+        let code = match &error {
+            db::Error::Storage(_) => "storage_error",
+            db::Error::Encoding(_) => "encoding_error",
+            db::Error::Clock(_) => "clock_error",
+            db::Error::ResultTooLarge => "result_too_large",
+            db::Error::Validation(_) => "validation",
+            db::Error::LayoutFull => "layout_full",
+            db::Error::HexOccupied => "hex_occupied",
+            db::Error::HexReserved => "hex_reserved",
+            db::Error::HexNotAvailable => "hex_not_available",
+        };
+        Fault::new(code, error.to_string())
+    }
+}
 
 pub(crate) async fn request(database: &Database, request: Request) -> Result<Response> {
     database

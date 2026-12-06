@@ -10,8 +10,9 @@ pub(crate) mod task;
 #[cfg(test)]
 mod tests;
 
+use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTimeError};
 
 use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -23,6 +24,66 @@ use crate::ipc::Fault;
 use task::Tombstone;
 
 const DATABASE_QUEUE: usize = 32;
+
+#[derive(Debug)]
+pub(crate) enum Error {
+    Storage(rusqlite::Error),
+    Encoding(serde_json::Error),
+    Clock(SystemTimeError),
+    ResultTooLarge,
+    Validation(String),
+    LayoutFull,
+    HexOccupied,
+    HexReserved,
+    HexNotAvailable,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(error) => error.fmt(f),
+            Self::Encoding(error) => error.fmt(f),
+            Self::Clock(error) => error.fmt(f),
+            Self::Validation(message) => f.write_str(message),
+            Self::ResultTooLarge => f.write_str(
+                "state exceeds snapshot/list size limit; pagination is not yet supported",
+            ),
+            Self::LayoutFull => f.write_str("No empty hex is available for this territory."),
+            Self::HexOccupied => f.write_str("That hex is occupied. Choose an empty hex."),
+            Self::HexReserved => f.write_str("That hex is reserved for an existing territory."),
+            Self::HexNotAvailable => f.write_str("That hex is not available in this territory."),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Storage(error) => error.source(),
+            Self::Encoding(error) => error.source(),
+            Self::Clock(error) => error.source(),
+            _ => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Storage(error)
+    }
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Encoding(error)
+    }
+}
+
+impl From<SystemTimeError> for Error {
+    fn from(error: SystemTimeError) -> Self {
+        Self::Clock(error)
+    }
+}
 
 pub(crate) enum Lock {
     Deferred,
@@ -76,7 +137,7 @@ impl Store {
     pub(crate) fn transaction<T, E, F>(&mut self, lock: Lock, work: F) -> Result<T, E>
     where
         F: FnOnce(&mut Scope<'_>) -> Result<T, E>,
-        E: From<rusqlite::Error>,
+        E: From<Error>,
     {
         let behavior = match lock {
             Lock::Deferred => TransactionBehavior::Deferred,
@@ -84,7 +145,10 @@ impl Store {
         };
         let mut scope = Scope {
             purged: None,
-            transaction: self.connection.transaction_with_behavior(behavior)?,
+            transaction: self
+                .connection
+                .transaction_with_behavior(behavior)
+                .map_err(Error::from)?,
             database_id: &self.database_id,
             root: &self.root,
             config: &self.config,
@@ -95,7 +159,7 @@ impl Store {
             transaction,
             ..
         } = scope;
-        transaction.commit()?;
+        transaction.commit().map_err(Error::from)?;
         if let Some(purged) = purged {
             purged.discard();
         }

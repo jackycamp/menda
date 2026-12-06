@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::core::geom::HexCell;
 use crate::ipc::{EventPayload, Fault, Project, ResponseBody};
 
+use super::Error;
 use super::events::cursor;
 use super::layout;
 use super::rows::{bounded_rows, read_json, timestamp};
@@ -135,7 +136,7 @@ pub(super) fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
-pub(crate) fn projects(connection: &Connection) -> Result<Vec<Project>, Fault> {
+pub(crate) fn projects(connection: &Connection) -> Result<Vec<Project>, Error> {
     let mut statement = connection
         .prepare("SELECT id,name,repo_path,created_at,registration FROM projects ORDER BY rowid")?;
     bounded_rows(statement.query_map([], read_project)?)
