@@ -151,6 +151,23 @@ impl Fixture {
         executions
     }
 
+    fn resumed_from(&self, task_id: &str, parent: &str) -> crate::core::exec::Execution {
+        let child = self
+            .executions(task_id)
+            .into_iter()
+            .find(|run| run.parent_execution_id.as_deref() == Some(parent))
+            .unwrap_or_else(|| panic!("no execution resumed from {parent}"));
+        assert!(child.interactive(), "the resumed execution is interactive");
+        child
+    }
+
+    // The test program writes its working directory to `<run>.cwd`.
+    fn program_cwd(&self, run: &str) -> PathBuf {
+        let cwd = fs::read_to_string(self.repo.join(format!("{run}.cwd")))
+            .unwrap_or_else(|error| panic!("{run} recorded its directory: {error}"));
+        PathBuf::from(cwd.trim_end())
+    }
+
     fn pid(&self, session: &str) -> Pid {
         let log = fs::read_to_string(self.repo.join(format!("{session}.pid")))
             .expect("test program recorded its PID");
@@ -198,7 +215,10 @@ printf '%s\n' "$$" >> "$session.pid"
 printf '%s\n' "$PWD" > "$session.cwd"
 printf '%s\n' "$@" > "$session.args"
 printf '%s RESUMED %s\n' "$agent" "$session"
-while IFS= read -r line; do printf '%s REPLY=%s\n' "$agent" "$line"; done
+while IFS= read -r line; do
+    [ "$line" = fail ] && exit 1
+    printf '%s REPLY=%s\n' "$agent" "$line"
+done
 "#,
     )
     .expect("write local provider test program");
@@ -332,6 +352,23 @@ fn hover_shows(ctx: &UiContext, app: &mut App, label: &str, tip: &str) -> bool {
     text_count(&later(app, 0.1, Vec::new()), tip) == before + 1
 }
 
+fn assert_monitoring_shows_only_the_plan(ctx: &UiContext, app: &mut App) {
+    click_tab(ctx, app, MONITORING);
+    assert_card(
+        ctx,
+        app,
+        &["No plan yet."],
+        &[RESUME, "Earlier terminals", "Show earlier terminal"],
+    );
+    assert!(
+        find_text_matching(&frame(ctx, app, Vec::new()), |text| text
+            .starts_with("Resume Claude Code session"))
+        .is_none(),
+        "Monitoring has no Resume button"
+    );
+    click_tab(ctx, app, OVERVIEW);
+}
+
 #[test]
 fn a_task_shows_its_hidden_agent_terminal_again_instead_of_a_second_session() {
     let fixture = Fixture::new();
@@ -373,11 +410,7 @@ fn a_task_shows_its_hidden_agent_terminal_again_instead_of_a_second_session() {
         app.terminals.shown() && agent_contains(app, &task.id, "manual codex READY")
     });
     let codex = fixture.pid("codex-manual");
-    let cwd = fs::read_to_string(fixture.repo.join("codex-manual.cwd")).expect("agent cwd");
-    assert_eq!(
-        cwd.trim_end(),
-        fixture.repo.to_str().expect("fixture workspace")
-    );
+    assert_eq!(fixture.program_cwd("codex-manual"), fixture.repo);
     assert!(card_text(&ctx, &mut app, "Codex · session open"));
     input(&ctx, &mut app, "codex note");
     wait_for(&ctx, &mut app, "Codex terminal keeps local output", |app| {
@@ -594,7 +627,11 @@ fn a_legacy_run_with_an_unconfirmed_stop_warns_and_offers_both_providers() {
         agent_contains(app, &task.id, "manual codex READY")
     });
     let newest = fixture.saved(&task.id).sessions.remove(0);
-    assert!(newest.active && newest.id != "legacy-unconfirmed");
+    assert!(newest.active, "the new session is active");
+    assert_ne!(
+        newest.id, "legacy-unconfirmed",
+        "Open Codex starts a new session"
+    );
     click(&ctx, &mut app, "Close terminal");
 }
 
@@ -610,7 +647,8 @@ fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
         agent_contains(app, &task.id, "manual claude READY")
     });
     let first = fixture.saved(&task.id).sessions[0].clone();
-    assert!(first.active && first.resumable);
+    assert!(first.active, "the first session is active");
+    assert!(first.resumable, "Menda chose the Claude session ID");
     let manual = fixture.pid("claude-manual");
     click(&ctx, &mut app, "Close terminal");
     assert_eq!(test_kill_process(manual), Err(rustix::io::Errno::SRCH));
@@ -648,12 +686,7 @@ fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
     assert_eq!(&args[..2], ["--resume", session_id.as_str()]);
     assert!(args.contains(&"--append-system-prompt"));
     assert!(!args.contains(&"--session-id"));
-    let cwd = fs::read_to_string(fixture.repo.join(format!("{session_id}.cwd")))
-        .expect("resumed provider directory");
-    assert_eq!(
-        cwd.trim_end(),
-        fixture.repo.to_str().expect("UTF-8 fixture")
-    );
+    assert_eq!(fixture.program_cwd(&session_id), fixture.repo);
     let resumed = fixture.pid(&session_id);
     assert_eq!(
         fixture.pid("claude-manual"),
@@ -661,12 +694,7 @@ fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
         "resume is not a new session"
     );
 
-    let child = fixture
-        .executions(&task.id)
-        .into_iter()
-        .find(|run| run.parent_execution_id.as_deref() == Some(first.id.as_str()))
-        .expect("resumed session links its parent");
-    assert!(child.interactive());
+    let child = fixture.resumed_from(&task.id, &first.id);
     assert_eq!(
         child
             .provider_session
@@ -692,6 +720,7 @@ fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
         test_kill_process(resumed).is_ok(),
         "Hide keeps the terminal alive"
     );
+    assert_monitoring_shows_only_the_plan(&ctx, &mut app);
     click(&ctx, &mut app, RESUME);
     assert!(app.terminals.shown());
     assert_eq!(fixture.pid(&session_id), resumed);
@@ -705,20 +734,7 @@ fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
         "closed resumed session",
         |newest| newest.id == child.id && !newest.active && newest.resumable,
     );
-    click_tab(&ctx, &mut app, MONITORING);
-    assert_card(
-        &ctx,
-        &mut app,
-        &["No plan yet."],
-        &[RESUME, "Earlier terminals", "Show earlier terminal"],
-    );
-    assert!(
-        find_text_matching(&frame(&ctx, &mut app, Vec::new()), |text| text
-            .starts_with("Resume Claude Code session"))
-        .is_none(),
-        "Monitoring has no Resume button"
-    );
-    click_tab(&ctx, &mut app, OVERVIEW);
+    assert_monitoring_shows_only_the_plan(&ctx, &mut app);
     click(&ctx, &mut app, RESUME);
     wait_for(&ctx, &mut app, "second resumed Claude terminal", |app| {
         app.terminals.shown()
@@ -731,11 +747,7 @@ fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
         2,
         "the second resume starts the agent"
     );
-    let grandchild = fixture
-        .executions(&task.id)
-        .into_iter()
-        .find(|run| run.parent_execution_id.as_deref() == Some(child.id.as_str()))
-        .expect("the second resume links the first resume");
+    let grandchild = fixture.resumed_from(&task.id, &child.id);
     assert_eq!(
         grandchild
             .provider_session
@@ -743,7 +755,20 @@ fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
             .and_then(|lead| lead.session_id.as_deref()),
         Some(session_id.as_str())
     );
-    click(&ctx, &mut app, "Close terminal");
+
+    input(&ctx, &mut app, "fail");
+    wait_card(&ctx, &mut app, "Agent exited (1)");
+    click(&ctx, &mut app, "Hide");
+    wait_newest(&ctx, &mut app, &task.id, "closed second resume", |newest| {
+        newest.id == grandchild.id && !newest.active && newest.resumable
+    });
+    assert_card(
+        &ctx,
+        &mut app,
+        &[RESUME],
+        &[UNRESUMABLE, "Open Codex", "Open Claude Code"],
+    );
+    assert!(button_enabled(&ctx, &mut app, RESUME));
 }
 
 #[test]
@@ -761,7 +786,11 @@ fn codex_resume_requires_a_bound_session_id() {
             agent_contains(app, &task.id, "manual codex READY")
         });
         let session = fixture.saved(&task.id).sessions.remove(0);
-        assert!(session.active && !session.resumable);
+        assert!(session.active, "the new Codex session is active");
+        assert!(
+            !session.resumable,
+            "Codex has not reported its session ID yet"
+        );
         session.id
     };
     let unbound = start(&mut app);
@@ -819,16 +848,9 @@ fn codex_resume_requires_a_bound_session_id() {
         args.lines().take(3).collect::<Vec<_>>(),
         ["--no-daemon", "resume", &session_id]
     );
-    let cwd = fs::read_to_string(fixture.repo.join(format!("{session_id}.cwd")))
-        .expect("resumed Codex directory");
-    assert_eq!(Path::new(cwd.trim_end()), fixture.repo);
+    assert_eq!(fixture.program_cwd(&session_id), fixture.repo);
 
-    let child = fixture
-        .executions(&task.id)
-        .into_iter()
-        .find(|run| run.parent_execution_id.as_deref() == Some(parent.as_str()))
-        .expect("resumed Codex session links its parent");
-    assert!(child.interactive());
+    let child = fixture.resumed_from(&task.id, &parent);
     assert_eq!(
         child
             .provider_session
@@ -952,13 +974,10 @@ fn a_refused_resume_warns_with_the_reason_until_a_new_session_starts() {
         app.terminals.shown() && agent_contains(app, &task.id, "manual claude READY")
     });
     let newest = fixture.saved(&task.id).sessions.remove(0);
-    assert!(newest.active && newest.id != first.id);
+    assert!(newest.active, "the new session is active");
+    assert_ne!(newest.id, first.id, "Open Claude Code starts a new session");
     assert_ne!(fixture.pid("claude-manual"), manual);
-    let cwd = fs::read_to_string(fixture.repo.join("claude-manual.cwd")).expect("new session cwd");
-    assert_eq!(
-        cwd.trim_end(),
-        fixture.repo.to_str().expect("fixture workspace")
-    );
+    assert_eq!(fixture.program_cwd("claude-manual"), fixture.repo);
     click(&ctx, &mut app, "Hide");
     assert_card(
         &ctx,
