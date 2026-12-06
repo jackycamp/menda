@@ -57,29 +57,32 @@ fn reveal_keeps_the_hex_clear_of_the_panel() {
         Pos2::new(600.0 - 90.0, 250.0),
     );
     assert_near(revealed((4, -2), Some(right)), Pos2::new(300.0, 250.0));
-    let bottom = Rect::from_min_max(Pos2::new(0.0, 400.0), Pos2::new(800.0, 500.0));
-    let above = revealed((0, 2), Some(bottom));
-    assert_near(above, Pos2::new(400.0, 400.0 - 90.0));
+    let short = Rect::from_min_max(Pos2::new(600.0, 400.0), Pos2::new(800.0, 500.0));
+    assert_near(revealed((4, -2), Some(short)), Pos2::new(300.0, 250.0));
+    let left = Rect::from_min_max(Pos2::ZERO, Pos2::new(200.0, 500.0));
+    assert_near(
+        revealed((-2, 1), Some(left)),
+        Pos2::new(200.0 + 90.0, 250.0),
+    );
     let elsewhere = Rect::from_min_max(Pos2::new(900.0, 0.0), Pos2::new(1000.0, 100.0));
     assert_near(revealed((4, -2), Some(elsewhere)), Pos2::new(710.0, 250.0));
 }
 
 #[test]
-fn uncovered_is_the_largest_part_beside_the_panel() {
-    let right = Rect::from_min_max(Pos2::new(600.0, 100.0), Pos2::new(780.0, 480.0));
-    assert_eq!(
-        uncovered(VIEW, right),
-        Rect::from_min_max(Pos2::ZERO, Pos2::new(600.0, 500.0))
-    );
-    let short = Rect::from_min_max(Pos2::new(500.0, 420.0), Pos2::new(780.0, 480.0));
+fn uncovered_is_the_wider_side_beside_the_panel_column() {
+    let left_part = Rect::from_min_max(Pos2::ZERO, Pos2::new(600.0, 500.0));
+    let tall = Rect::from_min_max(Pos2::new(600.0, 100.0), Pos2::new(780.0, 480.0));
+    assert_eq!(uncovered(VIEW, tall), left_part);
+    let short = Rect::from_min_max(Pos2::new(600.0, 420.0), Pos2::new(780.0, 480.0));
     assert_eq!(
         uncovered(VIEW, short),
-        Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 420.0))
+        left_part,
+        "the column above counts too"
     );
     let top_left = Rect::from_min_max(Pos2::new(-20.0, -20.0), Pos2::new(300.0, 100.0));
     assert_eq!(
         uncovered(VIEW, top_left),
-        Rect::from_min_max(Pos2::new(0.0, 100.0), VIEW.max)
+        Rect::from_min_max(Pos2::new(300.0, 0.0), VIEW.max)
     );
 }
 

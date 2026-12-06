@@ -499,20 +499,19 @@ impl Camera {
     }
 }
 
+// The panel covers its whole column: its height follows each new card, and
+// egui moves the top edge one frame after the selection changes.
 fn uncovered(view: Rect, panel: Rect) -> Rect {
     if !view.intersects(panel) {
         return view;
     }
-    let area = |rect: &Rect| rect.width().max(0.0) * rect.height().max(0.0);
-    [
-        Rect::from_min_max(view.min, egui::pos2(panel.left(), view.bottom())),
-        Rect::from_min_max(egui::pos2(panel.right(), view.top()), view.max),
-        Rect::from_min_max(view.min, egui::pos2(view.right(), panel.top())),
-        Rect::from_min_max(egui::pos2(view.left(), panel.bottom()), view.max),
-    ]
-    .into_iter()
-    .max_by(|a, b| area(a).total_cmp(&area(b)))
-    .unwrap_or(view)
+    let left = Rect::from_min_max(view.min, egui::pos2(panel.left(), view.bottom()));
+    let right = Rect::from_min_max(egui::pos2(panel.right(), view.top()), view.max);
+    if left.width() >= right.width() {
+        left
+    } else {
+        right
+    }
 }
 
 fn reserve_frontier(world: &World, cell: HexCell) -> impl Iterator<Item = usize> + '_ {

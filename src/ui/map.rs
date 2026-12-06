@@ -128,7 +128,10 @@ impl Map {
             MapAction::Move(direction) => {
                 self.go_to(ctx, cursor::step(self.cursor.cell, direction), panel);
             }
-            MapAction::Open => self.select(ctx, Some(self.cursor.cell)),
+            MapAction::Open => {
+                self.select(ctx, Some(self.cursor.cell));
+                self.reveal(self.cursor.cell, panel);
+            }
             MapAction::Zoom(zoom) => {
                 let focus = (self.cursor.shown && on_screen).then_some(self.cursor.cell);
                 self.camera.zoom_step(zoom, focus);
@@ -143,11 +146,16 @@ impl Map {
 
     fn go_to(&mut self, ctx: &Context, cell: HexCell, panel: Option<Rect>) {
         self.cursor = Cursor { cell, shown: true };
-        let open = self.selected.is_some();
-        self.camera.reveal(cell, panel.filter(|_| open));
-        if open {
+        if self.selected.is_some() {
             self.select(ctx, Some(cell));
         }
+        self.reveal(cell, panel);
+    }
+
+    // egui keeps the last rect of a closed panel, so the rect counts only while a hex is selected.
+    fn reveal(&mut self, cell: HexCell, panel: Option<Rect>) {
+        let covered = panel.filter(|_| self.selected.is_some());
+        self.camera.reveal(cell, covered);
     }
 
     pub(super) fn selection(&self, cell: HexCell) -> Selection<'_> {

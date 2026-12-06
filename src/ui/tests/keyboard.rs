@@ -1,6 +1,6 @@
 use eframe::egui::epaint::ColorMode;
 use eframe::egui::{
-    Color32, Context as UiContext, Event, FullOutput, Key, Modifiers, Pos2, Rect, Shape,
+    Color32, Context as UiContext, Event, FullOutput, Key, Modifiers, Pos2, Rect, Shape, vec2,
 };
 
 use super::support::{
@@ -43,6 +43,22 @@ fn folder(app: &App) -> &str {
         Some(Draft::Project { folder, .. }) => folder,
         _ => panic!("expected the open project form"),
     }
+}
+
+fn selection_clear_of_the_menu(ctx: &UiContext, output: &FullOutput) -> Pos2 {
+    let menu = task_menu_rect(ctx);
+    let hex = outline(output, GOLD).expect("the selection is outlined");
+    assert!(
+        !hex.intersects(menu) && menu.distance_to_pos(hex.center()) >= MARGIN - 0.5,
+        "the selection {hex:?} is under or next to the task menu {menu:?}"
+    );
+    hex.center()
+}
+
+// A long objective makes the neighbor task's card taller than a reserved hex card.
+fn with_a_tall_neighbor_card(app: &mut App) {
+    app.map.world.tasks[1].objective =
+        "Check that the map keeps the selected hex clear of the task menu. ".repeat(18);
 }
 
 fn shown_cursor(app: &App) -> Option<HexCell> {
@@ -284,18 +300,10 @@ fn the_camera_keeps_the_cursor_clear_of_the_edges_and_the_task_menu() {
     let mut last = None;
     for _ in 0..8 {
         press(&ctx, &mut app, Key::J, Modifiers::NONE);
-        let output = frame(&ctx, &mut app, Vec::new());
-        let menu = task_menu_rect(&ctx);
-        let hex = outline(&output, GOLD).expect("the selected empty hex is outlined");
+        let center = selection_clear_of_the_menu(&ctx, &frame(&ctx, &mut app, Vec::new()));
         assert!(
-            !hex.intersects(menu),
-            "{hex:?} is under the task menu {menu:?}"
-        );
-        let center = hex.center();
-        assert!(
-            menu.distance_to_pos(center) >= MARGIN - 0.5
-                && WINDOW.shrink(MARGIN - 0.5).contains(center),
-            "{center:?} is too close to the task menu {menu:?} or the window edge"
+            WINDOW.shrink(MARGIN - 0.5).contains(center),
+            "{center:?} is too close to the window edge"
         );
         last = Some(center);
     }
@@ -318,6 +326,74 @@ fn the_camera_keeps_the_cursor_clear_of_the_edges_and_the_task_menu() {
     assert!(
         (center.y - (WINDOW.bottom() - MARGIN)).abs() < 0.5 && (center.x - pinned.x).abs() < 0.5,
         "without the menu the cursor stops 1.5 hexes above the bottom edge: {center:?}"
+    );
+}
+
+#[test]
+fn a_task_card_that_grows_after_a_step_does_not_cover_the_task() {
+    let (_directory, ctx, mut app) = fixture();
+    with_a_tall_neighbor_card(&mut app);
+    frame(&ctx, &mut app, Vec::new());
+    // This drag puts the neighbor task (1, -1) and the reserve (1, 0) below it
+    // in the column where the task menu opens.
+    let shift = vec2(310.0, 108.0);
+    drag(
+        &ctx,
+        &mut app,
+        Pos2::new(300.0, 300.0),
+        Pos2::new(300.0, 300.0) + shift,
+    );
+    click_at(&ctx, &mut app, Pos2::new(690.0, 438.0) + shift);
+    assert_eq!(app.map.selected, Some((1, 0)));
+    for _ in 0..3 {
+        frame(&ctx, &mut app, Vec::new());
+    }
+
+    press(&ctx, &mut app, Key::K, Modifiers::NONE);
+    assert_eq!(app.map.selected, Some((1, -1)));
+    for _ in 0..6 {
+        selection_clear_of_the_menu(&ctx, &frame(&ctx, &mut app, Vec::new()));
+    }
+}
+
+#[test]
+fn enter_near_the_menu_moves_the_hex_clear_of_the_menu() {
+    let (_directory, ctx, mut app) = fixture();
+    with_a_tall_neighbor_card(&mut app);
+    frame(&ctx, &mut app, Vec::new());
+    let shift = vec2(310.0, 108.0);
+    drag(
+        &ctx,
+        &mut app,
+        Pos2::new(300.0, 300.0),
+        Pos2::new(300.0, 300.0) + shift,
+    );
+    click(&ctx, &mut app, "Neighbor task");
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(app.map.selected, None);
+
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.map.selected, Some((1, -1)));
+    for _ in 0..3 {
+        selection_clear_of_the_menu(&ctx, &frame(&ctx, &mut app, Vec::new()));
+    }
+}
+
+#[test]
+fn a_closed_menu_does_not_push_the_cursor_away() {
+    let (_directory, ctx, mut app) = fixture();
+    frame(&ctx, &mut app, Vec::new());
+    click_at(&ctx, &mut app, Pos2::new(960.0, 405.0));
+    escape(&ctx, &mut app, Modifiers::NONE);
+    press(&ctx, &mut app, Key::L, Modifiers::NONE);
+    press(&ctx, &mut app, Key::K, Modifiers::NONE);
+    assert_eq!(shown_cursor(&app), Some((4, -3)));
+    let output = frame(&ctx, &mut app, Vec::new());
+    let cursor = outline(&output, CURSOR).expect("the cursor is painted");
+    assert!(
+        (cursor.center().x - 960.0).abs() < 0.5,
+        "the camera stays where the menu was: {cursor:?}"
     );
 }
 
