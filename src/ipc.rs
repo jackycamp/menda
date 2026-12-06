@@ -354,12 +354,6 @@ impl From<Fault> for ResponseBody {
     }
 }
 
-impl From<rusqlite::Error> for Fault {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::new("storage_error", error.to_string())
-    }
-}
-
 impl From<serde_json::Error> for Fault {
     fn from(error: serde_json::Error) -> Self {
         Self::new("encoding_error", error.to_string())

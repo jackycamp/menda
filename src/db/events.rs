@@ -10,6 +10,7 @@ use crate::core::task::Task;
 
 use super::Error;
 
+#[must_use = "record it, or the change log misses this change"]
 pub(crate) struct TaskChange {
     pub(crate) event_type: &'static str,
     pub(crate) project: Project,

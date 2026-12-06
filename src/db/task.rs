@@ -556,19 +556,23 @@ fn prepare_removal(
     stopped(transaction, &task)
 }
 
-// Returns the deletion time.
+#[must_use = "record the deletion event, or the change log misses the deletion"]
+pub(crate) struct Deletion {
+    pub(crate) timestamp: i64,
+}
+
 pub(crate) fn delete(
     transaction: &Transaction<'_>,
     id: &str,
     expected_revision: i64,
-) -> Result<i64, Error> {
+) -> Result<Deletion, Error> {
     prepare_removal(transaction, id, expected_revision)?;
     let now = timestamp()?;
     transaction.execute(
         "UPDATE tasks SET deleted_at=?1 WHERE id=?2",
         params![now, id],
     )?;
-    Ok(now)
+    Ok(Deletion { timestamp: now })
 }
 
 // Order satisfies foreign keys.
@@ -594,19 +598,27 @@ const PURGED_ROWS: &[&str] = &[
     "DELETE FROM tasks WHERE id=?1",
 ];
 
-// Returns the task's artifact folder, which the caller sets aside.
+#[must_use = "record the purge event and set the artifacts aside"]
+pub(crate) struct Purge {
+    pub(crate) artifacts: PathBuf,
+    pub(crate) timestamp: i64,
+}
+
 pub(crate) fn purge(
     transaction: &Transaction<'_>,
     root: &Path,
     id: &str,
     expected_revision: i64,
-) -> Result<PathBuf, Error> {
+) -> Result<Purge, Error> {
     let artifacts = task_artifacts(root, id)?;
     prepare_removal(transaction, id, expected_revision)?;
     for statement in PURGED_ROWS {
         transaction.execute(statement, [id])?;
     }
-    Ok(artifacts)
+    Ok(Purge {
+        artifacts,
+        timestamp: timestamp()?,
+    })
 }
 
 const TOMBSTONE_PREFIX: &str = ".purged-";

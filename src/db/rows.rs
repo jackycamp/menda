@@ -42,7 +42,7 @@ pub(super) fn bounded_rows<T: Serialize>(
     Ok(result)
 }
 
-pub(crate) fn timestamp() -> Result<i64, Error> {
+pub(super) fn timestamp() -> Result<i64, Error> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))?)

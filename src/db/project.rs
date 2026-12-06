@@ -10,9 +10,20 @@ use crate::core::project::Project;
 
 use super::Error;
 use super::layout;
-use super::rows::{bounded_rows, read_json};
+use super::rows::{bounded_rows, read_json, timestamp};
 
 const MAX_PROJECT_NAME: usize = 120;
+
+// Returns the project and the registration time.
+pub(crate) fn register(
+    transaction: &Transaction<'_>,
+    repo_path: &str,
+    name: Option<&str>,
+    hex: Option<HexCell>,
+) -> Result<(Project, i64), Error> {
+    let now = timestamp()?;
+    Ok((project(transaction, repo_path, name, hex, now)?, now))
+}
 
 pub(crate) fn project(
     transaction: &Transaction<'_>,

@@ -2,12 +2,12 @@
 
 use anyhow::Result;
 use rusqlite::Transaction;
+use serde::Serialize;
 
 use super::events::{cursor, events, snapshot};
 use crate::core::geom::HexCell;
 use crate::db::events::{TaskChange, receipt, record, save_receipt};
 use crate::db::project::{self, projects};
-use crate::db::rows::timestamp;
 use crate::db::task::{self, todo, todos};
 use crate::db::{self, Database, Lock, Scope, Store, layout, session};
 use crate::ipc::{Change, EventPayload, Fault, Operation, Request, Response, ResponseBody};
@@ -62,17 +62,36 @@ pub(super) fn respond(store: &mut Store, request: &Request) -> Result<ResponseBo
     } else {
         Lock::Deferred
     };
-    store.transaction(lock, |scope| handle(scope, request))
+    store.transaction(lock, |scope| with_receipt(scope, request))
 }
 
 pub(crate) fn record_change(
     transaction: &Transaction<'_>,
     change: TaskChange,
 ) -> Result<(), db::Error> {
-    store_change(transaction, change).map(drop)
+    record_task_change(transaction, change).map(drop)
 }
 
-fn store_change(transaction: &Transaction<'_>, change: TaskChange) -> Result<Change, db::Error> {
+fn record_event(
+    transaction: &Transaction<'_>,
+    task_id: Option<&str>,
+    event_type: &str,
+    payload: &impl Serialize,
+    timestamp: i64,
+) -> Result<(), db::Error> {
+    record(
+        transaction,
+        task_id,
+        event_type,
+        &serde_json::to_string(payload)?,
+        timestamp,
+    )
+}
+
+fn record_task_change(
+    transaction: &Transaction<'_>,
+    change: TaskChange,
+) -> Result<Change, db::Error> {
     let TaskChange {
         event_type,
         project,
@@ -84,25 +103,25 @@ fn store_change(transaction: &Transaction<'_>, change: TaskChange) -> Result<Cha
         project,
         todo: task,
     };
-    record(
+    record_event(
         transaction,
         Some(&change.todo.id),
         event_type,
-        &serde_json::to_string(&change)?,
+        &change,
         timestamp,
     )?;
     Ok(change)
 }
 
 fn mutation(scope: &Scope<'_>, change: TaskChange) -> Result<ResponseBody, Fault> {
-    let change = store_change(scope.transaction(), change)?;
+    let change = record_task_change(scope.transaction(), change)?;
     Ok(ResponseBody::Mutation {
         change: Box::new(change),
         cursor: cursor(scope)?,
     })
 }
 
-fn handle(scope: &mut Scope<'_>, request: &Request) -> Result<ResponseBody, Fault> {
+fn with_receipt(scope: &mut Scope<'_>, request: &Request) -> Result<ResponseBody, Fault> {
     let operation_json = serde_json::to_string(&request.operation)?;
     if let Some(cached) = receipt(scope.transaction(), &request.request_id)? {
         if cached.operation != operation_json {
@@ -241,17 +260,17 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
             id,
             expected_revision,
         } => {
-            let now = task::delete(transaction, id, *expected_revision)?;
-            deletion(scope, Some(id), "WorkstreamDeleted", id, now)?
+            let deleted = task::delete(transaction, id, *expected_revision)?;
+            deletion(scope, Some(id), "WorkstreamDeleted", id, deleted.timestamp)?
         }
         Operation::PurgeTodo {
             id,
             expected_revision,
         } => {
-            let artifacts = task::purge(transaction, scope.root(), id, *expected_revision)?;
+            let purged = task::purge(transaction, scope.root(), id, *expected_revision)?;
             // The deletion event has no task reference, so it outlives the purge and tells subscribers.
-            let body = deletion(scope, None, "WorkstreamPurged", id, timestamp()?)?;
-            scope.set_aside(artifacts, id)?;
+            let body = deletion(scope, None, "WorkstreamPurged", id, purged.timestamp)?;
+            scope.set_aside(purged.artifacts, id)?;
             body
         }
         Operation::UpdateTodo {
@@ -261,11 +280,11 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
         } => {
             let (change, placement) = task::update(transaction, id, *expected_revision, draft)?;
             if let Some(placement) = placement {
-                record(
+                record_event(
                     transaction,
                     None,
                     "MapPositionChanged",
-                    &serde_json::to_string(&EventPayload::Layout { placement })?,
+                    &EventPayload::Layout { placement },
                     change.timestamp,
                 )?;
             }
@@ -316,18 +335,11 @@ fn register(
     hex: Option<HexCell>,
 ) -> Result<ResponseBody, Fault> {
     let transaction = scope.transaction();
-    let now = timestamp()?;
-    let project = project::project(transaction, repo_path, name, hex, now)?;
+    let (project, now) = project::register(transaction, repo_path, name, hex)?;
     let payload = EventPayload::Project {
         project: project.clone(),
     };
-    record(
-        transaction,
-        None,
-        "ProjectRegistered",
-        &serde_json::to_string(&payload)?,
-        now,
-    )?;
+    record_event(transaction, None, "ProjectRegistered", &payload, now)?;
     Ok(ResponseBody::Project {
         project: Box::new(project),
         cursor: cursor(scope)?,
@@ -344,13 +356,7 @@ fn deletion(
     let payload = EventPayload::Deleted {
         deleted_todo_id: id.into(),
     };
-    record(
-        scope.transaction(),
-        task_id,
-        event_type,
-        &serde_json::to_string(&payload)?,
-        now,
-    )?;
+    record_event(scope.transaction(), task_id, event_type, &payload, now)?;
     Ok(ResponseBody::Deleted {
         deleted_todo_id: id.into(),
         cursor: cursor(scope)?,
