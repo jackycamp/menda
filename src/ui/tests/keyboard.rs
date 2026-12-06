@@ -1,6 +1,6 @@
 use eframe::egui::epaint::ColorMode;
 use eframe::egui::{
-    Color32, Context as UiContext, Event, FullOutput, Key, Modifiers, Pos2, Rect, Shape, vec2,
+    Color32, Context as UiContext, Event, FullOutput, Key, Modifiers, Pos2, Rect, Shape, Vec2, vec2,
 };
 
 use super::support::{
@@ -8,13 +8,14 @@ use super::support::{
     task_menu_rect, text_position,
 };
 use crate::ui::map::forms::Draft;
-use crate::ui::map::{CURSOR, GOLD};
+use crate::ui::map::{CURSOR, GOLD, HexCell, basis};
 use crate::ui::{App, install_icon_font};
 
-// At the default zoom a hex has a 60 point radius, so columns are 90 points
-// apart and the camera keeps 1.5 hexes (90 points) of margin.
-const COLUMN: f32 = 90.0;
-const MARGIN: f32 = 90.0;
+// The default zoom draws a hex with a 60 point radius, and the camera keeps
+// 1.5 hexes of margin.
+const RADIUS: f32 = 60.0;
+const COLUMN: f32 = 1.5 * RADIUS;
+const MARGIN: f32 = 1.5 * RADIUS;
 
 fn outline(output: &FullOutput, color: Color32) -> Option<Rect> {
     output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -28,9 +29,9 @@ fn outline(output: &FullOutput, color: Color32) -> Option<Rect> {
     })
 }
 
-// The first project starts at the screen center, and the empty hex (4, -2) is four columns right.
-fn empty_hex() -> Pos2 {
-    SCREEN.center() + vec2(4.0 * COLUMN, 0.0)
+// Where the fixture draws a hex before any pan or zoom: the first project is at the screen center.
+fn hex_point(cell: HexCell) -> Pos2 {
+    SCREEN.center() + basis(cell) * RADIUS
 }
 
 fn fixture() -> (tempfile::TempDir, UiContext, App) {
@@ -58,10 +59,18 @@ fn selection_clear_of_the_menu(ctx: &UiContext, output: &FullOutput) -> Pos2 {
     hex.center()
 }
 
-// A long objective makes the neighbor task's card taller than a reserved hex card.
-fn with_a_tall_neighbor_card(app: &mut App) {
+// A long objective makes the card of the neighbor task (1, -1) taller than a
+// reserved hex card. The drag puts that task and the reserve (1, 0) below it
+// in the column where the task menu opens.
+fn tall_card_in_the_menu_column() -> (tempfile::TempDir, UiContext, App, Vec2) {
+    let (directory, ctx, mut app) = fixture();
     app.map.world.tasks[1].objective =
         "Check that the map keeps the selected hex clear of the task menu. ".repeat(18);
+    frame(&ctx, &mut app, Vec::new());
+    let shift = vec2(310.0, 108.0);
+    let start = Pos2::new(300.0, 300.0);
+    drag(&ctx, &mut app, start, start + shift);
+    (directory, ctx, app, shift)
 }
 
 #[test]
@@ -169,9 +178,10 @@ fn zoom_keys_ignore_a_hidden_or_off_screen_cursor() {
     let (center, _) = app.map.viewpoint();
     press(&ctx, &mut app, Key::Plus, Modifiers::NONE);
     let (after, zoom) = app.map.viewpoint();
+    assert!((zoom - 125.0).abs() < 1e-3, "zoom {zoom}");
     assert!(
-        (after - center).length() < 1e-3 && (zoom - 125.0).abs() < 1e-3,
-        "a hidden cursor"
+        (after - center).length() < 1e-3,
+        "a hidden cursor moved the center {center:?} to {after:?}"
     );
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
     assert_eq!(app.map.shown_cursor(), Some((1, -1)));
@@ -183,9 +193,10 @@ fn zoom_keys_ignore_a_hidden_or_off_screen_cursor() {
     );
     let (center, _) = app.map.viewpoint();
     press(&ctx, &mut app, Key::Minus, Modifiers::NONE);
+    let (after, _) = app.map.viewpoint();
     assert!(
-        (app.map.viewpoint().0 - center).length() < 1e-3,
-        "an off-screen cursor"
+        (after - center).length() < 1e-3,
+        "an off-screen cursor moved the center {center:?} to {after:?}"
     );
 }
 
@@ -326,7 +337,7 @@ fn after_a_drag_the_first_key_brings_the_cursor_to_the_view() {
 fn the_camera_keeps_the_cursor_clear_of_the_edges_and_the_task_menu() {
     let (_directory, ctx, mut app) = fixture();
     frame(&ctx, &mut app, Vec::new());
-    click_at(&ctx, &mut app, empty_hex());
+    click_at(&ctx, &mut app, hex_point((4, -2)));
     assert_eq!(app.map.selected, Some((4, -2)));
     let mut last = None;
     for _ in 0..8 {
@@ -362,60 +373,50 @@ fn the_camera_keeps_the_cursor_clear_of_the_edges_and_the_task_menu() {
 
 #[test]
 fn a_task_card_that_grows_after_a_step_does_not_cover_the_task() {
-    let (_directory, ctx, mut app) = fixture();
-    with_a_tall_neighbor_card(&mut app);
-    frame(&ctx, &mut app, Vec::new());
-    // This drag puts the neighbor task (1, -1) and the reserve (1, 0) below it
-    // in the column where the task menu opens.
-    let shift = vec2(310.0, 108.0);
-    drag(
-        &ctx,
-        &mut app,
-        Pos2::new(300.0, 300.0),
-        Pos2::new(300.0, 300.0) + shift,
-    );
-    click_at(&ctx, &mut app, Pos2::new(690.0, 438.0) + shift);
+    let (_directory, ctx, mut app, shift) = tall_card_in_the_menu_column();
+    click_at(&ctx, &mut app, hex_point((1, 0)) + shift);
     assert_eq!(app.map.selected, Some((1, 0)));
     for _ in 0..3 {
         frame(&ctx, &mut app, Vec::new());
     }
 
+    let task = text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task");
     press(&ctx, &mut app, Key::K, Modifiers::NONE);
     assert_eq!(app.map.selected, Some((1, -1)));
     for _ in 0..6 {
         selection_clear_of_the_menu(&ctx, &frame(&ctx, &mut app, Vec::new()));
     }
+    assert!(
+        task_menu_rect(&ctx).contains(task),
+        "the card covers where the task was"
+    );
 }
 
 #[test]
 fn enter_near_the_menu_moves_the_hex_clear_of_the_menu() {
-    let (_directory, ctx, mut app) = fixture();
-    with_a_tall_neighbor_card(&mut app);
-    frame(&ctx, &mut app, Vec::new());
-    let shift = vec2(310.0, 108.0);
-    drag(
-        &ctx,
-        &mut app,
-        Pos2::new(300.0, 300.0),
-        Pos2::new(300.0, 300.0) + shift,
-    );
+    let (_directory, ctx, mut app, _) = tall_card_in_the_menu_column();
     click(&ctx, &mut app, "Neighbor task");
     escape(&ctx, &mut app, Modifiers::NONE);
     assert_eq!(app.map.selected, None);
 
+    let task = text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task");
     press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
     press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
     assert_eq!(app.map.selected, Some((1, -1)));
     for _ in 0..3 {
         selection_clear_of_the_menu(&ctx, &frame(&ctx, &mut app, Vec::new()));
     }
+    assert!(
+        task_menu_rect(&ctx).contains(task),
+        "the card covers where the task was"
+    );
 }
 
 #[test]
 fn a_closed_menu_does_not_push_the_cursor_away() {
     let (_directory, ctx, mut app) = fixture();
     frame(&ctx, &mut app, Vec::new());
-    click_at(&ctx, &mut app, empty_hex());
+    click_at(&ctx, &mut app, hex_point((4, -2)));
     escape(&ctx, &mut app, Modifiers::NONE);
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
     press(&ctx, &mut app, Key::K, Modifiers::NONE);
@@ -423,7 +424,7 @@ fn a_closed_menu_does_not_push_the_cursor_away() {
     let output = frame(&ctx, &mut app, Vec::new());
     let cursor = outline(&output, CURSOR).expect("the cursor is painted");
     assert!(
-        (cursor.center().x - empty_hex().x).abs() < 0.5,
+        (cursor.center().x - hex_point((4, -2)).x).abs() < 0.5,
         "the camera stays where the menu was: {cursor:?}"
     );
 }
@@ -432,7 +433,7 @@ fn a_closed_menu_does_not_push_the_cursor_away() {
 fn an_open_form_keeps_the_map_keys() {
     let (_directory, ctx, mut app) = fixture();
     frame(&ctx, &mut app, Vec::new());
-    click_at(&ctx, &mut app, empty_hex());
+    click_at(&ctx, &mut app, hex_point((4, -2)));
     click(&ctx, &mut app, "New project");
     frame(
         &ctx,
@@ -466,7 +467,7 @@ fn an_open_form_keeps_the_map_keys() {
 fn a_focused_widget_keeps_the_map_keys_until_escape() {
     let (_directory, ctx, mut app) = fixture();
     frame(&ctx, &mut app, Vec::new());
-    click_at(&ctx, &mut app, empty_hex());
+    click_at(&ctx, &mut app, hex_point((4, -2)));
     press(&ctx, &mut app, Key::Tab, Modifiers::NONE);
     assert!(ctx.wants_keyboard_input(), "Tab focused the task menu");
     press(&ctx, &mut app, Key::J, Modifiers::NONE);
