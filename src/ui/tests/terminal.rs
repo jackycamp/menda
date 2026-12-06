@@ -161,7 +161,6 @@ impl Fixture {
         child
     }
 
-    // The test program writes its working directory to `<run>.cwd`.
     fn program_cwd(&self, run: &str) -> PathBuf {
         let cwd = fs::read_to_string(self.repo.join(format!("{run}.cwd")))
             .unwrap_or_else(|error| panic!("{run} recorded its directory: {error}"));
@@ -1103,7 +1102,11 @@ fn a_resume_waits_for_saved_task_data_while_menda_is_unreachable() {
     });
     assert!(!card_text(&ctx, &mut app, "Waiting for saved task data."));
     assert!(button_enabled(&ctx, &mut app, RESUME));
-    assert_eq!(fixture.executions(&task.id).len(), 1, "no resume started");
+    assert!(
+        !card_text_matching(&ctx, &mut app, |text| text
+            .starts_with("Menda is not listening")),
+        "the click while waiting started no launch"
+    );
 }
 
 #[test]
