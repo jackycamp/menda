@@ -4,19 +4,17 @@ use eframe::egui::{
 };
 
 use super::support::{
-    click, click_at, drag, escape, find_text, find_text_in, frame, map_fixture, press,
+    SCREEN, click, click_at, drag, escape, find_text, find_text_in, frame, map_fixture, press,
     task_menu_rect, text_position,
 };
 use crate::ui::map::forms::Draft;
 use crate::ui::map::{CURSOR, GOLD};
 use crate::ui::{App, install_icon_font};
 
-// 1.5 hexes at the default zoom, where a hex has a 60 point radius.
+// At the default zoom a hex has a 60 point radius, so columns are 90 points
+// apart and the camera keeps 1.5 hexes (90 points) of margin.
+const COLUMN: f32 = 90.0;
 const MARGIN: f32 = 90.0;
-const WINDOW: Rect = Rect {
-    min: Pos2::ZERO,
-    max: Pos2::new(1200.0, 810.0),
-};
 
 fn outline(output: &FullOutput, color: Color32) -> Option<Rect> {
     output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -28,6 +26,11 @@ fn outline(output: &FullOutput, color: Color32) -> Option<Rect> {
         }
         _ => None,
     })
+}
+
+// The first project starts at the screen center, and the empty hex (4, -2) is four columns right.
+fn empty_hex() -> Pos2 {
+    SCREEN.center() + vec2(4.0 * COLUMN, 0.0)
 }
 
 fn fixture() -> (tempfile::TempDir, UiContext, App) {
@@ -150,6 +153,40 @@ fn enter_opens_the_cursor_hex_and_the_selection_follows_the_keys() {
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
     assert_eq!(app.map.shown_cursor(), Some((2, -1)));
     assert_eq!(app.map.selected, None, "a closed panel stays closed");
+
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.map.selected, Some((2, -1)));
+    escape(&ctx, &mut app, Modifiers::SHIFT);
+    assert_eq!(app.map.selected, None, "Shift+Escape also closes the panel");
+    assert_eq!(app.map.shown_cursor(), Some((2, -1)));
+}
+
+#[test]
+fn zoom_keys_ignore_a_hidden_or_off_screen_cursor() {
+    let (_directory, ctx, mut app) = fixture();
+    click(&ctx, &mut app, "Neighbor task");
+    escape(&ctx, &mut app, Modifiers::NONE);
+    let (center, _) = app.map.viewpoint();
+    press(&ctx, &mut app, Key::Plus, Modifiers::NONE);
+    let (after, zoom) = app.map.viewpoint();
+    assert!(
+        (after - center).length() < 1e-3 && (zoom - 125.0).abs() < 1e-3,
+        "a hidden cursor"
+    );
+    press(&ctx, &mut app, Key::L, Modifiers::NONE);
+    assert_eq!(app.map.shown_cursor(), Some((1, -1)));
+    drag(
+        &ctx,
+        &mut app,
+        Pos2::new(1000.0, 300.0),
+        Pos2::new(100.0, 300.0),
+    );
+    let (center, _) = app.map.viewpoint();
+    press(&ctx, &mut app, Key::Minus, Modifiers::NONE);
+    assert!(
+        (app.map.viewpoint().0 - center).length() < 1e-3,
+        "an off-screen cursor"
+    );
 }
 
 #[test]
@@ -179,11 +216,6 @@ fn zoom_keys_change_the_readout_and_keep_the_cursor_in_place() {
         outline(&output, CURSOR).is_none(),
         "zoom does not show the cursor"
     );
-    let first = text_position(&output, "First task").x;
-    assert!(
-        (first - 600.0).abs() < 0.5,
-        "a hidden cursor zooms around the middle"
-    );
 
     for key in [Key::L, Key::L, Key::K] {
         press(&ctx, &mut app, key, Modifiers::NONE);
@@ -198,7 +230,7 @@ fn zoom_keys_change_the_readout_and_keep_the_cursor_in_place() {
         "the cursor hex stays in place"
     );
     assert!(
-        (text_position(&after, "First task").x - (before - 1.25 * MARGIN)).abs() < 0.5,
+        (text_position(&after, "First task").x - (before - 1.25 * COLUMN)).abs() < 0.5,
         "the other hexes spread out from the cursor"
     );
 }
@@ -230,7 +262,7 @@ fn brackets_step_through_tasks_in_creation_order() {
     press(&ctx, &mut app, Key::OpenBracket, Modifiers::NONE);
     let output = frame(&ctx, &mut app, Vec::new());
     assert!(
-        (text_position(&output, "First task").x - WINDOW.center().x).abs() < 0.5,
+        (text_position(&output, "First task").x - SCREEN.center().x).abs() < 0.5,
         "the camera brings a task from out of sight to the middle"
     );
 
@@ -294,15 +326,14 @@ fn after_a_drag_the_first_key_brings_the_cursor_to_the_view() {
 fn the_camera_keeps_the_cursor_clear_of_the_edges_and_the_task_menu() {
     let (_directory, ctx, mut app) = fixture();
     frame(&ctx, &mut app, Vec::new());
-    // The empty hex (4, -2) sits four columns right of the first project.
-    click_at(&ctx, &mut app, Pos2::new(960.0, 405.0));
+    click_at(&ctx, &mut app, empty_hex());
     assert_eq!(app.map.selected, Some((4, -2)));
     let mut last = None;
     for _ in 0..8 {
         press(&ctx, &mut app, Key::J, Modifiers::NONE);
         let center = selection_clear_of_the_menu(&ctx, &frame(&ctx, &mut app, Vec::new()));
         assert!(
-            WINDOW.shrink(MARGIN - 0.5).contains(center),
+            SCREEN.shrink(MARGIN - 0.5).contains(center),
             "{center:?} is too close to the window edge"
         );
         last = Some(center);
@@ -324,7 +355,7 @@ fn the_camera_keeps_the_cursor_clear_of_the_edges_and_the_task_menu() {
         .expect("the cursor stays painted")
         .center();
     assert!(
-        (center.y - (WINDOW.bottom() - MARGIN)).abs() < 0.5 && (center.x - pinned.x).abs() < 0.5,
+        (center.y - (SCREEN.bottom() - MARGIN)).abs() < 0.5 && (center.x - pinned.x).abs() < 0.5,
         "without the menu the cursor stops 1.5 hexes above the bottom edge: {center:?}"
     );
 }
@@ -384,7 +415,7 @@ fn enter_near_the_menu_moves_the_hex_clear_of_the_menu() {
 fn a_closed_menu_does_not_push_the_cursor_away() {
     let (_directory, ctx, mut app) = fixture();
     frame(&ctx, &mut app, Vec::new());
-    click_at(&ctx, &mut app, Pos2::new(960.0, 405.0));
+    click_at(&ctx, &mut app, empty_hex());
     escape(&ctx, &mut app, Modifiers::NONE);
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
     press(&ctx, &mut app, Key::K, Modifiers::NONE);
@@ -392,7 +423,7 @@ fn a_closed_menu_does_not_push_the_cursor_away() {
     let output = frame(&ctx, &mut app, Vec::new());
     let cursor = outline(&output, CURSOR).expect("the cursor is painted");
     assert!(
-        (cursor.center().x - 960.0).abs() < 0.5,
+        (cursor.center().x - empty_hex().x).abs() < 0.5,
         "the camera stays where the menu was: {cursor:?}"
     );
 }
@@ -401,7 +432,7 @@ fn a_closed_menu_does_not_push_the_cursor_away() {
 fn an_open_form_keeps_the_map_keys() {
     let (_directory, ctx, mut app) = fixture();
     frame(&ctx, &mut app, Vec::new());
-    click_at(&ctx, &mut app, Pos2::new(960.0, 405.0));
+    click_at(&ctx, &mut app, empty_hex());
     click(&ctx, &mut app, "New project");
     frame(
         &ctx,
@@ -435,7 +466,7 @@ fn an_open_form_keeps_the_map_keys() {
 fn a_focused_widget_keeps_the_map_keys_until_escape() {
     let (_directory, ctx, mut app) = fixture();
     frame(&ctx, &mut app, Vec::new());
-    click_at(&ctx, &mut app, Pos2::new(960.0, 405.0));
+    click_at(&ctx, &mut app, empty_hex());
     press(&ctx, &mut app, Key::Tab, Modifiers::NONE);
     assert!(ctx.wants_keyboard_input(), "Tab focused the task menu");
     press(&ctx, &mut app, Key::J, Modifiers::NONE);

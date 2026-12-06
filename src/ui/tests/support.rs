@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{
     Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
-    Shape, vec2,
+    Shape,
 };
 
 use crate::app_data::AppData;
@@ -40,6 +40,11 @@ pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
     App::new(map, saved)
 }
 
+pub(super) const SCREEN: Rect = Rect {
+    min: Pos2::ZERO,
+    max: Pos2::new(1200.0, 810.0),
+};
+
 pub(super) fn frame(ctx: &UiContext, app: &mut App, events: Vec<Event>) -> FullOutput {
     frame_at(ctx, app, events, None)
 }
@@ -52,7 +57,7 @@ pub(super) fn frame_at(
 ) -> FullOutput {
     ctx.run(
         RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 810.0))),
+            screen_rect: Some(SCREEN),
             events,
             time,
             ..Default::default()
@@ -182,18 +187,7 @@ pub(super) fn click_tab(ctx: &UiContext, app: &mut App, icon: &str) {
 }
 
 pub(super) fn escape(ctx: &UiContext, app: &mut App, modifiers: Modifiers) {
-    frame(
-        ctx,
-        app,
-        vec![Event::Key {
-            key: Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        }],
-    );
-    frame(ctx, app, Vec::new());
+    press(ctx, app, Key::Escape, modifiers);
 }
 
 pub(super) fn press(ctx: &UiContext, app: &mut App, key: Key, modifiers: Modifiers) {
