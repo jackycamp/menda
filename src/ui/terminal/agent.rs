@@ -1,15 +1,16 @@
-//! The task's agent session: one action that the Overview button and other callers share.
+//! A task's agent terminal slot, the session action it offers, and its effect.
 
-use eframe::egui::Context;
+use eframe::egui::{self, Color32, Context, Ui};
 
-use super::{Request, Session, Sessions, Slot, SlotKey, pty};
+use super::pty::{self, Terminal};
+use super::{Phase, Request, Sessions, SlotKey};
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
 use crate::core::exec::SessionStatus;
 
-pub(super) const PROVIDERS: [Provider; 2] = [Provider::Codex, Provider::Claude];
-pub(super) const RESUME: &str = "Resume agent session";
-pub(super) const UNRESUMABLE: &str = "Session can't be auto resumed.";
+const PROVIDERS: [Provider; 2] = [Provider::Codex, Provider::Claude];
+const RESUME: &str = "Resume agent session";
+const UNRESUMABLE: &str = "Session can't be auto resumed.";
 
 pub(super) fn name(provider: Provider) -> &'static str {
     match provider {
@@ -18,7 +19,7 @@ pub(super) fn name(provider: Provider) -> &'static str {
     }
 }
 
-pub(super) fn open_label(provider: Provider) -> &'static str {
+fn open_label(provider: Provider) -> &'static str {
     match provider {
         Provider::Codex => "Open Codex",
         Provider::Claude => "Open Claude Code",
@@ -28,23 +29,30 @@ pub(super) fn open_label(provider: Provider) -> &'static str {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Launch {
     Start(Provider),
-    // The execution ID of the closed session.
-    Resume(String),
+    Resume {
+        provider: Provider,
+        execution_id: String,
+    },
 }
 
 impl Launch {
+    pub(super) fn provider(&self) -> Provider {
+        match self {
+            Self::Start(provider) | Self::Resume { provider, .. } => *provider,
+        }
+    }
+
     pub(super) fn preparing_label(&self) -> &'static str {
         match self {
             Self::Start(Provider::Codex) => "Opening Codex…",
             Self::Start(Provider::Claude) => "Opening Claude Code…",
-            Self::Resume(_) => "Resuming session…",
+            Self::Resume { .. } => "Resuming session…",
         }
     }
 }
 
-// This window's terminal slot for the task's agent.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum SlotState<'slot> {
+enum SlotState<'slot> {
     Empty,
     Opening(&'static str),
     Live(Provider),
@@ -54,21 +62,29 @@ pub(super) enum SlotState<'slot> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Ending {
-    pub(super) resumed: bool,
-    pub(super) exit_code: Option<i32>,
-    pub(super) submitted: bool,
+struct Ending {
+    resumed: bool,
+    exit_code: Option<i32>,
+    received_input: bool,
 }
 
 impl Ending {
+    fn new(launch: &Launch, terminal: &Terminal) -> Self {
+        Self {
+            resumed: matches!(launch, Launch::Resume { .. }),
+            exit_code: terminal.exit_code,
+            received_input: terminal.received_input(),
+        }
+    }
+
     // A provider exits with an error when it cannot load the conversation, for example
     // `codex resume` with an unknown session ID. Menda still records a confirmed stop.
-    fn refusal(self) -> Option<String> {
+    fn refusal_reason(self) -> Option<String> {
         match self {
             Self {
                 resumed: true,
                 exit_code: Some(code),
-                submitted: false,
+                received_input: false,
             } if code != 0 => Some(pty::exit_message(Some(code))),
             _ => None,
         }
@@ -123,7 +139,7 @@ impl AgentAction {
 
 // `session` is the task's first session: its newest active session, else its newest session.
 #[must_use]
-pub(super) fn action(session: Option<&SessionStatus>, slot: SlotState<'_>) -> AgentAction {
+fn action(session: Option<&SessionStatus>, slot: SlotState<'_>) -> AgentAction {
     match slot {
         SlotState::Opening(label) => return AgentAction::Opening(label),
         SlotState::Live(provider) => return AgentAction::Show(provider),
@@ -136,7 +152,7 @@ pub(super) fn action(session: Option<&SessionStatus>, slot: SlotState<'_>) -> Ag
             }));
         }
         SlotState::Ended(ending) => {
-            if let Some(reason) = ending.refusal() {
+            if let Some(reason) = ending.refusal_reason() {
                 return AgentAction::Open(Some(Notice::Unresumable {
                     reason: Some(reason),
                 }));
@@ -155,16 +171,6 @@ pub(super) fn action(session: Option<&SessionStatus>, slot: SlotState<'_>) -> Ag
     }
 }
 
-impl Session {
-    fn ending(&self) -> Ending {
-        Ending {
-            resumed: matches!(self.request, Request::Agent(Launch::Resume(_))),
-            exit_code: self.terminal.exit_code,
-            submitted: self.terminal.submitted(),
-        }
-    }
-}
-
 impl Sessions {
     #[must_use]
     pub(super) fn agent_action(&self, task: &str, session: Option<&SessionStatus>) -> AgentAction {
@@ -172,36 +178,96 @@ impl Sessions {
     }
 
     fn agent_slot(&self, task: &str) -> SlotState<'_> {
-        match self.slots.get(&SlotKey::agent(task)) {
-            None => SlotState::Empty,
-            Some(Slot::Opening(pending)) => SlotState::Opening(pending.request.preparing_label()),
-            Some(Slot::Open(session)) => match session.provider {
-                Some(provider) if !session.terminal.ended() => SlotState::Live(provider),
-                _ => SlotState::Ended(session.ending()),
-            },
-            Some(Slot::Failed {
-                request: Request::Agent(Launch::Resume(_)),
-                message,
-                ..
-            }) => SlotState::Refused(message),
-            Some(Slot::Failed { message, .. }) => SlotState::Failed(message),
+        let Some(slot) = self.slots.get(&SlotKey::agent(task)) else {
+            return SlotState::Empty;
+        };
+        let Request::Agent(launch) = &slot.request else {
+            return SlotState::Empty;
+        };
+        match (&slot.phase, launch) {
+            (Phase::Opening(_), _) => SlotState::Opening(launch.preparing_label()),
+            (Phase::Open(terminal), _) if terminal.ended() => {
+                SlotState::Ended(Ending::new(launch, terminal))
+            }
+            (Phase::Open(_), _) => SlotState::Live(launch.provider()),
+            (Phase::Failed(message), Launch::Start(_)) => SlotState::Failed(message),
+            (Phase::Failed(message), Launch::Resume { .. }) => SlotState::Refused(message),
         }
     }
 
     // A closed failed resume stays refused, so the task does not offer the same resume again.
     pub(super) fn close_slot(&mut self, key: SlotKey) {
-        let Some(Slot::Open(session)) = self.slots.remove(&key) else {
+        let Some(slot) = self.slots.get_mut(&key) else {
             return;
         };
-        if session.terminal.ended()
-            && let Some(message) = session.ending().refusal()
-        {
-            let failed = Slot::Failed {
-                request: session.request,
-                title: session.title,
-                message,
-            };
-            self.slots.insert(key, failed);
+        let reason = match (&slot.request, &slot.phase) {
+            (Request::Agent(launch), Phase::Open(terminal)) if terminal.ended() => {
+                Ending::new(launch, terminal).refusal_reason()
+            }
+            _ => None,
+        };
+        match reason {
+            Some(reason) => slot.phase = Phase::Failed(reason),
+            None => {
+                self.slots.remove(&key);
+            }
+        }
+    }
+
+    pub(in crate::ui) fn agent_controls(
+        &mut self,
+        ui: &mut Ui,
+        task: (&str, &str),
+        session: Option<&SessionStatus>,
+        app_data: &AppData,
+    ) {
+        let action = self.agent_action(task.0, session);
+        let mut choice = None;
+        let clicked = match action.label() {
+            None => {
+                match &action {
+                    AgentAction::Open(Some(Notice::Unresumable { reason })) => {
+                        let warning = ui.colored_label(ui.visuals().warn_fg_color, UNRESUMABLE);
+                        if let Some(reason) = reason {
+                            warning.on_hover_text(reason);
+                        }
+                    }
+                    AgentAction::Open(Some(Notice::Failed(message))) => {
+                        ui.colored_label(Color32::LIGHT_RED, message);
+                    }
+                    _ => {}
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for provider in PROVIDERS {
+                        let hover = format!("Start a new {} session.", name(provider));
+                        if ui
+                            .button(open_label(provider))
+                            .on_hover_text(hover)
+                            .clicked()
+                        {
+                            choice = Some(provider);
+                        }
+                    }
+                });
+                false
+            }
+            Some(label) if matches!(action, AgentAction::Opening(_)) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(label);
+                });
+                false
+            }
+            Some(label) => {
+                let hover = action.hover().unwrap_or_default();
+                ui.add_enabled(action.enabled(), egui::Button::new(label))
+                    .on_hover_text(&hover)
+                    .on_disabled_hover_text(hover)
+                    .clicked()
+            }
+        };
+        if clicked || choice.is_some() {
+            self.perform(ui.ctx(), task, &action, choice, app_data);
         }
     }
 
@@ -215,7 +281,7 @@ impl Sessions {
         app_data: &AppData,
     ) {
         let (id, title) = task;
-        let (provider, launch) = match action {
+        let launch = match action {
             AgentAction::Show(_) => {
                 self.show(ctx, SlotKey::agent(id));
                 return;
@@ -223,14 +289,17 @@ impl Sessions {
             AgentAction::Resume {
                 provider,
                 execution_id,
-            } => (*provider, Launch::Resume(execution_id.clone())),
+            } => Launch::Resume {
+                provider: *provider,
+                execution_id: execution_id.clone(),
+            },
             AgentAction::Open(_) => match choice {
-                Some(provider) => (provider, Launch::Start(provider)),
+                Some(provider) => Launch::Start(provider),
                 None => return,
             },
             AgentAction::Opening(_) | AgentAction::RunningElsewhere => return,
         };
-        let title = format!("{title} · {}", name(provider));
+        let title = format!("{title} · {}", name(launch.provider()));
         self.start(ctx, id, Request::Agent(launch), title, app_data.clone());
     }
 }
@@ -243,10 +312,22 @@ mod tests {
     const EXITED: Ending = Ending {
         resumed: false,
         exit_code: Some(0),
-        submitted: false,
+        received_input: false,
     };
 
-    fn session(provider: &str, active: bool, resumable: bool) -> SessionStatus {
+    #[derive(Clone, Copy)]
+    enum Record {
+        Active,
+        Resumable,
+        Unresumable,
+    }
+
+    fn session(provider: Provider, record: Record) -> SessionStatus {
+        let (active, resumable) = match record {
+            Record::Active => (true, true),
+            Record::Resumable => (false, true),
+            Record::Unresumable => (false, false),
+        };
         serde_json::from_value(serde_json::json!({
             "id": EXECUTION, "kind": "interactive", "provider": provider,
             "attention": "idle", "active": active, "resumable": resumable,
@@ -264,7 +345,7 @@ mod tests {
 
     #[test]
     fn a_hidden_live_terminal_is_shown_again() {
-        let running = session("claude", true, true);
+        let running = session(Provider::Claude, Record::Active);
         let show = action(Some(&running), SlotState::Live(Provider::Claude));
         assert_eq!(show, AgentAction::Show(Provider::Claude));
         assert_eq!(show.label(), Some(RESUME));
@@ -279,8 +360,8 @@ mod tests {
     fn an_opening_slot_shows_its_label_whatever_the_session() {
         let sessions = [
             None,
-            Some(session("codex", true, false)),
-            Some(session("claude", false, true)),
+            Some(session(Provider::Codex, Record::Active)),
+            Some(session(Provider::Claude, Record::Resumable)),
         ];
         for session in &sessions {
             let opening = action(session.as_ref(), SlotState::Opening("Resuming session…"));
@@ -296,7 +377,7 @@ mod tests {
 
     #[test]
     fn a_closed_resumable_session_resumes_the_newest_execution() {
-        let closed = session("codex", false, true);
+        let closed = session(Provider::Codex, Record::Resumable);
         for slot in [SlotState::Empty, SlotState::Ended(EXITED)] {
             let resume = action(Some(&closed), slot);
             assert_eq!(
@@ -318,7 +399,7 @@ mod tests {
 
     #[test]
     fn an_active_session_without_a_live_terminal_here_is_disabled() {
-        let running = session("claude", true, true);
+        let running = session(Provider::Claude, Record::Active);
         // An ended terminal's exit can still be on its way to the daemon.
         for slot in [SlotState::Empty, SlotState::Ended(EXITED)] {
             let elsewhere = action(Some(&running), slot);
@@ -334,7 +415,7 @@ mod tests {
 
     #[test]
     fn a_closed_session_that_cannot_resume_warns_and_offers_both_providers() {
-        let closed = session("codex", false, false);
+        let closed = session(Provider::Codex, Record::Unresumable);
         for slot in [SlotState::Empty, SlotState::Ended(EXITED)] {
             assert_eq!(
                 action(Some(&closed), slot),
@@ -347,7 +428,7 @@ mod tests {
     #[test]
     fn a_refused_resume_warns_with_the_reason_and_offers_both_providers() {
         let reason = "The original workspace no longer matches the saved directory.";
-        let closed = session("claude", false, true);
+        let closed = session(Provider::Claude, Record::Resumable);
         for session in [None, Some(&closed)] {
             assert_eq!(
                 action(session, SlotState::Refused(reason)),
@@ -362,7 +443,7 @@ mod tests {
     #[test]
     fn a_failed_launch_shows_its_error_and_offers_both_providers() {
         // A failed Claude start leaves a closed record with a session ID.
-        let closed = session("claude", false, true);
+        let closed = session(Provider::Claude, Record::Resumable);
         for session in [None, Some(&closed)] {
             assert_eq!(
                 action(session, SlotState::Failed("Could not find claude.")),
@@ -377,10 +458,13 @@ mod tests {
         let failed = SlotState::Ended(Ending {
             resumed: true,
             exit_code: Some(1),
-            submitted: false,
+            received_input: false,
         });
         // The exit can reach the daemon after the terminal ends.
-        let sessions = [session("codex", false, true), session("codex", true, true)];
+        let sessions = [
+            session(Provider::Codex, Record::Resumable),
+            session(Provider::Codex, Record::Active),
+        ];
         for session in &sessions {
             assert_eq!(
                 action(Some(session), failed),
@@ -394,7 +478,7 @@ mod tests {
 
     #[test]
     fn other_ended_terminals_leave_the_choice_to_the_saved_session() {
-        let closed = session("codex", false, true);
+        let closed = session(Provider::Codex, Record::Resumable);
         let resume = AgentAction::Resume {
             provider: Provider::Codex,
             execution_id: EXECUTION.into(),
@@ -403,23 +487,23 @@ mod tests {
             Ending {
                 resumed: true,
                 exit_code: Some(1),
-                submitted: true,
+                received_input: true,
             },
             Ending {
                 resumed: true,
                 exit_code: Some(0),
-                submitted: false,
+                received_input: false,
             },
             // A signal ends the agent without an exit code.
             Ending {
                 resumed: true,
                 exit_code: None,
-                submitted: false,
+                received_input: false,
             },
             Ending {
                 resumed: false,
                 exit_code: Some(1),
-                submitted: false,
+                received_input: false,
             },
         ] {
             assert_eq!(

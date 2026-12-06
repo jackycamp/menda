@@ -59,7 +59,6 @@ impl InteractiveSession {
         let mut session = InteractiveSession {
             settings: None,
             reports,
-            provider,
             app_data,
             id: execution_id,
             exit_code: None,
@@ -109,7 +108,6 @@ pub(super) struct InteractiveSession {
     settings: Option<tempfile::NamedTempFile>,
     app_data: AppData,
     id: String,
-    pub(super) provider: Provider,
     reports: Reporter,
     pub(super) exit_code: Option<i32>,
 }
@@ -297,7 +295,6 @@ mod tests {
             app_data,
             id: "fixture".into(),
             reports,
-            provider: Provider::Codex,
             exit_code: None,
         };
         let term = Terminal::start_tracked(
