@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{Context as UiContext, Event, Key, Modifiers, Pos2, vec2};
+use eframe::egui::{Context as UiContext, Event, FullOutput, Key, Modifiers, Pos2, Shape, vec2};
 use rustix::process::{Pid, test_kill_process};
 
 use super::support::{
@@ -106,15 +106,29 @@ impl Fixture {
         *todo
     }
 
-    fn restart_with(&mut self, seed: impl FnOnce(&rusqlite::Connection)) {
+    fn stop_daemon(&mut self) {
         if let Some(daemon) = self.daemon.take() {
             daemon.stop().expect("stop isolated local service");
         }
+    }
+
+    fn start_daemon(&mut self) {
+        self.daemon = Some(fixture_daemon(self.app_data.clone()));
+    }
+
+    fn restart_with(&mut self, seed: impl FnOnce(&rusqlite::Connection)) {
+        self.stop_daemon();
         let connection = rusqlite::Connection::open(self.app_data.root.join("menda.db"))
             .expect("fixture database");
         seed(&connection);
         drop(connection);
-        self.daemon = Some(fixture_daemon(self.app_data.clone()));
+        self.start_daemon();
+    }
+
+    fn set_program_mode(&self, name: &str, mode: u32) {
+        let program = self.repo.with_file_name(name);
+        fs::set_permissions(&program, fs::Permissions::from_mode(mode))
+            .expect("set local program permissions");
     }
 
     fn registered(&self, task_id: &str, execution_id: &str) -> bool {
@@ -280,6 +294,22 @@ fn button_enabled(ctx: &UiContext, app: &mut App, label: &str) -> bool {
     .unwrap_or_else(|| panic!("no button under {label:?}"))
 }
 
+fn text_count(output: &FullOutput, text: &str) -> usize {
+    fn count(shape: &Shape, text: &str) -> usize {
+        match shape {
+            Shape::Text(shape) => usize::from(shape.galley.text() == text),
+            Shape::Vec(children) => children.iter().map(|shape| count(shape, text)).sum(),
+            _ => 0,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .map(|value| count(&value.shape, text))
+        .sum()
+}
+
+// The card can show `tip` as a label too, so the hover must add one more copy.
 fn hover_shows(ctx: &UiContext, app: &mut App, label: &str, tip: &str) -> bool {
     // Tooltips depend on input time, so these frames give an explicit, increasing time.
     let mut time = ctx.input(|input| input.time);
@@ -288,6 +318,7 @@ fn hover_shows(ctx: &UiContext, app: &mut App, label: &str, tip: &str) -> bool {
         frame_at(ctx, app, events, Some(time))
     };
     let away = later(app, 1.0, vec![Event::PointerMoved(Pos2::new(10.0, 10.0))]);
+    let before = text_count(&away, tip);
     let target = text_position(&away, label);
     for step in [30.0, 20.0, 10.0, 0.0] {
         later(
@@ -298,7 +329,7 @@ fn hover_shows(ctx: &UiContext, app: &mut App, label: &str, tip: &str) -> bool {
     }
     // A new tooltip area measures itself in its first frame and shows in the next frame.
     later(app, 1.0, Vec::new());
-    find_text(&later(app, 0.1, Vec::new()), tip).is_some()
+    text_count(&later(app, 0.1, Vec::new()), tip) == before + 1
 }
 
 #[test]
@@ -1002,5 +1033,107 @@ fn a_resume_that_exits_with_an_error_before_any_input_warns_until_a_new_session_
         &[UNRESUMABLE, "Open Codex", "Open Claude Code"],
     );
     click(&ctx, &mut app, RESUME);
+    click(&ctx, &mut app, "Close terminal");
+}
+
+#[test]
+fn a_resume_waits_for_saved_task_data_while_menda_is_unreachable() {
+    let mut fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Offline resume");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Offline resume");
+    click(&ctx, &mut app, "Open Claude Code");
+    wait_for(&ctx, &mut app, "manual Claude ready", |app| {
+        agent_contains(app, &task.id, "manual claude READY")
+    });
+    let first = fixture.saved(&task.id).sessions.remove(0);
+    click(&ctx, &mut app, "Close terminal");
+    wait_newest(
+        &ctx,
+        &mut app,
+        &task.id,
+        "closed Claude session",
+        |newest| newest.id == first.id && !newest.active && newest.resumable,
+    );
+    assert!(button_enabled(&ctx, &mut app, RESUME));
+
+    fixture.stop_daemon();
+    wait_card(&ctx, &mut app, "Waiting for saved task data.");
+    assert_card(
+        &ctx,
+        &mut app,
+        &[RESUME],
+        &[UNRESUMABLE, "Open Codex", "Open Claude Code"],
+    );
+    assert!(!button_enabled(&ctx, &mut app, RESUME));
+    assert!(hover_shows(
+        &ctx,
+        &mut app,
+        RESUME,
+        "Waiting for saved task data."
+    ));
+    click(&ctx, &mut app, RESUME);
+    frame(&ctx, &mut app, Vec::new());
+    assert!(!app.terminals.shown());
+    assert!(!card_text(&ctx, &mut app, "Resuming session…"));
+
+    fixture.start_daemon();
+    wait_newest(&ctx, &mut app, &task.id, "reconnected feed", |newest| {
+        newest.id == first.id && !newest.active && newest.resumable
+    });
+    assert!(!card_text(&ctx, &mut app, "Waiting for saved task data."));
+    assert!(button_enabled(&ctx, &mut app, RESUME));
+    assert_eq!(fixture.executions(&task.id).len(), 1, "no resume started");
+}
+
+#[test]
+fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retried() {
+    let fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Retry resume");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Retry resume");
+    click(&ctx, &mut app, "Open Claude Code");
+    wait_for(&ctx, &mut app, "manual Claude ready", |app| {
+        agent_contains(app, &task.id, "manual claude READY")
+    });
+    let first = fixture.saved(&task.id).sessions.remove(0);
+    click(&ctx, &mut app, "Close terminal");
+    wait_newest(
+        &ctx,
+        &mut app,
+        &task.id,
+        "closed Claude session",
+        |newest| newest.id == first.id && !newest.active && newest.resumable,
+    );
+
+    fixture.set_program_mode("claude", 0o600);
+    click(&ctx, &mut app, RESUME);
+    let missing = |text: &str| text.starts_with("Could not find");
+    wait_card_matching(&ctx, &mut app, "missing Claude program", missing);
+    // Menda saves the resumed execution before the program lookup fails.
+    wait_newest(&ctx, &mut app, &task.id, "closed failed resume", |newest| {
+        newest.id != first.id && !newest.active && newest.resumable
+    });
+    assert_card(
+        &ctx,
+        &mut app,
+        &[RESUME],
+        &[UNRESUMABLE, "Open Codex", "Open Claude Code"],
+    );
+    assert!(card_text_matching(&ctx, &mut app, missing));
+    assert!(button_enabled(&ctx, &mut app, RESUME));
+    assert!(!app.terminals.shown());
+
+    fixture.set_program_mode("claude", 0o700);
+    click(&ctx, &mut app, RESUME);
+    // Menda chose the Claude session ID, so it equals the first execution ID.
+    let session_id = first.id.clone();
+    wait_for(&ctx, &mut app, "retried Claude resume", |app| {
+        app.terminals.shown()
+            && agent_contains(app, &task.id, &format!("claude RESUMED {session_id}"))
+    });
+    assert!(!card_text_matching(&ctx, &mut app, missing));
     click(&ctx, &mut app, "Close terminal");
 }

@@ -18,7 +18,8 @@ use anyhow::Result;
 use eframe::egui::{self, Align2, Color32, Context, Key, Modifiers, RichText, Ui, Vec2, vec2};
 
 use self::agent::Launch;
-use self::launch::InteractiveSession;
+pub(super) use self::agent::SavedData;
+use self::launch::{InteractiveSession, Refused};
 use self::pty::Terminal;
 use self::reporting::{ReportDrain, ReportTicket};
 use crate::app_data::AppData;
@@ -113,7 +114,27 @@ struct Slot {
 enum Phase {
     Opening(mpsc::Receiver<Result<PreparedTerminal>>),
     Open(Terminal),
-    Failed(String),
+    Failed(Failure),
+}
+
+enum Failure {
+    Refused(String),
+    Error(String),
+}
+
+impl Failure {
+    fn new(error: &anyhow::Error) -> Self {
+        match error.downcast_ref::<Refused>() {
+            Some(Refused(message)) => Self::Refused(message.clone()),
+            None => Self::Error(format!("{error:#}")),
+        }
+    }
+
+    fn message(&self) -> &str {
+        match self {
+            Self::Refused(message) | Self::Error(message) => message,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -194,7 +215,7 @@ impl Sessions {
                     }
                     Phase::Open(terminal)
                 }
-                Err(error) => Phase::Failed(format!("{error:#}")),
+                Err(error) => Phase::Failed(Failure::new(&error)),
             };
         }
         if let Some(key) = show {
@@ -276,8 +297,8 @@ impl Sessions {
                                     show = Some(key.clone());
                                 }
                             }
-                            Phase::Failed(message) => {
-                                ui.colored_label(Color32::LIGHT_RED, message);
+                            Phase::Failed(failure) => {
+                                ui.colored_label(Color32::LIGHT_RED, failure.message());
                             }
                         }
                         if ui.small_button("Close Neovim").clicked() {
@@ -395,7 +416,7 @@ impl Sessions {
             });
         let phase = match spawn {
             Ok(_) => Phase::Opening(result),
-            Err(error) => Phase::Failed(error.to_string()),
+            Err(error) => Phase::Failed(Failure::Error(error.to_string())),
         };
         self.slots.insert(
             key,

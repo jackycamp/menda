@@ -1,5 +1,6 @@
 //! Start or resume a provider agent: command, hook settings, report instructions.
 
+use std::fmt;
 use std::io::Write;
 
 use anyhow::{Context, Result, bail};
@@ -38,24 +39,24 @@ impl InteractiveSession {
     ) -> Result<(ProcessCommand, Self)> {
         let reports = Reporter::start(app_data.clone(), reports)?;
         let resume = parent_execution_id.is_some();
-        let ResponseBody::InteractiveLaunch {
+        let request = client::new_request(Operation::StartInteractive {
+            id,
             provider,
-            execution_id,
-            session_id,
-            directory,
-            command,
-        } = crate::ui::runtime()?.block_on(client::request(
-            &app_data,
-            Operation::StartInteractive {
-                id,
-                provider,
-                parent_execution_id,
-                owner_pid: std::process::id(),
-            },
-        ))?
-        else {
-            bail!("Expected the interactive launch context.")
-        };
+            parent_execution_id,
+            owner_pid: std::process::id(),
+        });
+        let (provider, execution_id, session_id, directory, command) =
+            match crate::ui::runtime()?.block_on(client::exchange_raw(&app_data, &request))? {
+                ResponseBody::InteractiveLaunch {
+                    provider,
+                    execution_id,
+                    session_id,
+                    directory,
+                    command,
+                } => (provider, execution_id, session_id, directory, command),
+                ResponseBody::Error { message, .. } => return Err(Refused(message).into()),
+                _ => bail!("Expected the interactive launch context."),
+            };
         let mut session = InteractiveSession {
             settings: None,
             reports,
@@ -103,6 +104,18 @@ impl InteractiveSession {
         Ok((command, session))
     }
 }
+
+// Menda's own error reply to a launch request, unlike a transport or local failure.
+#[derive(Debug)]
+pub(super) struct Refused(pub(super) String);
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 pub(super) struct InteractiveSession {
     settings: Option<tempfile::NamedTempFile>,
