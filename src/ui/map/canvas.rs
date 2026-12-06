@@ -114,10 +114,7 @@ impl Camera {
         let Some(view) = self.view else {
             return;
         };
-        let clear = covered
-            .map(|panel| uncovered(view, panel))
-            .filter(Rect::is_positive)
-            .unwrap_or(view);
+        let clear = covered.map_or(view, |panel| uncovered(view, panel, 2.0 * self.scale));
         if !clear.is_positive() {
             return;
         }
@@ -490,19 +487,32 @@ impl Camera {
     }
 }
 
-// The panel covers its whole column: its height follows each new card, and
-// egui moves the top edge one frame after the selection changes.
-fn uncovered(view: Rect, panel: Rect) -> Rect {
+// The panel covers its whole column, because the task menu moves its top edge
+// one frame after the card changes. Only when neither side has room for a hex
+// does the strip above or below the panel count. If no strip has room, the hex
+// can be anywhere in the view.
+fn uncovered(view: Rect, panel: Rect, hex_width: f32) -> Rect {
     if !view.intersects(panel) {
         return view;
     }
     let left = Rect::from_min_max(view.min, egui::pos2(panel.left(), view.bottom()));
     let right = Rect::from_min_max(egui::pos2(panel.right(), view.top()), view.max);
-    if left.width() >= right.width() {
+    let above = Rect::from_min_max(view.min, egui::pos2(view.right(), panel.top()));
+    let below = Rect::from_min_max(egui::pos2(view.left(), panel.bottom()), view.max);
+    let side = if left.width() >= right.width() {
         left
     } else {
         right
-    }
+    };
+    let row = if above.height() >= below.height() {
+        above
+    } else {
+        below
+    };
+    [side, row]
+        .into_iter()
+        .find(|strip| strip.width().min(strip.height()) >= hex_width)
+        .unwrap_or(view)
 }
 
 fn reserve_frontier(world: &World, cell: HexCell) -> impl Iterator<Item = usize> + '_ {

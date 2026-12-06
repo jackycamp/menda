@@ -72,17 +72,40 @@ fn reveal_keeps_the_hex_clear_of_the_panel() {
 fn uncovered_is_the_wider_side_beside_the_panel_column() {
     let left_part = Rect::from_min_max(Pos2::ZERO, Pos2::new(600.0, 500.0));
     let tall = Rect::from_min_max(Pos2::new(600.0, 100.0), Pos2::new(780.0, 480.0));
-    assert_eq!(uncovered(VIEW, tall), left_part);
+    assert_eq!(uncovered(VIEW, tall, 120.0), left_part);
     let short = Rect::from_min_max(Pos2::new(600.0, 420.0), Pos2::new(780.0, 480.0));
     assert_eq!(
-        uncovered(VIEW, short),
+        uncovered(VIEW, short, 120.0),
         left_part,
         "the column above counts too"
     );
     let top_left = Rect::from_min_max(Pos2::new(-20.0, -20.0), Pos2::new(300.0, 100.0));
     assert_eq!(
-        uncovered(VIEW, top_left),
+        uncovered(VIEW, top_left, 120.0),
         Rect::from_min_max(Pos2::new(300.0, 0.0), VIEW.max)
+    );
+}
+
+#[test]
+fn a_panel_with_no_room_beside_it_leaves_the_strip_above_or_below() {
+    let view = Rect::from_min_max(Pos2::ZERO, Pos2::new(360.0, 300.0));
+    let low = Rect::from_min_max(Pos2::new(0.0, 183.0), Pos2::new(352.0, 282.0));
+    let above = Rect::from_min_max(Pos2::ZERO, Pos2::new(360.0, 183.0));
+    assert_eq!(uncovered(view, low, 120.0), above);
+    let high = Rect::from_min_max(Pos2::new(50.0, 10.0), Pos2::new(402.0, 100.0));
+    assert_eq!(
+        uncovered(view, high, 120.0),
+        Rect::from_min_max(Pos2::new(0.0, 100.0), view.max)
+    );
+    let tall = Rect::from_min_max(Pos2::new(0.0, 8.0), Pos2::new(352.0, 292.0));
+    assert_eq!(uncovered(view, tall, 120.0), view, "no strip has room");
+
+    let mut camera = camera_over(view);
+    camera.reveal((0, 0), Some(low));
+    let margin = 0.25 * above.height();
+    assert_near(
+        camera.center_of(view, (0, 0)),
+        Pos2::new(180.0, above.bottom() - margin),
     );
 }
 
