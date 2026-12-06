@@ -10,7 +10,10 @@ use crate::db::rows::MAX_LISTED_BYTES;
 use crate::db::task::todos;
 use crate::ipc::{Cursor, EVENT_BATCH, Event, EventPayload, Fault, MAX_RESPONSE, ResponseBody};
 
-const _: () = assert!(MAX_LISTED_BYTES == MAX_RESPONSE / 2);
+const _: () = assert!(
+    MAX_LISTED_BYTES == MAX_RESPONSE / 2,
+    "the db list limit must stay half of ipc::MAX_RESPONSE"
+);
 
 pub(super) fn cursor(scope: &Scope<'_>) -> Result<Cursor, Fault> {
     Ok(Cursor {

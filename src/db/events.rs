@@ -1,4 +1,4 @@
-//! Change log rows and cursors.
+//! Change log rows, cursors, request receipts.
 
 use std::ops::ControlFlow;
 
@@ -55,7 +55,6 @@ pub(crate) struct Entry {
     pub(crate) payload: String,
 }
 
-// Rows arrive in sequence order.
 pub(crate) fn replay<E: From<Error>>(
     connection: &Connection,
     after: i64,
@@ -63,7 +62,8 @@ pub(crate) fn replay<E: From<Error>>(
     mut visit: impl FnMut(Entry) -> Result<ControlFlow<()>, E>,
 ) -> Result<(), E> {
     let mut statement = connection.prepare("SELECT sequence,id,workstream_id,event_type,timestamp,payload FROM events WHERE sequence>?1 ORDER BY sequence LIMIT ?2").map_err(Error::from)?;
-    let entries = statement.query_map(params![after, limit as i64], |row| {
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let entries = statement.query_map(params![after, limit], |row| {
         Ok(Entry {
             sequence: row.get(0)?,
             id: row.get(1)?,

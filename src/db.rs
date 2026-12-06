@@ -228,6 +228,7 @@ impl<'a> Scope<'a> {
 
     // The files return to their place if the transaction does not commit.
     pub(crate) fn set_aside(&mut self, artifacts: PathBuf, id: &str) -> Result<(), Error> {
+        debug_assert!(self.purged.is_none(), "one purge per transaction");
         self.purged = Tombstone::new(artifacts, id)?;
         Ok(())
     }
@@ -278,7 +279,7 @@ impl Database {
         Ok((Self { sender }, worker))
     }
 
-    // A job is not Sync, so anyhow cannot keep a rejected one. The message stays "channel closed".
+    // A job is not Sync, so anyhow cannot keep a rejected one.
     async fn send(&self, job: Job) -> Result<(), mpsc::error::SendError<()>> {
         self.sender
             .send(job)
