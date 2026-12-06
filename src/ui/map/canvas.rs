@@ -53,33 +53,28 @@ enum Mark {
     Hover,
 }
 
-struct Marks {
-    selected: Option<HexCell>,
-    cursor: Option<HexCell>,
-    hover: Option<HexCell>,
-}
+// Highest rank first: a hex with two marks shows the first one.
+struct Marks([(Option<HexCell>, Mark); 3]);
 
 impl Marks {
-    fn of(&self, cell: HexCell) -> Option<Mark> {
-        if self.selected == Some(cell) {
-            Some(Mark::Selected)
-        } else if self.cursor == Some(cell) {
-            Some(Mark::Cursor)
-        } else if self.hover == Some(cell) {
-            Some(Mark::Hover)
-        } else {
-            None
-        }
+    fn new(selected: Option<HexCell>, cursor: Option<HexCell>, hover: Option<HexCell>) -> Self {
+        Self([
+            (selected, Mark::Selected),
+            (cursor, Mark::Cursor),
+            (hover, Mark::Hover),
+        ])
     }
 
+    fn of(&self, cell: HexCell) -> Option<Mark> {
+        self.0
+            .iter()
+            .find(|&&(marked, _)| marked == Some(cell))
+            .map(|&(_, mark)| mark)
+    }
+
+    // Lowest rank first, so the selection is painted on top.
     fn cells(&self) -> impl Iterator<Item = (HexCell, Mark)> + '_ {
-        [
-            (self.hover, Mark::Hover),
-            (self.cursor, Mark::Cursor),
-            (self.selected, Mark::Selected),
-        ]
-        .into_iter()
-        .filter_map(|(cell, mark)| {
+        self.0.iter().rev().filter_map(|&(cell, mark)| {
             cell.filter(|&cell| self.of(cell) == Some(mark))
                 .map(|cell| (cell, mark))
         })
@@ -296,11 +291,7 @@ impl Camera {
         } else {
             None
         };
-        let marks = Marks {
-            selected,
-            cursor,
-            hover,
-        };
+        let marks = Marks::new(selected, cursor, hover);
         self.paint_reserves(&painter, view.rect, world, &marks);
         for (cell, mark) in marks.cells() {
             if !world.tiles.contains_key(&cell) && !world.reserves.contains_key(&cell) {

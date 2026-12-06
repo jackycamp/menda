@@ -233,6 +233,12 @@ impl World {
         }
     }
 
+    pub(super) fn task_cell(&self, index: usize) -> Option<HexCell> {
+        self.tiles
+            .iter()
+            .find_map(|(&cell, tile)| (tile.task == Some(index)).then_some(cell))
+    }
+
     fn refresh_reserves(&mut self) {
         self.reserves = self
             .tiles

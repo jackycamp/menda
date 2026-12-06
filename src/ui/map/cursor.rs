@@ -5,9 +5,15 @@ use super::scene::World;
 use crate::core::geom::HexCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Cursor {
-    pub(crate) cell: HexCell,
-    pub(crate) shown: bool,
+pub(super) struct Cursor {
+    pub(super) cell: HexCell,
+    pub(super) shown: bool,
+}
+
+impl Cursor {
+    pub(super) fn shown_cell(self) -> Option<HexCell> {
+        self.shown.then_some(self.cell)
+    }
 }
 
 // A side neighbor is half a row up or down. Even columns step down and odd
@@ -32,10 +38,7 @@ pub(super) fn task_step(world: &World, from: HexCell, step: TaskStep) -> Option<
         (Some(index), TaskStep::Newer) => (index + 1).min(newest),
         (None, _) => newest,
     };
-    world
-        .tiles
-        .iter()
-        .find_map(|(&cell, tile)| (tile.task == Some(index)).then_some(cell))
+    world.task_cell(index)
 }
 
 #[cfg(test)]

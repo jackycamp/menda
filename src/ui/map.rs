@@ -29,7 +29,7 @@ const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 pub struct Map {
     pub(super) world: World,
     pub(super) selected: Option<HexCell>,
-    pub(super) cursor: Cursor,
+    cursor: Cursor,
     camera: Camera,
 }
 
@@ -77,7 +77,7 @@ impl Map {
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show(ctx, |ui| {
-                let cursor = self.cursor.shown.then_some(self.cursor.cell);
+                let cursor = self.cursor.shown_cell();
                 self.camera
                     .show(ui, &self.world, self.selected, cursor, animation_time)
             })
@@ -133,7 +133,7 @@ impl Map {
                 self.reveal(self.cursor.cell, panel);
             }
             MapAction::Zoom(zoom) => {
-                let focus = (self.cursor.shown && on_screen).then_some(self.cursor.cell);
+                let focus = self.cursor.shown_cell().filter(|_| on_screen);
                 self.camera.zoom_step(zoom, focus);
             }
             MapAction::Step(step) => {
@@ -174,6 +174,11 @@ impl Map {
                 anchor: tile.is_some(),
             },
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn shown_cursor(&self) -> Option<HexCell> {
+        self.cursor.shown_cell()
     }
 
     pub(super) fn selected_task_id(&self) -> Option<&str> {

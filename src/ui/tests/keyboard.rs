@@ -8,7 +8,7 @@ use super::support::{
     task_menu_rect, text_position,
 };
 use crate::ui::map::forms::Draft;
-use crate::ui::map::{CURSOR, GOLD, HexCell};
+use crate::ui::map::{CURSOR, GOLD};
 use crate::ui::{App, install_icon_font};
 
 // 1.5 hexes at the default zoom, where a hex has a 60 point radius.
@@ -61,10 +61,6 @@ fn with_a_tall_neighbor_card(app: &mut App) {
         "Check that the map keeps the selected hex clear of the task menu. ".repeat(18);
 }
 
-fn shown_cursor(app: &App) -> Option<HexCell> {
-    app.map.cursor.shown.then_some(app.map.cursor.cell)
-}
-
 #[test]
 fn the_first_key_shows_the_cursor_and_later_keys_move_it() {
     let (_directory, ctx, mut app) = fixture();
@@ -76,7 +72,7 @@ fn the_first_key_shows_the_cursor_and_later_keys_move_it() {
 
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
     assert_eq!(
-        shown_cursor(&app),
+        app.map.shown_cursor(),
         Some((0, 0)),
         "the first key only shows the cursor"
     );
@@ -103,7 +99,7 @@ fn the_first_key_shows_the_cursor_and_later_keys_move_it() {
     ];
     for (key, cell) in moves {
         press(&ctx, &mut app, key, Modifiers::NONE);
-        assert_eq!(shown_cursor(&app), Some(cell), "after {key:?}");
+        assert_eq!(app.map.shown_cursor(), Some(cell), "after {key:?}");
     }
     assert_eq!(
         app.map.selected, None,
@@ -113,7 +109,7 @@ fn the_first_key_shows_the_cursor_and_later_keys_move_it() {
     press(&ctx, &mut app, Key::L, Modifiers::SHIFT);
     press(&ctx, &mut app, Key::L, Modifiers::COMMAND);
     assert_eq!(
-        shown_cursor(&app),
+        app.map.shown_cursor(),
         Some((1, 0)),
         "modified letters do not move"
     );
@@ -128,7 +124,7 @@ fn enter_opens_the_cursor_hex_and_the_selection_follows_the_keys() {
         app.map.selected, None,
         "the first Enter only shows the cursor"
     );
-    assert_eq!(shown_cursor(&app), Some((0, 0)));
+    assert_eq!(app.map.shown_cursor(), Some((0, 0)));
 
     press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
     assert_eq!(app.map.selected, Some((0, 0)));
@@ -146,9 +142,13 @@ fn enter_opens_the_cursor_hex_and_the_selection_follows_the_keys() {
 
     escape(&ctx, &mut app, Modifiers::NONE);
     assert_eq!(app.map.selected, None);
-    assert_eq!(shown_cursor(&app), Some((1, 0)), "closing keeps the cursor");
+    assert_eq!(
+        app.map.shown_cursor(),
+        Some((1, 0)),
+        "closing keeps the cursor"
+    );
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
-    assert_eq!(shown_cursor(&app), Some((2, -1)));
+    assert_eq!(app.map.shown_cursor(), Some((2, -1)));
     assert_eq!(app.map.selected, None, "a closed panel stays closed");
 }
 
@@ -188,7 +188,7 @@ fn zoom_keys_change_the_readout_and_keep_the_cursor_in_place() {
     for key in [Key::L, Key::L, Key::K] {
         press(&ctx, &mut app, key, Modifiers::NONE);
     }
-    assert_eq!(shown_cursor(&app), Some((1, -1)));
+    assert_eq!(app.map.shown_cursor(), Some((1, -1)));
     let before = text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task").x;
     press(&ctx, &mut app, Key::Plus, Modifiers::NONE);
     let after = frame(&ctx, &mut app, Vec::new());
@@ -217,7 +217,7 @@ fn brackets_step_through_tasks_in_creation_order() {
     ];
     for (key, cell) in steps {
         press(&ctx, &mut app, key, Modifiers::NONE);
-        assert_eq!(shown_cursor(&app), Some(cell), "after {key:?}");
+        assert_eq!(app.map.shown_cursor(), Some(cell), "after {key:?}");
     }
     assert_eq!(app.map.selected, None, "a closed panel stays closed");
 
@@ -259,7 +259,7 @@ fn a_click_moves_the_cursor_to_the_clicked_hex() {
     escape(&ctx, &mut app, Modifiers::NONE);
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
     assert_eq!(
-        shown_cursor(&app),
+        app.map.shown_cursor(),
         Some((1, -1)),
         "the first key shows the cursor at the clicked hex"
     );
@@ -270,7 +270,7 @@ fn after_a_drag_the_first_key_brings_the_cursor_to_the_view() {
     let (_directory, ctx, mut app) = fixture();
     frame(&ctx, &mut app, Vec::new());
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
-    assert_eq!(shown_cursor(&app), Some((0, 0)));
+    assert_eq!(app.map.shown_cursor(), Some((0, 0)));
 
     // Eight columns at 90 points each put (8, -4) in the middle and (0, 0) out of sight.
     drag(
@@ -281,12 +281,12 @@ fn after_a_drag_the_first_key_brings_the_cursor_to_the_view() {
     );
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
     assert_eq!(
-        shown_cursor(&app),
+        app.map.shown_cursor(),
         Some((8, -4)),
         "the cursor comes to the view"
     );
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
-    assert_eq!(shown_cursor(&app), Some((9, -4)));
+    assert_eq!(app.map.shown_cursor(), Some((9, -4)));
     assert_eq!(app.map.selected, None);
 }
 
@@ -388,7 +388,7 @@ fn a_closed_menu_does_not_push_the_cursor_away() {
     escape(&ctx, &mut app, Modifiers::NONE);
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
     press(&ctx, &mut app, Key::K, Modifiers::NONE);
-    assert_eq!(shown_cursor(&app), Some((4, -3)));
+    assert_eq!(app.map.shown_cursor(), Some((4, -3)));
     let output = frame(&ctx, &mut app, Vec::new());
     let cursor = outline(&output, CURSOR).expect("the cursor is painted");
     assert!(
@@ -446,7 +446,7 @@ fn a_focused_widget_keeps_the_map_keys_until_escape() {
     assert_eq!(app.map.selected, None);
     press(&ctx, &mut app, Key::J, Modifiers::NONE);
     assert_eq!(
-        shown_cursor(&app),
+        app.map.shown_cursor(),
         Some((4, -2)),
         "the map has the keys again"
     );
@@ -459,5 +459,5 @@ fn tab_does_not_take_the_map_keys() {
     press(&ctx, &mut app, Key::Tab, Modifiers::NONE);
     assert!(!ctx.wants_keyboard_input(), "Tab found nothing to focus");
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
-    assert_eq!(shown_cursor(&app), Some((0, 0)));
+    assert_eq!(app.map.shown_cursor(), Some((0, 0)));
 }
