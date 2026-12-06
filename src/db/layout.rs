@@ -1,4 +1,4 @@
-//! Placement rows (search itself lives in core/geom.rs).
+//! Placement rows and the placement search.
 
 use std::collections::{HashMap, HashSet};
 

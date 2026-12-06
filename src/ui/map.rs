@@ -1,4 +1,4 @@
-//! The main map: Map, pan, zoom, hex cell -> screen point.
+//! The main map: Map, selection, hex cell -> screen point.
 
 mod canvas;
 pub(super) mod forms;

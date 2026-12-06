@@ -1,4 +1,5 @@
-//! Store: owns the SQLite connection and answers one ipc request in one transaction.
+//! Store: opens the SQLite file, owns the connection, and answers each ipc request in one
+//! transaction.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

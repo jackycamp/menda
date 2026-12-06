@@ -1,4 +1,4 @@
-//! Painting.
+//! Camera (pan, zoom) and painting.
 
 use std::time::Duration;
 

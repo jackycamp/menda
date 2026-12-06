@@ -1,4 +1,4 @@
-//! HexCell, territories, placement search (no SQL).
+//! HexCell, territories, placements.
 
 use serde::{Deserialize, Serialize};
 

@@ -1,4 +1,4 @@
-//! Database: opens the file, owns the worker thread, one transaction per call.
+//! Database: owns the worker thread and sends each call to the store.
 
 mod events;
 mod layout;
