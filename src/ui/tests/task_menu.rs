@@ -111,7 +111,7 @@ fn task_card_starts_on_overview_and_shows_each_section_in_its_tab() {
     assert!(find_text(&overview, "Delete").is_none());
 
     for (tab, shown, hidden) in [
-        (MONITORING, "No sessions or plan yet.", "Delete"),
+        (MONITORING, "No plan yet.", "Delete"),
         (OUTPUTS, "No outputs yet.", "Delete"),
         (SETTINGS, "Delete", "No outputs yet."),
         (OVERVIEW, "Waiting for saved task data.", "Delete"),

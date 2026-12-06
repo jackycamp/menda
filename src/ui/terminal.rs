@@ -1,5 +1,6 @@
-//! Terminal panel: one terminal per task slot, show/hide/close; find a program on PATH.
+//! Terminal panel: a task's agent terminal and editors, show/hide/close; find a program on PATH.
 
+mod agent;
 mod input;
 mod launch;
 mod open_file;
@@ -16,38 +17,40 @@ use std::sync::mpsc;
 use anyhow::Result;
 use eframe::egui::{self, Align2, Color32, Context, Key, Modifiers, RichText, Ui, Vec2, vec2};
 
+use self::agent::{AgentAction, Launch, Notice};
 use self::launch::InteractiveSession;
 use self::pty::Terminal;
 use self::reporting::{ReportDrain, ReportTicket};
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
+use crate::core::exec::SessionStatus;
 use crate::ui::{PANEL_GAP, panel_frame};
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Target {
-    Resume(String),
-    Manual(Provider),
+    Agent,
     File(i64),
 }
 
-impl Target {
-    fn open_label(&self, provider: Option<Provider>) -> &'static str {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Request {
+    Agent(Launch),
+    File(i64),
+}
+
+impl Request {
+    fn target(&self) -> Target {
         match self {
-            Self::Resume(_) if provider == Some(Provider::Claude) => "Claude Code · session open",
-            Self::Resume(_) => "Codex · session open",
-            Self::Manual(Provider::Codex) => "Codex · manual session open",
-            Self::Manual(Provider::Claude) => "Claude Code · manual session open",
-            Self::File(_) => "Neovim · editor open",
+            Self::Agent(_) => Target::Agent,
+            Self::File(output) => Target::File(*output),
         }
     }
 
     fn preparing_label(&self) -> &'static str {
         match self {
-            Self::Resume(_) => "Resuming session…",
-            Self::Manual(Provider::Codex) => "Opening Codex…",
-            Self::Manual(Provider::Claude) => "Opening Claude Code…",
+            Self::Agent(launch) => launch.preparing_label(),
             Self::File(_) => "Opening Neovim…",
         }
     }
@@ -59,10 +62,14 @@ impl Target {
         reports: ReportTicket,
     ) -> Result<PreparedTerminal> {
         match self {
-            Self::Resume(session) => InteractiveSession::resume(task, session, app_data, reports)
-                .map(PreparedTerminal::tracked),
-            Self::Manual(provider) => InteractiveSession::start(task, provider, app_data, reports)
-                .map(PreparedTerminal::tracked),
+            Self::Agent(Launch::Resume(execution_id)) => {
+                InteractiveSession::resume(task, execution_id, app_data, reports)
+                    .map(PreparedTerminal::tracked)
+            }
+            Self::Agent(Launch::Start(provider)) => {
+                InteractiveSession::start(task, provider, app_data, reports)
+                    .map(PreparedTerminal::tracked)
+            }
             Self::File(output) => {
                 open_file::prepare(task, output, &app_data).map(|command| PreparedTerminal {
                     command,
@@ -85,9 +92,18 @@ impl PreparedTerminal {
             session: Some(session),
         }
     }
+
+    fn start(self, ctx: &Context) -> Result<(Terminal, Option<Provider>)> {
+        let Self { command, session } = self;
+        let provider = session.as_ref().map(|session| session.provider);
+        let terminal =
+            Terminal::start_tracked(ctx, command.program, command.args, &command.cwd, session)?;
+        Ok((terminal, provider))
+    }
 }
 
 struct Pending {
+    request: Request,
     title: String,
     result: mpsc::Receiver<Result<PreparedTerminal>>,
 }
@@ -99,11 +115,13 @@ struct Session {
 }
 
 impl Session {
-    fn status(&self, target: &Target) -> String {
+    fn status(&self) -> String {
         if self.terminal.ended() {
             self.terminal.exit_message()
+        } else if let Some(provider) = self.provider {
+            format!("{} · session open", agent::name(provider))
         } else {
-            target.open_label(self.provider).into()
+            "Neovim · editor open".into()
         }
     }
 }
@@ -118,6 +136,15 @@ enum Slot {
 struct SlotKey {
     task: String,
     target: Target,
+}
+
+impl SlotKey {
+    fn agent(task: &str) -> Self {
+        Self {
+            task: task.to_owned(),
+            target: Target::Agent,
+        }
+    }
 }
 
 pub(super) struct Sessions {
@@ -160,50 +187,43 @@ impl Sessions {
         }
         self.slots.retain(|key, _| keep_saved(&key.task));
 
-        let mut show = None;
+        let mut ready = Vec::new();
         for (key, slot) in &mut self.slots {
-            let (pending, result) = match slot {
-                Slot::Open(session) => {
-                    session.terminal.update();
-                    continue;
-                }
+            match slot {
+                Slot::Open(session) => session.terminal.update(),
                 Slot::Opening(pending) => match pending.result.try_recv() {
-                    Ok(result) => (pending, result),
-                    Err(mpsc::TryRecvError::Empty) => continue,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        (pending, Err(anyhow::anyhow!("agent launch worker exited")))
-                    }
+                    Ok(result) => ready.push((key.clone(), result)),
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => ready.push((
+                        key.clone(),
+                        Err(anyhow::anyhow!("agent launch worker exited")),
+                    )),
                 },
-                Slot::Failed { .. } => continue,
+                Slot::Failed { .. } => {}
+            }
+        }
+        let mut show = None;
+        for (key, result) in ready {
+            let Some(Slot::Opening(Pending { title, .. })) = self.slots.remove(&key) else {
+                continue;
             };
-            match result.and_then(|PreparedTerminal { command, session }| {
-                let provider = session.as_ref().map(|s| s.provider);
-                let terminal = Terminal::start_tracked(
-                    ctx,
-                    command.program,
-                    command.args,
-                    &command.cwd,
-                    session,
-                )?;
-                Ok((terminal, provider))
-            }) {
+            let slot = match result.and_then(|prepared| prepared.start(ctx)) {
                 Ok((terminal, provider)) => {
-                    *slot = Slot::Open(Session {
-                        provider,
-                        title: std::mem::take(&mut pending.title),
-                        terminal,
-                    });
                     if self.shown.is_none() && selected == Some(key.task.as_str()) {
                         show = Some(key.clone());
                     }
+                    Slot::Open(Session {
+                        provider,
+                        title,
+                        terminal,
+                    })
                 }
-                Err(error) => {
-                    *slot = Slot::Failed {
-                        title: std::mem::take(&mut pending.title),
-                        message: format!("{error:#}"),
-                    }
-                }
-            }
+                Err(error) => Slot::Failed {
+                    title,
+                    message: format!("{error:#}"),
+                },
+            };
+            self.slots.insert(key, slot);
         }
         if let Some(key) = show {
             self.show(ctx, key);
@@ -232,145 +252,58 @@ impl Sessions {
         dismiss
     }
 
-    pub(super) fn manual_buttons(
+    pub(super) fn agent_controls(
         &mut self,
         ui: &mut Ui,
-        task: &str,
+        task: (&str, &str),
+        session: Option<&SessionStatus>,
         app_data: &AppData,
-        title: &str,
     ) {
-        let choices = [
-            (Provider::Codex, "Open Codex", "Codex"),
-            (Provider::Claude, "Open Claude Code", "Claude Code"),
-        ];
-        let mut error = [None, None];
-        let mut launch = None;
-        ui.horizontal_wrapped(|ui| {
-            for (index, (provider, button, name)) in choices.into_iter().enumerate() {
-                let key = SlotKey {
-                    task: task.to_owned(),
-                    target: Target::Manual(provider),
-                };
-                let slot = self.slots.get(&key);
-                let opening = matches!(slot, Some(Slot::Opening(_)));
-                if let Some(Slot::Failed { message, .. }) = slot {
-                    error[index] = Some(message);
+        let action = self.agent_action(task.0, session);
+        let mut choice = None;
+        let clicked = match action.label() {
+            None => {
+                match &action {
+                    AgentAction::Open(Some(Notice::Unresumable)) => {
+                        ui.colored_label(ui.visuals().warn_fg_color, agent::UNRESUMABLE);
+                    }
+                    AgentAction::Open(Some(Notice::Failed(message))) => {
+                        ui.colored_label(Color32::LIGHT_RED, message);
+                    }
+                    _ => {}
                 }
-                let label = if opening {
-                    key.target.preparing_label()
-                } else {
-                    button
-                };
-                if ui
-                    .add_enabled(!opening, egui::Button::new(label))
-                    .on_hover_text("Open a standalone session or show its existing terminal")
+                ui.horizontal_wrapped(|ui| {
+                    for provider in agent::PROVIDERS {
+                        let hover = format!("Start a new {} session.", agent::name(provider));
+                        if ui
+                            .button(agent::open_label(provider))
+                            .on_hover_text(hover)
+                            .clicked()
+                        {
+                            choice = Some(provider);
+                        }
+                    }
+                });
+                false
+            }
+            Some(label) if matches!(action, AgentAction::Opening(_)) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(label);
+                });
+                false
+            }
+            Some(label) => {
+                let hover = action.hover().unwrap_or_default();
+                ui.add_enabled(action.enabled(), egui::Button::new(label))
+                    .on_hover_text(&hover)
+                    .on_disabled_hover_text(hover)
                     .clicked()
-                {
-                    launch = Some((key, name));
-                }
             }
-        });
-        for (message, (_, _, name)) in error.into_iter().zip(choices) {
-            if let Some(message) = message {
-                ui.colored_label(Color32::LIGHT_RED, format!("{name}: {message}"));
-            }
-        }
-        if let Some((key, name)) = launch {
-            self.open(ui.ctx(), key, format!("{title} · {name}"), app_data);
-        }
-    }
-
-    pub(super) fn resume_button(
-        &mut self,
-        ui: &mut Ui,
-        task: &str,
-        session: &str,
-        app_data: &AppData,
-        title: &str,
-        label: &str,
-    ) {
-        let key = SlotKey {
-            task: task.to_owned(),
-            target: Target::Resume(session.to_owned()),
         };
-        match self.slots.get(&key) {
-            Some(Slot::Opening(_)) => {
-                ui.spinner();
-                ui.label(key.target.preparing_label());
-                return;
-            }
-            Some(Slot::Open(session)) => {
-                let ended = session.terminal.ended();
-                if ui.button("Show terminal").clicked() {
-                    self.show(ui.ctx(), key);
-                    return;
-                }
-                if !ended {
-                    return;
-                }
-            }
-            Some(Slot::Failed { message, .. }) => {
-                ui.colored_label(Color32::LIGHT_RED, message);
-            }
-            None => {}
+        if clicked || choice.is_some() {
+            self.perform(ui.ctx(), task, &action, choice, app_data);
         }
-        if ui.button(label).clicked() {
-            self.start(ui.ctx(), key, title.to_owned(), app_data.clone());
-        }
-    }
-
-    // Each resumed terminal outlives the closed session that it resumed.
-    pub(super) fn earlier_buttons(&mut self, ui: &mut Ui, task: &str) -> bool {
-        let mut live: Vec<_> = self
-            .slots
-            .iter()
-            .filter_map(|(key, slot)| {
-                let Target::Resume(session) = &key.target else {
-                    return None;
-                };
-                (key.task == task && matches!(slot, Slot::Open(open) if !open.terminal.ended()))
-                    .then_some((session, key))
-            })
-            .collect();
-        if live.is_empty() {
-            return false;
-        }
-        live.sort_unstable_by_key(|(session, _)| *session);
-        let mut show = None;
-        let mut close = None;
-        egui::CollapsingHeader::new("Earlier terminals")
-            .id_salt(task)
-            .default_open(true)
-            .show(ui, |ui| {
-                for (session, key) in live {
-                    ui.push_id(session, |ui| {
-                        let short_id: String = session.chars().take(8).collect();
-                        ui.label(format!("Session {short_id}"));
-                        ui.horizontal(|ui| {
-                            if ui
-                                .button("Show earlier terminal")
-                                .on_hover_text(session)
-                                .clicked()
-                            {
-                                show = Some(key.clone());
-                            }
-                            if ui
-                                .button("Close earlier terminal")
-                                .on_hover_text(session)
-                                .clicked()
-                            {
-                                close = Some(key.clone());
-                            }
-                        });
-                    });
-                }
-            });
-        if let Some(key) = show {
-            self.show(ui.ctx(), key);
-        } else if let Some(key) = close {
-            self.slots.remove(&key);
-        }
-        true
     }
 
     pub(super) fn open_file(
@@ -385,14 +318,10 @@ impl Sessions {
             task: task.to_owned(),
             target: Target::File(output),
         };
-        self.open(ctx, key, title, app_data);
-    }
-
-    fn open(&mut self, ctx: &Context, key: SlotKey, title: String, app_data: &AppData) {
         match self.slots.get(&key) {
             Some(Slot::Open(session)) if !session.terminal.ended() => self.show(ctx, key),
             Some(Slot::Opening(_)) => {}
-            _ => self.start(ctx, key, title, app_data.clone()),
+            _ => self.start(ctx, task, Request::File(output), title, app_data.clone()),
         }
     }
 
@@ -422,7 +351,7 @@ impl Sessions {
                         match slot {
                             Slot::Opening(pending) => {
                                 ui.label(&pending.title);
-                                ui.label(key.target.preparing_label());
+                                ui.label(pending.request.preparing_label());
                             }
                             Slot::Open(session) => {
                                 ui.label(&session.title);
@@ -475,7 +404,7 @@ impl Sessions {
             .inner;
         let close = ui
             .horizontal(|ui| {
-                ui.label(RichText::new(session.status(&key.target)).color(MUTED));
+                ui.label(RichText::new(session.status()).color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.small_button("Close terminal").clicked()
                 })
@@ -514,21 +443,36 @@ impl Sessions {
         ctx.request_repaint();
     }
 
-    fn start(&mut self, ctx: &Context, key: SlotKey, title: String, app_data: AppData) {
+    fn start(
+        &mut self,
+        ctx: &Context,
+        task: &str,
+        request: Request,
+        title: String,
+        app_data: AppData,
+    ) {
         let Some(reports) = self.reports.as_ref().map(ReportDrain::ticket) else {
             return;
         };
-        let lookup = key.clone();
+        let key = SlotKey {
+            task: task.to_owned(),
+            target: request.target(),
+        };
+        let (job, task) = (request.clone(), task.to_owned());
         let (send, result) = mpsc::channel();
         let ctx = ctx.clone();
         let spawn = std::thread::Builder::new()
             .name("menda-terminal-lookup".into())
             .spawn(move || {
-                let _ = send.send(lookup.target.prepare(lookup.task, app_data, reports));
+                let _ = send.send(job.prepare(task, app_data, reports));
                 ctx.request_repaint();
             });
         let slot = match spawn {
-            Ok(_) => Slot::Opening(Pending { title, result }),
+            Ok(_) => Slot::Opening(Pending {
+                request,
+                title,
+                result,
+            }),
             Err(error) => Slot::Failed {
                 title,
                 message: error.to_string(),
@@ -538,22 +482,8 @@ impl Sessions {
     }
 
     #[cfg(test)]
-    pub(super) fn manual_text(&self, task: &str, provider: Provider) -> Option<String> {
-        self.terminal_text(task, Target::Manual(provider))
-    }
-
-    #[cfg(test)]
-    pub(super) fn test_text(&self, task: &str, session: &str) -> Option<String> {
-        self.terminal_text(task, Target::Resume(session.to_owned()))
-    }
-
-    #[cfg(test)]
-    fn terminal_text(&self, task: &str, target: Target) -> Option<String> {
-        let key = SlotKey {
-            task: task.to_owned(),
-            target,
-        };
-        match self.slots.get(&key) {
+    pub(super) fn agent_text(&self, task: &str) -> Option<String> {
+        match self.slots.get(&SlotKey::agent(task)) {
             Some(Slot::Open(session)) => Some(session.terminal.test_text()),
             _ => None,
         }
