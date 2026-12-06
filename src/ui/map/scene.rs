@@ -72,8 +72,7 @@ pub struct SceneTask {
 
 pub(crate) struct World {
     pub(crate) projects: Vec<Territory>,
-    // Oldest first: saved tasks load in creation order and new tasks are
-    // appended. The `[` and `]` map keys step through tasks in this order.
+    // Tasks in this vec are sorted by creation order, oldest first.
     pub(crate) tasks: Vec<MapTask>,
     pub(crate) tiles: HashMap<HexCell, Tile>,
     pub(crate) reserves: HashMap<HexCell, usize>,

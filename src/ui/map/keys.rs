@@ -31,65 +31,64 @@ pub(super) enum MapAction {
 }
 
 #[derive(Clone, Copy)]
-enum Chord {
-    Plain,
-    Symbol,
+enum AllowedModifiers {
+    None,
+    ShiftOrAlt,
 }
 
-impl Chord {
+impl AllowedModifiers {
     fn accepts(self, modifiers: Modifiers) -> bool {
         match self {
-            Self::Plain => modifiers.matches_exact(Modifiers::NONE),
-            // Some keyboard layouts need Shift or Alt to type a symbol.
-            Self::Symbol => modifiers.matches_logically(Modifiers::NONE),
+            Self::None => modifiers.matches_exact(Modifiers::NONE),
+            Self::ShiftOrAlt => modifiers.matches_logically(Modifiers::NONE),
         }
     }
 }
 
 struct Binding {
     key: Key,
-    chord: Chord,
+    allowed: AllowedModifiers,
     action: MapAction,
 }
 
-const fn plain(key: Key, action: MapAction) -> Binding {
+const fn no_modifiers(key: Key, action: MapAction) -> Binding {
     Binding {
         key,
-        chord: Chord::Plain,
+        allowed: AllowedModifiers::None,
         action,
     }
 }
 
-const fn symbol(key: Key, action: MapAction) -> Binding {
+const fn shift_or_alt(key: Key, action: MapAction) -> Binding {
     Binding {
         key,
-        chord: Chord::Symbol,
+        allowed: AllowedModifiers::ShiftOrAlt,
         action,
     }
 }
 
 // Escape is not bound: the host closes the panel or the terminal with it.
 const BINDINGS: [Binding; 14] = [
-    plain(Key::H, MapAction::Move(Direction::Left)),
-    plain(Key::J, MapAction::Move(Direction::Down)),
-    plain(Key::K, MapAction::Move(Direction::Up)),
-    plain(Key::L, MapAction::Move(Direction::Right)),
-    plain(Key::ArrowLeft, MapAction::Move(Direction::Left)),
-    plain(Key::ArrowDown, MapAction::Move(Direction::Down)),
-    plain(Key::ArrowUp, MapAction::Move(Direction::Up)),
-    plain(Key::ArrowRight, MapAction::Move(Direction::Right)),
-    plain(Key::Enter, MapAction::Open),
-    symbol(Key::Plus, MapAction::Zoom(Zoom::In)),
-    symbol(Key::Equals, MapAction::Zoom(Zoom::In)),
-    symbol(Key::Minus, MapAction::Zoom(Zoom::Out)),
-    symbol(Key::OpenBracket, MapAction::Step(TaskStep::Older)),
-    symbol(Key::CloseBracket, MapAction::Step(TaskStep::Newer)),
+    no_modifiers(Key::H, MapAction::Move(Direction::Left)),
+    no_modifiers(Key::J, MapAction::Move(Direction::Down)),
+    no_modifiers(Key::K, MapAction::Move(Direction::Up)),
+    no_modifiers(Key::L, MapAction::Move(Direction::Right)),
+    no_modifiers(Key::ArrowLeft, MapAction::Move(Direction::Left)),
+    no_modifiers(Key::ArrowDown, MapAction::Move(Direction::Down)),
+    no_modifiers(Key::ArrowUp, MapAction::Move(Direction::Up)),
+    no_modifiers(Key::ArrowRight, MapAction::Move(Direction::Right)),
+    no_modifiers(Key::Enter, MapAction::Open),
+    shift_or_alt(Key::Plus, MapAction::Zoom(Zoom::In)),
+    shift_or_alt(Key::Equals, MapAction::Zoom(Zoom::In)),
+    shift_or_alt(Key::Minus, MapAction::Zoom(Zoom::Out)),
+    shift_or_alt(Key::OpenBracket, MapAction::Step(TaskStep::Older)),
+    shift_or_alt(Key::CloseBracket, MapAction::Step(TaskStep::Newer)),
 ];
 
 fn action(key: Key, modifiers: Modifiers) -> Option<MapAction> {
     BINDINGS
         .iter()
-        .find(|binding| binding.key == key && binding.chord.accepts(modifiers))
+        .find(|binding| binding.key == key && binding.allowed.accepts(modifiers))
         .map(|binding| binding.action)
 }
 

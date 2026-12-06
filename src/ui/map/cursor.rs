@@ -56,6 +56,30 @@ mod tests {
     ];
     const CELLS: [HexCell; 6] = [(0, 0), (1, 0), (-1, 3), (-2, 0), (7, -4), (-9, -9)];
 
+    fn scene(territories: &[(HexCell, &[HexCell])]) -> World {
+        World::from_territories(
+            territories
+                .iter()
+                .map(|&(anchor, cells)| SceneTerritory {
+                    name: format!("{anchor:?}"),
+                    anchor,
+                    workspace: "/fixture".into(),
+                    tasks: cells
+                        .iter()
+                        .map(|&cell| SceneTask {
+                            cell,
+                            title: format!("{cell:?}"),
+                            objective: String::new(),
+                            status: Status::Idle,
+                            detail: None,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        )
+        .expect("fixture world")
+    }
+
     #[test]
     fn each_direction_reaches_the_expected_neighbor_in_even_and_odd_columns() {
         let cases = [
@@ -117,30 +141,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    fn scene(territories: &[(HexCell, &[HexCell])]) -> World {
-        World::from_territories(
-            territories
-                .iter()
-                .map(|&(anchor, cells)| SceneTerritory {
-                    name: format!("{anchor:?}"),
-                    anchor,
-                    workspace: "/fixture".into(),
-                    tasks: cells
-                        .iter()
-                        .map(|&cell| SceneTask {
-                            cell,
-                            title: format!("{cell:?}"),
-                            objective: String::new(),
-                            status: Status::Idle,
-                            detail: None,
-                        })
-                        .collect(),
-                })
-                .collect(),
-        )
-        .expect("fixture world")
     }
 
     #[test]

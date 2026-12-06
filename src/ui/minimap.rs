@@ -51,8 +51,6 @@ pub(super) fn show(
     egui::Area::new(egui::Id::new("map-minimap"))
         .anchor(Align2::LEFT_BOTTOM, [18.0, -18.0])
         .order(egui::Order::Foreground)
-        // An anchored Area senses a focusable click by default. Tab focus on
-        // the minimap would take the map keys away from the map.
         .sense(Sense::click() - Sense::FOCUSABLE)
         .show(ctx, |ui| {
             Frame::new()

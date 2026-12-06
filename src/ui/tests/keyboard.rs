@@ -59,9 +59,8 @@ fn selection_clear_of_the_menu(ctx: &UiContext, output: &FullOutput) -> Pos2 {
     hex.center()
 }
 
-// A long objective makes the card of the neighbor task (1, -1) taller than a
-// reserved hex card. The drag puts that task and the reserve (1, 0) below it
-// in the column where the task menu opens.
+// The drag puts the task (1, -1), which has a tall card, and the reserve (1, 0)
+// below it in the task menu's column.
 fn tall_card_in_the_menu_column() -> (tempfile::TempDir, UiContext, App, Vec2) {
     let (directory, ctx, mut app) = fixture();
     app.map.world.tasks[1].objective =

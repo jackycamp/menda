@@ -30,13 +30,13 @@ pub struct Map {
     pub(super) world: World,
     pub(super) selected: Option<HexCell>,
     cursor: Cursor,
-    // Enter finds no menu rect before the menu first opens, and a stale one
-    // after a window resize or a UI zoom. So `apply_keys` reveals this hex again
-    // with the rect of the open menu, but only in the pass numbered here and
-    // only while the hex is selected. A later reveal would undo camera moves
-    // made since Enter.
-    reveal_after_open: Option<(HexCell, u64)>,
+    reveal_after_open: Option<PendingReveal>,
     camera: Camera,
+}
+
+struct PendingReveal {
+    cell: HexCell,
+    due_pass: u64,
 }
 
 impl fmt::Debug for Map {
@@ -116,8 +116,8 @@ impl Map {
         if self.camera.view().is_none() {
             return;
         }
-        if let Some((cell, pass)) = self.reveal_after_open.take()
-            && pass == ctx.cumulative_pass_nr()
+        if let Some(PendingReveal { cell, due_pass }) = self.reveal_after_open.take()
+            && due_pass == ctx.cumulative_pass_nr()
             && self.selected == Some(cell)
         {
             self.reveal(cell, panel);
@@ -144,7 +144,10 @@ impl Map {
             MapAction::Open => {
                 self.select(ctx, Some(self.cursor.cell));
                 self.reveal(self.cursor.cell, panel);
-                self.reveal_after_open = Some((self.cursor.cell, ctx.cumulative_pass_nr() + 1));
+                self.reveal_after_open = Some(PendingReveal {
+                    cell: self.cursor.cell,
+                    due_pass: ctx.cumulative_pass_nr() + 1,
+                });
             }
             MapAction::Zoom(zoom) => {
                 let focus = self.cursor.shown_cell().filter(|_| on_screen);
