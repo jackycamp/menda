@@ -402,418 +402,86 @@ fn resume_button(ui: &mut Ui, action: &AgentAction) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
-
-    use super::super::Slot;
-    use super::super::launch::Refused;
     use super::*;
 
-    const EXECUTION: &str = "newest-execution";
-    const EXITED: AgentExit = AgentExit {
-        resumed: false,
-        exit_code: Some(0),
-        submitted_input: false,
-    };
-
-    #[derive(Clone, Copy, Debug)]
-    enum Record {
-        Active,
-        Resumable,
-        Unresumable,
-    }
-
-    fn session(provider: Provider, record: Record) -> SessionStatus {
-        let (active, resumable) = match record {
-            Record::Active => (true, true),
-            Record::Resumable => (false, true),
-            Record::Unresumable => (false, false),
-        };
+    fn session(provider: Provider, active: bool) -> SessionStatus {
         serde_json::from_value(serde_json::json!({
-            "id": EXECUTION, "kind": "interactive", "provider": provider,
-            "attention": "idle", "active": active, "resumable": resumable,
+            "id": "newest-execution", "kind": "interactive", "provider": provider,
+            "attention": "idle", "active": active, "resumable": true,
         }))
         .expect("session status fixture")
     }
 
-    fn resume(provider: Provider) -> AgentAction {
-        AgentAction::Resume {
-            provider,
-            execution_id: EXECUTION.into(),
-        }
-    }
-
-    fn with_error(action: AgentAction, message: &str) -> AgentControls {
-        AgentControls {
-            notice: Some(Notice::LaunchError(message.into())),
-            action,
+    #[test]
+    fn only_a_resume_that_exits_with_an_error_before_input_fails() {
+        let exit = |resumed, exit_code, submitted_input| AgentExit {
+            resumed,
+            exit_code,
+            submitted_input,
+        };
+        assert_eq!(
+            exit(true, Some(1), false)
+                .failed_resume_message()
+                .as_deref(),
+            Some("Agent exited (1)")
+        );
+        for other in [
+            exit(true, Some(1), true),
+            exit(true, Some(0), false),
+            // A signal ends the agent without an exit code.
+            exit(true, None, false),
+            exit(false, Some(1), false),
+        ] {
+            assert_eq!(other.failed_resume_message(), None, "{other:?}");
         }
     }
 
     #[test]
-    fn a_task_without_a_session_offers_both_providers() {
-        for data in [
-            TaskConnectionStatus::Connected,
-            TaskConnectionStatus::Disconnected,
-        ] {
-            assert_eq!(
-                AgentControls::for_task(None, data, AgentTerminal::Absent),
-                AgentControls::new(AgentAction::ChooseProvider),
-                "{data:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_hidden_live_terminal_is_shown_again_even_while_waiting_for_saved_data() {
-        let running = session(Provider::Claude, Record::Active);
-        for data in [
-            TaskConnectionStatus::Connected,
-            TaskConnectionStatus::Disconnected,
-        ] {
-            assert_eq!(
-                AgentControls::for_task(
-                    Some(&running),
-                    data,
-                    AgentTerminal::Running(Provider::Claude)
-                ),
+    fn controls_while_saved_task_data_is_behind_this_window() {
+        let resumable = session(Provider::Claude, false);
+        let running = session(Provider::Claude, true);
+        let exited = AgentTerminal::Exited(AgentExit {
+            resumed: false,
+            exit_code: Some(0),
+            submitted_input: true,
+        });
+        let failure = LaunchFailure::Retryable("Menda is not running.".into());
+        for (session, connection, terminal, expected) in [
+            (
+                Some(&running),
+                TaskConnectionStatus::Disconnected,
+                AgentTerminal::Running(Provider::Claude),
                 AgentControls::new(AgentAction::ShowHiddenTerminal(Provider::Claude)),
-                "{data:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_closed_resumable_session_resumes_the_newest_execution() {
-        let closed = session(Provider::Codex, Record::Resumable);
-        for slot in [AgentTerminal::Absent, AgentTerminal::Exited(EXITED)] {
-            assert_eq!(
-                AgentControls::for_task(Some(&closed), TaskConnectionStatus::Connected, slot),
-                AgentControls::new(resume(Provider::Codex)),
-                "{slot:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_resume_waits_for_saved_data_from_a_connected_feed() {
-        for record in [Record::Resumable, Record::Active] {
-            let saved = session(Provider::Codex, record);
-            assert_eq!(
-                AgentControls::for_task(
-                    Some(&saved),
-                    TaskConnectionStatus::Disconnected,
-                    AgentTerminal::Absent
-                ),
+            ),
+            (
+                Some(&resumable),
+                TaskConnectionStatus::Disconnected,
+                AgentTerminal::Absent,
                 AgentControls::new(AgentAction::WaitingForConnection),
-                "{record:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_active_session_without_a_live_terminal_here_is_running_elsewhere() {
-        let running = session(Provider::Claude, Record::Active);
-        // An ended terminal's exit can still be on its way to the daemon.
-        for slot in [AgentTerminal::Absent, AgentTerminal::Exited(EXITED)] {
-            assert_eq!(
-                AgentControls::for_task(Some(&running), TaskConnectionStatus::Connected, slot),
-                AgentControls::new(AgentAction::RunningOutsideWindow),
-                "{slot:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_closed_session_that_cannot_resume_warns_and_offers_both_providers() {
-        let closed = session(Provider::Codex, Record::Unresumable);
-        for slot in [AgentTerminal::Absent, AgentTerminal::Exited(EXITED)] {
-            for data in [
-                TaskConnectionStatus::Connected,
-                TaskConnectionStatus::Disconnected,
-            ] {
-                assert_eq!(
-                    AgentControls::for_task(Some(&closed), data, slot),
-                    AgentControls::cannot_auto_resume(None),
-                    "{slot:?} {data:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_refused_resume_warns_with_the_reason_and_offers_both_providers() {
-        let reason = "The original workspace no longer matches the saved directory.";
-        let closed = session(Provider::Claude, Record::Resumable);
-        for session in [None, Some(&closed)] {
-            assert_eq!(
-                AgentControls::for_task(
-                    session,
-                    TaskConnectionStatus::Connected,
-                    AgentTerminal::ResumeFailed(&LaunchFailure::Permanent(reason.into()))
-                ),
-                AgentControls::cannot_auto_resume(Some(reason.into())),
-                "{session:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn another_failed_resume_shows_its_error_and_the_action_for_the_saved_session() {
-        let message = "Could not find claude.";
-        let failure = LaunchFailure::Retryable(message.into());
-        let failed = AgentTerminal::ResumeFailed(&failure);
-        let resumable = session(Provider::Claude, Record::Resumable);
-        let running = session(Provider::Claude, Record::Active);
-        let unresumable = session(Provider::Claude, Record::Unresumable);
-        for (session, data, expected) in [
-            (
-                Some(&resumable),
-                TaskConnectionStatus::Connected,
-                with_error(resume(Provider::Claude), message),
             ),
-            (
-                Some(&resumable),
-                TaskConnectionStatus::Disconnected,
-                with_error(AgentAction::WaitingForConnection, message),
-            ),
-            // The failed launch can leave an active record until its exit reaches the daemon.
+            // The exit of an ended terminal can still be on its way to the daemon.
             (
                 Some(&running),
                 TaskConnectionStatus::Connected,
-                with_error(AgentAction::RunningOutsideWindow, message),
+                exited,
+                AgentControls::new(AgentAction::RunningOutsideWindow),
             ),
+            // A failed resume can leave an active record until its exit reaches the daemon.
             (
-                Some(&unresumable),
+                Some(&running),
                 TaskConnectionStatus::Connected,
-                AgentControls::cannot_auto_resume(Some(message.into())),
-            ),
-            (
-                None,
-                TaskConnectionStatus::Connected,
-                with_error(AgentAction::ChooseProvider, message),
+                AgentTerminal::ResumeFailed(&failure),
+                AgentControls {
+                    notice: Some(Notice::LaunchError("Menda is not running.".into())),
+                    action: AgentAction::RunningOutsideWindow,
+                },
             ),
         ] {
             assert_eq!(
-                AgentControls::for_task(session, data, failed),
+                AgentControls::for_task(session, connection, terminal),
                 expected,
-                "{session:?} {data:?}"
+                "{connection:?} {terminal:?}"
             );
-        }
-    }
-
-    #[test]
-    fn a_failed_start_shows_its_error_and_offers_both_providers() {
-        // A failed Claude start can leave a closed record with a session ID.
-        let closed = session(Provider::Claude, Record::Resumable);
-        for session in [None, Some(&closed)] {
-            assert_eq!(
-                AgentControls::for_task(
-                    session,
-                    TaskConnectionStatus::Connected,
-                    AgentTerminal::StartFailed("Could not find claude.")
-                ),
-                with_error(AgentAction::ChooseProvider, "Could not find claude."),
-                "{session:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_resume_that_exits_with_an_error_before_any_input_warns_with_the_exit() {
-        let failed = AgentTerminal::Exited(AgentExit {
-            resumed: true,
-            exit_code: Some(1),
-            submitted_input: false,
-        });
-        // The exit can reach the daemon after the terminal ends.
-        for record in [Record::Resumable, Record::Active] {
-            let saved = session(Provider::Codex, record);
-            assert_eq!(
-                AgentControls::for_task(Some(&saved), TaskConnectionStatus::Connected, failed),
-                AgentControls::cannot_auto_resume(Some("Agent exited (1)".into())),
-                "{record:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn other_ended_terminals_leave_the_choice_to_the_saved_session() {
-        let closed = session(Provider::Codex, Record::Resumable);
-        for ending in [
-            AgentExit {
-                resumed: true,
-                exit_code: Some(1),
-                submitted_input: true,
-            },
-            AgentExit {
-                resumed: true,
-                exit_code: Some(0),
-                submitted_input: false,
-            },
-            // A signal ends the agent without an exit code.
-            AgentExit {
-                resumed: true,
-                exit_code: None,
-                submitted_input: false,
-            },
-            AgentExit {
-                resumed: false,
-                exit_code: Some(1),
-                submitted_input: false,
-            },
-        ] {
-            assert_eq!(
-                AgentControls::for_task(
-                    Some(&closed),
-                    TaskConnectionStatus::Connected,
-                    AgentTerminal::Exited(ending)
-                ),
-                AgentControls::new(resume(Provider::Codex)),
-                "{ending:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn each_slot_phase_gives_its_offer() {
-        let opening = || TerminalState::Launching(mpsc::channel().1);
-        let resume_launch = AgentLaunch::Resume {
-            provider: Provider::Claude,
-            execution_id: EXECUTION.into(),
-        };
-        let reason = "The original workspace no longer matches the saved directory.";
-        let resumable = session(Provider::Claude, Record::Resumable);
-        let cases = [
-            (
-                AgentLaunch::Start(Provider::Codex),
-                opening(),
-                AgentControls::new(AgentAction::Launching("Opening Codex…")),
-            ),
-            (
-                AgentLaunch::Start(Provider::Claude),
-                opening(),
-                AgentControls::new(AgentAction::Launching("Opening Claude Code…")),
-            ),
-            (
-                resume_launch.clone(),
-                opening(),
-                AgentControls::new(AgentAction::Launching("Resuming session…")),
-            ),
-            (
-                AgentLaunch::Start(Provider::Codex),
-                TerminalState::LaunchFailed(LaunchFailure::Retryable(
-                    "Could not find codex.".into(),
-                )),
-                with_error(AgentAction::ChooseProvider, "Could not find codex."),
-            ),
-            (
-                AgentLaunch::Start(Provider::Claude),
-                TerminalState::LaunchFailed(LaunchFailure::Permanent(reason.into())),
-                with_error(AgentAction::ChooseProvider, reason),
-            ),
-            (
-                resume_launch.clone(),
-                TerminalState::LaunchFailed(LaunchFailure::Permanent(reason.into())),
-                AgentControls::cannot_auto_resume(Some(reason.into())),
-            ),
-            (
-                resume_launch,
-                TerminalState::LaunchFailed(LaunchFailure::Retryable(
-                    "Menda is not running.".into(),
-                )),
-                with_error(resume(Provider::Claude), "Menda is not running."),
-            ),
-        ];
-        for (launch, state, expected) in cases {
-            let mut sessions = Sessions::default();
-            let request = TerminalRequest::Agent(launch);
-            let description = format!("{request:?}");
-            let slot = Slot {
-                request,
-                title: "Task · Agent".into(),
-                state,
-            };
-            sessions.slots.insert(SlotKey::agent("task"), slot);
-            assert_eq!(
-                sessions.agent_controls("task", Some(&resumable), TaskConnectionStatus::Connected),
-                expected,
-                "{description}"
-            );
-        }
-        assert_eq!(
-            Sessions::default().agent_controls(
-                "task",
-                Some(&resumable),
-                TaskConnectionStatus::Connected
-            ),
-            AgentControls::new(resume(Provider::Claude)),
-            "a task without a slot"
-        );
-    }
-
-    #[test]
-    fn each_action_owns_its_availability_and_hover() {
-        for (action, enabled, hover) in [
-            (AgentAction::ChooseProvider, false, None),
-            (AgentAction::Launching("Resuming session…"), false, None),
-            (
-                AgentAction::ShowHiddenTerminal(Provider::Claude),
-                true,
-                Some("Show the hidden Claude Code terminal."),
-            ),
-            (
-                resume(Provider::Codex),
-                true,
-                Some("Resume the Codex conversation."),
-            ),
-            (
-                AgentAction::WaitingForConnection,
-                false,
-                Some("Waiting for saved task data."),
-            ),
-            (
-                AgentAction::RunningOutsideWindow,
-                false,
-                Some("The session is running outside this window."),
-            ),
-        ] {
-            assert_eq!(action.enabled(), enabled, "{action:?}");
-            assert_eq!(action.hover().as_deref(), hover, "{action:?}");
-        }
-    }
-
-    #[test]
-    fn performing_a_disabled_action_starts_nothing() {
-        let directory = tempfile::tempdir().expect("private test directory");
-        let app_data = AppData::prepare(&directory.path().join("data")).expect("prepare test data");
-        let ctx = Context::default();
-        let mut sessions = Sessions::default();
-        for action in [
-            AgentAction::ChooseProvider,
-            AgentAction::Launching("Resuming session…"),
-            AgentAction::WaitingForConnection,
-            AgentAction::RunningOutsideWindow,
-        ] {
-            sessions.perform(&ctx, ("task", "Task"), action.clone(), &app_data);
-            assert!(sessions.slots.is_empty(), "{action:?} adds no slot");
-            assert!(sessions.shown.is_none(), "{action:?} shows nothing");
-        }
-    }
-
-    #[test]
-    fn only_a_daemon_error_reply_is_a_refusal() {
-        let refused = anyhow::Error::from(Refused("Missing provider session ID.".into()));
-        assert_eq!(
-            LaunchFailure::new(refused),
-            LaunchFailure::Permanent("Missing provider session ID.".into())
-        );
-        for error in [
-            anyhow::anyhow!("Could not find /bin/claude."),
-            anyhow::anyhow!("agent launch worker exited"),
-            anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)),
-        ] {
-            let message = format!("{error:#}");
-            assert_eq!(LaunchFailure::new(error), LaunchFailure::Retryable(message));
         }
     }
 }

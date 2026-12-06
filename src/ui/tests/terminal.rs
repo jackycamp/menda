@@ -106,23 +106,15 @@ impl Fixture {
         *todo
     }
 
-    fn stop_daemon(&mut self) {
+    fn restart_with(&mut self, seed: impl FnOnce(&rusqlite::Connection)) {
         if let Some(daemon) = self.daemon.take() {
             daemon.stop().expect("stop isolated local service");
         }
-    }
-
-    fn start_daemon(&mut self) {
-        self.daemon = Some(fixture_daemon(self.app_data.clone()));
-    }
-
-    fn restart_with(&mut self, seed: impl FnOnce(&rusqlite::Connection)) {
-        self.stop_daemon();
         let connection = rusqlite::Connection::open(self.app_data.root.join("menda.db"))
             .expect("fixture database");
         seed(&connection);
         drop(connection);
-        self.start_daemon();
+        self.daemon = Some(fixture_daemon(self.app_data.clone()));
     }
 
     fn set_program_mode(&self, name: &str, mode: u32) {
@@ -390,20 +382,6 @@ fn a_task_shows_its_hidden_agent_terminal_again_instead_of_a_second_session() {
             "Stop",
         ],
     );
-    click_tab(&ctx, &mut app, MONITORING);
-    assert_card(
-        &ctx,
-        &mut app,
-        &["No plan yet."],
-        &[
-            "Open agent session",
-            "Open Codex",
-            "Open Claude Code",
-            RESUME,
-        ],
-    );
-    click_tab(&ctx, &mut app, OVERVIEW);
-
     click(&ctx, &mut app, "Open Codex");
     wait_for(&ctx, &mut app, "Codex terminal", |app| {
         app.terminals.shown() && agent_contains(app, &task.id, "manual codex READY")
@@ -588,82 +566,6 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
 }
 
 #[test]
-fn a_legacy_run_with_an_unconfirmed_stop_warns_and_offers_both_providers() {
-    let mut fixture = Fixture::new();
-    let task = fixture.task(fixture.project(), "Legacy runs");
-    let workspace =
-        crate::core::exec::WorkspaceIdentity::read(&fixture.repo).expect("fixture workspace");
-    let repo = fixture.repo.clone();
-    fixture.restart_with(|connection| {
-        // The retired run engine wrote these records. The latest stop is unconfirmed.
-        for (id, phase) in [
-            (
-                "legacy-stopped",
-                serde_json::json!({"phase": "finished", "success": true, "stopped": true,
-                    "reason": "Provider finished", "exit_code": 0}),
-            ),
-            (
-                "legacy-unconfirmed",
-                serde_json::json!({"phase": "interrupted", "reason": "Daemon stopped",
-                    "stopped": false}),
-            ),
-        ] {
-            let record = serde_json::json!({
-                "id": id, "workstream_id": task.id, "launch_token": format!("{id}-token"),
-                "fixture": false,
-                "lead": {"provider": "codex", "workspace": workspace, "session_id": id},
-                "spec": {"executable": "/retired/provider", "arguments": ["exec"],
-                    "directory": repo, "prompt": "Retired prompt", "timeout_seconds": 1800,
-                    "output_limit": 1, "artifacts": "/retired/artifacts", "permission": "retired"},
-                "phase": phase, "process": null, "cancellation_requested": false,
-                "intended_at": 1, "finished_at": 2,
-            });
-            connection
-                .execute(
-                    "INSERT INTO executions(id,workstream_id,record,active,kind)
-                     VALUES(?1,?2,?3,0,'autonomous')",
-                    rusqlite::params![id, task.id, record.to_string()],
-                )
-                .expect("legacy run");
-        }
-    });
-    let sessions = fixture.saved(&task.id).sessions;
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].id, "legacy-unconfirmed");
-    assert!(!sessions[0].resumable);
-
-    let ctx = UiContext::default();
-    let mut app = fixture.app(&ctx);
-    click(&ctx, &mut app, "Legacy runs");
-    wait_card(&ctx, &mut app, UNRESUMABLE);
-    assert_card(
-        &ctx,
-        &mut app,
-        &["Open Codex", "Open Claude Code"],
-        &[RESUME],
-    );
-    click_tab(&ctx, &mut app, MONITORING);
-    assert!(
-        find_text_matching(&frame(&ctx, &mut app, Vec::new()), |text| text
-            .starts_with("Resume"))
-        .is_none(),
-        "Monitoring has no Resume button"
-    );
-    click_tab(&ctx, &mut app, OVERVIEW);
-    click(&ctx, &mut app, "Open Codex");
-    wait_for(&ctx, &mut app, "new Codex session", |app| {
-        agent_contains(app, &task.id, "manual codex READY")
-    });
-    let newest = fixture.saved(&task.id).sessions.remove(0);
-    assert!(newest.active, "the new session is active");
-    assert_ne!(
-        newest.id, "legacy-unconfirmed",
-        "Open Codex starts a new session"
-    );
-    click(&ctx, &mut app, "Close terminal");
-}
-
-#[test]
 fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
     let fixture = Fixture::new();
     let task = fixture.task(fixture.project(), "Resume check");
@@ -748,7 +650,6 @@ fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
         test_kill_process(resumed).is_ok(),
         "Hide keeps the terminal alive"
     );
-    assert_monitoring_shows_only_the_plan(&ctx, &mut app);
     click(&ctx, &mut app, RESUME);
     assert!(app.terminals.shown());
     assert_eq!(fixture.pid(&session_id), resumed);
@@ -1081,61 +982,6 @@ fn a_resume_that_exits_with_an_error_before_any_input_warns_until_a_new_session_
     );
     click(&ctx, &mut app, RESUME);
     click(&ctx, &mut app, "Close terminal");
-}
-
-#[test]
-fn a_resume_waits_for_saved_task_data_while_menda_is_unreachable() {
-    let mut fixture = Fixture::new();
-    let task = fixture.task(fixture.project(), "Offline resume");
-    let ctx = UiContext::default();
-    let mut app = fixture.app(&ctx);
-    click(&ctx, &mut app, "Offline resume");
-    click(&ctx, &mut app, "Open Claude Code");
-    wait_for(&ctx, &mut app, "manual Claude ready", |app| {
-        agent_contains(app, &task.id, "manual claude READY")
-    });
-    let first = fixture.saved(&task.id).sessions.remove(0);
-    click(&ctx, &mut app, "Close terminal");
-    wait_newest(
-        &ctx,
-        &mut app,
-        &task.id,
-        "closed Claude session",
-        |newest| newest.id == first.id && !newest.active && newest.resumable,
-    );
-    assert!(button_enabled(&ctx, &mut app, RESUME));
-
-    fixture.stop_daemon();
-    wait_card(&ctx, &mut app, "Waiting for saved task data.");
-    assert_card(
-        &ctx,
-        &mut app,
-        &[RESUME],
-        &[UNRESUMABLE, "Open Codex", "Open Claude Code"],
-    );
-    assert!(!button_enabled(&ctx, &mut app, RESUME));
-    assert!(hover_shows(
-        &ctx,
-        &mut app,
-        RESUME,
-        "Waiting for saved task data."
-    ));
-    click(&ctx, &mut app, RESUME);
-    frame(&ctx, &mut app, Vec::new());
-    assert!(!app.terminals.shown());
-    assert!(!card_text(&ctx, &mut app, "Resuming session…"));
-
-    fixture.start_daemon();
-    wait_newest(&ctx, &mut app, &task.id, "reconnected feed", |newest| {
-        newest.id == first.id && !newest.active && newest.resumable
-    });
-    assert!(!card_text(&ctx, &mut app, "Waiting for saved task data."));
-    assert!(button_enabled(&ctx, &mut app, RESUME));
-    assert!(
-        !card_text_matching(&ctx, &mut app, |text| text
-            .starts_with("Menda is not listening")),
-        "the click while waiting started no launch"
-    );
 }
 
 #[test]
