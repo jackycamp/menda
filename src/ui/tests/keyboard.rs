@@ -4,8 +4,8 @@ use eframe::egui::{
 };
 
 use super::support::{
-    SCREEN, click, click_at, drag, escape, find_text, find_text_in, frame, map_fixture, press,
-    task_menu_rect, text_position,
+    SCREEN, click, click_at, drag, escape, find_text, find_text_in, frame, key_down, map_fixture,
+    press, task_menu_rect, text_position,
 };
 use crate::ui::map::forms::Draft;
 use crate::ui::map::{CURSOR, GOLD, HexCell, basis};
@@ -401,8 +401,9 @@ fn enter_near_the_menu_moves_the_hex_clear_of_the_menu() {
 
     let task = text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task");
     press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
-    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    let output = frame(&ctx, &mut app, vec![key_down(Key::Enter, Modifiers::NONE)]);
     assert_eq!(app.map.selected, Some((1, -1)));
+    selection_clear_of_the_menu(&ctx, &output);
     for _ in 0..3 {
         selection_clear_of_the_menu(&ctx, &frame(&ctx, &mut app, Vec::new()));
     }
@@ -429,6 +430,51 @@ fn the_first_enter_moves_the_hex_clear_of_the_menu_once_it_opens() {
     assert!(
         task_menu_rect(&ctx).contains(task),
         "the card covers where the task was"
+    );
+}
+
+#[test]
+fn a_later_selection_cancels_the_reveal_after_enter() {
+    let (_directory, ctx, mut app, _) = tall_card_in_the_menu_column();
+    press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
+    frame(&ctx, &mut app, vec![key_down(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.map.selected, Some((1, -1)));
+
+    app.map.select(&ctx, Some((0, 0)));
+    let (center, _) = app.map.viewpoint();
+    frame(&ctx, &mut app, Vec::new());
+    let (after, _) = app.map.viewpoint();
+    assert!(
+        (after - center).length() < 1e-3,
+        "the camera moved for an old selection: {center:?} to {after:?}"
+    );
+}
+
+#[test]
+fn the_reveal_after_enter_lapses_when_the_map_misses_the_next_frame() {
+    let (_directory, ctx, mut app, _) = tall_card_in_the_menu_column();
+    press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
+    frame(
+        &ctx,
+        &mut app,
+        vec![
+            key_down(Key::Enter, Modifiers::NONE),
+            key_down(Key::Tab, Modifiers::NONE),
+        ],
+    );
+    assert_eq!(app.map.selected, Some((1, -1)));
+    let before = outline(&frame(&ctx, &mut app, Vec::new()), GOLD).expect("the selection");
+    assert!(ctx.wants_keyboard_input(), "Tab focused the task menu");
+
+    let shift = vec2(-40.0, 30.0);
+    let start = Pos2::new(200.0, 400.0);
+    drag(&ctx, &mut app, start, start + shift);
+    assert!(!ctx.wants_keyboard_input(), "the drag gave the keys back");
+    assert_eq!(app.map.selected, Some((1, -1)));
+    let after = outline(&frame(&ctx, &mut app, Vec::new()), GOLD).expect("the selection");
+    assert!(
+        (after.center() - (before.center() + shift)).length() < 0.5,
+        "only the drag moved the selection: {before:?} to {after:?}"
     );
 }
 

@@ -291,7 +291,8 @@ impl Map {
     ///
     /// It takes h, j, k, l, the arrow keys, Enter, `[`, `]`, `+`, `=`, and `-`. Escape stays in
     /// the input for the caller. Before the first [`Map::draw`], it takes no keys. Call it
-    /// before [`Map::draw`] when no other widget has keyboard focus.
+    /// before [`Map::draw`] on every frame in which no other widget has keyboard focus. Enter
+    /// finishes its camera move on the next frame.
     pub fn handle_keys(&mut self, ctx: &UiContext) {
         let panel = ctx.memory(|memory| memory.area_rect(task_menu::task_menu_id()));
         self.apply_keys(ctx, panel);

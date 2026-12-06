@@ -190,18 +190,18 @@ pub(super) fn escape(ctx: &UiContext, app: &mut App, modifiers: Modifiers) {
     press(ctx, app, Key::Escape, modifiers);
 }
 
+pub(super) fn key_down(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
 pub(super) fn press(ctx: &UiContext, app: &mut App, key: Key, modifiers: Modifiers) {
-    frame(
-        ctx,
-        app,
-        vec![Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        }],
-    );
+    frame(ctx, app, vec![key_down(key, modifiers)]);
     frame(ctx, app, Vec::new());
 }
 

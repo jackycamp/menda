@@ -488,9 +488,8 @@ impl Camera {
 }
 
 // The panel covers its whole column, because the task menu moves its top edge
-// one frame after the card changes. Only when neither side has room for a hex
-// does the strip above or below the panel count. If no strip has room, the hex
-// can be anywhere in the view.
+// one frame after the card changes. The strips above and below are a fallback
+// for narrow views, and the menu can still grow over them.
 fn uncovered(view: Rect, panel: Rect, hex_width: f32) -> Rect {
     if !view.intersects(panel) {
         return view;

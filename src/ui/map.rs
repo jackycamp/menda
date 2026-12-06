@@ -31,9 +31,11 @@ pub struct Map {
     pub(super) selected: Option<HexCell>,
     cursor: Cursor,
     // Enter finds no menu rect before the menu first opens, and a stale one
-    // after a window resize or a UI zoom. The next `apply_keys` call reveals
-    // this hex again with the rect of the open menu, if it is still selected.
-    reveal_after_open: Option<HexCell>,
+    // after a window resize or a UI zoom. So `apply_keys` reveals this hex again
+    // with the rect of the open menu, but only in the pass numbered here and
+    // only while the hex is selected. A later reveal would undo camera moves
+    // made since Enter.
+    reveal_after_open: Option<(HexCell, u64)>,
     camera: Camera,
 }
 
@@ -114,7 +116,8 @@ impl Map {
         if self.camera.view().is_none() {
             return;
         }
-        if let Some(cell) = self.reveal_after_open.take()
+        if let Some((cell, pass)) = self.reveal_after_open.take()
+            && pass == ctx.cumulative_pass_nr()
             && self.selected == Some(cell)
         {
             self.reveal(cell, panel);
@@ -141,7 +144,7 @@ impl Map {
             MapAction::Open => {
                 self.select(ctx, Some(self.cursor.cell));
                 self.reveal(self.cursor.cell, panel);
-                self.reveal_after_open = Some(self.cursor.cell);
+                self.reveal_after_open = Some((self.cursor.cell, ctx.cumulative_pass_nr() + 1));
             }
             MapAction::Zoom(zoom) => {
                 let focus = self.cursor.shown_cell().filter(|_| on_screen);
@@ -163,9 +166,8 @@ impl Map {
         self.reveal(cell, panel);
     }
 
-    // egui keeps the rect of a closed panel. It shows where the panel opens
-    // again, so it counts once a hex is selected, also on Enter, and is ignored
-    // while nothing is selected.
+    // egui keeps the rect of a closed panel, so the rect alone does not mean
+    // the panel is open. On Enter it shows where the panel opens.
     fn reveal(&mut self, cell: HexCell, panel: Option<Rect>) {
         let covered = panel.filter(|_| self.selected.is_some());
         self.camera.reveal(cell, covered);
