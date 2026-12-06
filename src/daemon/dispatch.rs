@@ -362,3 +362,153 @@ fn deletion(
         cursor: cursor(scope)?,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    #[test]
+    fn database_errors_keep_their_fault_codes_and_messages() {
+        let clock = UNIX_EPOCH
+            .duration_since(SystemTime::now())
+            .expect_err("the clock is after 1970");
+        let clock_message = clock.to_string();
+        let encoding = serde_json::from_str::<i64>("x").expect_err("not JSON");
+        let encoding_message = encoding.to_string();
+        let cases = [
+            (
+                db::Error::Storage(rusqlite::Error::QueryReturnedNoRows),
+                "storage_error",
+                "Query returned no rows".to_owned(),
+            ),
+            (
+                db::Error::Encoding(encoding),
+                "encoding_error",
+                encoding_message,
+            ),
+            (db::Error::Clock(clock), "clock_error", clock_message),
+            (
+                db::Error::ResultTooLarge,
+                "result_too_large",
+                "state exceeds snapshot/list size limit; pagination is not yet supported".into(),
+            ),
+            (
+                db::Error::Validation("That hex is outside the map bounds.".into()),
+                "validation",
+                "That hex is outside the map bounds.".into(),
+            ),
+            (
+                db::Error::Folder("Select an existing folder.".into()),
+                "folder",
+                "Select an existing folder.".into(),
+            ),
+            (
+                db::Error::ProjectExists("Fixture".into()),
+                "project_exists",
+                "That folder already belongs to Fixture.".into(),
+            ),
+            (
+                db::Error::NotFound("Todo does not exist"),
+                "not_found",
+                "Todo does not exist".into(),
+            ),
+            (
+                db::Error::InvalidState("This interactive session is not active."),
+                "invalid_state",
+                "This interactive session is not active.".into(),
+            ),
+            (
+                db::Error::StaleRevision(
+                    "Task changed; inspect its latest revision before deleting",
+                ),
+                "stale_revision",
+                "Task changed; inspect its latest revision before deleting".into(),
+            ),
+            (
+                db::Error::LayoutFull,
+                "layout_full",
+                "No empty hex is available for this territory.".into(),
+            ),
+            (
+                db::Error::HexOccupied,
+                "hex_occupied",
+                "That hex is occupied. Choose an empty hex.".into(),
+            ),
+            (
+                db::Error::HexReserved,
+                "hex_reserved",
+                "That hex is reserved for an existing territory.".into(),
+            ),
+            (
+                db::Error::HexNotAvailable,
+                "hex_not_available",
+                "That hex is not available in this territory.".into(),
+            ),
+            (
+                db::Error::InvalidTaskId,
+                "invalid_task_id",
+                "Task ID is not a file name.".into(),
+            ),
+            (
+                db::Error::DeleteActive("Close this task's terminal first."),
+                "delete_active",
+                "Close this task's terminal first.".into(),
+            ),
+            (
+                db::Error::DeleteUncertain(
+                    "Execution ownership differs from this task. Keep it for inspection.",
+                ),
+                "delete_uncertain",
+                "Execution ownership differs from this task. Keep it for inspection.".into(),
+            ),
+            (
+                db::Error::PurgeFiles(
+                    "Could not move /artifacts/task aside, so the task was kept: denied".into(),
+                ),
+                "purge_files",
+                "Could not move /artifacts/task aside, so the task was kept: denied".into(),
+            ),
+            (
+                db::Error::Session("Missing provider session."),
+                "session",
+                "Missing provider session.".into(),
+            ),
+            (
+                db::Error::Busy,
+                "busy",
+                "The saved session must be stopped before resume.".into(),
+            ),
+            (
+                db::Error::RegistrationPending,
+                "registration_pending",
+                "The desktop is registering the terminal process.".into(),
+            ),
+            (
+                db::Error::Workspace(
+                    "The original workspace no longer matches the saved directory.".into(),
+                ),
+                "workspace",
+                "The original workspace no longer matches the saved directory.".into(),
+            ),
+            (
+                db::Error::Execution,
+                "execution",
+                "Saved execution identity does not match its owner.".into(),
+            ),
+            (
+                db::Error::HistoryLimit,
+                "history_limit",
+                "A saved execution exceeds the history page size.".into(),
+            ),
+        ];
+        for (error, code, message) in cases {
+            let fault = Fault::from(error);
+            assert_eq!(
+                (fault.code.as_str(), fault.message.as_str()),
+                (code, message.as_str())
+            );
+        }
+    }
+}
