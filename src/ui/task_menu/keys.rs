@@ -15,19 +15,19 @@ pub(in crate::ui) enum MenuKeyAction {
     AddTask,
 }
 
-pub(in crate::ui) struct SingleKey {
-    pub(in crate::ui) key: Key,
+struct SingleKey {
+    key: Key,
     action: MenuKeyAction,
 }
 
-pub(in crate::ui) const SINGLE_KEYS: [SingleKey; 1] = [SingleKey {
+const SINGLE_KEYS: [SingleKey; 1] = [SingleKey {
     key: Key::A,
     action: MenuKeyAction::AddTask,
 }];
 
-pub(in crate::ui) struct KeySequence {
-    pub(in crate::ui) prefix: Key,
-    pub(in crate::ui) second: Key,
+struct KeySequence {
+    prefix: Key,
+    second: Key,
     action: MenuKeyAction,
 }
 
@@ -39,13 +39,11 @@ const fn sequence(prefix: Key, second: Key, action: MenuKeyAction) -> KeySequenc
     }
 }
 
-pub(in crate::ui) const SEQUENCES: [KeySequence; 3] = [
+const SEQUENCES: [KeySequence; 3] = [
     sequence(Key::C, Key::C, MenuKeyAction::OpenAgent(Provider::Claude)),
     sequence(Key::C, Key::X, MenuKeyAction::OpenAgent(Provider::Codex)),
     sequence(Key::R, Key::N, MenuKeyAction::RenameTask),
 ];
-
-pub(in crate::ui) const TAB_KEY: Key = Key::Tab;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum TabStep {
@@ -55,7 +53,7 @@ pub(in crate::ui) enum TabStep {
 
 fn tab_step(event: &Event) -> Option<TabStep> {
     let &Event::Key {
-        key: TAB_KEY,
+        key: Key::Tab,
         pressed: true,
         modifiers,
         ..
@@ -88,7 +86,6 @@ enum MenuPress {
 pub(in crate::ui) struct MenuKeys {
     timeout: Duration,
     wait: Option<PrefixWait>,
-    tab_steps: Vec<TabStep>,
 }
 
 impl MenuKeys {
@@ -96,28 +93,24 @@ impl MenuKeys {
         Self {
             timeout,
             wait: None,
-            tab_steps: Vec::new(),
         }
     }
 
-    pub(in crate::ui) fn clear(&mut self) {
+    pub(in crate::ui) fn cancel_wait(&mut self) {
         self.wait = None;
-        self.tab_steps.clear();
     }
 
-    pub(in crate::ui) fn take_tab_keys(&mut self, events: &mut Vec<Event>) {
+    pub(in crate::ui) fn take_tab_steps(&mut self, events: &mut Vec<Event>) -> Vec<TabStep> {
+        let mut steps = Vec::new();
         events.retain(|event| {
             let step = tab_step(event);
-            self.tab_steps.extend(step);
+            steps.extend(step);
             step.is_none()
         });
-    }
-
-    pub(in crate::ui) fn take_tab_steps(&mut self) -> Vec<TabStep> {
-        if !self.tab_steps.is_empty() {
-            self.wait = None;
+        if !steps.is_empty() {
+            self.cancel_wait();
         }
-        std::mem::take(&mut self.tab_steps)
+        steps
     }
 
     // Events after the action stay in the input, so a form or a terminal that the action opens receives them.
@@ -204,27 +197,40 @@ impl MenuKeys {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
+    use crate::ui::map;
 
     const TIMEOUT: Duration = Duration::from_millis(1500);
     const CELL: HexCell = (0, 0);
 
-    fn key(key: Key, pressed: bool, modifiers: Modifiers) -> Event {
+    fn press(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {
             key,
             physical_key: None,
-            pressed,
+            pressed: true,
             repeat: false,
             modifiers,
         }
     }
 
-    fn down(key_pressed: Key) -> Event {
-        key(key_pressed, true, Modifiers::NONE)
+    fn release(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers,
+        }
     }
 
-    fn typed(key_pressed: Key, text: &str) -> [Event; 2] {
-        [down(key_pressed), Event::Text(text.into())]
+    fn down(key: Key) -> Event {
+        press(key, Modifiers::NONE)
+    }
+
+    fn typed(key: Key, text: &str) -> [Event; 2] {
+        [down(key), Event::Text(text.into())]
     }
 
     fn take(
@@ -309,10 +315,10 @@ mod tests {
         let mac_cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
         for second in [
             repeat,
-            key(Key::C, true, Modifiers::SHIFT),
-            key(Key::C, true, Modifiers::ALT),
-            key(Key::C, true, Modifiers::CTRL),
-            key(Key::C, true, mac_cmd),
+            press(Key::C, Modifiers::SHIFT),
+            press(Key::C, Modifiers::ALT),
+            press(Key::C, Modifiers::CTRL),
+            press(Key::C, mac_cmd),
         ] {
             let mut keys = MenuKeys::new(TIMEOUT);
             take(&mut keys, [down(Key::C)], 1.0);
@@ -364,7 +370,7 @@ mod tests {
         let events = [[down(Key::L)].as_slice(), &typed(Key::A, "a")].concat();
         assert_eq!(take(&mut keys, events.clone(), 1.0), (None, events));
 
-        let release = key(Key::L, false, Modifiers::NONE);
+        let release = release(Key::L, Modifiers::NONE);
         let events = [[release].as_slice(), &typed(Key::A, "a")].concat();
         assert_eq!(
             take(&mut keys, events, 2.0).0,
@@ -376,7 +382,7 @@ mod tests {
     #[test]
     fn escape_cancels_only_a_live_wait() {
         for modifiers in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT] {
-            let escape = key(Key::Escape, true, modifiers);
+            let escape = press(Key::Escape, modifiers);
             let mut keys = MenuKeys::new(TIMEOUT);
             take(&mut keys, [down(Key::C)], 1.0);
             assert_eq!(take(&mut keys, [escape.clone()], 1.1), (None, Vec::new()));
@@ -402,15 +408,17 @@ mod tests {
 
         let mut keys = MenuKeys::new(TIMEOUT);
         take(&mut keys, [down(Key::C)], 1.0);
-        assert!(keys.take_tab_steps().is_empty());
+        assert!(keys.take_tab_steps(&mut vec![down(Key::Tab)]).is_empty());
         assert_eq!(
             take(&mut keys, [down(Key::C)], 1.1).0,
             Some(MenuKeyAction::OpenAgent(Provider::Claude)),
-            "no tab step keeps the wait"
+            "a plain Tab keeps the wait"
         );
         take(&mut keys, [down(Key::C)], 2.0);
-        keys.take_tab_keys(&mut vec![key(Key::Tab, true, Modifiers::CTRL)]);
-        assert_eq!(keys.take_tab_steps(), [TabStep::Next]);
+        assert_eq!(
+            keys.take_tab_steps(&mut vec![press(Key::Tab, Modifiers::CTRL)]),
+            [TabStep::Next]
+        );
         assert_eq!(
             take(&mut keys, [down(Key::X)], 2.1),
             (None, vec![down(Key::X)])
@@ -434,29 +442,59 @@ mod tests {
             (Modifiers::CTRL | Modifiers::ALT, None),
         ] {
             assert_eq!(
-                tab_step(&key(Key::Tab, true, modifiers)),
+                tab_step(&press(Key::Tab, modifiers)),
                 expected,
                 "{modifiers:?}"
             );
         }
-        assert_eq!(tab_step(&key(Key::Tab, false, Modifiers::CTRL)), None);
-        assert_eq!(tab_step(&key(Key::Q, true, Modifiers::CTRL)), None);
+        assert_eq!(tab_step(&release(Key::Tab, Modifiers::CTRL)), None);
+        assert_eq!(tab_step(&press(Key::Q, Modifiers::CTRL)), None);
     }
 
     #[test]
-    fn take_tab_keys_removes_only_ctrl_tab_presses() {
+    fn take_tab_steps_removes_only_ctrl_tab_presses() {
         let mut keys = MenuKeys::new(TIMEOUT);
-        let release = key(Key::Tab, false, Modifiers::CTRL);
-        let plain_tab = key(Key::Tab, true, Modifiers::NONE);
+        let release = release(Key::Tab, Modifiers::CTRL);
+        let plain_tab = press(Key::Tab, Modifiers::NONE);
         let mut events = vec![
-            key(Key::Tab, true, Modifiers::CTRL),
+            press(Key::Tab, Modifiers::CTRL),
             release.clone(),
             plain_tab.clone(),
-            key(Key::Tab, true, Modifiers::CTRL | Modifiers::SHIFT),
+            press(Key::Tab, Modifiers::CTRL | Modifiers::SHIFT),
         ];
-        keys.take_tab_keys(&mut events);
+        assert_eq!(
+            keys.take_tab_steps(&mut events),
+            [TabStep::Next, TabStep::Previous]
+        );
         assert_eq!(events, [release, plain_tab]);
-        assert_eq!(keys.take_tab_steps(), [TabStep::Next, TabStep::Previous]);
-        assert!(keys.take_tab_steps().is_empty());
+    }
+
+    #[test]
+    fn each_key_has_one_binding_in_the_map_and_the_task_menu() {
+        let mut alone: HashSet<Key> = map::bound_keys().collect();
+        for key in SINGLE_KEYS
+            .iter()
+            .map(|single| single.key)
+            .chain([Key::Tab])
+        {
+            assert!(alone.insert(key), "{key:?} is bound twice");
+        }
+        for KeySequence { prefix, .. } in &SEQUENCES {
+            assert!(
+                !alone.contains(prefix),
+                "{prefix:?} is bound alone and as a prefix"
+            );
+        }
+        let mut sequences = HashSet::new();
+        for KeySequence { prefix, second, .. } in &SEQUENCES {
+            assert!(
+                sequences.insert((prefix, second)),
+                "{prefix:?} {second:?} is bound twice"
+            );
+            assert!(
+                !alone.contains(second),
+                "{second:?} is bound alone and after {prefix:?}"
+            );
+        }
     }
 }

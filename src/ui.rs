@@ -121,9 +121,13 @@ impl App {
     }
 
     fn raw_input_hook(&mut self, ctx: &UiContext, raw_input: &mut RawInput) {
-        if self.keyboard_owner(ctx) == KeyboardOwner::Map && self.map.selected_task().is_some() {
+        if self.keyboard_owner(ctx) == KeyboardOwner::Map
+            && let Some((id, _)) = self.map.selected_task()
+        {
             // egui 0.31 moves the focus on any Tab press in `Focus::begin_pass`, before `update` runs.
-            self.menu_keys.take_tab_keys(&mut raw_input.events);
+            for step in self.menu_keys.take_tab_steps(&mut raw_input.events) {
+                self.task_menu.step_tab(id, step);
+            }
         }
     }
 
@@ -133,15 +137,9 @@ impl App {
             .selected
             .filter(|_| self.keyboard_owner(ctx) == KeyboardOwner::Map);
         let Some(cell) = selected else {
-            self.menu_keys.clear();
+            self.menu_keys.cancel_wait();
             return;
         };
-        let tab_steps = self.menu_keys.take_tab_steps();
-        if let Some((id, _)) = self.map.selected_task() {
-            for step in tab_steps {
-                self.task_menu.step_tab(id, step);
-            }
-        }
         let action = ctx.input_mut(|input| {
             self.menu_keys
                 .take_action(cell, &mut input.events, input.time)

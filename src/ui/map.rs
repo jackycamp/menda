@@ -18,6 +18,8 @@ use canvas::{Camera, status_color};
 use cursor::Cursor;
 pub(super) use keys::AllowedModifiers;
 use keys::MapAction;
+#[cfg(test)]
+pub(super) use keys::bound_keys;
 use scene::MapTask;
 
 pub use super::window::run_window;
