@@ -94,7 +94,7 @@ impl Map {
 
     /// Change the selected hex and request a redraw.
     ///
-    /// A selected hex also becomes the keyboard cursor.
+    /// A selected hex also moves the keyboard cursor, but a hidden cursor stays hidden.
     pub fn select(&mut self, ctx: &Context, cell: Option<HexCell>) {
         if let Some(cell) = cell {
             self.cursor.cell = cell;
