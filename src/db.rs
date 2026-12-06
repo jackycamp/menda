@@ -32,6 +32,8 @@ pub(crate) enum Error {
     Clock(SystemTimeError),
     ResultTooLarge,
     Validation(String),
+    Folder(String),
+    ProjectExists(String),
     LayoutFull,
     HexOccupied,
     HexReserved,
@@ -44,7 +46,8 @@ impl fmt::Display for Error {
             Self::Storage(error) => error.fmt(f),
             Self::Encoding(error) => error.fmt(f),
             Self::Clock(error) => error.fmt(f),
-            Self::Validation(message) => f.write_str(message),
+            Self::ProjectExists(name) => write!(f, "That folder already belongs to {name}."),
+            Self::Validation(message) | Self::Folder(message) => f.write_str(message),
             Self::ResultTooLarge => f.write_str(
                 "state exceeds snapshot/list size limit; pagination is not yet supported",
             ),

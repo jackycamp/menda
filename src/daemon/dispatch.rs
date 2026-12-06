@@ -3,11 +3,13 @@
 use anyhow::Result;
 
 use super::events::{cursor, events, snapshot};
-use crate::db::events::{receipt, save_receipt};
+use crate::core::geom::HexCell;
+use crate::db::events::{receipt, record, save_receipt};
 use crate::db::project::{self, projects};
+use crate::db::rows::timestamp;
 use crate::db::task::{self, create, todo, todos, update};
 use crate::db::{self, Database, Lock, Scope, Store, layout, session};
-use crate::ipc::{Fault, Operation, Request, Response, ResponseBody};
+use crate::ipc::{EventPayload, Fault, Operation, Request, Response, ResponseBody};
 
 impl From<db::Error> for Fault {
     fn from(error: db::Error) -> Self {
@@ -17,6 +19,8 @@ impl From<db::Error> for Fault {
             db::Error::Clock(_) => "clock_error",
             db::Error::ResultTooLarge => "result_too_large",
             db::Error::Validation(_) => "validation",
+            db::Error::Folder(_) => "folder",
+            db::Error::ProjectExists(_) => "project_exists",
             db::Error::LayoutFull => "layout_full",
             db::Error::HexOccupied => "hex_occupied",
             db::Error::HexReserved => "hex_reserved",
@@ -143,7 +147,7 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
             repo_path,
             name,
             hex,
-        } => project::register_project(transaction, database_id, repo_path, name.as_deref(), *hex)?,
+        } => register(scope, repo_path, name.as_deref(), *hex)?,
         Operation::CreateTodo { draft } => create(transaction, database_id, draft, None)?,
         Operation::CreateTerritoryTask {
             project_id,
@@ -208,5 +212,30 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
                 "service operation reached the database",
             ));
         }
+    })
+}
+
+fn register(
+    scope: &Scope<'_>,
+    repo_path: &str,
+    name: Option<&str>,
+    hex: Option<HexCell>,
+) -> Result<ResponseBody, Fault> {
+    let transaction = scope.transaction();
+    let now = timestamp()?;
+    let project = project::project(transaction, repo_path, name, hex, now)?;
+    let payload = EventPayload::Project {
+        project: project.clone(),
+    };
+    record(
+        transaction,
+        None,
+        "ProjectRegistered",
+        &serde_json::to_string(&payload)?,
+        now,
+    )?;
+    Ok(ResponseBody::Project {
+        project: Box::new(project),
+        cursor: cursor(scope)?,
     })
 }

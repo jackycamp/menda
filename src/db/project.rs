@@ -6,75 +6,48 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
 use crate::core::geom::HexCell;
-use crate::ipc::{EventPayload, Fault, Project, ResponseBody};
+use crate::core::project::Project;
 
 use super::Error;
-use super::events::cursor;
 use super::layout;
-use super::rows::{bounded_rows, read_json, timestamp};
+use super::rows::{bounded_rows, read_json};
 
 const MAX_PROJECT_NAME: usize = 120;
 
-pub(crate) fn register_project(
-    transaction: &Transaction<'_>,
-    database_id: &str,
-    repo_path: &str,
-    name: Option<&str>,
-    hex: Option<HexCell>,
-) -> Result<ResponseBody, Fault> {
-    let now = timestamp()?;
-    let project = project(transaction, repo_path, name, hex, now)?;
-    let payload = EventPayload::Project {
-        project: project.clone(),
-    };
-    transaction.execute(
-        "INSERT INTO events(id,workstream_id,event_type,timestamp,payload) VALUES(?1,NULL,'ProjectRegistered',?2,?3)",
-        params![Uuid::new_v4().to_string(), now, serde_json::to_string(&payload)?],
-    )?;
-    Ok(ResponseBody::Project {
-        project: Box::new(project),
-        cursor: cursor(transaction, database_id)?,
-    })
-}
-
-pub(super) fn project(
+pub(crate) fn project(
     transaction: &Transaction<'_>,
     repo_path: &str,
     name: Option<&str>,
     hex: Option<HexCell>,
     now: i64,
-) -> Result<Project, Fault> {
+) -> Result<Project, Error> {
     let name = name.map(str::trim);
     if name.is_some_and(|n| {
         n.is_empty() || n.len() > MAX_PROJECT_NAME || n.chars().any(char::is_control)
     }) {
-        return Err(Fault::new(
-            "validation",
-            format!(
-                "Use a project name between 1 and {MAX_PROJECT_NAME} bytes, without control characters."
-            ),
-        ));
+        return Err(Error::Validation(format!(
+            "Use a project name between 1 and {MAX_PROJECT_NAME} bytes, without control characters."
+        )));
     }
     let original_path = repo_path;
     let folder = Path::new(original_path);
     if !folder.is_absolute() {
-        return Err(Fault::new(
-            "validation",
-            "Use an absolute project folder path.",
+        return Err(Error::Validation(
+            "Use an absolute project folder path.".into(),
         ));
     }
     let canonical = folder.canonicalize().map_err(|error| {
-        Fault::new(
-            "folder",
-            format!("Cannot open project folder {}. {error}", folder.display()),
-        )
+        Error::Folder(format!(
+            "Cannot open project folder {}. {error}",
+            folder.display()
+        ))
     })?;
     if !canonical.is_dir() {
-        return Err(Fault::new("folder", "Select an existing folder."));
+        return Err(Error::Folder("Select an existing folder.".into()));
     }
     let repo_path = canonical
         .to_str()
-        .ok_or_else(|| Fault::new("folder", "Folder path must be UTF-8."))?;
+        .ok_or_else(|| Error::Folder("Folder path must be UTF-8.".into()))?;
     let existing = transaction
         .query_row(
             "SELECT id,name,repo_path,created_at,registration FROM projects WHERE repo_path=?1 OR repo_path=?2 ORDER BY (repo_path=?1) DESC LIMIT 1",
@@ -84,10 +57,7 @@ pub(super) fn project(
         .optional()?;
     if let Some(mut project) = existing {
         if hex.is_some() || name.is_some_and(|name| name != project.name) {
-            return Err(Fault::new(
-                "project_exists",
-                format!("That folder already belongs to {}.", project.name),
-            ));
+            return Err(Error::ProjectExists(project.name));
         }
         if project.repo_path != repo_path {
             project.repo_path = repo_path.into();
