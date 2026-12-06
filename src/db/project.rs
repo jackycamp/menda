@@ -14,18 +14,26 @@ use super::rows::{bounded_rows, read_json, timestamp};
 
 const MAX_PROJECT_NAME: usize = 120;
 
-// Returns the project and the registration time.
+#[must_use = "record the registration event, or the change log misses the project"]
+pub(crate) struct Registration {
+    pub(crate) project: Project,
+    pub(crate) timestamp: i64,
+}
+
 pub(crate) fn register(
     transaction: &Transaction<'_>,
     repo_path: &str,
     name: Option<&str>,
     hex: Option<HexCell>,
-) -> Result<(Project, i64), Error> {
-    let now = timestamp()?;
-    Ok((project(transaction, repo_path, name, hex, now)?, now))
+) -> Result<Registration, Error> {
+    let timestamp = timestamp()?;
+    Ok(Registration {
+        project: project(transaction, repo_path, name, hex, timestamp)?,
+        timestamp,
+    })
 }
 
-pub(crate) fn project(
+pub(super) fn project(
     transaction: &Transaction<'_>,
     repo_path: &str,
     name: Option<&str>,

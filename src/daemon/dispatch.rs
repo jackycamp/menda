@@ -335,13 +335,19 @@ fn register(
     hex: Option<HexCell>,
 ) -> Result<ResponseBody, Fault> {
     let transaction = scope.transaction();
-    let (project, now) = project::register(transaction, repo_path, name, hex)?;
+    let registration = project::register(transaction, repo_path, name, hex)?;
     let payload = EventPayload::Project {
-        project: project.clone(),
+        project: registration.project.clone(),
     };
-    record_event(transaction, None, "ProjectRegistered", &payload, now)?;
+    record_event(
+        transaction,
+        None,
+        "ProjectRegistered",
+        &payload,
+        registration.timestamp,
+    )?;
     Ok(ResponseBody::Project {
-        project: Box::new(project),
+        project: Box::new(registration.project),
         cursor: cursor(scope)?,
     })
 }
