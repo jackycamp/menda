@@ -1,4 +1,5 @@
 use std::fs;
+use std::time::Duration;
 
 use eframe::egui::{
     Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
@@ -13,6 +14,7 @@ use super::support::{
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::Map;
+use crate::ui::task_menu::keys::MenuKeys;
 use crate::ui::{App, SELECTED_FILL, SavedMap, install_icon_font, load, runtime};
 
 fn card_fixture(directory: &tempfile::TempDir) -> App {
@@ -268,22 +270,22 @@ fn ctrl_tab_steps_through_the_tabs_without_moving_the_focus() {
 fn escape_cancels_a_live_key_wait_but_closes_the_menu_after_the_timeout() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = card_fixture(&directory);
+    app.menu_keys = MenuKeys::new(Duration::from_secs(1));
     let ctx = UiContext::default();
-    let press_after = |app: &mut App, key, seconds| {
-        let time = ctx.input(|input| input.time) + seconds;
+    let press_at = |app: &mut App, key, time| {
         frame_at(&ctx, app, vec![key_down(key, Modifiers::NONE)], Some(time));
         frame_at(&ctx, app, vec![key_up(key, Modifiers::NONE)], Some(time));
     };
     open_task_menu(&ctx, &mut app);
-    press_after(&mut app, Key::C, 1.0);
-    press_after(&mut app, Key::Escape, 0.9);
+    press_at(&mut app, Key::C, 10.0);
+    press_at(&mut app, Key::Escape, 10.875);
     assert_eq!(app.map.selected, Some((0, 0)), "Escape cancels the wait");
-    press_after(&mut app, Key::Escape, 0.1);
+    press_at(&mut app, Key::Escape, 11.0);
     assert_eq!(app.map.selected, None, "the next Escape closes the menu");
 
     open_task_menu(&ctx, &mut app);
-    press_after(&mut app, Key::C, 1.0);
-    press_after(&mut app, Key::Escape, 1.0);
+    press_at(&mut app, Key::C, 20.0);
+    press_at(&mut app, Key::Escape, 21.0);
     assert_eq!(app.map.selected, None, "the wait has ended");
 }
 

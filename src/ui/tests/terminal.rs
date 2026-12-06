@@ -6,9 +6,9 @@ use eframe::egui::{Context as UiContext, Event, FullOutput, Key, Modifiers, Pos2
 use rustix::process::{Pid, test_kill_process};
 
 use super::support::{
-    MONITORING, OVERVIEW, SETTINGS, card_text, card_text_matching, click, click_before_next_frame,
-    click_tab, find_text, find_text_matching, fixture_daemon, fixture_repository, frame, frame_at,
-    new_app, press, text_position, typed, wait_for,
+    MONITORING, OVERVIEW, SETTINGS, button_under, card_text, card_text_matching, click,
+    click_before_next_frame, click_tab, find_text, find_text_matching, fixture_daemon,
+    fixture_repository, frame, frame_at, new_app, press, text_position, typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
@@ -291,18 +291,7 @@ fn assert_card(ctx: &UiContext, app: &mut App, shown: &[&str], hidden: &[&str]) 
 }
 
 fn button_enabled(ctx: &UiContext, app: &mut App, label: &str) -> bool {
-    let position = text_position(&frame(ctx, app, Vec::new()), label);
-    ctx.viewport(|viewport| {
-        viewport
-            .prev_pass
-            .widgets
-            .layers()
-            .flat_map(|(_, widgets)| widgets.iter())
-            .filter(|widget| widget.sense.senses_click() && widget.rect.contains(position))
-            .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
-            .map(|widget| widget.enabled)
-    })
-    .unwrap_or_else(|| panic!("no button under {label:?}"))
+    button_under(ctx, app, label).enabled
 }
 
 fn text_count(output: &FullOutput, text: &str) -> usize {

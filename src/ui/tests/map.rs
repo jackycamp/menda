@@ -8,8 +8,8 @@ use eframe::egui::{
 };
 
 use super::support::{
-    click, click_at, escape, find_text, fixture_daemon, fixture_repository, frame, frame_at,
-    key_down, map_fixture, new_app, press, text_position, typed, wait_for,
+    button_under, click, click_at, escape, find_text, fixture_daemon, fixture_repository, frame,
+    frame_at, key_down, map_fixture, new_app, press, text_position, typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -63,6 +63,29 @@ fn task_face<'output>(
             _ => None,
         })
         .unwrap_or_else(|| panic!("could not find the task face for {title:?}"))
+}
+
+fn new_task_title(app: &App) -> String {
+    let Some(Draft::Task { title, .. }) = app.saved.form.as_ref().map(|form| &form.draft) else {
+        panic!("expected a new task draft");
+    };
+    title.clone()
+}
+
+fn title_at(app: &App, cell: HexCell) -> Option<&str> {
+    let index = app.map.world.tiles.get(&cell)?.task?;
+    Some(&app.map.world.tasks[index].title)
+}
+
+fn tab_to(ctx: &UiContext, app: &mut App, label: &str) {
+    let button = button_under(ctx, app, label).id;
+    for _ in 0..20 {
+        press(ctx, app, Key::Tab, Modifiers::NONE);
+        if ctx.memory(|memory| memory.focused()) == Some(button) {
+            return;
+        }
+    }
+    panic!("Tab does not reach {label:?}");
 }
 
 #[test]
@@ -297,10 +320,7 @@ fn pointer_can_select_the_lifted_edge_of_a_running_task() {
 }
 
 fn prefilled_task_name(ctx: &UiContext, app: &mut App) -> String {
-    let Some(Draft::Task { title, .. }) = app.saved.form.as_ref().map(|form| &form.draft) else {
-        panic!("expected a new task draft");
-    };
-    let title = title.clone();
+    let title = new_task_title(app);
     let (adjective, animal) = title
         .split_once('-')
         .expect("prefilled adjective-animal name");
@@ -510,17 +530,17 @@ fn a_opens_the_new_task_form_only_on_a_free_hex_of_a_saved_project() {
 
     assert!(a_opens_a_form(&mut app, (1, 0)));
     let Some(Draft::Task {
-        project_id,
-        default_title,
-        title,
-        cell,
-        ..
+        project_id, cell, ..
     }) = app.saved.form.as_ref().map(|form| &form.draft)
     else {
         panic!("expected a new task draft");
     };
     assert_eq!((project_id.as_str(), *cell), ("fixture-project", (1, 0)));
-    assert_eq!(title, default_title, "the name has no extra a");
+
+    app.saved.form = None;
+    tab_to(&ctx, &mut app, "Add task");
+    frame(&ctx, &mut app, typed("a"));
+    assert!(app.saved.form.is_none(), "the focused button keeps the a");
 }
 
 #[test]
@@ -545,39 +565,6 @@ fn a_menu_key_does_not_act_before_an_earlier_press_in_the_same_frame() {
     app.map.select(&ctx, Some((1, 0)));
     frame(&ctx, &mut app, [typed("l"), typed("a")].concat());
     assert_ne!(app.map.selected, Some((1, 0)), "the earlier l moves");
-}
-
-fn new_task_title(app: &App) -> String {
-    let Some(Draft::Task { title, .. }) = app.saved.form.as_ref().map(|form| &form.draft) else {
-        panic!("expected a new task draft");
-    };
-    title.clone()
-}
-
-fn title_at(app: &App, cell: HexCell) -> Option<&str> {
-    let index = app.map.world.tiles.get(&cell)?.task?;
-    Some(&app.map.world.tasks[index].title)
-}
-
-fn tab_to(ctx: &UiContext, app: &mut App, label: &str) {
-    let target = text_position(&frame(ctx, app, Vec::new()), label);
-    let button = ctx.viewport(|viewport| {
-        viewport
-            .prev_pass
-            .widgets
-            .layers()
-            .flat_map(|(_, widgets)| widgets.iter())
-            .filter(|widget| widget.sense.senses_click() && widget.rect.contains(target))
-            .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
-            .map(|widget| widget.id)
-    });
-    for _ in 0..20 {
-        press(ctx, app, Key::Tab, Modifiers::NONE);
-        if button.is_some() && ctx.memory(|memory| memory.focused()) == button {
-            return;
-        }
-    }
-    panic!("Tab does not reach {label:?}");
 }
 
 #[test]
@@ -637,10 +624,11 @@ fn keys_create_tasks_with_enter_and_rename_a_task() {
     };
     assert_eq!(title, "Edited by keys");
     assert!(ctx.wants_keyboard_input(), "the name field has focus");
-    replace_focused_text(&ctx, &mut app, "Renamed by keys");
+    press(&ctx, &mut app, Key::A, Modifiers::COMMAND);
+    frame(&ctx, &mut app, typed("crane"));
     press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
-    wait_for(&ctx, &mut app, "renamed task", |app| {
-        app.saved.form.is_none() && title_at(app, (1, 0)) == Some("Renamed by keys")
+    wait_for(&ctx, &mut app, "task renamed with menu letters", |app| {
+        app.saved.form.is_none() && title_at(app, (1, 0)) == Some("crane")
     });
 
     drop(app);
@@ -682,7 +670,7 @@ fn enter_saves_a_new_task_once_and_not_from_a_focused_button() {
 
     press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
     std::thread::sleep(Duration::from_millis(300));
-    assert!(connection().is_none(), "a second save started");
+    assert!(connection().is_none(), "Enter started more than one save");
 }
 
 #[test]
