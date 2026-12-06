@@ -143,22 +143,23 @@ impl Menu {
         self.tab = None;
     }
 
+    fn shown_tab(&self, id: &str) -> Option<Tab> {
+        self.tab
+            .as_ref()
+            .filter(|(selected, _)| selected == id)
+            .map(|(_, tab)| *tab)
+    }
+
     pub(super) fn step_tab(&mut self, id: &str, step: TabStep) {
-        let shown = match &self.tab {
-            Some((selected, tab)) if selected == id => *tab,
-            _ => Tab::Overview,
-        };
+        let shown = self.shown_tab(id).unwrap_or(Tab::Overview);
         self.tab = Some((id.to_owned(), shown.stepped(step)));
     }
 
     fn tab_bar(&mut self, ui: &mut Ui, id: &str) -> Tab {
-        let shown = match &self.tab {
-            Some((selected, tab)) if selected == id => *tab,
-            _ => {
-                self.confirm_delete = None;
-                Tab::Overview
-            }
-        };
+        let shown = self.shown_tab(id).unwrap_or_else(|| {
+            self.confirm_delete = None;
+            Tab::Overview
+        });
         let mut chosen = shown;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
