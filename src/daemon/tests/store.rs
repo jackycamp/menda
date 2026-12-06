@@ -6,18 +6,21 @@ use rusqlite::params;
 use tempfile::TempDir;
 
 use crate::core::exec::{Execution, Phase, Spec};
+use crate::daemon::dispatch;
 use crate::db;
 use crate::ipc::{Fault, Operation, Request, ResponseBody, Task, TaskDraft, VERSION};
 
-pub(super) struct Store(db::store::Store);
+pub(super) struct Store(db::Store);
 
 impl Store {
     pub(super) fn open(path: &Path) -> anyhow::Result<Self> {
-        db::store::Store::open(path).map(Self)
+        let mut store = db::Store::open(path)?;
+        store.recover()?;
+        Ok(Self(store))
     }
 
     pub(super) fn handle(&mut self, request: &Request) -> Result<ResponseBody, Fault> {
-        self.0.handle(request)
+        dispatch::respond(&mut self.0, request)
     }
 
     pub(super) fn reconcile_interactive(&mut self) -> Result<bool, Fault> {
@@ -26,7 +29,7 @@ impl Store {
 }
 
 impl Deref for Store {
-    type Target = db::store::Store;
+    type Target = db::Store;
 
     fn deref(&self) -> &Self::Target {
         &self.0

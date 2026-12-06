@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 
 use crate::ipc::{Fault, MAX_RESPONSE};
 
-pub(super) const MAX_LISTED_BYTES: usize = MAX_RESPONSE / 2;
+pub(crate) const MAX_LISTED_BYTES: usize = MAX_RESPONSE / 2;
 
 pub(super) fn read_json<T: DeserializeOwned>(
     row: &Row<'_>,

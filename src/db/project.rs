@@ -14,7 +14,7 @@ use super::rows::{bounded_rows, read_json, timestamp};
 
 const MAX_PROJECT_NAME: usize = 120;
 
-pub(super) fn register_project(
+pub(crate) fn register_project(
     transaction: &Transaction<'_>,
     database_id: &str,
     repo_path: &str,

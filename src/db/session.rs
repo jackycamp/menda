@@ -25,7 +25,7 @@ pub(crate) fn load(connection: &Connection, id: &str) -> Result<Execution, Fault
         .ok_or_else(|| Fault::new("not_found", "execution does not exist"))?;
     Ok(serde_json::from_str(&json)?)
 }
-pub(super) fn owned(
+pub(crate) fn owned(
     connection: &Connection,
     id: &str,
     execution_id: &str,
@@ -52,7 +52,7 @@ pub(super) fn owned(
     Ok(execution)
 }
 
-pub(super) fn history(
+pub(crate) fn history(
     connection: &Connection,
     id: &str,
     after: Option<&str>,
@@ -237,7 +237,7 @@ fn set_attention_at(
     Ok(())
 }
 
-pub(super) fn start(
+pub(crate) fn start(
     tx: &Transaction,
     database: &str,
     config: &crate::config::Config,
@@ -328,7 +328,7 @@ fn active(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
     Ok(run)
 }
 // Reports and provider signals accept only a session whose terminal process the desktop registered.
-pub(super) fn registered(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
+pub(crate) fn registered(tx: &Transaction, id: &str) -> Result<Execution, Fault> {
     let run = active(tx, id)?;
     if run.phase == Phase::LaunchIntended {
         return Err(Fault::new(
@@ -339,7 +339,7 @@ pub(super) fn registered(tx: &Transaction, id: &str) -> Result<Execution, Fault>
     Ok(run)
 }
 
-pub(super) fn started(
+pub(crate) fn started(
     tx: &Transaction,
     db: &str,
     id: &str,
@@ -371,7 +371,7 @@ pub(super) fn started(
         "InteractiveStarted",
     )
 }
-pub(super) fn exited(
+pub(crate) fn exited(
     tx: &Transaction,
     db: &str,
     id: &str,
@@ -449,7 +449,7 @@ pub(super) fn reconcile(tx: &Transaction<'_>, database_id: &str) -> Result<bool,
     Ok(changed)
 }
 
-pub(super) fn attention(
+pub(crate) fn attention(
     tx: &Transaction,
     db: &str,
     id: &str,

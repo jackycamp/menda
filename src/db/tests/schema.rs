@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 
-use crate::db::store::Store;
+use crate::db::Store;
 
 #[test]
 fn future_schema_is_rejected_without_migration() {

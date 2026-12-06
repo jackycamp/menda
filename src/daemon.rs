@@ -1,6 +1,9 @@
 //! Mendaemon: tokio runtime, socket accept loop, liveness checks, start/stop. Not a true daemon
 //! for now.
 
+pub(crate) mod dispatch;
+mod events;
+
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -244,7 +247,7 @@ async fn connection(
                 let mut notifications = changes.subscribe();
                 let mut request = request;
                 loop {
-                    let response = database.request(request.clone()).await?;
+                    let response = dispatch::request(&database, request.clone()).await?;
                     let (cursor, more) = match &response.body {
                         ResponseBody::Snapshot { cursor, .. } => (Some(cursor.clone()), false),
                         ResponseBody::Events { cursor, more, .. } => (Some(cursor.clone()), *more),
@@ -273,7 +276,7 @@ async fn connection(
             }
             _ => {
                 let mutation = request.operation.is_mutation();
-                let response = database.request(request).await?;
+                let response = dispatch::request(&database, request).await?;
                 // A mutation may commit durable intent before a later transaction fails.
                 // Wake replay for errors too; an unchanged cursor is harmless.
                 if mutation {

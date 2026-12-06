@@ -1,30 +1,146 @@
-//! Database: owns the worker thread and sends each call to the store.
+//! Database: opens the file, owns the worker thread, one transaction per call.
 
-mod events;
+pub(crate) mod events;
 pub(crate) mod layout;
 pub(crate) mod migrations;
 pub(crate) mod project;
-mod rows;
+pub(crate) mod rows;
 pub(crate) mod session;
-pub(crate) mod store;
 pub(crate) mod task;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::ipc::{Fault, Request, Response};
-use store::Store;
+use crate::config::Config;
+use crate::ipc::Fault;
+use task::Tombstone;
 
 const DATABASE_QUEUE: usize = 32;
 
+pub(crate) enum Lock {
+    Deferred,
+    Immediate,
+}
+
+pub(crate) struct Store {
+    config: Config,
+    pub(crate) connection: Connection,
+    database_id: String,
+    pub(crate) root: PathBuf,
+}
+
+impl Store {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        drop(crate::app_data::private_file(path)?);
+        let mut connection = Connection::open(path)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.pragma_update(None, "foreign_keys", "ON")?;
+        migrations::apply(&mut connection)?;
+        let config = Config::load_or_create(path.parent().unwrap_or(Path::new(".")))?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        let database_id = connection.query_row(
+            "SELECT value FROM metadata WHERE key='database_id'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(Self {
+            config,
+            connection,
+            database_id,
+            root: path.parent().unwrap_or(Path::new(".")).into(),
+        })
+    }
+
+    pub(crate) fn recover(&mut self) -> Result<()> {
+        session::fence_historical(&mut self.connection, &self.database_id)
+            .map_err(|f| anyhow!("{}", f.message))?;
+        self.reconcile_interactive()
+            .map_err(|e| anyhow!("{}", e.message))?;
+        task::sweep_purged(&self.connection, &self.root);
+        Ok(())
+    }
+
+    pub(crate) fn reconcile_interactive(&mut self) -> Result<bool, Fault> {
+        self.transaction(Lock::Deferred, |scope| {
+            session::reconcile(&scope.transaction, scope.database_id)
+        })
+    }
+
+    pub(crate) fn transaction<T, E, F>(&mut self, lock: Lock, work: F) -> Result<T, E>
+    where
+        F: FnOnce(&mut Scope<'_>) -> Result<T, E>,
+        E: From<rusqlite::Error>,
+    {
+        let behavior = match lock {
+            Lock::Deferred => TransactionBehavior::Deferred,
+            Lock::Immediate => TransactionBehavior::Immediate,
+        };
+        let mut scope = Scope {
+            purged: None,
+            transaction: self.connection.transaction_with_behavior(behavior)?,
+            database_id: &self.database_id,
+            root: &self.root,
+            config: &self.config,
+        };
+        let value = work(&mut scope)?;
+        let Scope {
+            purged,
+            transaction,
+            ..
+        } = scope;
+        transaction.commit()?;
+        if let Some(purged) = purged {
+            purged.discard();
+        }
+        Ok(value)
+    }
+}
+
+pub(crate) struct Scope<'a> {
+    // Declared before the transaction, so failed work restores purged files before the rollback.
+    purged: Option<Tombstone>,
+    transaction: Transaction<'a>,
+    database_id: &'a str,
+    root: &'a Path,
+    config: &'a Config,
+}
+
+impl<'a> Scope<'a> {
+    pub(crate) fn transaction(&self) -> &Transaction<'a> {
+        &self.transaction
+    }
+
+    pub(crate) fn database_id(&self) -> &str {
+        self.database_id
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        self.root
+    }
+
+    pub(crate) fn config(&self) -> &Config {
+        self.config
+    }
+
+    // The files return to their place if the transaction does not commit.
+    pub(crate) fn set_aside(&mut self, artifacts: PathBuf, id: &str) -> Result<(), Fault> {
+        self.purged = Tombstone::new(artifacts, id)?;
+        Ok(())
+    }
+}
+
+type Work = Box<dyn FnOnce(&mut Store) + Send>;
+
 enum Job {
     ReconcileInteractive(oneshot::Sender<Result<bool, Fault>>),
-    Request(Request, oneshot::Sender<Response>),
+    Run(Work),
 }
 
 #[derive(Clone, Debug)]
@@ -37,7 +153,11 @@ impl Database {
         let (sender, mut receiver) = mpsc::channel::<Job>(DATABASE_QUEUE);
         let (ready_sender, ready_receiver) = oneshot::channel();
         let worker = tokio::task::spawn_blocking(move || {
-            let mut store = match Store::open(&path) {
+            let opened = Store::open(&path).and_then(|mut store| {
+                store.recover()?;
+                Ok(store)
+            });
+            let mut store = match opened {
                 Ok(store) => {
                     let _ = ready_sender.send(Ok(()));
                     store
@@ -52,10 +172,7 @@ impl Database {
                     Job::ReconcileInteractive(reply) => {
                         let _ = reply.send(store.reconcile_interactive());
                     }
-                    Job::Request(request, response) => {
-                        let body = store.handle(&request).unwrap_or_else(Into::into);
-                        let _ = response.send(Response::new(request.request_id, body));
-                    }
+                    Job::Run(work) => work(&mut store),
                 }
             }
         });
@@ -65,21 +182,34 @@ impl Database {
         Ok((Self { sender }, worker))
     }
 
+    // A job is not Sync, so anyhow cannot keep a rejected one. The message stays "channel closed".
+    async fn send(&self, job: Job) -> Result<(), mpsc::error::SendError<()>> {
+        self.sender
+            .send(job)
+            .await
+            .map_err(|_| mpsc::error::SendError(()))
+    }
+
     // A job fault can be retried. A channel error means the worker is gone.
     pub(crate) async fn reconcile_interactive(&self) -> Result<Result<bool, Fault>> {
         let (tx, rx) = oneshot::channel();
-        self.sender
-            .send(Job::ReconcileInteractive(tx))
+        self.send(Job::ReconcileInteractive(tx))
             .await
             .context("database worker unavailable")?;
         rx.await
             .context("database worker stopped before reconciliation completed")
     }
 
-    pub(crate) async fn request(&self, request: Request) -> Result<Response> {
+    pub(crate) async fn run<T, F>(&self, work: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Store) -> T + Send + 'static,
+    {
         let (sender, receiver) = oneshot::channel();
-        self.sender
-            .send(Job::Request(request, sender))
+        let job = Job::Run(Box::new(move |store| {
+            let _ = sender.send(work(store));
+        }));
+        self.send(job)
             .await
             .context("database worker is unavailable")?;
         receiver

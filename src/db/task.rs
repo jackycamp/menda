@@ -19,7 +19,7 @@ use super::project::{project, read_project};
 use super::rows::{bounded_rows, read_json, timestamp};
 use super::session::set_attention;
 
-pub(super) fn create(
+pub(crate) fn create(
     transaction: &Transaction<'_>,
     database_id: &str,
     draft: &TaskDraft,
@@ -82,7 +82,7 @@ pub(super) fn create(
     )
 }
 
-pub(super) fn create_in_territory(
+pub(crate) fn create_in_territory(
     transaction: &Transaction<'_>,
     database_id: &str,
     project_id: &str,
@@ -108,7 +108,7 @@ pub(super) fn create_in_territory(
     create(transaction, database_id, &draft, Some((project_id, hex)))
 }
 
-pub(super) fn update(
+pub(crate) fn update(
     transaction: &Transaction<'_>,
     database_id: &str,
     id: &str,
@@ -234,7 +234,7 @@ pub(crate) fn todos(connection: &Connection) -> Result<Vec<Task>, Fault> {
     })?)
 }
 
-pub(super) fn rename(
+pub(crate) fn rename(
     transaction: &Transaction<'_>,
     database_id: &str,
     id: &str,
@@ -289,7 +289,7 @@ fn append_output(
     Ok(transaction.last_insert_rowid())
 }
 
-pub(super) fn output_page(
+pub(crate) fn output_page(
     connection: &Connection,
     task_id: &str,
     before: Option<i64>,
@@ -312,7 +312,7 @@ pub(super) fn output_page(
     Ok(ResponseBody::TaskOutputs { outputs, next })
 }
 
-pub(super) fn output(
+pub(crate) fn output(
     connection: &Connection,
     task_id: &str,
     output_id: i64,
@@ -355,7 +355,7 @@ fn append_plan(
     Ok(transaction.last_insert_rowid())
 }
 
-pub(super) fn plan_page(
+pub(crate) fn plan_page(
     connection: &Connection,
     task_id: &str,
     before: Option<i64>,
@@ -392,7 +392,7 @@ const SELECT_WORKFLOW: &str = "SELECT id,run_id,reported_at,plan,
     (SELECT count(*) FROM task_workflows prior WHERE prior.task_id=?1 AND prior.id<=task_workflows.id)
     FROM task_workflows WHERE task_id=?1";
 
-pub(super) fn plan_graph(connection: &Connection, id: &str) -> Result<ResponseBody, Fault> {
+pub(crate) fn plan_graph(connection: &Connection, id: &str) -> Result<ResponseBody, Fault> {
     use crate::core::task::plan::Graph;
     let _ = todo(connection, id)?;
     let Some(workflow) = connection
@@ -426,7 +426,7 @@ pub(super) fn plan_graph(connection: &Connection, id: &str) -> Result<ResponseBo
 }
 
 // The caller gets `run` from `session::registered`.
-pub(super) fn record_report(
+pub(crate) fn record_report(
     transaction: &Transaction,
     database: &str,
     run: &Execution,
@@ -609,7 +609,7 @@ fn record_deletion(
     Ok(())
 }
 
-pub(super) fn delete(
+pub(crate) fn delete(
     transaction: &Transaction<'_>,
     database_id: &str,
     id: &str,
@@ -652,13 +652,13 @@ const PURGED_ROWS: &[&str] = &[
 ];
 
 // The deletion event has no task reference, so it outlives the purge and tells subscribers.
-pub(super) fn purge(
+pub(crate) fn purge(
     transaction: &Transaction<'_>,
     database_id: &str,
     root: &Path,
     id: &str,
     expected_revision: i64,
-) -> Result<(ResponseBody, Option<Tombstone>), Fault> {
+) -> Result<(ResponseBody, PathBuf), Fault> {
     let artifacts = task_artifacts(root, id)?;
     prepare_removal(transaction, id, expected_revision)?;
     for statement in PURGED_ROWS {
@@ -669,7 +669,7 @@ pub(super) fn purge(
         deleted_todo_id: id.into(),
         cursor: cursor(transaction, database_id)?,
     };
-    Ok((body, Tombstone::new(artifacts, id)?))
+    Ok((body, artifacts))
 }
 
 const TOMBSTONE_PREFIX: &str = ".purged-";
@@ -681,7 +681,7 @@ pub(super) struct Tombstone {
 }
 
 impl Tombstone {
-    fn new(original: PathBuf, id: &str) -> Result<Option<Self>, Fault> {
+    pub(super) fn new(original: PathBuf, id: &str) -> Result<Option<Self>, Fault> {
         let moved = original.with_file_name(format!("{TOMBSTONE_PREFIX}{id}-{}", Uuid::new_v4()));
         match std::fs::rename(&original, &moved) {
             Ok(()) => Ok(Some(Self {
