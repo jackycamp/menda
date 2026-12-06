@@ -465,6 +465,10 @@ fn the_reveal_after_enter_lapses_when_the_map_misses_the_next_frame() {
     assert_eq!(app.map.selected, Some((1, -1)));
     let before = outline(&frame(&ctx, &mut app, Vec::new()), GOLD).expect("the selection");
     assert!(ctx.wants_keyboard_input(), "Tab focused the task menu");
+    assert!(
+        before.intersects(task_menu_rect(&ctx)),
+        "the missed reveal leaves the hex under the menu: {before:?}"
+    );
 
     let shift = vec2(-40.0, 30.0);
     let start = Pos2::new(200.0, 400.0);
@@ -504,16 +508,7 @@ fn an_open_form_keeps_the_map_keys() {
     frame(
         &ctx,
         &mut app,
-        vec![
-            Event::Key {
-                key: Key::J,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            },
-            Event::Text("j".into()),
-        ],
+        vec![key_down(Key::J, Modifiers::NONE), Event::Text("j".into())],
     );
     assert_eq!(folder(&app), "j", "the focused field receives the text");
     assert_eq!(app.map.selected, Some((4, -2)));
