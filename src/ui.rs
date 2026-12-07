@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use eframe::egui::{
     self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Frame, RawInput, Response,
-    Sense, Stroke, Ui, ViewportId, WidgetInfo, WidgetType, vec2,
+    Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2,
 };
 
 use self::map::forms::{Draft, Form, Saved, name_text};
@@ -449,9 +449,7 @@ impl eframe::App for NativeApp<'_> {
 
     fn raw_input_hook(&mut self, ctx: &UiContext, raw_input: &mut RawInput) {
         // egui applies a new zoom factor only when the pass begins, after this hook.
-        if let Some(command) = self.window.observe(raw_input, ctx.zoom_factor()) {
-            ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
-        }
+        self.window.observe(raw_input, ctx.zoom_factor());
         self.app.raw_input_hook(ctx, raw_input);
     }
 

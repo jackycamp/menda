@@ -1,12 +1,12 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Context as UiContext, FullOutput, Key, Modifiers, Pos2, RawInput, Rect, Vec2, ViewportCommand,
-    ViewportId, ViewportInfo, pos2, vec2,
+    Context as UiContext, FullOutput, Key, Modifiers, Pos2, RawInput, Rect, Vec2, ViewportId,
+    ViewportInfo, pos2, vec2,
 };
 
 use super::support::{
-    SCREEN, drag, find_text, fixture_daemon, fixture_repository, frame, map_fixture, new_app, press,
+    SCREEN, drag, find_text, fixture_daemon, fixture_repository, frame, new_app, press,
 };
 use crate::app_data::AppData;
 use crate::core::geom::{MapView, WindowState};
@@ -136,13 +136,12 @@ const WINDOW: WindowState = WindowState {
     maximized: false,
 };
 
-fn window_input(corner: Pos2, size: Vec2, monitor_size: Option<Vec2>) -> RawInput {
+fn window_input(corner: Pos2, size: Vec2) -> RawInput {
     RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
         viewports: std::iter::once((
             ViewportId::ROOT,
             ViewportInfo {
-                monitor_size,
                 inner_rect: Some(Rect::from_min_size(corner + vec2(0.0, 28.0), size)),
                 outer_rect: Some(Rect::from_min_size(corner, size + vec2(0.0, 28.0))),
                 minimized: Some(false),
@@ -322,11 +321,7 @@ fn quit_saves_the_window_with_the_view_and_the_next_start_opens_it() {
     native_frame(
         &ctx,
         &mut native,
-        window_input(
-            pos2(80.0, 40.0),
-            vec2(800.0, 560.0),
-            Some(vec2(1536.0, 864.0)),
-        ),
+        window_input(pos2(80.0, 40.0), vec2(800.0, 560.0)),
     );
     eframe::App::on_exit(&mut native);
     shut_down.expect("quit stops the service cleanly");
@@ -371,28 +366,4 @@ fn quit_before_any_frame_keeps_the_saved_window() {
     fixture.quit(app, WindowTracker::new(saved));
     fixture.restart();
     assert_eq!(fixture.saved(), (Some(VALID), Some(maximized)));
-}
-
-#[test]
-fn a_restored_window_on_no_display_is_moved_onto_the_main_display() {
-    let directory = tempfile::tempdir().expect("private map view test directory");
-    let mut daemon = None;
-    let mut shut_down = Ok(());
-    let mut native = NativeApp {
-        app: map_fixture(&directory),
-        window: WindowTracker::new(Some(WINDOW)),
-        daemon: &mut daemon,
-        shut_down: &mut shut_down,
-    };
-    let ctx = UiContext::default();
-    let off_screen = || window_input(pos2(5000.0, 5000.0), vec2(1000.0, 700.0), None);
-    let moved = |output: &FullOutput| {
-        output.viewport_output[&ViewportId::ROOT]
-            .commands
-            .iter()
-            .any(|command| matches!(command, ViewportCommand::OuterPosition(_)))
-    };
-    assert!(!moved(&native_frame(&ctx, &mut native, off_screen())));
-    assert!(moved(&native_frame(&ctx, &mut native, off_screen())));
-    assert!(!moved(&native_frame(&ctx, &mut native, off_screen())));
 }

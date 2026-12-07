@@ -1,18 +1,13 @@
 //! The native window: its size and position at startup, and the window state to save on Quit.
 
 use anyhow::Result;
-use eframe::egui::{
-    self, Pos2, RawInput, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
-};
+use eframe::egui::{self, RawInput, Vec2, ViewportBuilder, ViewportId, vec2};
 
 use super::install_icon_font;
 use crate::core::geom::WindowState;
 
 const DEFAULT_SIZE: Vec2 = vec2(1280.0, 825.0);
 const MIN_SIZE: Vec2 = vec2(700.0, 520.0);
-// macOS measures global positions from the top-left corner of the main display.
-// This point is below the menu bar.
-const ON_MAIN_DISPLAY: Pos2 = pos2(64.0, 64.0);
 
 /// # Errors
 ///
@@ -63,29 +58,13 @@ pub(super) struct WindowTracker {
     window: Option<WindowState>,
     // egui-winit reads `maximized` on macOS only when it creates the window (egui#3494).
     maximize_reported: bool,
-    placement: PlacementCheck,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PlacementCheck {
-    // eframe shows a new window only after it paints the first frame.
-    BeforeFirstFrame,
-    Due,
-    Done,
 }
 
 impl WindowTracker {
     pub(super) fn new(saved: Option<WindowState>) -> Self {
-        let window = saved.filter(WindowState::is_valid);
-        let placement = if window.is_some_and(|window| window.position.is_some()) {
-            PlacementCheck::BeforeFirstFrame
-        } else {
-            PlacementCheck::Done
-        };
         Self {
-            window,
+            window: saved.filter(WindowState::is_valid),
             maximize_reported: !cfg!(target_os = "macos"),
-            placement,
         }
     }
 
@@ -94,21 +73,12 @@ impl WindowTracker {
     }
 
     // `zoom` is the egui zoom factor that the backend used for the rects in `input`.
-    pub(super) fn observe(&mut self, input: &RawInput, zoom: f32) -> Option<ViewportCommand> {
-        let info = input.viewports.get(&ViewportId::ROOT)?;
-        match self.placement {
-            PlacementCheck::BeforeFirstFrame => self.placement = PlacementCheck::Due,
-            PlacementCheck::Due => {
-                self.placement = PlacementCheck::Done;
-                // macOS reports no monitor for a window that is on no display.
-                if info.outer_rect.is_some() && info.monitor_size.is_none() {
-                    return Some(ViewportCommand::OuterPosition(ON_MAIN_DISPLAY));
-                }
-            }
-            PlacementCheck::Done => {}
-        }
+    pub(super) fn observe(&mut self, input: &RawInput, zoom: f32) {
+        let Some(info) = input.viewports.get(&ViewportId::ROOT) else {
+            return;
+        };
         if info.fullscreen == Some(true) || info.minimized == Some(true) {
-            return None;
+            return;
         }
         if self.maximize_reported && info.maximized == Some(true) {
             self.window
@@ -118,9 +88,12 @@ impl WindowTracker {
                     maximized: true,
                 })
                 .maximized = true;
-            return None;
+            return;
         }
-        let size = input.screen_rect?.size() * zoom;
+        let Some(screen) = input.screen_rect else {
+            return;
+        };
+        let size = screen.size() * zoom;
         let position = info
             .outer_rect
             .map(|rect| (rect.min.x * zoom, rect.min.y * zoom))
@@ -133,13 +106,12 @@ impl WindowTracker {
         if window.is_valid() {
             self.window = Some(window);
         }
-        None
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::{Rect, ViewportInfo};
+    use eframe::egui::{Pos2, Rect, ViewportInfo, pos2};
 
     use super::*;
 
@@ -187,10 +159,7 @@ mod tests {
     fn a_normal_frame_records_the_inner_size_and_the_outer_corner() {
         let mut tracker = WindowTracker::new(None);
         assert_eq!(tracker.window(), None);
-        assert_eq!(
-            tracker.observe(&shown(pos2(100.0, 50.0), vec2(1000.0, 700.0)), 1.0),
-            None
-        );
+        tracker.observe(&shown(pos2(100.0, 50.0), vec2(1000.0, 700.0)), 1.0);
         assert_eq!(tracker.window(), Some(SAVED));
     }
 
@@ -318,63 +287,6 @@ mod tests {
         tracker.observe(&shown(pos2(200_000.0, 0.0), vec2(1000.0, 700.0)), 1.0);
         tracker.observe(&shown(Pos2::ZERO, vec2(1000.0, 200_000.0)), 1.0);
         assert_eq!(tracker.window(), Some(SAVED));
-    }
-
-    #[test]
-    fn a_restored_window_on_no_display_moves_once_onto_the_main_display() {
-        let off_screen = input(
-            Some(vec2(1000.0, 700.0)),
-            ViewportInfo {
-                monitor_size: None,
-                ..normal(pos2(5000.0, 5000.0), vec2(1000.0, 700.0))
-            },
-        );
-        let mut tracker = WindowTracker::new(Some(SAVED));
-        assert_eq!(tracker.observe(&off_screen, 1.0), None, "the first frame");
-        assert_eq!(
-            tracker.observe(&off_screen, 1.0),
-            Some(ViewportCommand::OuterPosition(ON_MAIN_DISPLAY))
-        );
-        assert_eq!(tracker.observe(&off_screen, 1.0), None, "a later frame");
-        tracker.observe(&shown(ON_MAIN_DISPLAY, vec2(1000.0, 700.0)), 1.0);
-        assert_eq!(
-            tracker.window(),
-            Some(WindowState {
-                position: Some((ON_MAIN_DISPLAY.x, ON_MAIN_DISPLAY.y)),
-                ..SAVED
-            })
-        );
-
-        let mut on_screen = WindowTracker::new(Some(SAVED));
-        for _ in 0..3 {
-            assert_eq!(
-                on_screen.observe(&shown(pos2(100.0, 50.0), vec2(1000.0, 700.0)), 1.0),
-                None
-            );
-        }
-    }
-
-    #[test]
-    fn only_a_restored_position_is_checked_for_a_display() {
-        let off_screen = input(
-            Some(vec2(1000.0, 700.0)),
-            ViewportInfo {
-                monitor_size: None,
-                ..normal(pos2(5000.0, 5000.0), vec2(1000.0, 700.0))
-            },
-        );
-        for saved in [
-            None,
-            Some(WindowState {
-                position: None,
-                ..SAVED
-            }),
-        ] {
-            let mut tracker = WindowTracker::new(saved);
-            for _ in 0..3 {
-                assert_eq!(tracker.observe(&off_screen, 1.0), None, "after {saved:?}");
-            }
-        }
     }
 
     #[test]
