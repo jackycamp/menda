@@ -297,7 +297,6 @@ impl Form {
                         self.focus = true;
                         ui.ctx().request_repaint();
                     } else {
-                        // A focused button gets the Enter press as its own click.
                         enter_submits = !ui.ctx().wants_keyboard_input()
                             && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     }
