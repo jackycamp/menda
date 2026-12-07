@@ -2,8 +2,8 @@ use std::fs;
 use std::time::Duration;
 
 use eframe::egui::{
-    Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
-    Shape, WidgetType, vec2,
+    Context as UiContext, Event, FullOutput, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
+    RawInput, Rect, Shape, WidgetType, vec2,
 };
 
 use super::support::{
@@ -69,35 +69,84 @@ fn selected_tab(ctx: &UiContext, app: &mut App) -> &'static str {
 const MENU_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
 
 #[test]
-fn task_menu_starts_in_the_bottom_right_corner_and_fits_its_content() {
+fn task_menu_opens_at_its_default_size_and_scrolls_long_content() {
     let directory = tempfile::tempdir().expect("private map data");
-    let mut app = map_fixture(&directory);
+    let mut app = card_fixture(&directory);
     let ctx = UiContext::default();
+    install_icon_font(&ctx);
     let menu = open_task_menu(&ctx, &mut app);
     assert!(
         menu.right_bottom().distance(MENU_CORNER) < 1.0,
         "the menu is 18 points from the corner: {menu:?}"
     );
     assert!(
-        (menu.width() - 352.0).abs() < 1.0 && menu.height() < 200.0,
-        "the menu has the default width and fits a short task: {menu:?}"
+        (menu.size() - vec2(450.0, 342.0)).length() < 1.0,
+        "a short card shows in a menu of the default size: {menu:?}"
     );
 
-    app.map.world.tasks[0].objective = "Line\n".repeat(10);
-    let taller = settle(&ctx, &mut app);
+    app.map.world.tasks[0].objective = "Line\n".repeat(40);
+    assert_eq!(
+        settle(&ctx, &mut app),
+        menu,
+        "long content keeps the menu size"
+    );
+    let output = frame(&ctx, &mut app, Vec::new());
     assert!(
-        taller.right_bottom().distance(MENU_CORNER) < 1.0
-            && taller.height() > menu.height() + 100.0,
-        "the menu grows upward with its content: {menu:?} to {taller:?}"
+        find_text_in(&output, menu, OVERVIEW).is_none(),
+        "the long objective pushes the tabs out of the menu"
     );
 
-    app.map.world.tasks[0].objective.clear();
-    let shorter = settle(&ctx, &mut app);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(menu.center())]);
+    let wheel = Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0.0, -600.0),
+        modifiers: Modifiers::NONE,
+    };
+    frame(&ctx, &mut app, vec![wheel]);
+    for _ in 0..30 {
+        frame(&ctx, &mut app, Vec::new());
+    }
+    let output = frame(&ctx, &mut app, Vec::new());
     assert!(
-        shorter.right_bottom().distance(MENU_CORNER) < 1.0
-            && (shorter.height() - menu.height()).abs() < 1.0,
-        "the menu shrinks back to its first size: {menu:?} to {shorter:?}"
+        find_text_in(&output, menu, OVERVIEW).is_some(),
+        "the wheel scrolls the tabs into the menu"
     );
+    assert_eq!(task_menu_rect(&ctx), menu, "scrolling keeps the menu size");
+}
+
+#[test]
+fn a_moved_task_menu_stays_in_place_when_the_card_changes() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    let start = open_task_menu(&ctx, &mut app);
+    let grip = Pos2::new(start.left() + 9.0, start.center().y);
+    drag(&ctx, &mut app, grip, grip - vec2(300.0, 400.0));
+    let moved = task_menu_rect(&ctx);
+    assert!(
+        moved.min.distance(start.min - vec2(300.0, 400.0)) < 1.0,
+        "the menu follows the pointer: {start:?} to {moved:?}"
+    );
+
+    app.map.select(&ctx, Some((5, -2)));
+    for frame_number in 0..6 {
+        frame(&ctx, &mut app, Vec::new());
+        assert_eq!(
+            task_menu_rect(&ctx),
+            moved,
+            "the empty hex card keeps the menu in frame {frame_number}"
+        );
+    }
+    click(&ctx, &mut app, "New project");
+    assert!(app.saved.form.is_some(), "the project form is open");
+    for frame_number in 0..6 {
+        frame(&ctx, &mut app, Vec::new());
+        assert_eq!(
+            task_menu_rect(&ctx),
+            moved,
+            "the project form keeps the menu in frame {frame_number}"
+        );
+    }
 }
 
 #[test]

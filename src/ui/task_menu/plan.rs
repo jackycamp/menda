@@ -370,6 +370,25 @@ mod tests {
             self.handle().top() - self.top
         }
 
+        // The pointer stays over the blank space above the plan, so the graph's
+        // own scroll area does not take the wheel.
+        fn scroll_menu(&mut self, delta: f32) {
+            let menu = self
+                .ctx
+                .memory(|memory| memory.area_rect(crate::ui::task_menu::task_menu_id()))
+                .expect("the task menu is shown");
+            let pointer = menu.center_top() + vec2(0.0, 20.0);
+            self.frame(vec![Event::PointerMoved(pointer)]);
+            self.frame(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, delta),
+                modifiers: Modifiers::NONE,
+            }]);
+            for _ in 0..30 {
+                self.frame(Vec::new());
+            }
+        }
+
         fn drag_handle(&mut self, offset: f32) {
             let from = self.handle().center();
             let to = from + vec2(0.0, offset);
@@ -457,13 +476,14 @@ mod tests {
             "the graph keeps its height in the task menu: {shown} against {expected}"
         );
 
-        menu.drag_handle(100.0);
-        let grown = menu.handle_offset();
+        menu.scroll_menu(-1000.0);
+        menu.drag_handle(-60.0);
+        let shrunk = menu.handle_offset();
         assert!(
-            (grown - expected - 100.0).abs() < 1.0,
-            "the graph grows with the handle: {grown} against {expected}"
+            (shrunk - expected + 60.0).abs() < 1.0,
+            "the graph shrinks with the handle: {shrunk} against {expected}"
         );
-        assert_eq!(menu.section.graph_height, GRAPH_HEIGHT + 100.0);
+        assert_eq!(menu.section.graph_height, GRAPH_HEIGHT - 60.0);
     }
 
     #[test]

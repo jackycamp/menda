@@ -492,9 +492,9 @@ impl Camera {
     }
 }
 
-// The panel covers its whole column, because the task menu moves its top edge
-// one frame after the card changes. The strips above and below are a fallback
-// for narrow views, and the menu can still grow over them.
+// The panel covers its whole column, because the user can drag the task menu's
+// top and bottom edges over the hex. The strips above and below are a fallback
+// for narrow views.
 fn uncovered(view: Rect, panel: Rect, hex_width: f32) -> Rect {
     if !view.intersects(panel) {
         return view;
