@@ -6,7 +6,7 @@ use eframe::egui::{Event, Key, Modifiers};
 
 use crate::core::agent::Provider;
 use crate::core::geom::HexCell;
-use crate::ui::map::AllowedModifiers;
+use crate::ui::keys::AllowedModifiers;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum MenuKeyAction {

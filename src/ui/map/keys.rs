@@ -2,6 +2,8 @@
 
 use eframe::egui::{Event, Key, Modifiers};
 
+use crate::ui::keys::AllowedModifiers;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Direction {
     Up,
@@ -28,21 +30,6 @@ pub(super) enum MapAction {
     Zoom(Zoom),
     Open,
     Step(TaskStep),
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::ui) enum AllowedModifiers {
-    None,
-    ShiftOrAlt,
-}
-
-impl AllowedModifiers {
-    pub(in crate::ui) fn accepts(self, modifiers: Modifiers) -> bool {
-        match self {
-            Self::None => modifiers.matches_exact(Modifiers::NONE),
-            Self::ShiftOrAlt => modifiers.matches_logically(Modifiers::NONE),
-        }
-    }
 }
 
 struct Binding {

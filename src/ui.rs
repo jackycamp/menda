@@ -1,6 +1,7 @@
 //! Main entrypoint for what gets drawn on the map and all other components, as well as handler
 //! registration for user interactions. Also: native window setup, hex button, panel style.
 
+mod keys;
 pub mod map;
 mod minimap;
 mod task_feed;
