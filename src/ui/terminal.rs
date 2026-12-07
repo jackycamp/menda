@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use anyhow::Result;
+use eframe::egui::style::Spacing;
 use eframe::egui::{
     self, Align, Color32, Context, Key, Label, Layout, Modifiers, Rect, RichText, Ui, Vec2, vec2,
 };
@@ -25,7 +26,7 @@ use self::launch::{InteractiveSession, Refused};
 use self::pty::Terminal;
 use self::reporting::{ReportDrain, ReportTicket};
 use crate::app_data::AppData;
-use crate::ui::{PANEL_GAP, Panel, panel_frame, show_panel_window};
+use crate::ui::{PanelWindow, show_panel_window};
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
@@ -360,16 +361,11 @@ impl Sessions {
             ui.add_space(HEADER_GAP);
             // egui drops the focus on a press outside the focused widget, and plain
             // Escape then hides the terminal.
-            let layer = ui.layer_id();
-            let refocus = ui.ctx().drag_stopped_id().is_some_and(|id| {
-                ui.ctx().viewport(|viewport| {
-                    viewport
-                        .prev_pass
-                        .widgets
-                        .get(id)
-                        .is_some_and(|widget| widget.layer_id == layer)
-                })
-            });
+            let refocus = ui
+                .ctx()
+                .drag_stopped_id()
+                .and_then(|id| ui.ctx().read_response(id))
+                .is_some_and(|response| response.layer_id == ui.layer_id());
             terminal.show(ui, std::mem::take(&mut self.focus) || refocus);
         }
     }
@@ -495,11 +491,12 @@ impl Sessions {
 }
 
 const HEADER_GAP: f32 = 6.0;
-const TERMINAL_MIN_SIZE: [f32; 2] = [360.0, 200.0];
+const HEADER_ROWS: f32 = 2.0;
+const TERMINAL_MIN_SIZE: Vec2 = vec2(360.0, 200.0);
 
-// `header_height` counts on the fixed row height.
 fn header_row(ui: &mut Ui, text: RichText, button: impl FnOnce(&mut Ui) -> bool) -> bool {
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ui.spacing().interact_size.y));
+    let height = header_row_height(ui.spacing());
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
     let mut row = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -513,8 +510,12 @@ fn header_row(ui: &mut Ui, text: RichText, button: impl FnOnce(&mut Ui) -> bool)
     clicked
 }
 
-fn header_height(spacing: &egui::style::Spacing) -> f32 {
-    2.0 * (spacing.interact_size.y + spacing.item_spacing.y) + HEADER_GAP
+fn header_row_height(spacing: &Spacing) -> f32 {
+    spacing.interact_size.y
+}
+
+fn header_height(spacing: &Spacing) -> f32 {
+    HEADER_ROWS * (header_row_height(spacing) + spacing.item_spacing.y) + HEADER_GAP
 }
 
 fn default_text_size(screen: Rect) -> Vec2 {
@@ -525,26 +526,15 @@ fn default_text_size(screen: Rect) -> Vec2 {
 }
 
 pub(super) fn show_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
-    let screen = ctx.screen_rect();
-    let frame = panel_frame();
-    let chrome = frame.total_margin().sum();
-    let max = (screen.size() - chrome).max(Vec2::ZERO);
-    let size = (default_text_size(screen) + vec2(0.0, header_height(&ctx.style().spacing)))
-        .min(screen.size() - chrome - Vec2::splat(2.0 * PANEL_GAP));
-    let window = egui::Window::new("Terminal")
-        .id(panel_id())
-        .title_bar(false)
-        .collapsible(false)
-        .order(egui::Order::Foreground)
-        .frame(frame)
-        .movable(true)
-        .resizable(true)
-        .constrain(true)
-        .min_size(TERMINAL_MIN_SIZE)
-        .max_size(max)
-        .default_size(size)
-        .default_pos(screen.max - size - chrome - Vec2::splat(PANEL_GAP));
-    show_panel_window(ctx, Panel::Terminal, window, size + chrome, contents);
+    let header = vec2(0.0, header_height(&ctx.style().spacing));
+    let panel = PanelWindow {
+        id: panel_id(),
+        title: "Terminal",
+        default_size: default_text_size(ctx.screen_rect()) + header,
+        min_size: TERMINAL_MIN_SIZE,
+        max_width: f32::INFINITY,
+    };
+    show_panel_window(ctx, panel, contents);
 }
 
 pub(super) fn panel_id() -> egui::Id {

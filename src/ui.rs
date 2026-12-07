@@ -517,29 +517,17 @@ fn panel_frame() -> Frame {
         })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Panel {
-    TaskMenu,
-    Terminal,
+/// The sizes exclude the panel frame.
+struct PanelWindow {
+    id: egui::Id,
+    title: &'static str,
+    default_size: Vec2,
+    min_size: Vec2,
+    max_width: f32,
 }
 
-impl Panel {
-    fn id(self) -> egui::Id {
-        match self {
-            Self::TaskMenu => task_menu::task_menu_id(),
-            Self::Terminal => terminal::panel_id(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ShownPanel {
-    panel: Panel,
-    rect: Rect,
-}
-
-fn shown_panel_id() -> egui::Id {
-    egui::Id::new("shown-panel")
+fn last_panel_id() -> egui::Id {
+    egui::Id::new("last-shown-panel")
 }
 
 /// Returns the left-top position for a panel of `size` that takes the place of `from`.
@@ -562,26 +550,49 @@ fn corner_aligned(from: Rect, size: Vec2, screen: Rect) -> Pos2 {
     pos2(x.clamp(screen.min.x, max.x), y.clamp(screen.min.y, max.y))
 }
 
-/// Shows `window` at the place of the other panel when that panel was shown last.
-fn show_panel_window(
-    ctx: &UiContext,
-    panel: Panel,
-    mut window: egui::Window<'_>,
-    default_outer_size: Vec2,
-    contents: impl FnOnce(&mut Ui),
-) {
-    let last: Option<ShownPanel> = ctx.data(|data| data.get_temp(shown_panel_id()));
-    if let Some(last) = last.filter(|last| last.panel != panel) {
+/// Returns the rect of the other panel when it showed after the panel `id`.
+fn replaced_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
+    let last = ctx
+        .data(|data| data.get_temp::<egui::Id>(last_panel_id()))
+        .filter(|last| *last != id)?;
+    ctx.memory(|memory| memory.area_rect(last))
+}
+
+/// Shows the panel, at the place of the other panel when that panel showed last.
+/// This panel then counts as the panel that showed last.
+fn show_panel_window(ctx: &UiContext, panel: PanelWindow, contents: impl FnOnce(&mut Ui)) {
+    let screen = ctx.screen_rect();
+    let frame = panel_frame();
+    let chrome = frame.total_margin().sum();
+    let max = (screen.size() - chrome)
+        .max(Vec2::ZERO)
+        .min(vec2(panel.max_width, f32::INFINITY));
+    let size = panel
+        .default_size
+        .min(screen.size() - chrome - Vec2::splat(2.0 * PANEL_GAP));
+    let mut window = egui::Window::new(panel.title)
+        .id(panel.id)
+        .title_bar(false)
+        .collapsible(false)
+        .order(egui::Order::Foreground)
+        .frame(frame)
+        .movable(true)
+        .resizable(true)
+        .constrain(true)
+        .min_size(panel.min_size)
+        .max_size(max)
+        .default_size(size)
+        .default_pos(screen.max - size - chrome - Vec2::splat(PANEL_GAP));
+    if let Some(from) = replaced_panel_rect(ctx, panel.id) {
         let size = ctx
-            .memory(|memory| memory.area_rect(panel.id()))
-            .map_or(default_outer_size, |rect| rect.size());
+            .memory(|memory| memory.area_rect(panel.id))
+            .map_or(size + chrome, |rect| rect.size());
         // egui applies `current_pos` on every frame that passes it, so pass it
         // only on the first frame after the other panel showed.
-        window = window.current_pos(corner_aligned(last.rect, size, ctx.screen_rect()));
+        window = window.current_pos(corner_aligned(from, size, screen));
     }
-    if let Some(shown) = window.show(ctx, contents) {
-        let rect = shown.response.rect;
-        ctx.data_mut(|data| data.insert_temp(shown_panel_id(), ShownPanel { panel, rect }));
+    if window.show(ctx, contents).is_some() {
+        ctx.data_mut(|data| data.insert_temp(last_panel_id(), panel.id));
     }
 }
 
