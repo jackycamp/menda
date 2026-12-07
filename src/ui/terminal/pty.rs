@@ -94,6 +94,9 @@ pub(super) struct Terminal {
     pub(super) input_id: Option<egui::Id>,
     pub(super) scroll: ScrollAccumulator,
     pub(super) selection_input: SelectionInput,
+    /// Neovim needs Ctrl+J, Ctrl+K, Ctrl+U and Ctrl+D, so only agent terminals
+    /// take these keys to scroll the view.
+    pub(super) scroll_keys: bool,
 }
 
 impl Terminal {
@@ -170,6 +173,7 @@ impl Terminal {
             input_id: None,
             scroll: ScrollAccumulator::default(),
             selection_input: SelectionInput::default(),
+            scroll_keys: false,
         })
     }
 
