@@ -1,4 +1,4 @@
-//! Keys -> bytes, dropped files -> pasted paths.
+//! Keys -> bytes or scroll lines, dropped files -> pasted paths.
 
 use alacritty_terminal::term::TermMode;
 use eframe::egui::{DroppedFile, Event, Key, Modifiers};
@@ -28,7 +28,7 @@ pub(super) fn scroll_lines(event: &Event, screen_lines: usize) -> Option<i32> {
     else {
         return None;
     };
-    if !modifiers.ctrl || modifiers.shift || modifiers.alt || modifiers.mac_cmd {
+    if !plain_ctrl(*modifiers) {
         return None;
     }
     let half = (screen_lines / 2).max(1) as i32;
@@ -44,11 +44,7 @@ pub(super) fn scroll_lines(event: &Event, screen_lines: usize) -> Option<i32> {
 pub(super) fn encode(event: &Event, mode: TermMode, modifiers: Modifiers) -> Option<Vec<u8>> {
     // egui-winit translates Linux Ctrl+C and Ctrl+X into clipboard events
     // without their own modifiers. Do not interrupt for an ordinary copy key.
-    let terminal_control = cfg!(target_os = "linux")
-        && modifiers.ctrl
-        && !modifiers.shift
-        && !modifiers.alt
-        && !modifiers.mac_cmd;
+    let terminal_control = cfg!(target_os = "linux") && plain_ctrl(modifiers);
     match event {
         Event::Copy if terminal_control => Some(vec![0x03]),
         Event::Cut if terminal_control => Some(vec![0x18]),
@@ -64,6 +60,10 @@ pub(super) fn encode(event: &Event, mode: TermMode, modifiers: Modifiers) -> Opt
         } => key_bytes(*key, *modifiers, mode),
         _ => None,
     }
+}
+
+fn plain_ctrl(modifiers: Modifiers) -> bool {
+    modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.mac_cmd
 }
 
 pub(super) fn paste(text: &str, mode: TermMode) -> Vec<u8> {

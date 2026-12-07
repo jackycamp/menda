@@ -123,7 +123,7 @@ mod interaction {
     }
 
     #[test]
-    fn scroll_keys_move_history_only_when_enabled_and_never_reach_the_child() {
+    fn scroll_keys_flag_makes_ctrl_keys_scroll_history_instead_of_reaching_the_child() {
         let directory = tempfile::tempdir().expect("private terminal workspace");
         let ctx = egui::Context::default();
         let mut terminal = shell(
