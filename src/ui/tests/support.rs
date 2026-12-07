@@ -3,8 +3,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
-    Shape, Vec2, ViewportId, ViewportInfo, vec2,
+    Context as UiContext, Event, FullOutput, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
+    RawInput, Rect, Shape, Vec2, ViewportId, ViewportInfo, vec2,
 };
 
 use crate::app_data::AppData;
@@ -14,7 +14,7 @@ use crate::daemon::Mendaemon;
 use crate::ui::map::Map;
 use crate::ui::map::forms::Form;
 use crate::ui::task_feed::Feed;
-use crate::ui::{App, SavedMap, map, task_menu};
+use crate::ui::{App, SavedMap, map, task_menu, terminal};
 
 pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
     let tasks = [((0, 0), "First task"), ((1, -1), "Neighbor task")]
@@ -40,6 +40,14 @@ pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
         form: None,
     };
     new_app(map, saved)
+}
+
+pub(super) fn card_fixture(directory: &tempfile::TempDir) -> App {
+    let mut app = map_fixture(directory);
+    for (index, task) in app.map.world.tasks.iter_mut().enumerate() {
+        task.id = Some(format!("fixture-task-{index}"));
+    }
+    app
 }
 
 pub(super) fn new_app(map: Map, saved: SavedMap) -> App {
@@ -92,12 +100,36 @@ pub(super) fn frame_at(
     events: Vec<Event>,
     time: Option<f64>,
 ) -> FullOutput {
-    let mut input = RawInput {
-        screen_rect: Some(SCREEN),
-        events,
-        time,
-        ..Default::default()
-    };
+    run(
+        ctx,
+        app,
+        RawInput {
+            screen_rect: Some(SCREEN),
+            events,
+            time,
+            ..Default::default()
+        },
+    )
+}
+
+pub(super) fn frame_on(
+    ctx: &UiContext,
+    app: &mut App,
+    screen: Rect,
+    events: Vec<Event>,
+) -> FullOutput {
+    run(
+        ctx,
+        app,
+        RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        },
+    )
+}
+
+fn run(ctx: &UiContext, app: &mut App, mut input: RawInput) -> FullOutput {
     app.raw_input_hook(ctx, &mut input);
     ctx.run(input, |ctx| app.draw(ctx))
 }
@@ -154,11 +186,16 @@ pub(super) fn click_at(ctx: &UiContext, app: &mut App, pos: Pos2) {
 }
 
 pub(super) fn click_before_next_frame(ctx: &UiContext, app: &mut App, pos: Pos2) {
-    frame(ctx, app, vec![Event::PointerMoved(pos)]);
+    click_on(ctx, app, SCREEN, pos);
+}
+
+pub(super) fn click_on(ctx: &UiContext, app: &mut App, screen: Rect, pos: Pos2) {
+    frame_on(ctx, app, screen, vec![Event::PointerMoved(pos)]);
     for pressed in [true, false] {
-        frame(
+        frame_on(
             ctx,
             app,
+            screen,
             vec![Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
@@ -187,6 +224,71 @@ pub(super) fn drag(ctx: &UiContext, app: &mut App, from: Pos2, to: Pos2) {
 pub(super) fn task_menu_rect(ctx: &UiContext) -> Rect {
     ctx.memory(|memory| memory.area_rect(task_menu::task_menu_id()))
         .expect("the task menu is shown")
+}
+
+pub(super) fn terminal_panel_rect(ctx: &UiContext) -> Rect {
+    ctx.memory(|memory| memory.area_rect(terminal::panel_id()))
+        .expect("the terminal panel is shown")
+}
+
+pub(super) const PANEL_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
+
+/// Shows a test shell for the first card fixture task. The script must print READY.
+pub(super) fn show_shell(
+    ctx: &UiContext,
+    app: &mut App,
+    directory: &tempfile::TempDir,
+    script: &str,
+) {
+    app.terminals
+        .show_test_shell(ctx, "fixture-task-0", directory.path(), script);
+    wait_for(ctx, app, "the test shell", |app| {
+        app.terminals
+            .shown_text()
+            .is_some_and(|text| text.contains("READY"))
+    });
+}
+
+pub(super) fn drag_title(ctx: &UiContext, app: &mut App, offset: Vec2) -> Rect {
+    let title = text_position(&frame(ctx, app, Vec::new()), "Test shell");
+    drag(ctx, app, title, title + offset);
+    terminal_panel_rect(ctx)
+}
+
+pub(super) fn open_task_menu(ctx: &UiContext, app: &mut App) -> Rect {
+    click(ctx, app, "First task");
+    settle(ctx, app)
+}
+
+pub(super) fn drag_menu(ctx: &UiContext, app: &mut App, offset: Vec2) -> Rect {
+    let menu = task_menu_rect(ctx);
+    let grip = Pos2::new(menu.left() + 9.0, menu.center().y);
+    drag(ctx, app, grip, grip + offset);
+    task_menu_rect(ctx)
+}
+
+pub(super) fn scroll_menu(ctx: &UiContext, app: &mut App, delta: f32) {
+    frame(
+        ctx,
+        app,
+        vec![Event::PointerMoved(task_menu_rect(ctx).center())],
+    );
+    let wheel = Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0.0, delta),
+        modifiers: Modifiers::NONE,
+    };
+    frame(ctx, app, vec![wheel]);
+    for _ in 0..30 {
+        frame(ctx, app, Vec::new());
+    }
+}
+
+pub(super) fn settle(ctx: &UiContext, app: &mut App) -> Rect {
+    for _ in 0..3 {
+        frame(ctx, app, Vec::new());
+    }
+    task_menu_rect(ctx)
 }
 
 pub(super) const OVERVIEW: &str = egui_phosphor::regular::HOUSE;
@@ -260,6 +362,14 @@ pub(super) fn typed(letters: &str) -> Vec<Event> {
             ]
         })
         .collect()
+}
+
+pub(super) fn typed_line(text: &str) -> Vec<Event> {
+    vec![
+        Event::Text(text.into()),
+        key_down(Key::Enter, Modifiers::NONE),
+        key_up(Key::Enter, Modifiers::NONE),
+    ]
 }
 
 pub(super) fn press(ctx: &UiContext, app: &mut App, key: Key, modifiers: Modifiers) {

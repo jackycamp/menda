@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use eframe::egui::{
-    self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Frame, RawInput, Response,
-    Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2,
+    self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Frame, Pos2, RawInput, Rect,
+    Response, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 
 use self::map::forms::{Draft, Form, Saved, name_text};
@@ -366,15 +366,13 @@ impl App {
         });
 
         if self.terminals.shown() {
-            terminal::show_panel(ctx, |ui| {
-                self.terminals.pane(ui, self.terminals.panel_size(ctx));
-            });
+            terminal::show_panel(ctx, |ui| self.terminals.pane(ui));
             return;
         }
         let Some(cell) = self.map.selected else {
             return;
         };
-        task_menu::show_panel(ctx, |ui| {
+        task_menu::show_panel(ctx, cell, |ui| {
             if let Some(form) = &mut self.saved.form
                 && form.rename_id().is_none()
             {
@@ -408,14 +406,13 @@ impl Map {
 
     /// Apply this frame's map key presses and remove them from the input.
     pub fn handle_keys(&mut self, ctx: &UiContext) {
-        let panel = ctx.memory(|memory| memory.area_rect(task_menu::task_menu_id()));
-        self.apply_keys(ctx, panel);
+        self.apply_keys(ctx, next_panel_rect(ctx, task_menu::task_menu_id()));
     }
 
     /// Show the current selection in the standard map details panel.
     pub fn show_details(&self, ctx: &UiContext) {
         if let Some(cell) = self.selected {
-            task_menu::show_panel(ctx, |ui| self.selection(cell).show(ui));
+            task_menu::show_panel(ctx, cell, |ui| self.selection(cell).show(ui));
         }
     }
 }
@@ -545,6 +542,101 @@ fn panel_frame() -> Frame {
             spread: 2,
             color: Color32::from_black_alpha(130),
         })
+}
+
+/// The sizes exclude the panel frame.
+struct PanelWindow {
+    id: egui::Id,
+    title: &'static str,
+    default_size: Vec2,
+    min_size: Vec2,
+    max_width: f32,
+}
+
+fn last_panel_id() -> egui::Id {
+    egui::Id::new("last-shown-panel")
+}
+
+/// Returns the left-top position for a panel of `size` that takes the place of `from`.
+///
+/// On each axis, the panel keeps the edge of `from` that is nearer to the screen edge,
+/// and the panel stays on the screen.
+fn corner_aligned(from: Rect, size: Vec2, screen: Rect) -> Pos2 {
+    let x = if from.center().x > screen.center().x {
+        from.right() - size.x
+    } else {
+        from.left()
+    };
+    let y = if from.center().y > screen.center().y {
+        from.bottom() - size.y
+    } else {
+        from.top()
+    };
+    // `f32::clamp` panics when the panel is larger than the screen.
+    let max = (screen.max - size).max(screen.min);
+    pos2(x.clamp(screen.min.x, max.x), y.clamp(screen.min.y, max.y))
+}
+
+/// Returns the rect of the other panel when it showed after the panel `id`.
+fn replaced_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
+    let last = ctx
+        .data(|data| data.get_temp::<egui::Id>(last_panel_id()))
+        .filter(|last| *last != id)?;
+    ctx.memory(|memory| memory.area_rect(last))
+}
+
+/// Returns the rect of the panel `id` when it takes the place of the other panel.
+/// `unshown_size` includes the panel frame and applies when the panel did not show yet.
+fn takeover_rect(ctx: &UiContext, id: egui::Id, unshown_size: Vec2) -> Option<Rect> {
+    let from = replaced_panel_rect(ctx, id)?;
+    let size = ctx
+        .memory(|memory| memory.area_rect(id))
+        .map_or(unshown_size, |rect| rect.size());
+    Some(Rect::from_min_size(
+        corner_aligned(from, size, ctx.screen_rect()),
+        size,
+    ))
+}
+
+/// Returns the rect where the panel `id` shows next, if it showed before.
+fn next_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
+    let own = ctx.memory(|memory| memory.area_rect(id))?;
+    Some(takeover_rect(ctx, id, own.size()).unwrap_or(own))
+}
+
+/// Shows the panel, at the place of the other panel when that panel showed last.
+/// This panel then counts as the panel that showed last.
+fn show_panel_window(ctx: &UiContext, panel: PanelWindow, contents: impl FnOnce(&mut Ui)) {
+    let screen = ctx.screen_rect();
+    let frame = panel_frame();
+    let chrome = frame.total_margin().sum();
+    let max = (screen.size() - chrome)
+        .max(Vec2::ZERO)
+        .min(vec2(panel.max_width, f32::INFINITY));
+    let size = panel
+        .default_size
+        .min(screen.size() - chrome - Vec2::splat(2.0 * PANEL_GAP));
+    let mut window = egui::Window::new(panel.title)
+        .id(panel.id)
+        .title_bar(false)
+        .collapsible(false)
+        .order(egui::Order::Foreground)
+        .frame(frame)
+        .movable(true)
+        .resizable(true)
+        .constrain(true)
+        .min_size(panel.min_size)
+        .max_size(max)
+        .default_size(size)
+        .default_pos(screen.max - size - chrome - Vec2::splat(PANEL_GAP));
+    if let Some(rect) = takeover_rect(ctx, panel.id, size + chrome) {
+        // egui applies `current_pos` on every frame that passes it, so pass it
+        // only on the first frame after the other panel showed.
+        window = window.current_pos(rect.min);
+    }
+    if window.show(ctx, contents).is_some() {
+        ctx.data_mut(|data| data.insert_temp(last_panel_id(), panel.id));
+    }
 }
 
 // Generous because PTY and window tests share the CPU with the whole suite.

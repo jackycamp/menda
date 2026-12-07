@@ -8,7 +8,7 @@ use rustix::process::{Pid, test_kill_process};
 use super::support::{
     MONITORING, OVERVIEW, SETTINGS, card_text, card_text_matching, click, click_before_next_frame,
     click_tab, find_text, find_text_matching, fixture_daemon, fixture_repository, frame, frame_at,
-    new_app, press, text_position, typed, wait_for,
+    new_app, press, text_position, typed, typed_line, wait_for,
 };
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
@@ -220,20 +220,7 @@ done
 }
 
 fn input(ctx: &UiContext, app: &mut App, message: &str) {
-    frame(
-        ctx,
-        app,
-        vec![
-            Event::Text(message.into()),
-            Event::Key {
-                key: Key::Enter,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            },
-        ],
-    );
+    frame(ctx, app, typed_line(message));
 }
 
 const RESUME: &str = "Resume agent session";

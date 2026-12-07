@@ -194,8 +194,8 @@ impl Map {
         self.reveal(cell, panel);
     }
 
-    // egui keeps the rect of a closed panel, so the rect alone does not mean
-    // the panel is open. On Enter it shows where the panel opens.
+    // `panel` is where the panel shows next, also while it is closed, so the
+    // rect alone does not mean that the panel is open.
     fn reveal(&mut self, cell: HexCell, panel: Option<Rect>) {
         let covered = panel.filter(|_| self.selected.is_some());
         self.camera.reveal(cell, covered);

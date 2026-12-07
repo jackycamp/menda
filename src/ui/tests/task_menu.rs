@@ -2,40 +2,21 @@ use std::fs;
 use std::time::Duration;
 
 use eframe::egui::{
-    Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
-    Shape, WidgetType, vec2,
+    Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, Rect, Shape,
+    WidgetType, vec2,
 };
 
 use super::support::{
-    MONITORING, OUTPUTS, OVERVIEW, SETTINGS, card_text, click, click_tab, drag, escape, find_text,
-    find_text_in, fixture_daemon, fixture_repository, frame, frame_at, key_down, key_up,
-    map_fixture, new_app, press, task_menu_rect, text_position, wait_for,
+    MONITORING, OUTPUTS, OVERVIEW, PANEL_CORNER, SETTINGS, card_fixture, card_text, click,
+    click_tab, drag, drag_menu, escape, find_text, find_text_in, fixture_daemon,
+    fixture_repository, frame, frame_at, frame_on, key_down, key_up, map_fixture, new_app,
+    open_task_menu, press, scroll_menu, settle, task_menu_rect, text_position, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::Map;
 use crate::ui::task_menu::keys::MenuKeys;
 use crate::ui::{App, SELECTED_FILL, SavedMap, install_icon_font, load, runtime};
-
-fn card_fixture(directory: &tempfile::TempDir) -> App {
-    let mut app = map_fixture(directory);
-    for (index, task) in app.map.world.tasks.iter_mut().enumerate() {
-        task.id = Some(format!("fixture-task-{index}"));
-    }
-    app
-}
-
-fn open_task_menu(ctx: &UiContext, app: &mut App) -> Rect {
-    click(ctx, app, "First task");
-    settle(ctx, app)
-}
-
-fn settle(ctx: &UiContext, app: &mut App) -> Rect {
-    for _ in 0..3 {
-        frame(ctx, app, Vec::new());
-    }
-    task_menu_rect(ctx)
-}
 
 const TABS: [&str; 4] = [OVERVIEW, MONITORING, OUTPUTS, SETTINGS];
 
@@ -66,38 +47,121 @@ fn selected_tab(ctx: &UiContext, app: &mut App) -> &'static str {
     }
 }
 
-const MENU_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
-
 #[test]
-fn task_menu_starts_in_the_bottom_right_corner_and_fits_its_content() {
+fn task_menu_opens_at_its_default_size_and_scrolls_long_content() {
     let directory = tempfile::tempdir().expect("private map data");
-    let mut app = map_fixture(&directory);
+    let mut app = card_fixture(&directory);
     let ctx = UiContext::default();
+    install_icon_font(&ctx);
     let menu = open_task_menu(&ctx, &mut app);
     assert!(
-        menu.right_bottom().distance(MENU_CORNER) < 1.0,
+        menu.right_bottom().distance(PANEL_CORNER) < 1.0,
         "the menu is 18 points from the corner: {menu:?}"
     );
     assert!(
-        (menu.width() - 352.0).abs() < 1.0 && menu.height() < 200.0,
-        "the menu has the default width and fits a short task: {menu:?}"
+        (menu.size() - vec2(450.0, 342.0)).length() < 1.0,
+        "a short card shows in a menu of the default size: {menu:?}"
     );
 
-    app.map.world.tasks[0].objective = "Line\n".repeat(10);
-    let taller = settle(&ctx, &mut app);
+    app.map.world.tasks[0].objective = "Line\n".repeat(40);
+    assert_eq!(
+        settle(&ctx, &mut app),
+        menu,
+        "long content keeps the menu size"
+    );
+    let output = frame(&ctx, &mut app, Vec::new());
     assert!(
-        taller.right_bottom().distance(MENU_CORNER) < 1.0
-            && taller.height() > menu.height() + 100.0,
-        "the menu grows upward with its content: {menu:?} to {taller:?}"
+        find_text_in(&output, menu, OVERVIEW).is_none(),
+        "the long objective pushes the tabs out of the menu"
     );
 
-    app.map.world.tasks[0].objective.clear();
-    let shorter = settle(&ctx, &mut app);
+    scroll_menu(&ctx, &mut app, -600.0);
+    let output = frame(&ctx, &mut app, Vec::new());
     assert!(
-        shorter.right_bottom().distance(MENU_CORNER) < 1.0
-            && (shorter.height() - menu.height()).abs() < 1.0,
-        "the menu shrinks back to its first size: {menu:?} to {shorter:?}"
+        find_text_in(&output, menu, OVERVIEW).is_some(),
+        "the wheel scrolls the tabs into the menu"
     );
+    assert_eq!(task_menu_rect(&ctx), menu, "scrolling keeps the menu size");
+}
+
+fn menu_shows(ctx: &UiContext, app: &mut App, label: &str) -> bool {
+    let output = frame(ctx, app, Vec::new());
+    find_text_in(&output, task_menu_rect(ctx), label).is_some()
+}
+
+#[test]
+fn every_opening_of_a_card_starts_at_its_top() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    for task in &mut app.map.world.tasks {
+        task.objective = "Line\n".repeat(40);
+    }
+    let ctx = UiContext::default();
+    open_task_menu(&ctx, &mut app);
+    scroll_menu(&ctx, &mut app, -600.0);
+    assert!(
+        !menu_shows(&ctx, &mut app, "First task"),
+        "the wheel scrolls the first card"
+    );
+
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(app.map.selected, None, "Escape closes the menu");
+    open_task_menu(&ctx, &mut app);
+    assert!(
+        menu_shows(&ctx, &mut app, "First task"),
+        "the first card opens again at its top"
+    );
+
+    scroll_menu(&ctx, &mut app, -600.0);
+    assert!(
+        !menu_shows(&ctx, &mut app, "First task"),
+        "the wheel scrolls the first card again"
+    );
+    app.map.select(&ctx, Some((1, -1)));
+    settle(&ctx, &mut app);
+    assert!(
+        menu_shows(&ctx, &mut app, "Neighbor task"),
+        "the next card opens at its top"
+    );
+    app.map.select(&ctx, Some((0, 0)));
+    settle(&ctx, &mut app);
+    assert!(
+        menu_shows(&ctx, &mut app, "First task"),
+        "the first card opens at its top after the next card"
+    );
+}
+
+#[test]
+fn a_moved_task_menu_stays_in_place_when_the_card_changes() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    let start = open_task_menu(&ctx, &mut app);
+    let moved = drag_menu(&ctx, &mut app, vec2(-300.0, -400.0));
+    assert!(
+        moved.min.distance(start.min - vec2(300.0, 400.0)) < 1.0,
+        "the menu follows the pointer: {start:?} to {moved:?}"
+    );
+
+    app.map.select(&ctx, Some((5, -2)));
+    for frame_number in 0..6 {
+        frame(&ctx, &mut app, Vec::new());
+        assert_eq!(
+            task_menu_rect(&ctx),
+            moved,
+            "the empty hex card keeps the menu in frame {frame_number}"
+        );
+    }
+    click(&ctx, &mut app, "New project");
+    assert!(app.saved.form.is_some(), "the project form is open");
+    for frame_number in 0..6 {
+        frame(&ctx, &mut app, Vec::new());
+        assert_eq!(
+            task_menu_rect(&ctx),
+            moved,
+            "the project form keeps the menu in frame {frame_number}"
+        );
+    }
 }
 
 #[test]
@@ -306,13 +370,9 @@ fn task_menu_resizes_from_its_left_and_top_edges() {
         "the menu grows with the pointer: {start:?} to {grown:?}"
     );
     assert!(
-        grown.right_bottom().distance(MENU_CORNER) < 1.0,
+        grown.right_bottom().distance(PANEL_CORNER) < 1.0,
         "the bottom-right corner stays in place: {grown:?}"
     );
-
-    app.map.world.tasks[0].objective = "Line\n".repeat(10);
-    let kept = settle(&ctx, &mut app);
-    assert_eq!(kept, grown, "the menu keeps the height that the user chose");
 
     let corner = grown.left_top() + vec2(0.5, 0.5);
     drag(&ctx, &mut app, corner, Pos2::new(1150.0, 780.0));
@@ -343,9 +403,7 @@ fn dragging_the_task_menu_background_moves_only_the_menu() {
     let ctx = UiContext::default();
     let start = open_task_menu(&ctx, &mut app);
     let neighbor = text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task");
-    let grip = Pos2::new(start.left() + 9.0, start.center().y);
-    drag(&ctx, &mut app, grip, grip - vec2(300.0, 10.0));
-    let moved = task_menu_rect(&ctx);
+    let moved = drag_menu(&ctx, &mut app, vec2(-300.0, -10.0));
     assert!(
         moved.min.distance(start.min - vec2(300.0, 10.0)) < 1.0 && moved.size() == start.size(),
         "the menu follows the pointer: {start:?} to {moved:?}"
@@ -366,40 +424,6 @@ fn dragging_the_task_menu_background_moves_only_the_menu() {
 }
 
 #[test]
-fn terminal_panel_stays_in_the_corner_after_the_menu_moves() {
-    let directory = tempfile::tempdir().expect("private map data");
-    let mut app = map_fixture(&directory);
-    let ctx = UiContext::default();
-    let start = open_task_menu(&ctx, &mut app);
-    let grip = Pos2::new(start.left() + 9.0, start.center().y);
-    drag(&ctx, &mut app, grip, grip - vec2(300.0, 100.0));
-    assert!(
-        task_menu_rect(&ctx).right_bottom().distance(MENU_CORNER) > 100.0,
-        "the menu moved away from the corner"
-    );
-    for _ in 0..2 {
-        let _ = ctx.run(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 810.0))),
-                ..Default::default()
-            },
-            |ctx| {
-                crate::ui::terminal::show_panel(ctx, |ui| {
-                    ui.allocate_space(vec2(400.0, 200.0));
-                });
-            },
-        );
-    }
-    let terminal = ctx
-        .memory(|memory| memory.area_rect(eframe::egui::Id::new("task-command")))
-        .expect("the terminal panel is shown");
-    assert!(
-        terminal.right_bottom().distance(MENU_CORNER) < 1.0,
-        "the terminal panel stays in the corner after the menu moves: {terminal:?}"
-    );
-}
-
-#[test]
 fn task_menu_stays_on_a_smaller_screen() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = map_fixture(&directory);
@@ -408,13 +432,7 @@ fn task_menu_stays_on_a_smaller_screen() {
     open_task_menu(&ctx, &mut app);
     let small = Rect::from_min_size(Pos2::ZERO, vec2(700.0, 520.0));
     for _ in 0..2 {
-        let _ = ctx.run(
-            RawInput {
-                screen_rect: Some(small),
-                ..Default::default()
-            },
-            |ctx| app.draw(ctx),
-        );
+        frame_on(&ctx, &mut app, small, Vec::new());
     }
     let menu = task_menu_rect(&ctx);
     assert!(
