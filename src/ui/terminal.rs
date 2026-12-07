@@ -426,68 +426,6 @@ impl Sessions {
             },
         );
     }
-
-    #[cfg(test)]
-    pub(super) fn show_test_shell(&mut self, ctx: &Context, task: &str, cwd: &Path, script: &str) {
-        let terminal =
-            Terminal::start(ctx, "/bin/sh".into(), vec!["-c".into(), script.into()], cwd)
-                .expect("start local PTY fixture");
-        let key = SlotKey {
-            task: task.to_owned(),
-            target: Target::File(0),
-        };
-        self.slots.insert(
-            key.clone(),
-            Slot {
-                request: TerminalRequest::File(0),
-                title: "Test shell".into(),
-                state: TerminalState::Open(terminal),
-            },
-        );
-        self.show(ctx, key);
-    }
-
-    #[cfg(test)]
-    fn shown_terminal(&self) -> Option<&Terminal> {
-        match self.slots.get(self.shown.as_ref()?).map(|slot| &slot.state) {
-            Some(TerminalState::Open(terminal)) => Some(terminal),
-            _ => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn shown_text(&self) -> Option<String> {
-        self.shown_terminal().map(Terminal::test_text)
-    }
-
-    #[cfg(test)]
-    pub(super) fn shown_grid(&self) -> Option<(u16, u16)> {
-        self.shown_terminal()
-            .map(|terminal| (terminal.size.cols, terminal.size.rows))
-    }
-
-    #[cfg(test)]
-    pub(super) fn shown_selection(&self) -> Option<String> {
-        self.shown_terminal()?.grid.lock().selection_to_string()
-    }
-
-    #[cfg(test)]
-    pub(super) fn shown_text_rect(&self, ctx: &Context) -> Option<Rect> {
-        let id = self.shown_terminal()?.input_id?;
-        ctx.read_response(id).map(|response| response.rect)
-    }
-
-    #[cfg(test)]
-    pub(super) fn agent_text(&self, task: &str) -> Option<String> {
-        match self
-            .slots
-            .get(&SlotKey::agent(task))
-            .map(|slot| &slot.state)
-        {
-            Some(TerminalState::Open(terminal)) => Some(terminal.test_text()),
-            _ => None,
-        }
-    }
 }
 
 const HEADER_GAP: f32 = 6.0;

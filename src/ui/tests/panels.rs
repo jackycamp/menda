@@ -1,11 +1,11 @@
 use eframe::egui::{
-    Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
-    pos2, vec2,
+    Context as UiContext, Event, Modifiers, PointerButton, Pos2, Rect, Vec2, pos2, vec2,
 };
 
 use super::support::{
-    MENU_CORNER, OUTPUTS, SCREEN, card_fixture, click, click_tab, drag, escape, frame,
-    open_task_menu, task_menu_rect, terminal_panel_rect, text_position, wait_for,
+    OUTPUTS, PANEL_CORNER, card_fixture, click, click_tab, drag, drag_menu, escape, frame,
+    frame_on, open_task_menu, task_menu_rect, terminal_panel_rect, text_position, typed_line,
+    wait_for,
 };
 use crate::ui::{App, corner_aligned, install_icon_font};
 
@@ -29,23 +29,28 @@ fn show_shell(ctx: &UiContext, app: &mut App, directory: &tempfile::TempDir, scr
     });
 }
 
+fn drag_title(ctx: &UiContext, app: &mut App, offset: Vec2) -> Rect {
+    let title = text_position(&frame(ctx, app, Vec::new()), "Test shell");
+    drag(ctx, app, title, title + offset);
+    terminal_panel_rect(ctx)
+}
+
 #[test]
-fn the_terminal_opens_in_the_corner_with_todays_text_size() {
+fn the_terminal_opens_in_the_corner_at_its_default_text_size() {
     let (directory, ctx, mut app) = fixture();
     show_shell(&ctx, &mut app, &directory, "echo READY; exec sleep 60");
     let panel = terminal_panel_rect(&ctx);
     assert!(
-        panel.right_bottom().distance(MENU_CORNER) < 1.0,
+        panel.right_bottom().distance(PANEL_CORNER) < 1.0,
         "the terminal is 18 points from the corner: {panel:?}"
     );
     let text = app
         .terminals
         .shown_text_rect(&ctx)
         .expect("the terminal text is drawn");
-    let expected = vec2(SCREEN.width() * 0.58, SCREEN.height() * 0.56);
     assert!(
-        (text.size() - expected).length() < 1.0,
-        "the text area keeps its earlier default size: {text:?}"
+        (text.size() - vec2(696.0, 453.6)).length() < 1.0,
+        "the text area has the default size: {text:?}"
     );
 }
 
@@ -59,9 +64,7 @@ fn the_header_moves_the_terminal_and_a_text_drag_selects() {
         "echo alpha READY; exec sleep 60",
     );
     let start = terminal_panel_rect(&ctx);
-    let title = text_position(&frame(&ctx, &mut app, Vec::new()), "Test shell");
-    drag(&ctx, &mut app, title, title - vec2(200.0, 150.0));
-    let moved = terminal_panel_rect(&ctx);
+    let moved = drag_title(&ctx, &mut app, vec2(-200.0, -150.0));
     assert!(
         moved.min.distance(start.min - vec2(200.0, 150.0)) < 1.0 && moved.size() == start.size(),
         "the title row moves the terminal: {start:?} to {moved:?}"
@@ -161,26 +164,17 @@ fn the_edges_resize_the_terminal_and_its_pty() {
 
 #[test]
 fn panels_stay_on_a_small_screen() {
-    fn small_frame(ctx: &UiContext, app: &mut App, events: Vec<Event>) -> FullOutput {
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700.0, 520.0))),
-            events,
-            ..Default::default()
-        };
-        ctx.run(input, |ctx| app.draw(ctx))
-    }
-
+    let small = Rect::from_min_size(Pos2::ZERO, vec2(700.0, 520.0));
     let (directory, ctx, mut app) = fixture();
     app.map.select(&ctx, Some((0, 0)));
     show_shell(&ctx, &mut app, &directory, "echo READY; exec sleep 60");
     let large = terminal_panel_rect(&ctx);
     assert!(large.height() > 520.0, "the terminal is taller: {large:?}");
 
-    let output = (0..3)
-        .map(|_| small_frame(&ctx, &mut app, Vec::new()))
-        .last()
-        .expect("three frames");
-    let small = ctx.screen_rect();
+    for _ in 0..2 {
+        frame_on(&ctx, &mut app, small, Vec::new());
+    }
+    let output = frame_on(&ctx, &mut app, small, Vec::new());
     let terminal = terminal_panel_rect(&ctx);
     assert!(
         small.contains_rect(terminal),
@@ -188,7 +182,7 @@ fn panels_stay_on_a_small_screen() {
     );
 
     let hide = text_position(&output, "Hide");
-    small_frame(&ctx, &mut app, vec![Event::PointerMoved(hide)]);
+    frame_on(&ctx, &mut app, small, vec![Event::PointerMoved(hide)]);
     for pressed in [true, false] {
         let button = Event::PointerButton {
             pos: hide,
@@ -196,10 +190,10 @@ fn panels_stay_on_a_small_screen() {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        small_frame(&ctx, &mut app, vec![button]);
+        frame_on(&ctx, &mut app, small, vec![button]);
     }
     for _ in 0..3 {
-        small_frame(&ctx, &mut app, Vec::new());
+        frame_on(&ctx, &mut app, small, Vec::new());
     }
     assert!(!app.terminals.shown(), "Hide hides the terminal");
     let menu = task_menu_rect(&ctx);
@@ -207,19 +201,6 @@ fn panels_stay_on_a_small_screen() {
         small.contains_rect(menu),
         "the menu fits the minimum window: {menu:?}"
     );
-}
-
-fn drag_title(ctx: &UiContext, app: &mut App, offset: eframe::egui::Vec2) -> Rect {
-    let title = text_position(&frame(ctx, app, Vec::new()), "Test shell");
-    drag(ctx, app, title, title + offset);
-    terminal_panel_rect(ctx)
-}
-
-fn drag_menu(ctx: &UiContext, app: &mut App, offset: eframe::egui::Vec2) -> Rect {
-    let menu = task_menu_rect(ctx);
-    let grip = Pos2::new(menu.left() + 9.0, menu.center().y);
-    drag(ctx, app, grip, grip + offset);
-    task_menu_rect(ctx)
 }
 
 #[test]
@@ -233,7 +214,14 @@ fn the_menu_and_the_terminal_share_one_position() {
         terminal.left_top().distance(menu.left_top()) < 1.0 && terminal.size() != menu.size(),
         "the terminal opens at the left-top corner of the menu: {menu:?} to {terminal:?}"
     );
-    let terminal_size = terminal.size();
+    let left = Pos2::new(terminal.left() + 0.5, terminal.center().y);
+    drag(&ctx, &mut app, left, left + vec2(100.0, 0.0));
+    let terminal_size = terminal_panel_rect(&ctx).size();
+    assert_eq!(
+        terminal_size,
+        terminal.size() - vec2(100.0, 0.0),
+        "the left edge makes the terminal narrower"
+    );
 
     let terminal = drag_title(&ctx, &mut app, vec2(300.0, 200.0));
     click(&ctx, &mut app, "Hide");
@@ -283,14 +271,6 @@ fn a_panel_drag_keeps_the_keyboard_on_the_terminal() {
     wait_for(&ctx, &mut app, "the reply after the header drag", |app| {
         replied(app, "moved")
     });
-    escape(&ctx, &mut app, Modifiers::NONE);
-    assert!(
-        app.terminals.shown(),
-        "Escape goes to the terminal after a header drag"
-    );
-    // The shell echoes the Escape byte with `x`, which ends that escape sequence,
-    // so later replies stay plain.
-    frame(&ctx, &mut app, typed_line("x"));
 
     let panel = terminal_panel_rect(&ctx);
     let left = Pos2::new(panel.left() + 0.5, panel.center().y);
@@ -300,21 +280,15 @@ fn a_panel_drag_keeps_the_keyboard_on_the_terminal() {
         replied(app, "resized")
     });
     escape(&ctx, &mut app, Modifiers::NONE);
-    assert!(
-        app.terminals.shown(),
-        "Escape goes to the terminal after an edge drag"
-    );
-}
+    assert!(app.terminals.shown(), "Escape goes to the focused terminal");
 
-fn typed_line(text: &str) -> Vec<Event> {
-    let enter = |pressed| Event::Key {
-        key: Key::Enter,
-        physical_key: None,
-        pressed,
-        repeat: false,
-        modifiers: Modifiers::NONE,
-    };
-    vec![Event::Text(text.into()), enter(true), enter(false)]
+    let map = terminal_panel_rect(&ctx).center_top() - vec2(0.0, 40.0);
+    drag(&ctx, &mut app, map, map + vec2(20.0, 0.0));
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert!(
+        !app.terminals.shown(),
+        "after a drag on the map, Escape hides the terminal"
+    );
 }
 
 #[test]

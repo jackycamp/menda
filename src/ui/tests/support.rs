@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{
     Context as UiContext, Event, FullOutput, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
-    RawInput, Rect, Shape, vec2,
+    RawInput, Rect, Shape, Vec2, vec2,
 };
 
 use crate::app_data::AppData;
@@ -68,12 +68,36 @@ pub(super) fn frame_at(
     events: Vec<Event>,
     time: Option<f64>,
 ) -> FullOutput {
-    let mut input = RawInput {
-        screen_rect: Some(SCREEN),
-        events,
-        time,
-        ..Default::default()
-    };
+    run(
+        ctx,
+        app,
+        RawInput {
+            screen_rect: Some(SCREEN),
+            events,
+            time,
+            ..Default::default()
+        },
+    )
+}
+
+pub(super) fn frame_on(
+    ctx: &UiContext,
+    app: &mut App,
+    screen: Rect,
+    events: Vec<Event>,
+) -> FullOutput {
+    run(
+        ctx,
+        app,
+        RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        },
+    )
+}
+
+fn run(ctx: &UiContext, app: &mut App, mut input: RawInput) -> FullOutput {
     app.raw_input_hook(ctx, &mut input);
     ctx.run(input, |ctx| app.draw(ctx))
 }
@@ -170,11 +194,18 @@ pub(super) fn terminal_panel_rect(ctx: &UiContext) -> Rect {
         .expect("the terminal panel is shown")
 }
 
-pub(super) const MENU_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
+pub(super) const PANEL_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
 
 pub(super) fn open_task_menu(ctx: &UiContext, app: &mut App) -> Rect {
     click(ctx, app, "First task");
     settle(ctx, app)
+}
+
+pub(super) fn drag_menu(ctx: &UiContext, app: &mut App, offset: Vec2) -> Rect {
+    let menu = task_menu_rect(ctx);
+    let grip = Pos2::new(menu.left() + 9.0, menu.center().y);
+    drag(ctx, app, grip, grip + offset);
+    task_menu_rect(ctx)
 }
 
 pub(super) fn scroll_menu(ctx: &UiContext, app: &mut App, delta: f32) {
@@ -272,6 +303,14 @@ pub(super) fn typed(letters: &str) -> Vec<Event> {
             ]
         })
         .collect()
+}
+
+pub(super) fn typed_line(text: &str) -> Vec<Event> {
+    vec![
+        Event::Text(text.into()),
+        key_down(Key::Enter, Modifiers::NONE),
+        key_up(Key::Enter, Modifiers::NONE),
+    ]
 }
 
 pub(super) fn press(ctx: &UiContext, app: &mut App, key: Key, modifiers: Modifiers) {

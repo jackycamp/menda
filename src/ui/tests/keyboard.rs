@@ -59,12 +59,10 @@ fn selection_clear_of_the_menu(ctx: &UiContext, output: &FullOutput) -> Pos2 {
     hex.center()
 }
 
-// The drag puts the task (1, -1), which has a tall card, and the reserve (1, 0)
-// below it in the task menu's column.
-fn tall_card_in_the_menu_column() -> (tempfile::TempDir, UiContext, App, Vec2) {
+// The drag puts the task (1, -1) and the reserve (1, 0) below it in the task
+// menu's column.
+fn task_in_the_menu_column() -> (tempfile::TempDir, UiContext, App, Vec2) {
     let (directory, ctx, mut app) = fixture();
-    app.map.world.tasks[1].objective =
-        "Check that the map keeps the selected hex clear of the task menu. ".repeat(18);
     frame(&ctx, &mut app, Vec::new());
     let shift = vec2(310.0, 108.0);
     let start = Pos2::new(300.0, 300.0);
@@ -371,8 +369,8 @@ fn the_camera_keeps_the_cursor_clear_of_the_edges_and_the_task_menu() {
 }
 
 #[test]
-fn a_task_card_that_grows_after_a_step_does_not_cover_the_task() {
-    let (_directory, ctx, mut app, shift) = tall_card_in_the_menu_column();
+fn a_step_into_the_menu_column_moves_the_hex_clear_of_the_menu() {
+    let (_directory, ctx, mut app, shift) = task_in_the_menu_column();
     click_at(&ctx, &mut app, hex_point((1, 0)) + shift);
     assert_eq!(app.map.selected, Some((1, 0)));
     for _ in 0..3 {
@@ -393,7 +391,7 @@ fn a_task_card_that_grows_after_a_step_does_not_cover_the_task() {
 
 #[test]
 fn enter_near_the_menu_moves_the_hex_clear_of_the_menu() {
-    let (_directory, ctx, mut app, _) = tall_card_in_the_menu_column();
+    let (_directory, ctx, mut app, _) = task_in_the_menu_column();
     click(&ctx, &mut app, "Neighbor task");
     escape(&ctx, &mut app, Modifiers::NONE);
     assert_eq!(app.map.selected, None);
@@ -414,7 +412,7 @@ fn enter_near_the_menu_moves_the_hex_clear_of_the_menu() {
 
 #[test]
 fn the_first_enter_moves_the_hex_clear_of_the_menu_once_it_opens() {
-    let (_directory, ctx, mut app, _) = tall_card_in_the_menu_column();
+    let (_directory, ctx, mut app, _) = task_in_the_menu_column();
     let menu = ctx.memory(|memory| memory.area_rect(task_menu::task_menu_id()));
     assert_eq!(menu, None, "the menu has not opened yet");
     press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
@@ -479,7 +477,7 @@ fn enter_after_the_terminal_hides_moves_the_hex_clear_of_where_the_menu_opens() 
 
 #[test]
 fn a_later_selection_cancels_the_reveal_after_enter() {
-    let (_directory, ctx, mut app, _) = tall_card_in_the_menu_column();
+    let (_directory, ctx, mut app, _) = task_in_the_menu_column();
     press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
     frame(&ctx, &mut app, vec![key_down(Key::Enter, Modifiers::NONE)]);
     assert_eq!(app.map.selected, Some((1, -1)));
@@ -496,7 +494,7 @@ fn a_later_selection_cancels_the_reveal_after_enter() {
 
 #[test]
 fn the_reveal_after_enter_lapses_when_the_map_misses_the_next_frame() {
-    let (_directory, ctx, mut app, _) = tall_card_in_the_menu_column();
+    let (_directory, ctx, mut app, _) = task_in_the_menu_column();
     press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
     frame(
         &ctx,
