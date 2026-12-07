@@ -1,0 +1,209 @@
+use eframe::egui::{
+    Context as UiContext, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2,
+};
+
+use super::support::{
+    MENU_CORNER, SCREEN, card_fixture, click, drag, frame, task_menu_rect, terminal_panel_rect,
+    text_position, wait_for,
+};
+use crate::ui::{App, install_icon_font};
+
+const TASK: &str = "fixture-task-0";
+
+fn fixture() -> (tempfile::TempDir, UiContext, App) {
+    let directory = tempfile::tempdir().expect("private map data");
+    let app = card_fixture(&directory);
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    (directory, ctx, app)
+}
+
+fn show_shell(ctx: &UiContext, app: &mut App, directory: &tempfile::TempDir, script: &str) {
+    app.terminals
+        .show_test_shell(ctx, TASK, directory.path(), script);
+    wait_for(ctx, app, "the test shell", |app| {
+        app.terminals
+            .shown_text()
+            .is_some_and(|text| text.contains("READY"))
+    });
+}
+
+#[test]
+fn the_terminal_opens_in_the_corner_with_todays_text_size() {
+    let (directory, ctx, mut app) = fixture();
+    show_shell(&ctx, &mut app, &directory, "echo READY; exec sleep 60");
+    let panel = terminal_panel_rect(&ctx);
+    assert!(
+        panel.right_bottom().distance(MENU_CORNER) < 1.0,
+        "the terminal is 18 points from the corner: {panel:?}"
+    );
+    let text = app
+        .terminals
+        .shown_text_rect(&ctx)
+        .expect("the terminal text is drawn");
+    let expected = vec2(SCREEN.width() * 0.58, SCREEN.height() * 0.56);
+    assert!(
+        (text.size() - expected).length() < 1.0,
+        "the text area keeps its earlier default size: {text:?}"
+    );
+}
+
+#[test]
+fn the_header_moves_the_terminal_and_a_text_drag_selects() {
+    let (directory, ctx, mut app) = fixture();
+    show_shell(
+        &ctx,
+        &mut app,
+        &directory,
+        "echo alpha READY; exec sleep 60",
+    );
+    let start = terminal_panel_rect(&ctx);
+    let title = text_position(&frame(&ctx, &mut app, Vec::new()), "Test shell");
+    drag(&ctx, &mut app, title, title - vec2(200.0, 150.0));
+    let moved = terminal_panel_rect(&ctx);
+    assert!(
+        moved.min.distance(start.min - vec2(200.0, 150.0)) < 1.0 && moved.size() == start.size(),
+        "the title row moves the terminal: {start:?} to {moved:?}"
+    );
+
+    let hide = text_position(&frame(&ctx, &mut app, Vec::new()), "Hide");
+    drag(&ctx, &mut app, hide, hide + vec2(60.0, 40.0));
+    let again = terminal_panel_rect(&ctx);
+    assert!(
+        app.terminals.shown() && again.min.distance(moved.min + vec2(60.0, 40.0)) < 1.0,
+        "a drag on the Hide button moves the terminal and does not hide it: {again:?}"
+    );
+
+    let text = app
+        .terminals
+        .shown_text_rect(&ctx)
+        .expect("the terminal text is drawn");
+    let from = text.min + vec2(8.0, 12.0);
+    drag(&ctx, &mut app, from, from + vec2(60.0, 0.0));
+    assert_eq!(
+        terminal_panel_rect(&ctx),
+        again,
+        "a drag on the text does not move the terminal"
+    );
+    let selection = app.terminals.shown_selection().unwrap_or_default();
+    assert!(
+        selection.starts_with("alpha"),
+        "a drag on the text selects it: {selection:?}"
+    );
+}
+
+#[test]
+fn the_edges_resize_the_terminal_and_its_pty() {
+    let (directory, ctx, mut app) = fixture();
+    show_shell(
+        &ctx,
+        &mut app,
+        &directory,
+        r#"trap 'echo "SIZE $(stty size)"' WINCH; echo READY; while :; do sleep 0.05; done"#,
+    );
+    let start = terminal_panel_rect(&ctx);
+    let first = app.terminals.shown_grid().expect("the terminal has a grid");
+    let pty_reports = |app: &App, (cols, rows): (u16, u16)| {
+        app.terminals
+            .shown_text()
+            .is_some_and(|text| text.contains(&format!("SIZE {rows} {cols}")))
+    };
+
+    let left = Pos2::new(start.left() + 0.5, start.center().y);
+    drag(&ctx, &mut app, left, left - vec2(160.0, 0.0));
+    let top = Pos2::new(start.center().x, start.top() + 0.5);
+    drag(&ctx, &mut app, top, top - vec2(0.0, 96.0));
+    let grown = terminal_panel_rect(&ctx);
+    assert!(
+        (grown.size() - start.size() - vec2(160.0, 96.0)).length() < 1.0
+            && grown.right_bottom().distance(start.right_bottom()) < 1.0,
+        "the terminal grows with the pointer: {start:?} to {grown:?}"
+    );
+    let larger = app.terminals.shown_grid().expect("the terminal has a grid");
+    assert!(
+        larger.0 > first.0 && larger.1 > first.1,
+        "the grid grows with the terminal: {first:?} to {larger:?}"
+    );
+    wait_for(&ctx, &mut app, "the larger PTY size", |app| {
+        pty_reports(app, larger)
+    });
+
+    drag(
+        &ctx,
+        &mut app,
+        grown.left_top() + vec2(0.5, 0.5),
+        Pos2::new(1150.0, 780.0),
+    );
+    let smallest = terminal_panel_rect(&ctx);
+    assert!(
+        (smallest.size() - vec2(390.0, 230.0)).length() < 1.0,
+        "the terminal stops at its minimum size: {smallest:?}"
+    );
+    let fewer = app.terminals.shown_grid().expect("the terminal has a grid");
+    assert!(
+        fewer.0 < first.0 && fewer.1 < first.1,
+        "the grid shrinks with the terminal: {first:?} to {fewer:?}"
+    );
+    wait_for(&ctx, &mut app, "the smaller PTY size", |app| {
+        pty_reports(app, fewer)
+    });
+
+    click(&ctx, &mut app, "Hide");
+    assert!(!app.terminals.shown(), "Hide hides the terminal");
+    show_shell(&ctx, &mut app, &directory, "echo READY; exec sleep 60");
+    assert_eq!(
+        terminal_panel_rect(&ctx).size(),
+        smallest.size(),
+        "the next terminal opens at the size that the user chose"
+    );
+}
+
+#[test]
+fn panels_stay_on_a_small_screen() {
+    fn small_frame(ctx: &UiContext, app: &mut App, events: Vec<Event>) -> FullOutput {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700.0, 520.0))),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| app.draw(ctx))
+    }
+
+    let (directory, ctx, mut app) = fixture();
+    app.map.select(&ctx, Some((0, 0)));
+    show_shell(&ctx, &mut app, &directory, "echo READY; exec sleep 60");
+    let large = terminal_panel_rect(&ctx);
+    assert!(large.height() > 520.0, "the terminal is taller: {large:?}");
+
+    let output = (0..3)
+        .map(|_| small_frame(&ctx, &mut app, Vec::new()))
+        .last()
+        .expect("three frames");
+    let small = ctx.screen_rect();
+    let terminal = terminal_panel_rect(&ctx);
+    assert!(
+        small.contains_rect(terminal),
+        "the terminal fits the minimum window: {terminal:?}"
+    );
+
+    let hide = text_position(&output, "Hide");
+    small_frame(&ctx, &mut app, vec![Event::PointerMoved(hide)]);
+    for pressed in [true, false] {
+        let button = Event::PointerButton {
+            pos: hide,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        small_frame(&ctx, &mut app, vec![button]);
+    }
+    for _ in 0..3 {
+        small_frame(&ctx, &mut app, Vec::new());
+    }
+    assert!(!app.terminals.shown(), "Hide hides the terminal");
+    let menu = task_menu_rect(&ctx);
+    assert!(
+        small.contains_rect(menu),
+        "the menu fits the minimum window: {menu:?}"
+    );
+}

@@ -13,7 +13,7 @@ use crate::daemon::Mendaemon;
 use crate::ui::map::Map;
 use crate::ui::map::forms::Form;
 use crate::ui::task_feed::Feed;
-use crate::ui::{App, SavedMap, map, task_menu};
+use crate::ui::{App, SavedMap, map, task_menu, terminal};
 
 pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
     let tasks = [((0, 0), "First task"), ((1, -1), "Neighbor task")]
@@ -39,6 +39,14 @@ pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
         form: None,
     };
     new_app(map, saved)
+}
+
+pub(super) fn card_fixture(directory: &tempfile::TempDir) -> App {
+    let mut app = map_fixture(directory);
+    for (index, task) in app.map.world.tasks.iter_mut().enumerate() {
+        task.id = Some(format!("fixture-task-{index}"));
+    }
+    app
 }
 
 pub(super) fn new_app(map: Map, saved: SavedMap) -> App {
@@ -155,6 +163,25 @@ pub(super) fn drag(ctx: &UiContext, app: &mut App, from: Pos2, to: Pos2) {
 pub(super) fn task_menu_rect(ctx: &UiContext) -> Rect {
     ctx.memory(|memory| memory.area_rect(task_menu::task_menu_id()))
         .expect("the task menu is shown")
+}
+
+pub(super) fn terminal_panel_rect(ctx: &UiContext) -> Rect {
+    ctx.memory(|memory| memory.area_rect(terminal::panel_id()))
+        .expect("the terminal panel is shown")
+}
+
+pub(super) const MENU_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
+
+pub(super) fn open_task_menu(ctx: &UiContext, app: &mut App) -> Rect {
+    click(ctx, app, "First task");
+    settle(ctx, app)
+}
+
+pub(super) fn settle(ctx: &UiContext, app: &mut App) -> Rect {
+    for _ in 0..3 {
+        frame(ctx, app, Vec::new());
+    }
+    task_menu_rect(ctx)
 }
 
 pub(super) const OVERVIEW: &str = egui_phosphor::regular::HOUSE;

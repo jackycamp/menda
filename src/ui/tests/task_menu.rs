@@ -7,35 +7,16 @@ use eframe::egui::{
 };
 
 use super::support::{
-    MONITORING, OUTPUTS, OVERVIEW, SETTINGS, card_text, click, click_tab, drag, escape, find_text,
-    find_text_in, fixture_daemon, fixture_repository, frame, frame_at, key_down, key_up,
-    map_fixture, new_app, press, task_menu_rect, text_position, wait_for,
+    MENU_CORNER, MONITORING, OUTPUTS, OVERVIEW, SETTINGS, card_fixture, card_text, click,
+    click_tab, drag, escape, find_text, find_text_in, fixture_daemon, fixture_repository, frame,
+    frame_at, key_down, key_up, map_fixture, new_app, open_task_menu, press, settle,
+    task_menu_rect, text_position, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::Map;
 use crate::ui::task_menu::keys::MenuKeys;
 use crate::ui::{App, SELECTED_FILL, SavedMap, install_icon_font, load, runtime};
-
-fn card_fixture(directory: &tempfile::TempDir) -> App {
-    let mut app = map_fixture(directory);
-    for (index, task) in app.map.world.tasks.iter_mut().enumerate() {
-        task.id = Some(format!("fixture-task-{index}"));
-    }
-    app
-}
-
-fn open_task_menu(ctx: &UiContext, app: &mut App) -> Rect {
-    click(ctx, app, "First task");
-    settle(ctx, app)
-}
-
-fn settle(ctx: &UiContext, app: &mut App) -> Rect {
-    for _ in 0..3 {
-        frame(ctx, app, Vec::new());
-    }
-    task_menu_rect(ctx)
-}
 
 const TABS: [&str; 4] = [OVERVIEW, MONITORING, OUTPUTS, SETTINGS];
 
@@ -65,8 +46,6 @@ fn selected_tab(ctx: &UiContext, app: &mut App) -> &'static str {
         other => panic!("expected one selected tab, found {other:?}"),
     }
 }
-
-const MENU_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
 
 #[test]
 fn task_menu_opens_at_its_default_size_and_scrolls_long_content() {
@@ -411,40 +390,6 @@ fn dragging_the_task_menu_background_moves_only_the_menu() {
         text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task"),
         neighbor,
         "the map camera does not pan"
-    );
-}
-
-#[test]
-fn terminal_panel_stays_in_the_corner_after_the_menu_moves() {
-    let directory = tempfile::tempdir().expect("private map data");
-    let mut app = map_fixture(&directory);
-    let ctx = UiContext::default();
-    let start = open_task_menu(&ctx, &mut app);
-    let grip = Pos2::new(start.left() + 9.0, start.center().y);
-    drag(&ctx, &mut app, grip, grip - vec2(300.0, 100.0));
-    assert!(
-        task_menu_rect(&ctx).right_bottom().distance(MENU_CORNER) > 100.0,
-        "the menu moved away from the corner"
-    );
-    for _ in 0..2 {
-        let _ = ctx.run(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 810.0))),
-                ..Default::default()
-            },
-            |ctx| {
-                crate::ui::terminal::show_panel(ctx, |ui| {
-                    ui.allocate_space(vec2(400.0, 200.0));
-                });
-            },
-        );
-    }
-    let terminal = ctx
-        .memory(|memory| memory.area_rect(eframe::egui::Id::new("task-command")))
-        .expect("the terminal panel is shown");
-    assert!(
-        terminal.right_bottom().distance(MENU_CORNER) < 1.0,
-        "the terminal panel stays in the corner after the menu moves: {terminal:?}"
     );
 }
 
