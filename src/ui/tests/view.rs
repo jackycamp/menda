@@ -1,19 +1,19 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Context as UiContext, FullOutput, Key, Modifiers, Pos2, RawInput, Rect, Vec2, ViewportId,
-    ViewportInfo, pos2, vec2,
+    Context as UiContext, FullOutput, Key, Modifiers, Pos2, RawInput, Rect, Vec2, pos2, vec2,
 };
 
 use super::support::{
-    SCREEN, drag, find_text, fixture_daemon, fixture_repository, frame, new_app, press,
+    SCREEN, WINDOW, drag, find_text, fixture_daemon, fixture_repository, frame, new_app, press,
+    shown_window,
 };
 use crate::app_data::AppData;
 use crate::core::geom::{MapView, WindowState};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::{Map, SceneTerritory};
-use crate::ui::window::{WindowTracker, viewport};
+use crate::ui::window::WindowTracker;
 use crate::ui::{App, NativeApp, SavedMap, VIEW_SAVE_TIMEOUT, load_map, runtime, save_view};
 
 struct Fixture {
@@ -129,31 +129,6 @@ const VALID: MapView = MapView {
     cursor: (8, 0),
     cursor_shown: true,
 };
-
-const WINDOW: WindowState = WindowState {
-    size: (1000.0, 700.0),
-    position: Some((100.0, 50.0)),
-    maximized: false,
-};
-
-fn window_input(corner: Pos2, size: Vec2) -> RawInput {
-    RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-        viewports: std::iter::once((
-            ViewportId::ROOT,
-            ViewportInfo {
-                inner_rect: Some(Rect::from_min_size(corner + vec2(0.0, 28.0), size)),
-                outer_rect: Some(Rect::from_min_size(corner, size + vec2(0.0, 28.0))),
-                minimized: Some(false),
-                maximized: Some(false),
-                fullscreen: Some(false),
-                ..Default::default()
-            },
-        ))
-        .collect(),
-        ..Default::default()
-    }
-}
 
 fn native_frame(ctx: &UiContext, native: &mut NativeApp<'_>, mut input: RawInput) -> FullOutput {
     eframe::App::raw_input_hook(native, ctx, &mut input);
@@ -321,21 +296,18 @@ fn quit_saves_the_window_with_the_view_and_the_next_start_opens_it() {
     native_frame(
         &ctx,
         &mut native,
-        window_input(pos2(80.0, 40.0), vec2(800.0, 560.0)),
+        shown_window(pos2(80.0, 40.0), vec2(800.0, 560.0)),
     );
     eframe::App::on_exit(&mut native);
     shut_down.expect("quit stops the service cleanly");
 
     fixture.restart();
-    let (view, window) = fixture.saved();
-    assert!(view.is_some(), "the same save keeps the map view");
-    assert_eq!(window, Some(WINDOW));
+    assert!(
+        fixture.saved().0.is_some(),
+        "the same save keeps the map view"
+    );
     let (_, saved) = fixture.app(&UiContext::default());
     assert_eq!(saved, Some(WINDOW));
-    let builder = viewport(saved);
-    assert_eq!(builder.inner_size, Some(vec2(1000.0, 700.0)));
-    assert_eq!(builder.position, Some(pos2(100.0, 50.0)));
-    assert_eq!(builder.maximized, None);
 }
 
 #[test]

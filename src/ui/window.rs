@@ -115,36 +115,12 @@ impl WindowTracker {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::{Pos2, Rect, ViewportInfo, pos2};
+    use eframe::egui::{Pos2, ViewportInfo, pos2};
 
     use super::*;
+    use crate::ui::tests::support::{WINDOW, normal_window, shown_window, window_frame};
 
     const MONITOR: Vec2 = vec2(1920.0, 1080.0);
-    const TITLE_BAR: f32 = 28.0;
-
-    fn input(screen: Option<Vec2>, info: ViewportInfo) -> RawInput {
-        RawInput {
-            screen_rect: screen.map(|size| Rect::from_min_size(Pos2::ZERO, size)),
-            viewports: std::iter::once((ViewportId::ROOT, info)).collect(),
-            ..Default::default()
-        }
-    }
-
-    fn normal(corner: Pos2, size: Vec2) -> ViewportInfo {
-        ViewportInfo {
-            monitor_size: Some(MONITOR),
-            inner_rect: Some(Rect::from_min_size(corner + vec2(0.0, TITLE_BAR), size)),
-            outer_rect: Some(Rect::from_min_size(corner, size + vec2(0.0, TITLE_BAR))),
-            minimized: Some(false),
-            maximized: Some(false),
-            fullscreen: Some(false),
-            ..Default::default()
-        }
-    }
-
-    fn shown(corner: Pos2, size: Vec2) -> RawInput {
-        input(Some(size), normal(corner, size))
-    }
 
     fn linux(saved: Option<WindowState>) -> WindowTracker {
         WindowTracker {
@@ -153,63 +129,57 @@ mod tests {
         }
     }
 
-    const SAVED: WindowState = WindowState {
-        size: (1000.0, 700.0),
-        position: Some((100.0, 50.0)),
-        maximized: false,
-    };
-
     #[test]
     fn a_normal_frame_records_the_inner_size_and_the_outer_corner() {
         let mut tracker = WindowTracker::new(None);
         assert_eq!(tracker.window(), None);
-        tracker.observe(&shown(pos2(100.0, 50.0), vec2(1000.0, 700.0)), 1.0);
-        assert_eq!(tracker.window(), Some(SAVED));
+        tracker.observe(&shown_window(pos2(100.0, 50.0), vec2(1000.0, 700.0)), 1.0);
+        assert_eq!(tracker.window(), Some(WINDOW));
     }
 
     #[test]
     fn the_saved_size_and_position_do_not_change_with_the_egui_zoom() {
         let mut tracker = WindowTracker::new(None);
-        tracker.observe(&shown(pos2(80.0, 40.0), vec2(800.0, 560.0)), 1.25);
-        assert_eq!(tracker.window(), Some(SAVED));
+        tracker.observe(&shown_window(pos2(80.0, 40.0), vec2(800.0, 560.0)), 1.25);
+        assert_eq!(tracker.window(), Some(WINDOW));
     }
 
     #[test]
     fn fullscreen_and_minimized_frames_keep_the_last_normal_window() {
         let mut tracker = linux(None);
-        tracker.observe(&shown(pos2(100.0, 50.0), vec2(1000.0, 700.0)), 1.0);
-        let fullscreen = input(
+        tracker.observe(&shown_window(pos2(100.0, 50.0), vec2(1000.0, 700.0)), 1.0);
+        let fullscreen = window_frame(
             Some(MONITOR),
             ViewportInfo {
                 fullscreen: Some(true),
-                ..normal(Pos2::ZERO, MONITOR)
+                ..normal_window(Pos2::ZERO, MONITOR)
             },
         );
-        let minimized = input(
+        let minimized = window_frame(
             Some(vec2(160.0, 28.0)),
             ViewportInfo {
                 minimized: Some(true),
                 inner_rect: None,
                 outer_rect: None,
-                ..normal(Pos2::ZERO, MONITOR)
+                ..normal_window(Pos2::ZERO, MONITOR)
             },
         );
         for frame in [fullscreen, minimized] {
             tracker.observe(&frame, 1.0);
-            assert_eq!(tracker.window(), Some(SAVED));
+            assert_eq!(tracker.window(), Some(WINDOW));
         }
     }
 
     #[test]
     fn a_frame_without_a_window_position_keeps_the_last_position() {
-        let mut tracker = WindowTracker::new(Some(SAVED));
+        let mut tracker = WindowTracker::new(Some(WINDOW));
         tracker.observe(
-            &input(
+            &window_frame(
                 Some(vec2(900.0, 600.0)),
                 ViewportInfo {
                     inner_rect: None,
                     outer_rect: None,
-                    ..normal(Pos2::ZERO, vec2(900.0, 600.0))
+                    ..normal_window(Pos2::ZERO, vec2(900.0, 600.0))
                 },
             ),
             1.0,
@@ -218,30 +188,30 @@ mod tests {
             tracker.window(),
             Some(WindowState {
                 size: (900.0, 600.0),
-                ..SAVED
+                ..WINDOW
             })
         );
     }
 
     #[test]
     fn a_reported_maximized_frame_keeps_the_normal_size_and_sets_the_flag() {
-        let maximized = input(
+        let maximized = window_frame(
             Some(vec2(1920.0, 1050.0)),
             ViewportInfo {
                 maximized: Some(true),
-                ..normal(Pos2::ZERO, vec2(1920.0, 1050.0))
+                ..normal_window(Pos2::ZERO, vec2(1920.0, 1050.0))
             },
         );
-        let mut tracker = linux(Some(SAVED));
+        let mut tracker = linux(Some(WINDOW));
         tracker.observe(&maximized, 1.0);
         assert_eq!(
             tracker.window(),
             Some(WindowState {
                 maximized: true,
-                ..SAVED
+                ..WINDOW
             })
         );
-        tracker.observe(&shown(pos2(30.0, 60.0), vec2(800.0, 600.0)), 1.0);
+        tracker.observe(&shown_window(pos2(30.0, 60.0), vec2(800.0, 600.0)), 1.0);
         assert_eq!(
             tracker.window(),
             Some(WindowState {
@@ -264,7 +234,7 @@ mod tests {
 
         let mut zoomed = WindowTracker {
             maximize_reported: false,
-            ..WindowTracker::new(Some(SAVED))
+            ..WindowTracker::new(Some(WINDOW))
         };
         zoomed.observe(&maximized, 1.0);
         assert_eq!(
@@ -281,7 +251,7 @@ mod tests {
     #[test]
     fn a_frame_without_a_screen_size_records_nothing() {
         let mut tracker = WindowTracker::new(None);
-        tracker.observe(&input(None, normal(Pos2::ZERO, MONITOR)), 1.0);
+        tracker.observe(&window_frame(None, normal_window(Pos2::ZERO, MONITOR)), 1.0);
         assert_eq!(tracker.window(), None);
     }
 
@@ -291,7 +261,7 @@ mod tests {
         tracker.observe(
             &RawInput {
                 viewport_id: ViewportId::from_hash_of("child"),
-                ..shown(pos2(100.0, 50.0), vec2(1000.0, 700.0))
+                ..shown_window(pos2(100.0, 50.0), vec2(1000.0, 700.0))
             },
             1.0,
         );
@@ -300,26 +270,30 @@ mod tests {
 
     #[test]
     fn a_frame_outside_the_saved_bounds_is_not_recorded() {
-        let mut tracker = WindowTracker::new(Some(SAVED));
-        tracker.observe(&shown(pos2(200_000.0, 0.0), vec2(1000.0, 700.0)), 1.0);
-        tracker.observe(&shown(Pos2::ZERO, vec2(1000.0, 200_000.0)), 1.0);
-        assert_eq!(tracker.window(), Some(SAVED));
+        let mut tracker = WindowTracker::new(Some(WINDOW));
+        tracker.observe(
+            &shown_window(pos2(200_000.0, 0.0), vec2(1000.0, 700.0)),
+            1.0,
+        );
+        tracker.observe(&shown_window(Pos2::ZERO, vec2(1000.0, 200_000.0)), 1.0);
+        assert_eq!(tracker.window(), Some(WINDOW));
     }
 
     #[test]
     fn without_a_saved_window_the_viewport_has_the_default_size() {
-        let builder = viewport(None);
-        assert_eq!(builder.inner_size, Some(DEFAULT_SIZE));
-        assert_eq!(builder.min_inner_size, Some(MIN_SIZE));
-        assert_eq!(builder.position, None);
-        assert_eq!(builder.maximized, None);
+        assert_eq!(
+            viewport(None),
+            ViewportBuilder::default()
+                .with_inner_size([1280.0, 825.0])
+                .with_min_inner_size([700.0, 520.0])
+        );
     }
 
     #[test]
     fn a_saved_window_sets_the_viewport_size_position_and_maximized_state() {
         let builder = viewport(Some(WindowState {
             maximized: true,
-            ..SAVED
+            ..WINDOW
         }));
         assert_eq!(builder.inner_size, Some(vec2(1000.0, 700.0)));
         assert_eq!(builder.min_inner_size, Some(MIN_SIZE));
@@ -328,7 +302,7 @@ mod tests {
 
         let builder = viewport(Some(WindowState {
             position: None,
-            ..SAVED
+            ..WINDOW
         }));
         assert_eq!(builder.inner_size, Some(vec2(1000.0, 700.0)));
         assert_eq!(builder.position, None);
@@ -340,23 +314,23 @@ mod tests {
         for saved in [
             WindowState {
                 size: (f32::NAN, 700.0),
-                ..SAVED
+                ..WINDOW
             },
             WindowState {
                 size: (1000.0, 0.0),
-                ..SAVED
+                ..WINDOW
             },
             WindowState {
                 size: (1e9, 700.0),
-                ..SAVED
+                ..WINDOW
             },
             WindowState {
                 position: Some((100.0, 1e9)),
-                ..SAVED
+                ..WINDOW
             },
             WindowState {
                 position: Some((f32::INFINITY, 50.0)),
-                ..SAVED
+                ..WINDOW
             },
         ] {
             assert_eq!(viewport(Some(saved)), viewport(None), "{saved:?}");
