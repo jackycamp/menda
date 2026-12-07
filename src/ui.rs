@@ -113,7 +113,7 @@ async fn load_view(app_data: &AppData) -> Result<(Option<MapView>, Option<Window
 // A stuck service must not hold up Quit.
 const VIEW_SAVE_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn save_view(app_data: &AppData, view: MapView, window: Option<WindowState>) -> Result<()> {
+fn save_view(app_data: &AppData, view: Option<MapView>, window: Option<WindowState>) -> Result<()> {
     let request = client::request(app_data, Operation::SaveMapView { view, window });
     // The timer needs the runtime, so the timeout starts inside `block_on`.
     let reply = runtime()?
@@ -454,9 +454,11 @@ impl eframe::App for NativeApp<'_> {
     }
 
     fn on_exit(&mut self) {
+        let view = self.app.map.current_view();
+        let window = self.window.window();
         if self.daemon.is_some()
-            && let Some(view) = self.app.map.current_view()
-            && let Err(error) = save_view(&self.app.saved.app_data, view, self.window.window())
+            && (view.is_some() || window.is_some())
+            && let Err(error) = save_view(&self.app.saved.app_data, view, window)
         {
             eprintln!("menda: could not save the map view and window: {error:#}");
         }

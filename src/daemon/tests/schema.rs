@@ -727,7 +727,10 @@ fn schema_twenty_two_gets_an_empty_window_state_that_refuses_invalid_rows() {
     store
         .handle(&request(
             "save-view",
-            Operation::SaveMapView { view, window: None },
+            Operation::SaveMapView {
+                view: Some(view),
+                window: None,
+            },
         ))
         .expect("save the map view");
     store

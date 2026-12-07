@@ -213,13 +213,15 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
             window: layout::window(transaction)?,
         },
         Operation::SaveMapView { view, window } => {
-            layout::save_view(transaction, view)?;
+            if let Some(view) = view {
+                layout::save_view(transaction, view)?;
+            }
             if let Some(window) = window {
                 layout::save_window(transaction, window)?;
             }
             ResponseBody::MapView {
-                view: Some(*view),
-                window: *window,
+                view: layout::view(transaction)?,
+                window: layout::window(transaction)?,
             }
         }
         Operation::GetTaskOutputs { id, before } => {

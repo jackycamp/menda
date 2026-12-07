@@ -205,7 +205,7 @@ fn a_service_that_does_not_reply_holds_up_the_save_only_until_the_timeout() {
     let _silent =
         std::os::unix::net::UnixListener::bind(app_data.socket()).expect("bind a silent socket");
     let started = Instant::now();
-    let error = save_view(&app_data, VALID, Some(WINDOW)).expect_err("no reply");
+    let error = save_view(&app_data, Some(VALID), Some(WINDOW)).expect_err("no reply");
     let waited = started.elapsed();
     assert!(
         waited >= VIEW_SAVE_TIMEOUT && waited < VIEW_SAVE_TIMEOUT + Duration::from_secs(1),
@@ -328,7 +328,7 @@ fn quit_before_any_frame_keeps_the_saved_window() {
         .block_on(client::request(
             &fixture.app_data,
             Operation::SaveMapView {
-                view: VALID,
+                view: Some(VALID),
                 window: Some(maximized),
             },
         ))
@@ -338,4 +338,29 @@ fn quit_before_any_frame_keeps_the_saved_window() {
     fixture.quit(app, WindowTracker::new(saved));
     fixture.restart();
     assert_eq!(fixture.saved(), (Some(VALID), Some(maximized)));
+}
+
+#[test]
+fn quit_saves_the_window_when_the_map_has_no_view_to_save() {
+    let mut fixture = Fixture::new();
+    let ctx = UiContext::default();
+    let saved = SavedMap::new(fixture.app_data.clone(), &ctx).expect("start the status feed");
+    let mut shut_down = Ok(());
+    let mut native = NativeApp {
+        app: new_app(large_map(), saved),
+        window: WindowTracker::new(None),
+        daemon: &mut fixture.daemon,
+        shut_down: &mut shut_down,
+    };
+    eframe::App::raw_input_hook(
+        &mut native,
+        &ctx,
+        &mut shown_window(pos2(100.0, 50.0), vec2(1000.0, 700.0)),
+    );
+    assert_eq!(native.app.map.current_view(), None, "the map is not fitted");
+    eframe::App::on_exit(&mut native);
+    shut_down.expect("quit stops the service cleanly");
+
+    fixture.restart();
+    assert_eq!(fixture.saved(), (None, Some(WINDOW)));
 }
