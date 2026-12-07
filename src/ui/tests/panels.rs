@@ -1,6 +1,6 @@
 use eframe::egui::{
-    Context as UiContext, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2,
-    vec2,
+    Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
+    pos2, vec2,
 };
 
 use super::support::{
@@ -261,6 +261,60 @@ fn the_menu_and_the_terminal_share_one_position() {
         menu.left_bottom().distance(terminal.left_bottom()) < 1.0 && menu.size() == menu_size,
         "the menu opens at the left-bottom corner of the terminal: {terminal:?} to {menu:?}"
     );
+}
+
+#[test]
+fn a_panel_drag_keeps_the_keyboard_on_the_terminal() {
+    let (directory, ctx, mut app) = fixture();
+    show_shell(
+        &ctx,
+        &mut app,
+        &directory,
+        r#"stty -echo; echo READY; while IFS= read -r line; do echo "REPLY=$line"; done"#,
+    );
+    let replied = |app: &App, text: &str| {
+        app.terminals
+            .shown_text()
+            .is_some_and(|shown| shown.contains(&format!("REPLY={text}")))
+    };
+
+    drag_title(&ctx, &mut app, vec2(-200.0, -150.0));
+    frame(&ctx, &mut app, typed_line("moved"));
+    wait_for(&ctx, &mut app, "the reply after the header drag", |app| {
+        replied(app, "moved")
+    });
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert!(
+        app.terminals.shown(),
+        "Escape goes to the terminal after a header drag"
+    );
+    // The shell echoes the Escape byte with `x`, which ends that escape sequence,
+    // so later replies stay plain.
+    frame(&ctx, &mut app, typed_line("x"));
+
+    let panel = terminal_panel_rect(&ctx);
+    let left = Pos2::new(panel.left() + 0.5, panel.center().y);
+    drag(&ctx, &mut app, left, left - vec2(100.0, 0.0));
+    frame(&ctx, &mut app, typed_line("resized"));
+    wait_for(&ctx, &mut app, "the reply after the edge drag", |app| {
+        replied(app, "resized")
+    });
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert!(
+        app.terminals.shown(),
+        "Escape goes to the terminal after an edge drag"
+    );
+}
+
+fn typed_line(text: &str) -> Vec<Event> {
+    let enter = |pressed| Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    vec![Event::Text(text.into()), enter(true), enter(false)]
 }
 
 #[test]

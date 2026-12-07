@@ -358,7 +358,19 @@ impl Sessions {
             }
         } else {
             ui.add_space(HEADER_GAP);
-            terminal.show(ui, std::mem::take(&mut self.focus));
+            // egui drops the focus on a press outside the focused widget, and plain
+            // Escape then hides the terminal.
+            let layer = ui.layer_id();
+            let refocus = ui.ctx().drag_stopped_id().is_some_and(|id| {
+                ui.ctx().viewport(|viewport| {
+                    viewport
+                        .prev_pass
+                        .widgets
+                        .get(id)
+                        .is_some_and(|widget| widget.layer_id == layer)
+                })
+            });
+            terminal.show(ui, std::mem::take(&mut self.focus) || refocus);
         }
     }
 
