@@ -210,7 +210,8 @@ impl Sessions {
                 },
             };
             slot.state = match result.and_then(|prepared| prepared.start(ctx)) {
-                Ok(terminal) => {
+                Ok(mut terminal) => {
+                    terminal.scroll_keys = key.target == Target::Agent;
                     if self.shown.is_none() && selected == Some(key.task.as_str()) {
                         show = Some(key.clone());
                     }
