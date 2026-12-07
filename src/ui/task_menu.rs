@@ -18,7 +18,7 @@ use crate::ipc::{Operation, ResponseBody, Task, client};
 
 use self::keys::TabStep;
 use super::terminal::{Sessions, TaskConnectionStatus};
-use super::{PANEL_GAP, hex_button, panel_frame};
+use super::{PANEL_GAP, Panel, hex_button, panel_frame, show_panel_window};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct State {
@@ -431,7 +431,7 @@ pub(super) fn show_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
         .max(egui::Vec2::ZERO)
         .min(egui::vec2(TASK_MENU_MAX_WIDTH, f32::INFINITY));
     let size = TASK_MENU_SIZE.min(screen.size() - chrome - egui::Vec2::splat(2.0 * PANEL_GAP));
-    egui::Window::new("Task menu")
+    let window = egui::Window::new("Task menu")
         .id(task_menu_id())
         .title_bar(false)
         .collapsible(false)
@@ -445,8 +445,8 @@ pub(super) fn show_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
         .default_size(size)
         .default_pos(screen.max - size - chrome - egui::Vec2::splat(PANEL_GAP))
         .vscroll(true)
-        .drag_to_scroll(false)
-        .show(ctx, contents);
+        .drag_to_scroll(false);
+    show_panel_window(ctx, Panel::TaskMenu, window, size + chrome, contents);
 }
 
 pub(super) fn task_menu_id() -> egui::Id {

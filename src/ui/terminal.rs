@@ -25,7 +25,7 @@ use self::launch::{InteractiveSession, Refused};
 use self::pty::Terminal;
 use self::reporting::{ReportDrain, ReportTicket};
 use crate::app_data::AppData;
-use crate::ui::{PANEL_GAP, panel_frame};
+use crate::ui::{PANEL_GAP, Panel, panel_frame, show_panel_window};
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
@@ -519,7 +519,7 @@ pub(super) fn show_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
     let max = (screen.size() - chrome).max(Vec2::ZERO);
     let size = (default_text_size(screen) + vec2(0.0, header_height(&ctx.style().spacing)))
         .min(screen.size() - chrome - Vec2::splat(2.0 * PANEL_GAP));
-    egui::Window::new("Terminal")
+    let window = egui::Window::new("Terminal")
         .id(panel_id())
         .title_bar(false)
         .collapsible(false)
@@ -531,8 +531,8 @@ pub(super) fn show_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
         .min_size(TERMINAL_MIN_SIZE)
         .max_size(max)
         .default_size(size)
-        .default_pos(screen.max - size - chrome - Vec2::splat(PANEL_GAP))
-        .show(ctx, contents);
+        .default_pos(screen.max - size - chrome - Vec2::splat(PANEL_GAP));
+    show_panel_window(ctx, Panel::Terminal, window, size + chrome, contents);
 }
 
 pub(super) fn panel_id() -> egui::Id {

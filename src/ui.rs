@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use eframe::egui::{
-    self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Frame, RawInput, Response,
-    Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2,
+    self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Frame, Pos2, RawInput, Rect,
+    Response, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 
 use self::map::forms::{Draft, Form, Saved, name_text};
@@ -515,6 +515,74 @@ fn panel_frame() -> Frame {
             spread: 2,
             color: Color32::from_black_alpha(130),
         })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Panel {
+    TaskMenu,
+    Terminal,
+}
+
+impl Panel {
+    fn id(self) -> egui::Id {
+        match self {
+            Self::TaskMenu => task_menu::task_menu_id(),
+            Self::Terminal => terminal::panel_id(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ShownPanel {
+    panel: Panel,
+    rect: Rect,
+}
+
+fn shown_panel_id() -> egui::Id {
+    egui::Id::new("shown-panel")
+}
+
+/// Returns the left-top position for a panel of `size` that takes the place of `from`.
+///
+/// On each axis, the panel keeps the edge of `from` that is nearer to the screen edge,
+/// and the panel stays on the screen.
+fn corner_aligned(from: Rect, size: Vec2, screen: Rect) -> Pos2 {
+    let x = if from.center().x > screen.center().x {
+        from.right() - size.x
+    } else {
+        from.left()
+    };
+    let y = if from.center().y > screen.center().y {
+        from.bottom() - size.y
+    } else {
+        from.top()
+    };
+    // `f32::clamp` panics when the panel is larger than the screen.
+    let max = (screen.max - size).max(screen.min);
+    pos2(x.clamp(screen.min.x, max.x), y.clamp(screen.min.y, max.y))
+}
+
+/// Shows `window` at the place of the other panel when that panel was shown last.
+fn show_panel_window(
+    ctx: &UiContext,
+    panel: Panel,
+    mut window: egui::Window<'_>,
+    default_outer_size: Vec2,
+    contents: impl FnOnce(&mut Ui),
+) {
+    let last: Option<ShownPanel> = ctx.data(|data| data.get_temp(shown_panel_id()));
+    if let Some(last) = last.filter(|last| last.panel != panel) {
+        let size = ctx
+            .memory(|memory| memory.area_rect(panel.id()))
+            .map_or(default_outer_size, |rect| rect.size());
+        // egui applies `current_pos` on every frame that passes it, so pass it
+        // only on the first frame after the other panel showed.
+        window = window.current_pos(corner_aligned(last.rect, size, ctx.screen_rect()));
+    }
+    if let Some(shown) = window.show(ctx, contents) {
+        let rect = shown.response.rect;
+        ctx.data_mut(|data| data.insert_temp(shown_panel_id(), ShownPanel { panel, rect }));
+    }
 }
 
 // Generous because PTY and window tests share the CPU with the whole suite.

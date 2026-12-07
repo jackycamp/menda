@@ -1,12 +1,13 @@
 use eframe::egui::{
-    Context as UiContext, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2,
+    Context as UiContext, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2,
+    vec2,
 };
 
 use super::support::{
-    MENU_CORNER, SCREEN, card_fixture, click, drag, frame, task_menu_rect, terminal_panel_rect,
-    text_position, wait_for,
+    MENU_CORNER, OUTPUTS, SCREEN, card_fixture, click, click_tab, drag, escape, frame,
+    open_task_menu, task_menu_rect, terminal_panel_rect, text_position, wait_for,
 };
-use crate::ui::{App, install_icon_font};
+use crate::ui::{App, corner_aligned, install_icon_font};
 
 const TASK: &str = "fixture-task-0";
 
@@ -205,5 +206,109 @@ fn panels_stay_on_a_small_screen() {
     assert!(
         small.contains_rect(menu),
         "the menu fits the minimum window: {menu:?}"
+    );
+}
+
+fn drag_title(ctx: &UiContext, app: &mut App, offset: eframe::egui::Vec2) -> Rect {
+    let title = text_position(&frame(ctx, app, Vec::new()), "Test shell");
+    drag(ctx, app, title, title + offset);
+    terminal_panel_rect(ctx)
+}
+
+fn drag_menu(ctx: &UiContext, app: &mut App, offset: eframe::egui::Vec2) -> Rect {
+    let menu = task_menu_rect(ctx);
+    let grip = Pos2::new(menu.left() + 9.0, menu.center().y);
+    drag(ctx, app, grip, grip + offset);
+    task_menu_rect(ctx)
+}
+
+#[test]
+fn the_menu_and_the_terminal_share_one_position() {
+    let (directory, ctx, mut app) = fixture();
+    let menu_size = open_task_menu(&ctx, &mut app).size();
+    let menu = drag_menu(&ctx, &mut app, vec2(-600.0, -400.0));
+    show_shell(&ctx, &mut app, &directory, "echo READY; exec sleep 60");
+    let terminal = terminal_panel_rect(&ctx);
+    assert!(
+        terminal.left_top().distance(menu.left_top()) < 1.0 && terminal.size() != menu.size(),
+        "the terminal opens at the left-top corner of the menu: {menu:?} to {terminal:?}"
+    );
+    let terminal_size = terminal.size();
+
+    let terminal = drag_title(&ctx, &mut app, vec2(300.0, 200.0));
+    click(&ctx, &mut app, "Hide");
+    let menu = task_menu_rect(&ctx);
+    assert!(
+        menu.right_bottom().distance(terminal.right_bottom()) < 1.0 && menu.size() == menu_size,
+        "Hide shows the menu at the right-bottom corner of the terminal: {terminal:?} to {menu:?}"
+    );
+
+    let menu = drag_menu(&ctx, &mut app, vec2(0.0, -380.0));
+    click_tab(&ctx, &mut app, OUTPUTS);
+    click(&ctx, &mut app, "Show Neovim");
+    let terminal = terminal_panel_rect(&ctx);
+    assert!(
+        terminal.right_top().distance(menu.right_top()) < 1.0 && terminal.size() == terminal_size,
+        "Show Neovim opens the terminal at the right-top corner of the menu: {menu:?} to {terminal:?}"
+    );
+
+    let terminal = drag_title(&ctx, &mut app, vec2(-400.0, 200.0));
+    escape(&ctx, &mut app, Modifiers::SHIFT);
+    assert!(!app.terminals.shown(), "Shift+Escape hides the terminal");
+    assert_eq!(app.map.selected, None, "Shift+Escape closes the menu");
+    let menu = open_task_menu(&ctx, &mut app);
+    assert!(
+        menu.left_bottom().distance(terminal.left_bottom()) < 1.0 && menu.size() == menu_size,
+        "the menu opens at the left-bottom corner of the terminal: {terminal:?} to {menu:?}"
+    );
+}
+
+#[test]
+fn a_panel_keeps_the_edges_that_are_nearer_to_the_screen_edges() {
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0));
+    let size = vec2(300.0, 200.0);
+    for (center, expected) in [
+        (pos2(200.0, 150.0), pos2(150.0, 125.0)),
+        (pos2(1000.0, 150.0), pos2(750.0, 125.0)),
+        (pos2(200.0, 650.0), pos2(150.0, 475.0)),
+        (pos2(1000.0, 650.0), pos2(750.0, 475.0)),
+    ] {
+        let from = Rect::from_center_size(center, vec2(100.0, 50.0));
+        assert_eq!(
+            corner_aligned(from, size, screen),
+            expected,
+            "a panel at {from:?}"
+        );
+    }
+}
+
+#[test]
+fn a_panel_that_takes_the_place_of_another_stays_on_the_screen() {
+    let screen = Rect::from_min_max(pos2(10.0, 20.0), pos2(1210.0, 820.0));
+    let size = vec2(300.0, 200.0);
+    let partly_off = |min, max| Rect::from_min_max(min, max);
+    assert_eq!(
+        corner_aligned(
+            partly_off(pos2(-50.0, -20.0), pos2(150.0, 80.0)),
+            size,
+            screen
+        ),
+        screen.min,
+        "left-top"
+    );
+    assert_eq!(
+        corner_aligned(
+            partly_off(pos2(1100.0, 750.0), pos2(1300.0, 900.0)),
+            size,
+            screen
+        ),
+        screen.max - size,
+        "right-bottom"
+    );
+    let from = Rect::from_center_size(pos2(1000.0, 650.0), vec2(100.0, 50.0));
+    assert_eq!(
+        corner_aligned(from, vec2(1500.0, 900.0), screen),
+        screen.min,
+        "a panel larger than the screen"
     );
 }
