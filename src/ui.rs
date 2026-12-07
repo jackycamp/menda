@@ -1,5 +1,5 @@
 //! Main entrypoint for what gets drawn on the map and all other components, as well as handler
-//! registration for user interactions. Also: native window setup, hex button, panel style.
+//! registration for user interactions. Also: hex button, panel style.
 
 mod keys;
 pub mod map;
@@ -7,6 +7,8 @@ mod minimap;
 mod task_feed;
 mod task_menu;
 mod terminal;
+// A private module keeps `run_window` public only through its re-export in `map`.
+mod window;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -14,7 +16,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use eframe::egui::{
     self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Frame, RawInput, Response,
-    Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2,
+    Sense, Stroke, Ui, ViewportId, WidgetInfo, WidgetType, vec2,
 };
 
 use self::map::forms::{Draft, Form, Saved, name_text};
@@ -22,10 +24,10 @@ use self::map::{Map, Selection, Territory, World};
 use self::task_feed::Feed;
 use self::task_menu::keys::{MenuKeyAction, MenuKeys};
 use self::terminal::Sessions;
-use self::window::run_window;
+use self::window::{WindowTracker, run_saved_window};
 use crate::app_data::AppData;
 use crate::config::Config;
-use crate::core::geom::{HexCell, MapView, in_bounds};
+use crate::core::geom::{HexCell, MapView, WindowState, in_bounds};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 
@@ -36,16 +38,20 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
 
     let window = runtime()
         .and_then(|rt| rt.block_on(load_map(&app_data)))
-        .and_then(|map| {
+        .and_then(|(map, saved_window)| {
             let key_sequence_timeout = Config::load_or_create(&app_data.root)?.key_sequence_timeout;
-            run_window(Box::new(|cc| {
-                let saved = SavedMap::new(app_data, &cc.egui_ctx)?;
-                Ok(Box::new(NativeApp {
-                    app: App::new(map, saved, key_sequence_timeout),
-                    daemon: &mut daemon,
-                    shut_down: &mut shut_down,
-                }))
-            }))
+            run_saved_window(
+                saved_window,
+                Box::new(|cc| {
+                    let saved = SavedMap::new(app_data, &cc.egui_ctx)?;
+                    Ok(Box::new(NativeApp {
+                        app: App::new(map, saved, key_sequence_timeout),
+                        window: WindowTracker::new(saved_window),
+                        daemon: &mut daemon,
+                        shut_down: &mut shut_down,
+                    }))
+                }),
+            )
         });
 
     // Startup errors can return before the window receives its exit callback.
@@ -78,30 +84,37 @@ async fn load(app_data: &AppData) -> Result<World> {
     Ok(World::saved(projects, todos, &placements))
 }
 
-async fn load_map(app_data: &AppData) -> Result<Map> {
+async fn load_map(app_data: &AppData) -> Result<(Map, Option<WindowState>)> {
     let mut map = Map::from_world(load(app_data).await?);
-    match load_view(app_data).await {
-        Ok(Some(view)) => map.restore_view(view),
-        Ok(None) => {}
-        Err(error) => eprintln!("menda: could not read the saved map view: {error:#}"),
-    }
-    Ok(map)
+    let window = match load_view(app_data).await {
+        Ok((view, window)) => {
+            if let Some(view) = view {
+                map.restore_view(view);
+            }
+            window
+        }
+        Err(error) => {
+            eprintln!("menda: could not read the saved map view and window: {error:#}");
+            None
+        }
+    };
+    Ok((map, window))
 }
 
-async fn load_view(app_data: &AppData) -> Result<Option<MapView>> {
-    let ResponseBody::MapView { view, .. } =
+async fn load_view(app_data: &AppData) -> Result<(Option<MapView>, Option<WindowState>)> {
+    let ResponseBody::MapView { view, window } =
         client::request(app_data, Operation::GetMapView).await?
     else {
         bail!("expected the saved map view");
     };
-    Ok(view)
+    Ok((view, window))
 }
 
 // A stuck service must not hold up Quit.
 const VIEW_SAVE_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn save_view(app_data: &AppData, view: MapView) -> Result<()> {
-    let request = client::request(app_data, Operation::SaveMapView { view, window: None });
+fn save_view(app_data: &AppData, view: MapView, window: Option<WindowState>) -> Result<()> {
+    let request = client::request(app_data, Operation::SaveMapView { view, window });
     // The timer needs the runtime, so the timeout starts inside `block_on`.
     let reply = runtime()?
         .block_on(async { tokio::time::timeout(VIEW_SAVE_TIMEOUT, request).await })
@@ -424,6 +437,7 @@ fn draw_map_and_minimap(
 
 struct NativeApp<'a> {
     app: App,
+    window: WindowTracker,
     daemon: &'a mut Option<Mendaemon>,
     shut_down: &'a mut Result<()>,
 }
@@ -434,15 +448,19 @@ impl eframe::App for NativeApp<'_> {
     }
 
     fn raw_input_hook(&mut self, ctx: &UiContext, raw_input: &mut RawInput) {
+        // egui applies a new zoom factor only when the pass begins, after this hook.
+        if let Some(command) = self.window.observe(raw_input, ctx.zoom_factor()) {
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
+        }
         self.app.raw_input_hook(ctx, raw_input);
     }
 
     fn on_exit(&mut self) {
         if self.daemon.is_some()
             && let Some(view) = self.app.map.current_view()
-            && let Err(error) = save_view(&self.app.saved.app_data, view)
+            && let Err(error) = save_view(&self.app.saved.app_data, view, self.window.window())
         {
-            eprintln!("menda: could not save the map view: {error:#}");
+            eprintln!("menda: could not save the map view and window: {error:#}");
         }
         // On macOS, Quit runs this callback and does not return from the event loop.
         // Queued session events still need an active record after the PTY closes.
@@ -456,36 +474,6 @@ impl eframe::App for NativeApp<'_> {
         if let Err(error) = self.shut_down {
             eprintln!("menda: shutdown did not finish cleanly: {error:#}");
         }
-    }
-}
-
-// A private module keeps `run_window` public only through its re-export in `map`.
-mod window {
-    use anyhow::Result;
-    use eframe::egui;
-
-    use super::install_icon_font;
-
-    /// # Errors
-    ///
-    /// Returns an error if the application or native renderer cannot start.
-    pub fn run_window(create: eframe::AppCreator<'_>) -> Result<()> {
-        eframe::run_native(
-            "Menda",
-            eframe::NativeOptions {
-                viewport: egui::ViewportBuilder::default()
-                    .with_inner_size([1280.0, 825.0])
-                    .with_min_inner_size([700.0, 520.0]),
-                renderer: eframe::Renderer::Wgpu,
-                ..Default::default()
-            },
-            Box::new(move |cc| {
-                cc.egui_ctx.set_visuals(egui::Visuals::dark());
-                install_icon_font(&cc.egui_ctx);
-                create(cc)
-            }),
-        )
-        .map_err(|error| anyhow::anyhow!("opening the native map: {error}"))
     }
 }
 

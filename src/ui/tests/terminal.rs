@@ -16,6 +16,7 @@ use crate::core::exec::{Attention, Phase, SessionStatus};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::Map;
+use crate::ui::window::WindowTracker;
 use crate::ui::{App, NativeApp, SavedMap, install_icon_font, load, runtime};
 
 struct Fixture {
@@ -584,6 +585,7 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
     let mut shut_down = Ok(());
     eframe::App::on_exit(&mut NativeApp {
         app,
+        window: WindowTracker::new(None),
         daemon: &mut fixture.daemon,
         shut_down: &mut shut_down,
     });
