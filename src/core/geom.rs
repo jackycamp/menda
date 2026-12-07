@@ -1,4 +1,4 @@
-//! HexCell, territories, placement search (no SQL).
+//! HexCell, territories, placement search, the saved map view and window (no SQL).
 
 use std::collections::HashSet;
 
@@ -35,6 +35,8 @@ pub(crate) fn reserve_owner<T: Copy + Eq>(
 }
 
 const MAX_COORDINATE: i32 = 1_000_000;
+// In-bounds hex centers lie within 1.7 * MAX_COORDINATE basis units of the origin on each axis.
+const MAX_CENTER: f32 = 2.0 * MAX_COORDINATE as f32;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -64,6 +66,52 @@ pub(crate) struct Placement {
     pub(crate) revision: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) hex: Option<HexCell>,
+}
+
+// The center is in hex basis units and the scale is the hex radius in points.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MapView {
+    pub(crate) center: (f32, f32),
+    pub(crate) scale: f32,
+    pub(crate) cursor: HexCell,
+    pub(crate) cursor_shown: bool,
+}
+
+impl MapView {
+    pub(crate) fn is_valid(&self) -> bool {
+        let (x, y) = self.center;
+        let bound = -MAX_CENTER..=MAX_CENTER;
+        bound.contains(&x)
+            && bound.contains(&y)
+            && self.scale.is_finite()
+            && self.scale > 0.0
+            && in_bounds(self.cursor)
+    }
+}
+
+const MAX_WINDOW_EXTENT: f32 = 100_000.0;
+
+// Logical points at egui zoom 1: the inner size and the outer top-left corner.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WindowState {
+    pub(crate) size: (f32, f32),
+    pub(crate) position: Option<(f32, f32)>,
+    pub(crate) maximized: bool,
+}
+
+impl WindowState {
+    pub(crate) fn is_valid(&self) -> bool {
+        let (width, height) = self.size;
+        let extent = 1.0..=MAX_WINDOW_EXTENT;
+        let bound = -MAX_WINDOW_EXTENT..=MAX_WINDOW_EXTENT;
+        extent.contains(&width)
+            && extent.contains(&height)
+            && self
+                .position
+                .is_none_or(|(x, y)| bound.contains(&x) && bound.contains(&y))
+    }
 }
 
 const PROJECT_SPACING: i32 = 8;

@@ -1,6 +1,7 @@
 mod keyboard;
 mod map;
 mod panels;
-mod support;
+pub(super) mod support;
 mod task_menu;
 mod terminal;
+mod view;

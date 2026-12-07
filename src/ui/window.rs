@@ -1,0 +1,340 @@
+//! The native window: its size and position at startup, and the window state to save on Quit.
+
+use anyhow::Result;
+use eframe::egui::{self, RawInput, Vec2, ViewportBuilder, ViewportId, vec2};
+
+use super::install_icon_font;
+use crate::core::geom::WindowState;
+
+const DEFAULT_SIZE: Vec2 = vec2(1280.0, 825.0);
+const MIN_SIZE: Vec2 = vec2(700.0, 520.0);
+
+/// # Errors
+///
+/// Returns an error if the application or native renderer cannot start.
+pub fn run_window(create: eframe::AppCreator<'_>) -> Result<()> {
+    run_saved_window(None, create)
+}
+
+pub(super) fn run_saved_window(
+    saved: Option<WindowState>,
+    create: eframe::AppCreator<'_>,
+) -> Result<()> {
+    eframe::run_native(
+        "Menda",
+        eframe::NativeOptions {
+            viewport: viewport(saved),
+            renderer: eframe::Renderer::Wgpu,
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            install_icon_font(&cc.egui_ctx);
+            create(cc)
+        }),
+    )
+    .map_err(|error| anyhow::anyhow!("opening the native map: {error}"))
+}
+
+pub(super) fn viewport(saved: Option<WindowState>) -> ViewportBuilder {
+    let builder = ViewportBuilder::default().with_min_inner_size(MIN_SIZE);
+    let Some(saved) = saved.filter(WindowState::is_valid) else {
+        return builder.with_inner_size(DEFAULT_SIZE);
+    };
+    let (width, height) = saved.size;
+    let mut builder = builder.with_inner_size([width, height]);
+    if let Some((x, y)) = saved.position {
+        builder = builder.with_position([x, y]);
+    }
+    // macOS treats a window that fills the screen as zoomed, so `with_maximized(false)`
+    // would zoom it out.
+    if saved.maximized {
+        builder = builder.with_maximized(true);
+    }
+    builder
+}
+
+pub(super) struct WindowTracker {
+    window: Option<WindowState>,
+    // egui-winit reads `maximized` on macOS only when it creates the window (egui#3494).
+    maximize_reported: bool,
+}
+
+impl WindowTracker {
+    pub(super) fn new(saved: Option<WindowState>) -> Self {
+        Self {
+            window: saved.filter(WindowState::is_valid),
+            maximize_reported: !cfg!(target_os = "macos"),
+        }
+    }
+
+    pub(super) fn window(&self) -> Option<WindowState> {
+        self.window
+    }
+
+    // `zoom` is the egui zoom factor that the backend used for the rects in `input`.
+    pub(super) fn observe(&mut self, input: &RawInput, zoom: f32) {
+        // eframe also calls the raw input hook for the frames of child viewports.
+        if input.viewport_id != ViewportId::ROOT {
+            return;
+        }
+        let Some(info) = input.viewports.get(&ViewportId::ROOT) else {
+            return;
+        };
+        if info.fullscreen == Some(true) || info.minimized == Some(true) {
+            return;
+        }
+        if self.maximize_reported && info.maximized == Some(true) {
+            self.window
+                .get_or_insert(WindowState {
+                    size: (DEFAULT_SIZE.x, DEFAULT_SIZE.y),
+                    position: None,
+                    maximized: true,
+                })
+                .maximized = true;
+            return;
+        }
+        let Some(screen) = input.screen_rect else {
+            return;
+        };
+        let size = screen.size() * zoom;
+        let position = info
+            .outer_rect
+            .map(|rect| (rect.min.x * zoom, rect.min.y * zoom))
+            .or(self.window.and_then(|window| window.position));
+        let window = WindowState {
+            size: (size.x, size.y),
+            position,
+            maximized: false,
+        };
+        if window.is_valid() {
+            self.window = Some(window);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Pos2, ViewportInfo, pos2};
+
+    use super::*;
+    use crate::ui::tests::support::{WINDOW, normal_window, shown_window, window_frame};
+
+    const MONITOR: Vec2 = vec2(1920.0, 1080.0);
+
+    fn linux(saved: Option<WindowState>) -> WindowTracker {
+        WindowTracker {
+            maximize_reported: true,
+            ..WindowTracker::new(saved)
+        }
+    }
+
+    #[test]
+    fn a_normal_frame_records_the_inner_size_and_the_outer_corner() {
+        let mut tracker = WindowTracker::new(None);
+        assert_eq!(tracker.window(), None);
+        tracker.observe(&shown_window(pos2(100.0, 50.0), vec2(1000.0, 700.0)), 1.0);
+        assert_eq!(tracker.window(), Some(WINDOW));
+    }
+
+    #[test]
+    fn the_saved_size_and_position_do_not_change_with_the_egui_zoom() {
+        let mut tracker = WindowTracker::new(None);
+        tracker.observe(&shown_window(pos2(80.0, 40.0), vec2(800.0, 560.0)), 1.25);
+        assert_eq!(tracker.window(), Some(WINDOW));
+    }
+
+    #[test]
+    fn fullscreen_and_minimized_frames_keep_the_last_normal_window() {
+        let mut tracker = linux(None);
+        tracker.observe(&shown_window(pos2(100.0, 50.0), vec2(1000.0, 700.0)), 1.0);
+        let fullscreen = window_frame(
+            Some(MONITOR),
+            ViewportInfo {
+                fullscreen: Some(true),
+                ..normal_window(Pos2::ZERO, MONITOR)
+            },
+        );
+        let minimized = window_frame(
+            Some(vec2(160.0, 28.0)),
+            ViewportInfo {
+                minimized: Some(true),
+                inner_rect: None,
+                outer_rect: None,
+                ..normal_window(Pos2::ZERO, MONITOR)
+            },
+        );
+        for frame in [fullscreen, minimized] {
+            tracker.observe(&frame, 1.0);
+            assert_eq!(tracker.window(), Some(WINDOW));
+        }
+    }
+
+    #[test]
+    fn a_frame_without_a_window_position_keeps_the_last_position() {
+        let mut tracker = WindowTracker::new(Some(WINDOW));
+        tracker.observe(
+            &window_frame(
+                Some(vec2(900.0, 600.0)),
+                ViewportInfo {
+                    inner_rect: None,
+                    outer_rect: None,
+                    ..normal_window(Pos2::ZERO, vec2(900.0, 600.0))
+                },
+            ),
+            1.0,
+        );
+        assert_eq!(
+            tracker.window(),
+            Some(WindowState {
+                size: (900.0, 600.0),
+                ..WINDOW
+            })
+        );
+    }
+
+    #[test]
+    fn a_reported_maximized_frame_keeps_the_normal_size_and_sets_the_flag() {
+        let maximized = window_frame(
+            Some(vec2(1920.0, 1050.0)),
+            ViewportInfo {
+                maximized: Some(true),
+                ..normal_window(Pos2::ZERO, vec2(1920.0, 1050.0))
+            },
+        );
+        let mut tracker = linux(Some(WINDOW));
+        tracker.observe(&maximized, 1.0);
+        assert_eq!(
+            tracker.window(),
+            Some(WindowState {
+                maximized: true,
+                ..WINDOW
+            })
+        );
+        tracker.observe(&shown_window(pos2(30.0, 60.0), vec2(800.0, 600.0)), 1.0);
+        assert_eq!(
+            tracker.window(),
+            Some(WindowState {
+                size: (800.0, 600.0),
+                position: Some((30.0, 60.0)),
+                maximized: false,
+            })
+        );
+
+        let mut unsaved = linux(None);
+        unsaved.observe(&maximized, 1.0);
+        assert_eq!(
+            unsaved.window(),
+            Some(WindowState {
+                size: (DEFAULT_SIZE.x, DEFAULT_SIZE.y),
+                position: None,
+                maximized: true,
+            })
+        );
+
+        let mut zoomed = WindowTracker {
+            maximize_reported: false,
+            ..WindowTracker::new(Some(WINDOW))
+        };
+        zoomed.observe(&maximized, 1.0);
+        assert_eq!(
+            zoomed.window(),
+            Some(WindowState {
+                size: (1920.0, 1050.0),
+                position: Some((0.0, 0.0)),
+                maximized: false,
+            }),
+            "an unreported maximized frame is an ordinary frame"
+        );
+    }
+
+    #[test]
+    fn a_frame_without_a_screen_size_records_nothing() {
+        let mut tracker = WindowTracker::new(None);
+        tracker.observe(&window_frame(None, normal_window(Pos2::ZERO, MONITOR)), 1.0);
+        assert_eq!(tracker.window(), None);
+    }
+
+    #[test]
+    fn a_child_viewport_frame_records_nothing() {
+        let mut tracker = WindowTracker::new(None);
+        tracker.observe(
+            &RawInput {
+                viewport_id: ViewportId::from_hash_of("child"),
+                ..shown_window(pos2(100.0, 50.0), vec2(1000.0, 700.0))
+            },
+            1.0,
+        );
+        assert_eq!(tracker.window(), None);
+    }
+
+    #[test]
+    fn a_frame_outside_the_saved_bounds_is_not_recorded() {
+        let mut tracker = WindowTracker::new(Some(WINDOW));
+        tracker.observe(
+            &shown_window(pos2(200_000.0, 0.0), vec2(1000.0, 700.0)),
+            1.0,
+        );
+        tracker.observe(&shown_window(Pos2::ZERO, vec2(1000.0, 200_000.0)), 1.0);
+        assert_eq!(tracker.window(), Some(WINDOW));
+    }
+
+    #[test]
+    fn without_a_saved_window_the_viewport_has_the_default_size() {
+        assert_eq!(
+            viewport(None),
+            ViewportBuilder::default()
+                .with_inner_size([1280.0, 825.0])
+                .with_min_inner_size([700.0, 520.0])
+        );
+    }
+
+    #[test]
+    fn a_saved_window_sets_the_viewport_size_position_and_maximized_state() {
+        let builder = viewport(Some(WindowState {
+            maximized: true,
+            ..WINDOW
+        }));
+        assert_eq!(builder.inner_size, Some(vec2(1000.0, 700.0)));
+        assert_eq!(builder.min_inner_size, Some(MIN_SIZE));
+        assert_eq!(builder.position, Some(pos2(100.0, 50.0)));
+        assert_eq!(builder.maximized, Some(true));
+
+        let builder = viewport(Some(WindowState {
+            position: None,
+            ..WINDOW
+        }));
+        assert_eq!(builder.inner_size, Some(vec2(1000.0, 700.0)));
+        assert_eq!(builder.position, None);
+        assert_eq!(builder.maximized, None);
+    }
+
+    #[test]
+    fn an_unusable_saved_window_opens_the_default_viewport_and_is_not_kept() {
+        for saved in [
+            WindowState {
+                size: (f32::NAN, 700.0),
+                ..WINDOW
+            },
+            WindowState {
+                size: (1000.0, 0.0),
+                ..WINDOW
+            },
+            WindowState {
+                size: (1e9, 700.0),
+                ..WINDOW
+            },
+            WindowState {
+                position: Some((100.0, 1e9)),
+                ..WINDOW
+            },
+            WindowState {
+                position: Some((f32::INFINITY, 50.0)),
+                ..WINDOW
+            },
+        ] {
+            assert_eq!(viewport(Some(saved)), viewport(None), "{saved:?}");
+            assert_eq!(WindowTracker::new(Some(saved)).window(), None, "{saved:?}");
+        }
+    }
+}

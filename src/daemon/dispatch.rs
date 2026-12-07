@@ -144,6 +144,13 @@ fn with_receipt(scope: &mut Scope<'_>, request: &Request) -> Result<ResponseBody
     Ok(body)
 }
 
+fn saved_map_view(transaction: &Transaction<'_>) -> Result<ResponseBody, db::Error> {
+    Ok(ResponseBody::MapView {
+        view: layout::view(transaction)?,
+        window: layout::window(transaction)?,
+    })
+}
+
 fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody, Fault> {
     let transaction = scope.transaction();
     Ok(match operation {
@@ -208,6 +215,16 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
         Operation::GetLayout => ResponseBody::Placements {
             placements: layout::list(transaction)?,
         },
+        Operation::GetMapView => saved_map_view(transaction)?,
+        Operation::SaveMapView { view, window } => {
+            if let Some(view) = view {
+                layout::save_view(transaction, view)?;
+            }
+            if let Some(window) = window {
+                layout::save_window(transaction, window)?;
+            }
+            saved_map_view(transaction)?
+        }
         Operation::GetTaskOutputs { id, before } => {
             let (outputs, next) = task::output_page(transaction, id, *before)?;
             ResponseBody::TaskOutputs { outputs, next }

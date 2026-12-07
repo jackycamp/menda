@@ -1,6 +1,7 @@
 mod interaction {
     use std::fs;
 
+    use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::term::TermMode;
     use eframe::egui::{
         self, DroppedFile, Event, FontId, Key, Modifiers, MouseWheelUnit, Pos2, RawInput, Rect,
@@ -119,6 +120,51 @@ mod interaction {
         }
         assert_eq!(terminal.grid.lock().grid().display_offset(), 0);
         assert!(terminal.test_text().contains("READY"));
+    }
+
+    #[test]
+    fn scroll_keys_flag_makes_ctrl_keys_scroll_history_instead_of_reaching_the_child() {
+        let directory = tempfile::tempdir().expect("private terminal workspace");
+        let ctx = egui::Context::default();
+        let mut terminal = shell(
+            &ctx,
+            directory.path(),
+            "n=0; while [ $n -lt 100 ]; do printf 'history row %s\\n' $n; n=$((n+1)); done; stty raw -echo; printf READY; dd bs=1 of=input.bin 2>/dev/null",
+        );
+        wait_for(&mut terminal, "the terminal fixture", |terminal| {
+            terminal.test_text().contains("READY")
+        });
+        let ctrl = |keys: &[Key]| RawInput {
+            modifiers: Modifiers::CTRL,
+            events: keys
+                .iter()
+                .map(|&key| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::CTRL,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let offset = |terminal: &Terminal| terminal.grid.lock().grid().display_offset();
+        frame(&ctx, &mut terminal, ctrl(&[Key::U]));
+        assert_eq!(offset(&terminal), 0);
+        terminal.scroll_keys = true;
+        let half = terminal.grid.lock().screen_lines() / 2;
+        frame(&ctx, &mut terminal, ctrl(&[Key::K, Key::K]));
+        assert_eq!(offset(&terminal), 2);
+        frame(&ctx, &mut terminal, ctrl(&[Key::U]));
+        assert_eq!(offset(&terminal), 2 + half);
+        frame(&ctx, &mut terminal, ctrl(&[Key::D, Key::J, Key::J]));
+        assert_eq!(offset(&terminal), 0);
+        terminal.write(b"MARKER".to_vec());
+        let input = directory.path().join("input.bin");
+        wait_for(&mut terminal, "the terminal fixture", |_| {
+            fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"MARKER"))
+        });
+        assert_eq!(fs::read(input).expect("child input"), b"\x15MARKER");
     }
 
     #[test]

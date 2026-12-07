@@ -94,7 +94,10 @@ impl Terminal {
                     },
                 )
             });
-            let mode = *self.grid.lock().mode();
+            let (mode, screen_lines) = {
+                let grid = self.grid.lock();
+                (*grid.mode(), grid.screen_lines())
+            };
             let (events, modifiers) = ui.input(|input| (input.events.clone(), input.modifiers));
             for event in &events {
                 if input::is_copy(event, modifiers) {
@@ -106,6 +109,10 @@ impl Terminal {
                     {
                         ui.ctx().copy_text(text);
                     }
+                } else if self.scroll_keys
+                    && let Some(lines) = input::scroll_lines(event, screen_lines)
+                {
+                    self.grid.lock().scroll_display(Scroll::Delta(lines));
                 } else if !self.ended
                     && let Some(bytes) = input::encode(event, mode, modifiers)
                 {

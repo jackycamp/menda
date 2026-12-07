@@ -150,6 +150,17 @@ impl Camera {
         self.center = center;
     }
 
+    // A large map has no view to save until a frame with a positive size fits it.
+    pub(super) fn center_and_scale(&self) -> Option<(Vec2, f32)> {
+        (!self.fit_on_open).then_some((self.center, self.scale))
+    }
+
+    pub(super) fn restore(&mut self, center: Vec2, scale: f32) {
+        self.center = center;
+        self.scale = scale.clamp(MIN_SCALE, MAX_SCALE);
+        self.fit_on_open = false;
+    }
+
     fn origin(&self, rect: Rect) -> Pos2 {
         rect.center() - self.center * self.scale
     }
@@ -900,6 +911,18 @@ mod tests {
             camera.scale, MIN_SCALE,
             "nothing changes before the first frame"
         );
+    }
+
+    #[test]
+    fn a_restored_scale_stays_inside_the_scale_limits() {
+        let mut camera = camera_over(VIEW);
+        camera.restore(vec2(4.0, -2.0), 500.0);
+        assert_eq!(
+            camera.center_and_scale(),
+            Some((vec2(4.0, -2.0), MAX_SCALE))
+        );
+        camera.restore(Vec2::ZERO, 0.5);
+        assert_eq!(camera.center_and_scale(), Some((Vec2::ZERO, MIN_SCALE)));
     }
 
     #[test]
