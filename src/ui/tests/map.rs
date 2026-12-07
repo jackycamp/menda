@@ -765,3 +765,65 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
     drop(app);
     daemon.stop().expect("stop isolated local service");
 }
+
+#[test]
+fn tasks_created_elsewhere_appear_at_their_saved_hex() {
+    let dir = tempfile::tempdir().expect("private desktop creation test directory");
+    let repo = dir.path().join("Observatory");
+    fixture_repository(&repo);
+    let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_daemon(app_data.clone());
+    let runtime = runtime().expect("client runtime");
+    let request = |operation| {
+        runtime
+            .block_on(client::request(&app_data, operation))
+            .expect("fixture daemon response")
+    };
+    let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
+        repo_path: repo.to_string_lossy().into_owned(),
+        name: None,
+        hex: Some((0, 0)),
+    }) else {
+        panic!("expected a saved project");
+    };
+    let create = |title: &str| {
+        let ResponseBody::Mutation { change, .. } = request(Operation::CreateTerritoryTask {
+            project_id: project.id.clone(),
+            title: title.into(),
+            objective: String::new(),
+            hex: None,
+        }) else {
+            panic!("expected a saved task");
+        };
+        let ResponseBody::Placements { placements } = request(Operation::GetLayout) else {
+            panic!("expected the saved layout");
+        };
+        let cell = placements
+            .iter()
+            .find(|placement| placement.target.id() == change.todo.id)
+            .and_then(|placement| placement.hex)
+            .expect("saved task hex");
+        (change.todo.id, cell)
+    };
+    let shown = |app: &App, (id, cell): &(String, HexCell)| {
+        let index = app.map.world.tiles.get(cell).and_then(|tile| tile.task);
+        index.and_then(|index| app.map.world.tasks[index].id.as_deref()) == Some(id.as_str())
+    };
+
+    let ctx = UiContext::default();
+    let world = runtime.block_on(load(&app_data)).expect("load saved map");
+    let in_snapshot = create("Created before the status feed");
+    let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
+    let mut app = new_app(Map::from_world(world), saved);
+    wait_for(&ctx, &mut app, "a task in the feed snapshot", |app| {
+        shown(app, &in_snapshot)
+    });
+    let live = create("Created while connected");
+    wait_for(&ctx, &mut app, "a task in a live event", |app| {
+        shown(app, &live)
+    });
+    assert_eq!(app.map.world.tasks.len(), 2);
+
+    drop(app);
+    daemon.stop().expect("stop isolated local service");
+}

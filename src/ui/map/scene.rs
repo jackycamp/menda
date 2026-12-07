@@ -191,6 +191,14 @@ impl World {
 
     pub(crate) fn insert_saved(&mut self, project: Project, task: Option<Task>, cell: HexCell) {
         if let Some(task) = task {
+            // The status feed can add a created task before the form reads its reply.
+            if self
+                .tasks
+                .iter()
+                .any(|shown| shown.id.as_deref() == Some(task.id.as_str()))
+            {
+                return;
+            }
             let Some(index) = self
                 .projects
                 .iter()
