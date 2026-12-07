@@ -419,6 +419,7 @@ mod tests {
             "task set-workflow",
             "task step ID started|done|failed|blocked",
             "task create TITLE",
+            "Only when the user asks",
             "Plans are optional.",
         ] {
             assert!(instructions.contains(command), "{command}");

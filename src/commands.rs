@@ -191,7 +191,10 @@ fn validate_config(root: PathBuf) -> Result<()> {
 #[derive(Subcommand)]
 enum TaskCommand {
     /// Create a task in the current task's project and print its ID.
-    Create { title: String },
+    Create {
+        #[arg(allow_hyphen_values = true)]
+        title: String,
+    },
     /// Report an update for the current task.
     #[command(disable_help_flag = true)]
     Update {

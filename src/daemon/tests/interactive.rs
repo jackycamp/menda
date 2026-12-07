@@ -393,15 +393,16 @@ fn an_agent_creates_an_unstarted_task_in_its_own_project() {
         frontend_stdout(&output.stdout),
         format!("{id}\n").as_bytes()
     );
-    assert_ne!(created["id"], caller["id"]);
     assert_eq!(created["project_id"], caller["project_id"]);
     assert_eq!(created["title"], "Fix bug");
     assert_eq!(created["status"], "todo");
 
-    rejected(
-        &report_in(&daemon, &session, &["create", "Fix\nbug"], "", None),
-        "a multi-line title",
-    );
+    for title in ["Fix\nbug", "   ", &"Ω".repeat(257)] {
+        rejected(
+            &report_in(&daemon, &session, &["create", title], "", None),
+            &format!("the title {title:?}"),
+        );
+    }
     close_session(&daemon, &session, "create");
     rejected(
         &report_in(&daemon, &session, &["create", "Too late"], "", None),

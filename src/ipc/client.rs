@@ -192,7 +192,7 @@ pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<O
 fn report_connection_error(error: io::Error) -> anyhow::Error {
     match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => anyhow::anyhow!(
-            "Menda desktop is unavailable. Open Menda to send reports. Nothing was saved."
+            "Menda desktop is unavailable. Open Menda and try again. Nothing was saved."
         ),
         io::ErrorKind::PermissionDenied => {
             anyhow::anyhow!("Permission denied connecting to the Menda socket. Nothing was saved.")
@@ -235,7 +235,7 @@ mod tests {
         );
         for kind in [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused] {
             let offline = report_connection_error(kind.into()).to_string();
-            assert!(offline.contains("Open Menda to send reports"), "{offline}");
+            assert!(offline.contains("Open Menda and try again"), "{offline}");
         }
     }
 }

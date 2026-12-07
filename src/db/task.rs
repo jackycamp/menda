@@ -102,6 +102,17 @@ pub(crate) fn create_in_territory(
     create(transaction, &draft, Some((project_id, hex)))
 }
 
+// The caller gets `run` from `session::registered`.
+pub(crate) fn create_from_session(
+    transaction: &Transaction<'_>,
+    run: &Execution,
+    title: &str,
+) -> Result<TaskChange, Error> {
+    let title = title::checked(title).map_err(Error::Validation)?;
+    let project_id = todo(transaction, &run.task_id)?.project_id;
+    create_in_territory(transaction, &project_id, title, "", None)
+}
+
 // The placement is the task's revised map position when the task moved to another project.
 pub(crate) fn update(
     transaction: &Transaction<'_>,

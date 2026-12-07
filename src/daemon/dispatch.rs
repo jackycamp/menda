@@ -6,7 +6,6 @@ use serde::Serialize;
 
 use super::events::{cursor, events, snapshot};
 use crate::core::geom::HexCell;
-use crate::core::task::title;
 use crate::db::events::{TaskChange, receipt, record, save_receipt};
 use crate::db::project::{self, projects};
 use crate::db::task::{self, todo, todos};
@@ -253,12 +252,7 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
             title,
         } => {
             let run = session::registered(transaction, execution_id)?;
-            let title = title::checked(title).map_err(db::Error::Validation)?;
-            let project_id = todo(transaction, &run.task_id)?.project_id;
-            mutation(
-                scope,
-                task::create_in_territory(transaction, &project_id, title, "", None)?,
-            )?
+            mutation(scope, task::create_from_session(transaction, &run, title)?)?
         }
         Operation::CreateTerritoryTask {
             project_id,
