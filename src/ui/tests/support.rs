@@ -4,11 +4,12 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{
     Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
-    Shape,
+    Shape, Vec2, ViewportId, ViewportInfo, vec2,
 };
 
 use crate::app_data::AppData;
 use crate::config::Config;
+use crate::core::geom::WindowState;
 use crate::daemon::Mendaemon;
 use crate::ui::map::Map;
 use crate::ui::map::forms::Form;
@@ -49,6 +50,37 @@ pub(super) const SCREEN: Rect = Rect {
     min: Pos2::ZERO,
     max: Pos2::new(1200.0, 810.0),
 };
+
+pub(in crate::ui) const WINDOW: WindowState = WindowState {
+    size: (1000.0, 700.0),
+    position: Some((100.0, 50.0)),
+    maximized: false,
+};
+
+const TITLE_BAR: f32 = 28.0;
+
+pub(in crate::ui) fn window_frame(screen: Option<Vec2>, info: ViewportInfo) -> RawInput {
+    RawInput {
+        screen_rect: screen.map(|size| Rect::from_min_size(Pos2::ZERO, size)),
+        viewports: std::iter::once((ViewportId::ROOT, info)).collect(),
+        ..Default::default()
+    }
+}
+
+pub(in crate::ui) fn normal_window(corner: Pos2, size: Vec2) -> ViewportInfo {
+    ViewportInfo {
+        inner_rect: Some(Rect::from_min_size(corner + vec2(0.0, TITLE_BAR), size)),
+        outer_rect: Some(Rect::from_min_size(corner, size + vec2(0.0, TITLE_BAR))),
+        minimized: Some(false),
+        maximized: Some(false),
+        fullscreen: Some(false),
+        ..Default::default()
+    }
+}
+
+pub(in crate::ui) fn shown_window(corner: Pos2, size: Vec2) -> RawInput {
+    window_frame(Some(size), normal_window(corner, size))
+}
 
 pub(super) fn frame(ctx: &UiContext, app: &mut App, events: Vec<Event>) -> FullOutput {
     frame_at(ctx, app, events, None)

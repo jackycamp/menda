@@ -1,11 +1,12 @@
-//! Placement rows and the saved map view (search itself lives in core/geom.rs).
+//! Placement rows, the saved map view and window (search itself lives in core/geom.rs).
 
 use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::core::geom::{
-    HexCell, MapView, Placement, Target, in_bounds, next_project, next_task, reserve_owner,
+    HexCell, MapView, Placement, Target, WindowState, in_bounds, next_project, next_task,
+    reserve_owner,
 };
 
 use super::Error;
@@ -62,6 +63,43 @@ pub(crate) fn save_view(tx: &Transaction<'_>, view: &MapView) -> Result<(), Erro
          ON CONFLICT(id) DO UPDATE SET center_x=excluded.center_x,center_y=excluded.center_y,scale=excluded.scale,
          cursor_q=excluded.cursor_q,cursor_r=excluded.cursor_r,cursor_shown=excluded.cursor_shown",
         params![x, y, scale, q, r, cursor_shown],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn window(connection: &Connection) -> Result<Option<WindowState>, Error> {
+    Ok(connection
+        .query_row(
+            "SELECT width,height,x,y,maximized FROM window_state WHERE id=1",
+            [],
+            |row| {
+                Ok(WindowState {
+                    size: (row.get(0)?, row.get(1)?),
+                    position: row.get::<_, Option<f32>>(2)?.zip(row.get(3)?),
+                    maximized: row.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub(crate) fn save_window(tx: &Transaction<'_>, window: &WindowState) -> Result<(), Error> {
+    if !window.is_valid() {
+        return Err(Error::Validation(
+            "The window needs a size from 1 to 100000 points and a position within 100000 points of the origin.".into(),
+        ));
+    }
+    let WindowState {
+        size: (width, height),
+        position,
+        maximized,
+    } = *window;
+    let (x, y) = position.unzip();
+    tx.execute(
+        "INSERT INTO window_state(id,width,height,x,y,maximized) VALUES(1,?1,?2,?3,?4,?5)
+         ON CONFLICT(id) DO UPDATE SET width=excluded.width,height=excluded.height,x=excluded.x,y=excluded.y,
+         maximized=excluded.maximized",
+        params![width, height, x, y, maximized],
     )?;
     Ok(())
 }

@@ -88,9 +88,12 @@ pub(crate) enum Operation {
     GetLayout,
     GetMapView,
     // Not a mutation: it records no event or receipt, subscribers do not need it,
-    // and a resent request writes the same row again.
+    // and a resent request writes the same rows again.
     SaveMapView {
-        view: crate::core::geom::MapView,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<crate::core::geom::MapView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<crate::core::geom::WindowState>,
     },
     GetExecutions {
         id: String,
@@ -254,6 +257,8 @@ pub(crate) enum ResponseBody {
     },
     MapView {
         view: Option<crate::core::geom::MapView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<crate::core::geom::WindowState>,
     },
     TaskOutputs {
         outputs: Vec<crate::core::task::output::SavedOutput>,

@@ -1,15 +1,17 @@
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Context as UiContext, Key, Modifiers, Pos2, RawInput, Rect, Vec2};
+use eframe::egui::{Context as UiContext, Key, Modifiers, Pos2, RawInput, Rect, Vec2, pos2, vec2};
 
 use super::support::{
-    SCREEN, drag, find_text, fixture_daemon, fixture_repository, frame, new_app, press,
+    SCREEN, WINDOW, drag, find_text, fixture_daemon, fixture_repository, frame, new_app, press,
+    shown_window,
 };
 use crate::app_data::AppData;
-use crate::core::geom::MapView;
+use crate::core::geom::{MapView, WindowState};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::{Map, SceneTerritory};
+use crate::ui::window::WindowTracker;
 use crate::ui::{App, NativeApp, SavedMap, VIEW_SAVE_TIMEOUT, load_map, runtime, save_view};
 
 struct Fixture {
@@ -46,19 +48,20 @@ impl Fixture {
         fixture
     }
 
-    fn app(&self, ctx: &UiContext) -> App {
-        let map = self
+    fn app(&self, ctx: &UiContext) -> (App, Option<WindowState>) {
+        let (map, window) = self
             .rt
             .block_on(load_map(&self.app_data))
             .expect("load the saved map");
         let saved = SavedMap::new(self.app_data.clone(), ctx).expect("start the status feed");
-        new_app(map, saved)
+        (new_app(map, saved), window)
     }
 
-    fn quit(&mut self, app: App) {
+    fn quit(&mut self, app: App, window: WindowTracker) {
         let mut shut_down = Ok(());
         eframe::App::on_exit(&mut NativeApp {
             app,
+            window,
             daemon: &mut self.daemon,
             shut_down: &mut shut_down,
         });
@@ -70,15 +73,15 @@ impl Fixture {
         self.daemon = Some(fixture_daemon(self.app_data.clone()));
     }
 
-    fn saved_view(&self) -> Option<MapView> {
-        let ResponseBody::MapView { view } = self
+    fn saved(&self) -> (Option<MapView>, Option<WindowState>) {
+        let ResponseBody::MapView { view, window } = self
             .rt
             .block_on(client::request(&self.app_data, Operation::GetMapView))
             .expect("read the saved map view")
         else {
             panic!("expected the saved map view");
         };
-        view
+        (view, window)
     }
 }
 
@@ -129,7 +132,7 @@ const VALID: MapView = MapView {
 fn quit_saves_the_zoom_position_and_cursor_and_the_next_start_restores_them() {
     let mut fixture = Fixture::new();
     let ctx = UiContext::default();
-    let mut app = fixture.app(&ctx);
+    let (mut app, _) = fixture.app(&ctx);
     assert_eq!(app.map.viewpoint(), (Vec2::ZERO, 100.0));
     assert_eq!(app.map.shown_cursor(), None);
 
@@ -152,7 +155,7 @@ fn quit_saves_the_zoom_position_and_cursor_and_the_next_start_restores_them() {
         cursor.is_some_and(|cell| cell != (0, 0)),
         "cursor {cursor:?}"
     );
-    fixture.quit(app);
+    fixture.quit(app, WindowTracker::new(None));
     assert!(
         !fixture.app_data.socket().exists(),
         "Quit removes the socket"
@@ -160,7 +163,7 @@ fn quit_saves_the_zoom_position_and_cursor_and_the_next_start_restores_them() {
 
     fixture.restart();
     let ctx = UiContext::default();
-    let mut app = fixture.app(&ctx);
+    let (mut app, _) = fixture.app(&ctx);
     frame(&ctx, &mut app, Vec::new());
     // egui hides a new area, such as the minimap, on its first frame.
     let output = frame(&ctx, &mut app, Vec::new());
@@ -178,14 +181,14 @@ fn quit_saves_the_zoom_position_and_cursor_and_the_next_start_restores_them() {
 fn a_failed_save_does_not_change_the_quit() {
     let mut fixture = Fixture::new();
     let ctx = UiContext::default();
-    let mut app = fixture.app(&ctx);
+    let (mut app, _) = fixture.app(&ctx);
     frame(&ctx, &mut app, Vec::new());
     press(&ctx, &mut app, Key::Plus, Modifiers::NONE);
     std::fs::remove_file(fixture.app_data.socket()).expect("hide the service from the save");
-    fixture.quit(app);
+    fixture.quit(app, WindowTracker::new(None));
 
     fixture.restart();
-    assert_eq!(fixture.saved_view(), None);
+    assert_eq!(fixture.saved(), (None, None));
 }
 
 #[test]
@@ -195,7 +198,7 @@ fn a_service_that_does_not_reply_holds_up_the_save_only_until_the_timeout() {
     let _silent =
         std::os::unix::net::UnixListener::bind(app_data.socket()).expect("bind a silent socket");
     let started = Instant::now();
-    let error = save_view(&app_data, VALID).expect_err("no reply");
+    let error = save_view(&app_data, Some(VALID), Some(WINDOW)).expect_err("no reply");
     let waited = started.elapsed();
     assert!(
         waited >= VIEW_SAVE_TIMEOUT && waited < VIEW_SAVE_TIMEOUT + Duration::from_secs(1),
@@ -267,4 +270,88 @@ fn an_invalid_saved_view_keeps_the_whole_default_view() {
         assert_eq!(map.current_view(), fitted, "after {view:?}");
         assert_eq!(map.shown_cursor(), None);
     }
+}
+
+#[test]
+fn quit_saves_the_window_with_the_view_and_the_next_start_opens_it() {
+    let mut fixture = Fixture::new();
+    let ctx = UiContext::default();
+    let (app, saved) = fixture.app(&ctx);
+    assert_eq!(saved, None);
+    ctx.options_mut(|options| options.zoom_factor = 1.25);
+    let mut shut_down = Ok(());
+    let mut native = NativeApp {
+        app,
+        window: WindowTracker::new(saved),
+        daemon: &mut fixture.daemon,
+        shut_down: &mut shut_down,
+    };
+    let mut input = shown_window(pos2(80.0, 40.0), vec2(800.0, 560.0));
+    eframe::App::raw_input_hook(&mut native, &ctx, &mut input);
+    let _ = ctx.run(input, |ctx| native.app.draw(ctx));
+    eframe::App::on_exit(&mut native);
+    shut_down.expect("quit stops the service cleanly");
+
+    fixture.restart();
+    assert!(
+        fixture.saved().0.is_some(),
+        "the same save keeps the map view"
+    );
+    let (_, saved) = fixture.app(&UiContext::default());
+    assert_eq!(saved, Some(WINDOW));
+}
+
+#[test]
+fn quit_before_any_frame_keeps_the_saved_window() {
+    let mut fixture = Fixture::new();
+    let ctx = UiContext::default();
+    let (app, saved) = fixture.app(&ctx);
+    fixture.quit(app, WindowTracker::new(saved));
+    fixture.restart();
+    assert_eq!(fixture.saved().1, None, "no window to save");
+
+    let maximized = WindowState {
+        maximized: true,
+        ..WINDOW
+    };
+    fixture
+        .rt
+        .block_on(client::request(
+            &fixture.app_data,
+            Operation::SaveMapView {
+                view: Some(VALID),
+                window: Some(maximized),
+            },
+        ))
+        .expect("save a window");
+    let (app, saved) = fixture.app(&ctx);
+    assert_eq!(saved, Some(maximized));
+    fixture.quit(app, WindowTracker::new(saved));
+    fixture.restart();
+    assert_eq!(fixture.saved(), (Some(VALID), Some(maximized)));
+}
+
+#[test]
+fn quit_saves_the_window_when_the_map_has_no_view_to_save() {
+    let mut fixture = Fixture::new();
+    let ctx = UiContext::default();
+    let saved = SavedMap::new(fixture.app_data.clone(), &ctx).expect("start the status feed");
+    let mut shut_down = Ok(());
+    let mut native = NativeApp {
+        app: new_app(large_map(), saved),
+        window: WindowTracker::new(None),
+        daemon: &mut fixture.daemon,
+        shut_down: &mut shut_down,
+    };
+    eframe::App::raw_input_hook(
+        &mut native,
+        &ctx,
+        &mut shown_window(pos2(100.0, 50.0), vec2(1000.0, 700.0)),
+    );
+    assert_eq!(native.app.map.current_view(), None, "the map is not fitted");
+    eframe::App::on_exit(&mut native);
+    shut_down.expect("quit stops the service cleanly");
+
+    fixture.restart();
+    assert_eq!(fixture.saved(), (None, Some(WINDOW)));
 }
