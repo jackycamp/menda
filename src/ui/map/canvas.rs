@@ -150,8 +150,9 @@ impl Camera {
         self.center = center;
     }
 
-    pub(super) fn position(&self) -> (Vec2, f32) {
-        (self.center, self.scale)
+    // A large map has no view to save until a frame with a positive size fits it.
+    pub(super) fn center_and_scale(&self) -> Option<(Vec2, f32)> {
+        (!self.fit_on_open).then_some((self.center, self.scale))
     }
 
     pub(super) fn restore(&mut self, center: Vec2, scale: f32) {
@@ -915,25 +916,15 @@ mod tests {
     }
 
     #[test]
-    fn a_restored_view_stays_inside_the_scale_limits_and_replaces_the_fit() {
-        let world = World::from_territories(
-            (0..10)
-                .map(|index| SceneTerritory {
-                    name: format!("Project {index}"),
-                    anchor: (index * 8, 0),
-                    workspace: "/fixture".into(),
-                    tasks: Vec::new(),
-                })
-                .collect(),
-        )
-        .expect("fixture world");
-        let mut camera = Camera::new(&world);
-        assert!(camera.fit_on_open);
+    fn a_restored_scale_stays_inside_the_scale_limits() {
+        let mut camera = camera_over(VIEW);
         camera.restore(vec2(4.0, -2.0), 500.0);
-        assert_eq!(camera.position(), (vec2(4.0, -2.0), MAX_SCALE));
-        assert!(!camera.fit_on_open);
+        assert_eq!(
+            camera.center_and_scale(),
+            Some((vec2(4.0, -2.0), MAX_SCALE))
+        );
         camera.restore(Vec2::ZERO, 0.5);
-        assert_eq!(camera.position(), (Vec2::ZERO, MIN_SCALE));
+        assert_eq!(camera.center_and_scale(), Some((Vec2::ZERO, MIN_SCALE)));
     }
 
     #[test]

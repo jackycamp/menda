@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Context as UiContext, Key, Modifiers, Pos2, RawInput, Vec2};
+use eframe::egui::{Context as UiContext, Key, Modifiers, Pos2, RawInput, Rect, Vec2};
 
 use super::support::{
     SCREEN, drag, find_text, fixture_daemon, fixture_repository, frame, new_app, press,
@@ -64,7 +64,6 @@ impl Fixture {
         });
         shut_down.expect("quit stops the service cleanly");
         assert!(self.daemon.is_none());
-        assert!(!self.app_data.socket().exists(), "Quit removes the socket");
     }
 
     fn restart(&mut self) {
@@ -105,11 +104,11 @@ fn large_map() -> Map {
     .expect("fixture scene")
 }
 
-fn drawn(mut map: Map) -> Map {
+fn drawn(mut map: Map, screen: Rect) -> Map {
     let ctx = UiContext::default();
     let _ = ctx.run(
         RawInput {
-            screen_rect: Some(SCREEN),
+            screen_rect: Some(screen),
             ..Default::default()
         },
         |ctx| {
@@ -154,6 +153,10 @@ fn quit_saves_the_zoom_position_and_cursor_and_the_next_start_restores_them() {
         "cursor {cursor:?}"
     );
     fixture.quit(app);
+    assert!(
+        !fixture.app_data.socket().exists(),
+        "Quit removes the socket"
+    );
 
     fixture.restart();
     let ctx = UiContext::default();
@@ -201,29 +204,48 @@ fn a_service_that_does_not_reply_holds_up_the_save_only_until_the_timeout() {
 }
 
 #[test]
-fn a_saved_view_replaces_the_fit_of_a_large_map() {
+fn a_large_map_has_no_view_to_save_until_a_frame_fits_it() {
+    let map = large_map();
+    assert_eq!(map.current_view(), None);
+    let map = drawn(map, Rect::ZERO);
     assert_eq!(
-        large_map().current_view(),
+        map.current_view(),
         None,
-        "nothing to save before the first fit"
+        "a frame without area does not fit"
     );
-    let fitted = drawn(large_map());
-    assert_ne!(
-        fitted.viewpoint().1,
-        100.0,
-        "a large map is fitted on the first frame"
+    let map = drawn(map, SCREEN);
+    assert!(
+        map.current_view().is_some(),
+        "the first frame with an area fits the map"
     );
-    let mut map = large_map();
-    map.restore_view(VALID);
-    assert_eq!(drawn(map).current_view(), Some(VALID));
+    assert_ne!(map.viewpoint().1, 100.0, "the fit changed the zoom");
+}
+
+#[test]
+fn a_saved_view_replaces_the_fit_of_a_large_map() {
+    for view in [
+        VALID,
+        MapView {
+            cursor_shown: false,
+            ..VALID
+        },
+    ] {
+        let mut map = large_map();
+        map.restore_view(view);
+        assert_eq!(drawn(map, SCREEN).current_view(), Some(view));
+    }
 }
 
 #[test]
 fn an_invalid_saved_view_keeps_the_whole_default_view() {
-    let fitted = drawn(large_map()).current_view();
+    let fitted = drawn(large_map(), SCREEN).current_view();
     for view in [
         MapView {
             cursor: (2_000_000, 0),
+            ..VALID
+        },
+        MapView {
+            center: (1e10, 0.0),
             ..VALID
         },
         MapView {
@@ -241,7 +263,7 @@ fn an_invalid_saved_view_keeps_the_whole_default_view() {
     ] {
         let mut map = large_map();
         map.restore_view(view);
-        let map = drawn(map);
+        let map = drawn(map, SCREEN);
         assert_eq!(map.current_view(), fitted, "after {view:?}");
         assert_eq!(map.shown_cursor(), None);
     }

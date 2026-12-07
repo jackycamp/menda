@@ -102,10 +102,8 @@ impl Map {
         self.camera.recenter(center);
     }
 
-    // Before the first frame the camera has not fitted a large map yet.
     pub(super) fn current_view(&self) -> Option<MapView> {
-        self.camera.view()?;
-        let (center, scale) = self.camera.position();
+        let (center, scale) = self.camera.center_and_scale()?;
         Some(MapView {
             center: (center.x, center.y),
             scale,
