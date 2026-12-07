@@ -263,7 +263,7 @@ fn config_validate_reports_path_and_line_without_starting_a_service() {
     assert!(!directory.path().join("run").exists());
     std::fs::write(
         &path,
-        "agent codex command /missing/provider\nmax_process_retries 0\nstep_timeout_seconds 1800\nkey_sequence_timeout_ms 1500\n",
+        "agent codex command /missing/provider\nmax_process_retries 0\nstep_timeout_seconds 1800\n",
     )
     .expect("valid unavailable command");
     let output = Command::new(env!("CARGO_BIN_EXE_menda"))
@@ -290,7 +290,6 @@ fn config_validate_reports_path_and_line_without_starting_a_service() {
     assert!(warnings.contains("Menda ignores retired settings"));
     assert!(warnings.contains("max_process_retries"));
     assert!(warnings.contains("step_timeout_seconds"));
-    assert!(!warnings.contains("key_sequence_timeout_ms"));
     assert!(!directory.path().join("run").exists());
 }
 

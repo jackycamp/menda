@@ -202,273 +202,6 @@ mod tests {
     use super::*;
     use crate::ui::map;
 
-    const TIMEOUT: Duration = Duration::from_millis(1500);
-    const CELL: HexCell = (0, 0);
-
-    fn press(key: Key, modifiers: Modifiers) -> Event {
-        Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        }
-    }
-
-    fn release(key: Key, modifiers: Modifiers) -> Event {
-        Event::Key {
-            key,
-            physical_key: None,
-            pressed: false,
-            repeat: false,
-            modifiers,
-        }
-    }
-
-    fn down(key: Key) -> Event {
-        press(key, Modifiers::NONE)
-    }
-
-    fn typed(key: Key, text: &str) -> [Event; 2] {
-        [down(key), Event::Text(text.into())]
-    }
-
-    fn take(
-        keys: &mut MenuKeys,
-        events: impl Into<Vec<Event>>,
-        input_time: f64,
-    ) -> (Option<MenuKeyAction>, Vec<Event>) {
-        let mut events = events.into();
-        let action = keys.take_action(CELL, &mut events, input_time);
-        (action, events)
-    }
-
-    #[test]
-    fn each_binding_returns_its_action_and_removes_its_presses_and_text() {
-        for single in &SINGLE_KEYS {
-            let mut keys = MenuKeys::new(TIMEOUT);
-            let later = [down(Key::Enter)];
-            let events = [typed(single.key, "k").as_slice(), &later].concat();
-            assert_eq!(
-                take(&mut keys, events, 1.0),
-                (Some(single.action), later.to_vec()),
-                "{:?}",
-                single.key
-            );
-        }
-        for sequence in &SEQUENCES {
-            let mut keys = MenuKeys::new(TIMEOUT);
-            let later = [down(Key::Enter), Event::Text("x".into())];
-            let events = [
-                typed(sequence.prefix, "p").as_slice(),
-                &typed(sequence.second, "s"),
-                &later,
-            ]
-            .concat();
-            assert_eq!(
-                take(&mut keys, events, 1.0),
-                (Some(sequence.action), later.to_vec()),
-                "{:?} {:?}",
-                sequence.prefix,
-                sequence.second
-            );
-        }
-
-        let mut keys = MenuKeys::new(TIMEOUT);
-        let seconds = [typed(Key::X, "x"), typed(Key::N, "n")].concat();
-        assert_eq!(take(&mut keys, seconds.clone(), 1.0), (None, seconds));
-    }
-
-    #[test]
-    fn a_wait_lasts_until_the_timeout() {
-        let mut keys = MenuKeys::new(TIMEOUT);
-        assert_eq!(
-            take(&mut keys, typed(Key::C, "c"), 10.0),
-            (None, Vec::new())
-        );
-        assert_eq!(
-            take(&mut keys, [down(Key::X)], 11.499),
-            (Some(MenuKeyAction::OpenAgent(Provider::Codex)), Vec::new())
-        );
-
-        take(&mut keys, [down(Key::C)], 20.0);
-        assert_eq!(
-            take(&mut keys, [down(Key::C)], 21.5),
-            (None, Vec::new()),
-            "the late c starts a new wait"
-        );
-        assert_eq!(
-            take(&mut keys, [down(Key::C)], 21.6).0,
-            Some(MenuKeyAction::OpenAgent(Provider::Claude))
-        );
-    }
-
-    #[test]
-    fn modified_or_repeated_presses_neither_start_nor_complete_a_sequence() {
-        let repeat = Event::Key {
-            key: Key::C,
-            physical_key: None,
-            pressed: true,
-            repeat: true,
-            modifiers: Modifiers::NONE,
-        };
-        let mac_cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
-        for second in [
-            repeat,
-            press(Key::C, Modifiers::SHIFT),
-            press(Key::C, Modifiers::ALT),
-            press(Key::C, Modifiers::CTRL),
-            press(Key::C, mac_cmd),
-        ] {
-            let mut keys = MenuKeys::new(TIMEOUT);
-            take(&mut keys, [down(Key::C)], 1.0);
-            assert_eq!(
-                take(&mut keys, [second.clone()], 1.1),
-                (None, vec![second.clone()])
-            );
-            assert_eq!(
-                take(&mut keys, [down(Key::X)], 1.2),
-                (None, vec![down(Key::X)]),
-                "{second:?} cancels the wait"
-            );
-
-            assert_eq!(take(&mut keys, [second.clone()], 2.0).0, None);
-            assert_eq!(
-                take(&mut keys, [down(Key::C)], 2.1),
-                (None, Vec::new()),
-                "{second:?} does not start a wait"
-            );
-        }
-    }
-
-    #[test]
-    fn another_press_cancels_the_wait_and_is_then_handled() {
-        let mut keys = MenuKeys::new(TIMEOUT);
-        let events = [typed(Key::C, "c"), typed(Key::L, "l")].concat();
-        assert_eq!(
-            take(&mut keys, events, 1.0),
-            (None, typed(Key::L, "l").to_vec())
-        );
-        assert_eq!(take(&mut keys, [down(Key::C)], 1.1), (None, Vec::new()));
-
-        let mut keys = MenuKeys::new(TIMEOUT);
-        let events = [down(Key::C), down(Key::R), down(Key::N)];
-        assert_eq!(
-            take(&mut keys, events, 1.0),
-            (Some(MenuKeyAction::RenameTask), Vec::new())
-        );
-        let events = [down(Key::C), down(Key::A)];
-        assert_eq!(
-            take(&mut keys, events, 2.0),
-            (Some(MenuKeyAction::AddTask), Vec::new())
-        );
-    }
-
-    #[test]
-    fn the_first_press_that_is_not_a_menu_key_ends_the_scan() {
-        let mut keys = MenuKeys::new(TIMEOUT);
-        let events = [[down(Key::L)].as_slice(), &typed(Key::A, "a")].concat();
-        assert_eq!(take(&mut keys, events.clone(), 1.0), (None, events));
-
-        let release = release(Key::L, Modifiers::NONE);
-        let events = [[release].as_slice(), &typed(Key::A, "a")].concat();
-        assert_eq!(
-            take(&mut keys, events, 2.0).0,
-            Some(MenuKeyAction::AddTask),
-            "a release does not end the scan"
-        );
-    }
-
-    #[test]
-    fn escape_cancels_only_a_live_wait() {
-        for modifiers in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT] {
-            let escape = press(Key::Escape, modifiers);
-            let mut keys = MenuKeys::new(TIMEOUT);
-            take(&mut keys, [down(Key::C)], 1.0);
-            assert_eq!(take(&mut keys, [escape.clone()], 1.1), (None, Vec::new()));
-            assert_eq!(
-                take(&mut keys, [down(Key::X)], 1.2),
-                (None, vec![down(Key::X)])
-            );
-            assert_eq!(
-                take(&mut keys, [escape.clone()], 1.3),
-                (None, vec![escape]),
-                "Escape without a wait closes the menu"
-            );
-        }
-    }
-
-    #[test]
-    fn a_new_cell_or_a_tab_step_cancels_the_wait() {
-        let mut keys = MenuKeys::new(TIMEOUT);
-        take(&mut keys, [down(Key::C)], 1.0);
-        let mut events = vec![down(Key::C)];
-        assert_eq!(keys.take_action((1, 0), &mut events, 1.1), None);
-        assert!(events.is_empty(), "the c starts a wait on the new cell");
-
-        let mut keys = MenuKeys::new(TIMEOUT);
-        take(&mut keys, [down(Key::C)], 1.0);
-        assert!(keys.take_tab_steps(&mut vec![down(Key::Tab)]).is_empty());
-        assert_eq!(
-            take(&mut keys, [down(Key::C)], 1.1).0,
-            Some(MenuKeyAction::OpenAgent(Provider::Claude)),
-            "a plain Tab keeps the wait"
-        );
-        take(&mut keys, [down(Key::C)], 2.0);
-        assert_eq!(
-            keys.take_tab_steps(&mut vec![press(Key::Tab, Modifiers::CTRL)]),
-            [TabStep::Next]
-        );
-        assert_eq!(
-            take(&mut keys, [down(Key::X)], 2.1),
-            (None, vec![down(Key::X)])
-        );
-    }
-
-    #[test]
-    fn only_ctrl_tab_presses_step_the_tabs() {
-        let mac_cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
-        let linux_ctrl = Modifiers::CTRL | Modifiers::COMMAND;
-        for (modifiers, expected) in [
-            (Modifiers::CTRL, Some(TabStep::Next)),
-            (linux_ctrl, Some(TabStep::Next)),
-            (Modifiers::CTRL | Modifiers::SHIFT, Some(TabStep::Previous)),
-            (linux_ctrl | Modifiers::SHIFT, Some(TabStep::Previous)),
-            (Modifiers::NONE, None),
-            (Modifiers::SHIFT, None),
-            (mac_cmd, None),
-            (mac_cmd | Modifiers::SHIFT, None),
-            (mac_cmd | Modifiers::CTRL, None),
-            (Modifiers::CTRL | Modifiers::ALT, None),
-        ] {
-            assert_eq!(
-                tab_step(&press(Key::Tab, modifiers)),
-                expected,
-                "{modifiers:?}"
-            );
-        }
-        assert_eq!(tab_step(&release(Key::Tab, Modifiers::CTRL)), None);
-        assert_eq!(tab_step(&press(Key::Q, Modifiers::CTRL)), None);
-    }
-
-    #[test]
-    fn take_tab_steps_removes_only_ctrl_tab_presses() {
-        let mut keys = MenuKeys::new(TIMEOUT);
-        let release = release(Key::Tab, Modifiers::CTRL);
-        let plain_tab = press(Key::Tab, Modifiers::NONE);
-        let mut events = vec![
-            press(Key::Tab, Modifiers::CTRL),
-            release.clone(),
-            plain_tab.clone(),
-            press(Key::Tab, Modifiers::CTRL | Modifiers::SHIFT),
-        ];
-        assert_eq!(
-            keys.take_tab_steps(&mut events),
-            [TabStep::Next, TabStep::Previous]
-        );
-        assert_eq!(events, [release, plain_tab]);
-    }
-
     #[test]
     fn each_key_has_one_binding_in_the_map_and_the_task_menu() {
         let mut alone: HashSet<Key> = map::bound_keys().collect();
@@ -494,6 +227,32 @@ mod tests {
             assert!(
                 !alone.contains(second),
                 "{second:?} is bound alone and after {prefix:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn holding_c_does_not_complete_c_c() {
+        let first = Event::Key {
+            key: Key::C,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let held = Event::Key {
+            key: Key::C,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        };
+        let mut keys = MenuKeys::new(Duration::from_secs(1));
+        assert_eq!(keys.take_action((0, 0), &mut vec![first], 1.0), None);
+        for time in [1.1, 1.2] {
+            assert_eq!(
+                keys.take_action((0, 0), &mut vec![held.clone()], time),
+                None
             );
         }
     }

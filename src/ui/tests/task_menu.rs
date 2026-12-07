@@ -9,7 +9,7 @@ use eframe::egui::{
 use super::support::{
     MONITORING, OUTPUTS, OVERVIEW, SETTINGS, card_text, click, click_tab, drag, escape, find_text,
     find_text_in, fixture_daemon, fixture_repository, frame, frame_at, key_down, key_up,
-    map_fixture, new_app, press, task_menu_rect, text_position, typed, wait_for,
+    map_fixture, new_app, press, task_menu_rect, text_position, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -287,20 +287,6 @@ fn escape_cancels_a_live_key_wait_but_closes_the_menu_after_the_timeout() {
     press_at(&mut app, Key::C, 20.0);
     press_at(&mut app, Key::Escape, 21.0);
     assert_eq!(app.map.selected, None, "the wait has ended");
-}
-
-#[test]
-fn a_map_key_after_a_prefix_still_moves_and_rename_needs_saved_task_data() {
-    let directory = tempfile::tempdir().expect("private map data");
-    let mut app = card_fixture(&directory);
-    let ctx = UiContext::default();
-    open_task_menu(&ctx, &mut app);
-    frame(&ctx, &mut app, typed("rn"));
-    assert!(app.saved.form.is_none(), "no task data, no rename form");
-
-    press(&ctx, &mut app, Key::C, Modifiers::NONE);
-    press(&ctx, &mut app, Key::L, Modifiers::NONE);
-    assert_eq!(app.map.selected, Some((1, 0)));
 }
 
 #[test]

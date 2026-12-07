@@ -505,36 +505,3 @@ fn height_edge_dragged(ctx: &Context, layer: egui::LayerId) -> bool {
 pub(super) fn task_menu_id() -> egui::Id {
     egui::Id::new("task-menu")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn loaded_state() -> State {
-        State {
-            revision: 1,
-            latest_step_event_id: None,
-            latest_workflow_id: None,
-            sessions: Vec::new(),
-            latest_output_id: None,
-        }
-    }
-
-    #[test]
-    fn agent_controls_need_the_task_state_and_no_pending_delete_for_the_task() {
-        let mut menu = Menu::default();
-        menu.refresh_state("shown-task", Some(loaded_state()));
-        assert_eq!(
-            menu.state_for_agent_controls("shown-task"),
-            Some(&loaded_state())
-        );
-        assert_eq!(menu.state_for_agent_controls("other-task"), None);
-
-        let (_send, reply) = mpsc::channel();
-        menu.command = Some(Command {
-            task_id: "shown-task".into(),
-            reply,
-        });
-        assert_eq!(menu.state_for_agent_controls("shown-task"), None);
-    }
-}

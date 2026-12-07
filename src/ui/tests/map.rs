@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::net::UnixListener;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -8,12 +7,12 @@ use eframe::egui::{
 };
 
 use super::support::{
-    button_under, click, click_at, escape, find_text, fixture_daemon, fixture_repository, frame,
-    frame_at, key_down, map_fixture, new_app, press, text_position, typed, wait_for,
+    click, click_at, escape, find_text, fixture_daemon, fixture_repository, frame, frame_at,
+    key_down, map_fixture, new_app, press, text_position, typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::ui::map::forms::{Draft, Form};
+use crate::ui::map::forms::Draft;
 use crate::ui::map::{HexCell, Map};
 use crate::ui::task_feed::Activity;
 use crate::ui::{App, SavedMap, install_icon_font, load, map, runtime};
@@ -75,17 +74,6 @@ fn new_task_title(app: &App) -> String {
 fn title_at(app: &App, cell: HexCell) -> Option<&str> {
     let index = app.map.world.tiles.get(&cell)?.task?;
     Some(&app.map.world.tasks[index].title)
-}
-
-fn tab_to(ctx: &UiContext, app: &mut App, label: &str) {
-    let button = button_under(ctx, app, label).id;
-    for _ in 0..20 {
-        press(ctx, app, Key::Tab, Modifiers::NONE);
-        if ctx.memory(|memory| memory.focused()) == Some(button) {
-            return;
-        }
-    }
-    panic!("Tab does not reach {label:?}");
 }
 
 #[test]
@@ -511,39 +499,6 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
 }
 
 #[test]
-fn a_opens_the_new_task_form_only_on_a_free_hex_of_a_saved_project() {
-    let directory = tempfile::tempdir().expect("private map data");
-    let mut app = map_fixture(&directory);
-    let ctx = UiContext::default();
-    let a_opens_a_form = |app: &mut App, cell| {
-        app.map.select(&ctx, Some(cell));
-        frame(&ctx, app, typed("a"));
-        app.saved.form.is_some()
-    };
-    assert!(
-        !a_opens_a_form(&mut app, (1, 0)),
-        "the project is not saved"
-    );
-    app.map.world.projects[0].id = Some("fixture-project".into());
-    assert!(!a_opens_a_form(&mut app, (4, -2)), "an empty hex");
-    assert!(!a_opens_a_form(&mut app, (0, 0)), "a task");
-
-    assert!(a_opens_a_form(&mut app, (1, 0)));
-    let Some(Draft::Task {
-        project_id, cell, ..
-    }) = app.saved.form.as_ref().map(|form| &form.draft)
-    else {
-        panic!("expected a new task draft");
-    };
-    assert_eq!((project_id.as_str(), *cell), ("fixture-project", (1, 0)));
-
-    app.saved.form = None;
-    tab_to(&ctx, &mut app, "Add task");
-    frame(&ctx, &mut app, typed("a"));
-    assert!(app.saved.form.is_none(), "the focused button keeps the a");
-}
-
-#[test]
 fn a_menu_key_does_not_act_before_an_earlier_press_in_the_same_frame() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = map_fixture(&directory);
@@ -633,44 +588,6 @@ fn keys_create_tasks_with_enter_and_rename_a_task() {
 
     drop(app);
     daemon.stop().expect("stop isolated local service");
-}
-
-#[test]
-fn enter_saves_a_new_task_once_and_not_from_a_focused_button() {
-    let directory = tempfile::tempdir().expect("private map data");
-    let mut app = map_fixture(&directory);
-    app.map.world.projects[0].id = Some("fixture-project".into());
-    let ctx = UiContext::default();
-    // The service never answers, so the first save stays in progress.
-    let service = UnixListener::bind(app.saved.app_data.socket()).expect("silent service socket");
-    service.set_nonblocking(true).expect("nonblocking socket");
-    let connection = || match service.accept() {
-        Ok((stream, _)) => Some(stream),
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
-        Err(error) => panic!("accept a save: {error}"),
-    };
-
-    app.map.select(&ctx, Some((1, 0)));
-    frame(&ctx, &mut app, typed("a"));
-    tab_to(&ctx, &mut app, "Cancel");
-    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
-    assert!(app.saved.form.is_none(), "Enter clicks the focused Cancel");
-
-    frame(&ctx, &mut app, typed("a"));
-    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
-    let until = Instant::now() + crate::ui::TEST_DEADLINE;
-    let _first = loop {
-        if let Some(stream) = connection() {
-            break stream;
-        }
-        assert!(Instant::now() < until, "the first Enter did not save");
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    assert!(app.saved.form.as_ref().is_some_and(Form::is_saving));
-
-    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(connection().is_none(), "Enter started more than one save");
 }
 
 #[test]

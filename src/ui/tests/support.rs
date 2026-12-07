@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{
     Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
-    Shape, WidgetRect,
+    Shape,
 };
 
 use crate::app_data::AppData;
@@ -109,21 +109,6 @@ pub(super) fn card_text_matching(
 pub(super) fn text_position(output: &FullOutput, label: &str) -> Pos2 {
     find_text(output, label)
         .unwrap_or_else(|| panic!("could not find {label:?} in the displayed frame"))
-}
-
-pub(super) fn button_under(ctx: &UiContext, app: &mut App, label: &str) -> WidgetRect {
-    let position = text_position(&frame(ctx, app, Vec::new()), label);
-    ctx.viewport(|viewport| {
-        viewport
-            .prev_pass
-            .widgets
-            .layers()
-            .flat_map(|(_, widgets)| widgets.iter())
-            .filter(|widget| widget.sense.senses_click() && widget.rect.contains(position))
-            .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
-            .copied()
-    })
-    .unwrap_or_else(|| panic!("no button under {label:?}"))
 }
 
 pub(super) fn click(ctx: &UiContext, app: &mut App, label: &str) {

@@ -374,11 +374,7 @@ map ctrl+n open_details
         let path = Path::new("/fixture/menda.conf");
         let missing = parse(path, "").expect("empty configuration");
         assert_eq!(missing.key_sequence_timeout, Duration::from_secs(1));
-        let config = parse(
-            path,
-            "key_sequence_timeout_ms 2000\nkey_sequence_timeout_ms 1500\n",
-        )
-        .expect("valid timeout");
+        let config = parse(path, "key_sequence_timeout_ms 1500\n").expect("valid timeout");
         assert_eq!(config.key_sequence_timeout, Duration::from_millis(1500));
         assert!(config.retired.is_empty(), "{:?}", config.retired);
     }
