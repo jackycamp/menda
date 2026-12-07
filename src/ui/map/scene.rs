@@ -368,6 +368,7 @@ mod tests {
         assert_eq!(ids(&world), ["c", "b", "a"], "the load order, not ID order");
 
         world.insert_saved(project("west"), Some(task("new", "west")), (1, 0));
+        world.insert_saved(project("west"), Some(task("new", "west")), (1, 0));
         assert_eq!(ids(&world), ["c", "b", "a", "new"]);
 
         world.sync_tasks(|task| task.id.as_deref() != Some("b"));

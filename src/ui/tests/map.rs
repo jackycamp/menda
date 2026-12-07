@@ -786,23 +786,15 @@ fn tasks_created_elsewhere_appear_at_their_saved_hex() {
     }) else {
         panic!("expected a saved project");
     };
-    let create = |title: &str| {
+    let create = |title: &str, cell| {
         let ResponseBody::Mutation { change, .. } = request(Operation::CreateTerritoryTask {
             project_id: project.id.clone(),
             title: title.into(),
             objective: String::new(),
-            hex: None,
+            hex: Some(cell),
         }) else {
             panic!("expected a saved task");
         };
-        let ResponseBody::Placements { placements } = request(Operation::GetLayout) else {
-            panic!("expected the saved layout");
-        };
-        let cell = placements
-            .iter()
-            .find(|placement| placement.target.id() == change.todo.id)
-            .and_then(|placement| placement.hex)
-            .expect("saved task hex");
         (change.todo.id, cell)
     };
     let shown = |app: &App, (id, cell): &(String, HexCell)| {
@@ -812,16 +804,22 @@ fn tasks_created_elsewhere_appear_at_their_saved_hex() {
 
     let ctx = UiContext::default();
     let world = runtime.block_on(load(&app_data)).expect("load saved map");
-    let in_snapshot = create("Created before the status feed");
+    let in_snapshot = create("Created before the status feed", (0, 1));
     let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
     let mut app = new_app(Map::from_world(world), saved);
     wait_for(&ctx, &mut app, "a task in the feed snapshot", |app| {
         shown(app, &in_snapshot)
     });
-    let live = create("Created while connected");
-    wait_for(&ctx, &mut app, "a task in a live event", |app| {
-        shown(app, &live)
-    });
+    let live = create("Created while connected", (1, 0));
+    let until = Instant::now() + crate::ui::TEST_DEADLINE;
+    while !shown(&app, &live) {
+        assert!(
+            app.saved.feed.sync(&mut app.map.world),
+            "the feed disconnected before the live task arrived"
+        );
+        assert!(Instant::now() < until, "the live task did not arrive");
+        std::thread::sleep(Duration::from_millis(15));
+    }
     assert_eq!(app.map.world.tasks.len(), 2);
 
     drop(app);

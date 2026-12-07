@@ -318,9 +318,6 @@ mod tests {
 
     #[test]
     fn a_lagging_status_snapshot_keeps_an_acknowledged_new_task() {
-        use crate::core::geom::{Placement, Target};
-        use crate::ipc::Project;
-
         let project = Project {
             id: "test-project".into(),
             name: "Test observatory".into(),
