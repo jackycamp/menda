@@ -14,6 +14,7 @@ use egui_phosphor::regular;
 
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
+use crate::core::geom::HexCell;
 use crate::ipc::{Operation, ResponseBody, Task, client};
 
 use self::keys::TabStep;
@@ -423,7 +424,9 @@ const TASK_MENU_SIZE: egui::Vec2 = egui::vec2(420.0, 312.0);
 const TASK_MENU_MIN_SIZE: egui::Vec2 = egui::vec2(300.0, 64.0);
 const TASK_MENU_MAX_WIDTH: f32 = 760.0;
 
-pub(super) fn show_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
+/// Shows `contents` for the hex `card`, which also keys the scroll offset, so
+/// each card opens at its top.
+pub(super) fn show_panel(ctx: &Context, card: HexCell, contents: impl FnOnce(&mut Ui)) {
     let panel = PanelWindow {
         id: task_menu_id(),
         title: "Task menu",
@@ -433,6 +436,7 @@ pub(super) fn show_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
     };
     show_panel_window(ctx, panel, |ui| {
         egui::ScrollArea::vertical()
+            .id_salt(card)
             .auto_shrink(false)
             .drag_to_scroll(false)
             .show(ui, contents);

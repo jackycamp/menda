@@ -3,8 +3,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
-    Shape,
+    Context as UiContext, Event, FullOutput, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
+    RawInput, Rect, Shape, vec2,
 };
 
 use crate::app_data::AppData;
@@ -175,6 +175,23 @@ pub(super) const MENU_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
 pub(super) fn open_task_menu(ctx: &UiContext, app: &mut App) -> Rect {
     click(ctx, app, "First task");
     settle(ctx, app)
+}
+
+pub(super) fn scroll_menu(ctx: &UiContext, app: &mut App, delta: f32) {
+    frame(
+        ctx,
+        app,
+        vec![Event::PointerMoved(task_menu_rect(ctx).center())],
+    );
+    let wheel = Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0.0, delta),
+        modifiers: Modifiers::NONE,
+    };
+    frame(ctx, app, vec![wheel]);
+    for _ in 0..30 {
+        frame(ctx, app, Vec::new());
+    }
 }
 
 pub(super) fn settle(ctx: &UiContext, app: &mut App) -> Rect {

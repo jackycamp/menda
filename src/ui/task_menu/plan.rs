@@ -355,7 +355,7 @@ mod tests {
                 Host::Panel => {
                     egui::CentralPanel::default().show(ctx, |ui| show(ui));
                 }
-                Host::TaskMenu => task_panel(ctx, |ui| show(ui)),
+                Host::TaskMenu => task_panel(ctx, (0, 0), |ui| show(ui)),
             });
         }
 

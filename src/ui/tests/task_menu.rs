@@ -2,14 +2,14 @@ use std::fs;
 use std::time::Duration;
 
 use eframe::egui::{
-    Context as UiContext, Event, FullOutput, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
-    RawInput, Rect, Shape, WidgetType, vec2,
+    Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
+    Shape, WidgetType, vec2,
 };
 
 use super::support::{
     MENU_CORNER, MONITORING, OUTPUTS, OVERVIEW, SETTINGS, card_fixture, card_text, click,
     click_tab, drag, escape, find_text, find_text_in, fixture_daemon, fixture_repository, frame,
-    frame_at, key_down, key_up, map_fixture, new_app, open_task_menu, press, settle,
+    frame_at, key_down, key_up, map_fixture, new_app, open_task_menu, press, scroll_menu, settle,
     task_menu_rect, text_position, wait_for,
 };
 use crate::app_data::AppData;
@@ -75,22 +75,38 @@ fn task_menu_opens_at_its_default_size_and_scrolls_long_content() {
         "the long objective pushes the tabs out of the menu"
     );
 
-    frame(&ctx, &mut app, vec![Event::PointerMoved(menu.center())]);
-    let wheel = Event::MouseWheel {
-        unit: MouseWheelUnit::Point,
-        delta: vec2(0.0, -600.0),
-        modifiers: Modifiers::NONE,
-    };
-    frame(&ctx, &mut app, vec![wheel]);
-    for _ in 0..30 {
-        frame(&ctx, &mut app, Vec::new());
-    }
+    scroll_menu(&ctx, &mut app, -600.0);
     let output = frame(&ctx, &mut app, Vec::new());
     assert!(
         find_text_in(&output, menu, OVERVIEW).is_some(),
         "the wheel scrolls the tabs into the menu"
     );
     assert_eq!(task_menu_rect(&ctx), menu, "scrolling keeps the menu size");
+}
+
+#[test]
+fn another_card_opens_at_its_top() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    for task in &mut app.map.world.tasks {
+        task.objective = "Line\n".repeat(40);
+    }
+    let ctx = UiContext::default();
+    let menu = open_task_menu(&ctx, &mut app);
+    scroll_menu(&ctx, &mut app, -600.0);
+    let output = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        find_text_in(&output, menu, "First task").is_none(),
+        "the wheel scrolls the first card"
+    );
+
+    app.map.select(&ctx, Some((1, -1)));
+    let menu = settle(&ctx, &mut app);
+    let output = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        find_text_in(&output, menu, "Neighbor task").is_some(),
+        "the next card shows its title"
+    );
 }
 
 #[test]

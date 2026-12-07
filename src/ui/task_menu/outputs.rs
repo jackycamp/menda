@@ -247,7 +247,7 @@ mod tests {
                 },
                 |ctx| {
                     if in_menu {
-                        task_panel(ctx, |ui| show(ui));
+                        task_panel(ctx, (0, 0), |ui| show(ui));
                     } else {
                         egui::CentralPanel::default().show(ctx, |ui| show(ui));
                     }

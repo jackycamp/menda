@@ -325,7 +325,7 @@ impl App {
         let Some(cell) = self.map.selected else {
             return;
         };
-        task_menu::show_panel(ctx, |ui| {
+        task_menu::show_panel(ctx, cell, |ui| {
             if let Some(form) = &mut self.saved.form
                 && form.rename_id().is_none()
             {
@@ -365,7 +365,7 @@ impl Map {
     /// Show the current selection in the standard map details panel.
     pub fn show_details(&self, ctx: &UiContext) {
         if let Some(cell) = self.selected {
-            task_menu::show_panel(ctx, |ui| self.selection(cell).show(ui));
+            task_menu::show_panel(ctx, cell, |ui| self.selection(cell).show(ui));
         }
     }
 }
