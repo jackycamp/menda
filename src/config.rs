@@ -6,6 +6,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -17,10 +18,16 @@ pub(crate) struct AgentCommand {
     pub(crate) command: PathBuf,
 }
 
+fn default_key_sequence_timeout() -> Duration {
+    Duration::from_millis(1000)
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Config {
     pub(crate) codex: AgentCommand,
     pub(crate) claude: AgentCommand,
+    #[serde(skip, default = "default_key_sequence_timeout")]
+    pub(crate) key_sequence_timeout: Duration,
     // Accepted for older files, but never used to configure a launch.
     #[serde(skip)]
     pub(crate) retired: BTreeSet<String>,
@@ -35,6 +42,7 @@ impl Default for Config {
             claude: AgentCommand {
                 command: "claude".into(),
             },
+            key_sequence_timeout: default_key_sequence_timeout(),
             retired: BTreeSet::new(),
         }
     }
@@ -212,6 +220,13 @@ fn apply(config: &mut Config, directory: &Path, tokens: &[String]) -> Result<(),
         }
         return Ok(());
     }
+    if directive == "key_sequence_timeout_ms" {
+        let [_, value] = tokens else {
+            return Err(format!("{directive} requires exactly one value"));
+        };
+        config.key_sequence_timeout = Duration::from_millis(number(value, 1)?.into());
+        return Ok(());
+    }
     if directive == "map" {
         validate_retired_keybinding(tokens)?;
     } else {
@@ -337,6 +352,10 @@ map ctrl+n open_details
             "lead_agent claude # inline comment",
             "map ctrl+ new_workstream",
             "agent codex command \"\"",
+            "key_sequence_timeout_ms",
+            "key_sequence_timeout_ms 0",
+            "key_sequence_timeout_ms 1.5",
+            "key_sequence_timeout_ms \"\"",
         ] {
             let error = parse(
                 Path::new("/fixture/menda.conf"),
@@ -348,6 +367,16 @@ map ctrl+n open_details
                 "{invalid}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn the_key_sequence_timeout_is_a_live_setting_in_milliseconds() {
+        let path = Path::new("/fixture/menda.conf");
+        let missing = parse(path, "").expect("empty configuration");
+        assert_eq!(missing.key_sequence_timeout, Duration::from_secs(1));
+        let config = parse(path, "key_sequence_timeout_ms 1500\n").expect("valid timeout");
+        assert_eq!(config.key_sequence_timeout, Duration::from_millis(1500));
+        assert!(config.retired.is_empty(), "{:?}", config.retired);
     }
 
     #[test]

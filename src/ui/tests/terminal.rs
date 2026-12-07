@@ -8,7 +8,7 @@ use rustix::process::{Pid, test_kill_process};
 use super::support::{
     MONITORING, OVERVIEW, SETTINGS, card_text, card_text_matching, click, click_before_next_frame,
     click_tab, find_text, find_text_matching, fixture_daemon, fixture_repository, frame, frame_at,
-    press, text_position, wait_for,
+    new_app, press, text_position, typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
@@ -95,7 +95,7 @@ impl Fixture {
             .block_on(load(&self.app_data))
             .expect("load fixture map");
         let saved = SavedMap::new(self.app_data.clone(), ctx).expect("start fixture feed");
-        App::new(Map::from_world(world), saved)
+        new_app(Map::from_world(world), saved)
     }
 
     fn saved(&self, id: &str) -> crate::ipc::Task {
@@ -449,16 +449,21 @@ fn a_task_shows_its_hidden_agent_terminal_again_instead_of_a_second_session() {
 }
 
 #[test]
-fn map_keys_do_nothing_while_a_terminal_is_shown() {
+fn map_and_menu_keys_do_nothing_while_a_terminal_is_shown() {
     let fixture = Fixture::new();
-    fixture.task(fixture.project(), "Manual check");
+    let task = fixture.task(fixture.project(), "Manual check");
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Manual check");
     wait_card(&ctx, &mut app, "Open Codex");
-    click(&ctx, &mut app, "Open Codex");
+    frame(&ctx, &mut app, typed("cx"));
     wait_for(&ctx, &mut app, "standalone Codex terminal", |app| {
-        app.terminals.shown()
+        app.terminals.shown() && agent_contains(app, &task.id, "manual codex READY")
+    });
+    frame(&ctx, &mut app, typed("cc"));
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "the terminal receives c c", |app| {
+        agent_contains(app, &task.id, "manual codex REPLY=cc")
     });
     ctx.memory_mut(|memory| {
         if let Some(id) = memory.focused() {
@@ -472,8 +477,68 @@ fn map_keys_do_nothing_while_a_terminal_is_shown() {
     );
 
     press(&ctx, &mut app, Key::J, Modifiers::NONE);
+    press(&ctx, &mut app, Key::Tab, Modifiers::CTRL);
     assert!(app.terminals.shown());
     assert_eq!(app.map.selected, Some((0, 0)), "the selection stays");
+    click(&ctx, &mut app, "Close terminal");
+    assert!(
+        !card_text(&ctx, &mut app, "No plan yet."),
+        "Ctrl+Tab keeps Overview"
+    );
+}
+
+#[test]
+fn menu_keys_start_show_and_resume_the_agent_from_another_tab() {
+    let fixture = Fixture::new();
+    let task = fixture.task(fixture.project(), "Key check");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Key check");
+    wait_card(&ctx, &mut app, "Open Codex");
+    click_tab(&ctx, &mut app, MONITORING);
+    frame(&ctx, &mut app, typed("cc"));
+    wait_for(&ctx, &mut app, "Claude terminal", |app| {
+        app.terminals.shown() && agent_contains(app, &task.id, "manual claude READY")
+    });
+    let manual = fixture.pid("claude-manual");
+    let first = fixture.saved(&task.id).sessions.remove(0);
+
+    click(&ctx, &mut app, "Hide");
+    frame(&ctx, &mut app, typed("cx"));
+    assert!(
+        app.terminals.shown(),
+        "c x shows the hidden Claude terminal"
+    );
+    input(&ctx, &mut app, "note");
+    wait_for(&ctx, &mut app, "the note without the x", |app| {
+        agent_contains(app, &task.id, "manual claude REPLY=note")
+    });
+    assert_eq!(fixture.pid("claude-manual"), manual);
+
+    click(&ctx, &mut app, "Close terminal");
+    wait_newest(
+        &ctx,
+        &mut app,
+        &task.id,
+        "closed Claude session",
+        |newest| newest.id == first.id && !newest.active && newest.resumable,
+    );
+    frame(&ctx, &mut app, typed("cx"));
+    // `Sessions::sync` runs after the keys in each frame, so this c x finds the launch still pending.
+    frame(&ctx, &mut app, typed("cx"));
+    // Menda chose the Claude session ID, so it equals the first execution ID.
+    let session_id = first.id;
+    wait_for(&ctx, &mut app, "resumed Claude terminal", |app| {
+        app.terminals.shown()
+            && agent_contains(app, &task.id, &format!("claude RESUMED {session_id}"))
+    });
+    assert_eq!(
+        fixture.executions(&task.id).len(),
+        2,
+        "the c x during the launch does not resume again"
+    );
+    fixture.pid(&session_id);
+    assert!(!fixture.repo.join("codex-manual.pid").exists());
     click(&ctx, &mut app, "Close terminal");
 }
 

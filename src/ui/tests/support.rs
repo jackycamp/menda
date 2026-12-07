@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use crate::app_data::AppData;
+use crate::config::Config;
 use crate::daemon::Mendaemon;
 use crate::ui::map::Map;
 use crate::ui::map::forms::Form;
@@ -37,7 +38,11 @@ pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
         feed: Feed::confirmed_for_test(),
         form: None,
     };
-    App::new(map, saved)
+    new_app(map, saved)
+}
+
+pub(super) fn new_app(map: Map, saved: SavedMap) -> App {
+    App::new(map, saved, Config::default().key_sequence_timeout)
 }
 
 pub(super) const SCREEN: Rect = Rect {
@@ -55,15 +60,14 @@ pub(super) fn frame_at(
     events: Vec<Event>,
     time: Option<f64>,
 ) -> FullOutput {
-    ctx.run(
-        RawInput {
-            screen_rect: Some(SCREEN),
-            events,
-            time,
-            ..Default::default()
-        },
-        |ctx| app.draw(ctx),
-    )
+    let mut input = RawInput {
+        screen_rect: Some(SCREEN),
+        events,
+        time,
+        ..Default::default()
+    };
+    app.raw_input_hook(ctx, &mut input);
+    ctx.run(input, |ctx| app.draw(ctx))
 }
 
 pub(super) fn find_text(output: &FullOutput, label: &str) -> Option<Pos2> {
@@ -200,9 +204,35 @@ pub(super) fn key_down(key: Key, modifiers: Modifiers) -> Event {
     }
 }
 
+pub(super) fn key_up(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers,
+    }
+}
+
+// egui-winit sends the text of a letter right after its key press.
+pub(super) fn typed(letters: &str) -> Vec<Event> {
+    letters
+        .chars()
+        .flat_map(|letter| {
+            let key = Key::from_name(&letter.to_string())
+                .unwrap_or_else(|| panic!("no key for {letter:?}"));
+            [
+                key_down(key, Modifiers::NONE),
+                Event::Text(letter.into()),
+                key_up(key, Modifiers::NONE),
+            ]
+        })
+        .collect()
+}
+
 pub(super) fn press(ctx: &UiContext, app: &mut App, key: Key, modifiers: Modifiers) {
     frame(ctx, app, vec![key_down(key, modifiers)]);
-    frame(ctx, app, Vec::new());
+    frame(ctx, app, vec![key_up(key, modifiers)]);
 }
 
 pub(super) fn fixture_repository(repo: &Path) {

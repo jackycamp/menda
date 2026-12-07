@@ -8,12 +8,12 @@ use eframe::egui::{
 
 use super::support::{
     click, click_at, escape, find_text, fixture_daemon, fixture_repository, frame, frame_at,
-    map_fixture, text_position, wait_for,
+    key_down, map_fixture, new_app, press, text_position, typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::ui::map::Map;
 use crate::ui::map::forms::Draft;
+use crate::ui::map::{HexCell, Map};
 use crate::ui::task_feed::Activity;
 use crate::ui::{App, SavedMap, install_icon_font, load, map, runtime};
 
@@ -62,6 +62,18 @@ fn task_face<'output>(
             _ => None,
         })
         .unwrap_or_else(|| panic!("could not find the task face for {title:?}"))
+}
+
+fn new_task_title(app: &App) -> String {
+    let Some(Draft::Task { title, .. }) = app.saved.form.as_ref().map(|form| &form.draft) else {
+        panic!("expected a new task draft");
+    };
+    title.clone()
+}
+
+fn title_at(app: &App, cell: HexCell) -> Option<&str> {
+    let index = app.map.world.tiles.get(&cell)?.task?;
+    Some(&app.map.world.tasks[index].title)
 }
 
 #[test]
@@ -296,10 +308,7 @@ fn pointer_can_select_the_lifted_edge_of_a_running_task() {
 }
 
 fn prefilled_task_name(ctx: &UiContext, app: &mut App) -> String {
-    let Some(Draft::Task { title, .. }) = app.saved.form.as_ref().map(|form| &form.draft) else {
-        panic!("expected a new task draft");
-    };
-    let title = title.clone();
+    let title = new_task_title(app);
     let (adjective, animal) = title
         .split_once('-')
         .expect("prefilled adjective-animal name");
@@ -348,7 +357,7 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
     let world = runtime.block_on(load(&app_data)).expect("load empty map");
     let ctx = UiContext::default();
     let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
-    let mut app = App::new(Map::from_world(world), saved);
+    let mut app = new_app(Map::from_world(world), saved);
 
     frame(&ctx, &mut app, Vec::new());
     let anchor = Pos2::new(600.0, 405.0);
@@ -490,6 +499,98 @@ fn create_tasks_at_clicked_hexes_and_rename_a_generated_title() {
 }
 
 #[test]
+fn a_menu_key_does_not_act_before_an_earlier_press_in_the_same_frame() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    app.map.world.projects[0].id = Some("fixture-project".into());
+    let ctx = UiContext::default();
+
+    app.map.select(&ctx, Some((1, 0)));
+    let enter_then_a = [vec![key_down(Key::Enter, Modifiers::NONE)], typed("a")].concat();
+    frame(&ctx, &mut app, enter_then_a);
+    assert!(
+        app.saved
+            .form
+            .as_ref()
+            .is_none_or(|form| !form.test_save_state().0),
+        "the earlier Enter submits the form that the later a opens"
+    );
+
+    app.saved.form = None;
+    app.map.select(&ctx, Some((1, 0)));
+    frame(&ctx, &mut app, [typed("l"), typed("a")].concat());
+    assert_ne!(app.map.selected, Some((1, 0)), "the earlier l moves");
+}
+
+#[test]
+fn keys_create_tasks_with_enter_and_rename_a_task() {
+    let dir = tempfile::tempdir().expect("private desktop key test directory");
+    let repo = dir.path().join("Observatory");
+    fixture_repository(&repo);
+    let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_daemon(app_data.clone());
+    let runtime = runtime().expect("client runtime");
+    let registered = runtime.block_on(client::request(
+        &app_data,
+        Operation::RegisterProject {
+            repo_path: repo.to_string_lossy().into_owned(),
+            name: None,
+            hex: Some((0, 0)),
+        },
+    ));
+    assert!(matches!(registered, Ok(ResponseBody::Project { .. })));
+    let ctx = UiContext::default();
+    let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
+    let world = runtime.block_on(load(&app_data)).expect("load saved map");
+    let mut app = new_app(Map::from_world(world), saved);
+
+    app.map.select(&ctx, Some((0, 1)));
+    frame(&ctx, &mut app, typed("a"));
+    let generated = new_task_title(&app);
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "task with the generated name", |app| {
+        title_at(app, (0, 1)) == Some(generated.as_str())
+    });
+
+    app.map.select(&ctx, Some((1, 0)));
+    frame(&ctx, &mut app, typed("a"));
+    let generated = new_task_title(&app);
+    click(&ctx, &mut app, &generated);
+    replace_focused_text(&ctx, &mut app, "Edited by keys");
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "task with the edited name", |app| {
+        title_at(app, (1, 0)) == Some("Edited by keys")
+    });
+    assert_eq!(app.map.world.tasks.len(), 2, "Enter creates each task once");
+    assert_eq!(app.map.selected, Some((1, 0)));
+
+    let id = app
+        .map
+        .selected_task_id()
+        .expect("saved task ID")
+        .to_owned();
+    wait_for(&ctx, &mut app, "task data", |app| {
+        app.saved.feed.run_state(&id).is_some()
+    });
+    frame(&ctx, &mut app, typed("rn"));
+    let Some(Draft::RenameTask { title, .. }) = app.saved.form.as_ref().map(|form| &form.draft)
+    else {
+        panic!("expected the rename form");
+    };
+    assert_eq!(title, "Edited by keys");
+    assert!(ctx.wants_keyboard_input(), "the name field has focus");
+    press(&ctx, &mut app, Key::A, Modifiers::COMMAND);
+    frame(&ctx, &mut app, typed("crane"));
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "task renamed with menu letters", |app| {
+        app.saved.form.is_none() && title_at(app, (1, 0)) == Some("crane")
+    });
+
+    drop(app);
+    daemon.stop().expect("stop isolated local service");
+}
+
+#[test]
 fn dragging_the_canvas_moves_the_scene_without_selecting_a_hex() {
     for coalesced_release in [false, true] {
         let ctx = UiContext::default();
@@ -583,7 +684,7 @@ fn deleted_tasks_leave_the_map_during_a_subscription_and_after_reconnect() {
         [Some(&*anchor.id), Some(&*live.id), Some(&*survivor.id)],
         "the map loads tasks in creation order"
     );
-    let mut app = App::new(Map::from_world(world), saved);
+    let mut app = new_app(Map::from_world(world), saved);
     let wait_for_link = |app: &mut App, connected| {
         let until = Instant::now() + crate::ui::TEST_DEADLINE;
         let saved = &mut app.saved;

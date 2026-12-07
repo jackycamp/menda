@@ -2,6 +2,8 @@
 
 use eframe::egui::{Event, Key, Modifiers};
 
+use crate::ui::keys::AllowedModifiers;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Direction {
     Up,
@@ -28,21 +30,6 @@ pub(super) enum MapAction {
     Zoom(Zoom),
     Open,
     Step(TaskStep),
-}
-
-#[derive(Clone, Copy)]
-enum AllowedModifiers {
-    None,
-    ShiftOrAlt,
-}
-
-impl AllowedModifiers {
-    fn accepts(self, modifiers: Modifiers) -> bool {
-        match self {
-            Self::None => modifiers.matches_exact(Modifiers::NONE),
-            Self::ShiftOrAlt => modifiers.matches_logically(Modifiers::NONE),
-        }
-    }
 }
 
 struct Binding {
@@ -111,6 +98,11 @@ pub(super) fn take_actions(events: &mut Vec<Event>) -> Vec<MapAction> {
         false
     });
     actions
+}
+
+#[cfg(test)]
+pub(in crate::ui) fn bound_keys() -> impl Iterator<Item = Key> {
+    BINDINGS.iter().map(|binding| binding.key)
 }
 
 #[cfg(test)]

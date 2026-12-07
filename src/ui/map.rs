@@ -17,11 +17,13 @@ pub(super) use canvas::{CURSOR, GOLD};
 use canvas::{Camera, status_color};
 use cursor::Cursor;
 use keys::MapAction;
-use scene::{MapTask, Territory};
+#[cfg(test)]
+pub(super) use keys::bound_keys;
+use scene::MapTask;
 
 pub use super::window::run_window;
-pub(super) use scene::World;
 pub use scene::{SceneTask, SceneTerritory, Status};
+pub(super) use scene::{Territory, World};
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
@@ -200,10 +202,14 @@ impl Map {
     }
 
     pub(super) fn selected_task_id(&self) -> Option<&str> {
+        self.selected_task().map(|(id, _)| id)
+    }
+
+    pub(super) fn selected_task(&self) -> Option<(&str, &str)> {
         let Selection::Task(_, task) = self.selection(self.selected?) else {
             return None;
         };
-        task.id.as_deref()
+        Some((task.id.as_deref()?, &task.title))
     }
 }
 

@@ -245,6 +245,7 @@ impl Form {
         let focus = std::mem::take(&mut self.focus);
         let saving = self.is_saving();
         let mut rename_actions = None;
+        let mut enter_submits = false;
         ui.add_enabled_ui(!saving, |ui| match &mut self.draft {
             Draft::Project { folder, name, .. } => {
                 ui.heading("New project");
@@ -279,6 +280,7 @@ impl Form {
                     });
                     if response.lost_focus() {
                         self.name_before_edit = None;
+                        enter_submits = ui.input(|input| input.key_pressed(egui::Key::Enter));
                     }
                 } else {
                     let name = if title.trim().is_empty() {
@@ -294,6 +296,9 @@ impl Form {
                         self.name_before_edit = Some(title.clone());
                         self.focus = true;
                         ui.ctx().request_repaint();
+                    } else {
+                        enter_submits = !ui.ctx().wants_keyboard_input()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     }
                 }
             }
@@ -323,7 +328,7 @@ impl Form {
             .inner
         });
         if !saving
-            && submit
+            && (submit || enter_submits)
             && let Some(operation) = operation
         {
             self.submit(app_data, operation, ui.ctx());

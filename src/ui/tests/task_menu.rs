@@ -1,18 +1,20 @@
 use std::fs;
+use std::time::Duration;
 
 use eframe::egui::{
-    Context as UiContext, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape,
-    WidgetType, vec2,
+    Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
+    Shape, WidgetType, vec2,
 };
 
 use super::support::{
     MONITORING, OUTPUTS, OVERVIEW, SETTINGS, card_text, click, click_tab, drag, escape, find_text,
-    find_text_in, fixture_daemon, fixture_repository, frame, frame_at, map_fixture, task_menu_rect,
-    text_position, wait_for,
+    find_text_in, fixture_daemon, fixture_repository, frame, frame_at, key_down, key_up,
+    map_fixture, new_app, press, task_menu_rect, text_position, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::Map;
+use crate::ui::task_menu::keys::MenuKeys;
 use crate::ui::{App, SELECTED_FILL, SavedMap, install_icon_font, load, runtime};
 
 fn card_fixture(directory: &tempfile::TempDir) -> App {
@@ -234,6 +236,60 @@ fn task_card_returns_to_overview_for_another_task_and_after_reselection() {
 }
 
 #[test]
+fn ctrl_tab_steps_through_the_tabs_without_moving_the_focus() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    open_task_menu(&ctx, &mut app);
+    let linux_ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    for (modifiers, shown) in [
+        (Modifiers::CTRL, MONITORING),
+        (linux_ctrl, OUTPUTS),
+        (Modifiers::CTRL, SETTINGS),
+        (Modifiers::CTRL, OVERVIEW),
+        (Modifiers::CTRL | Modifiers::SHIFT, SETTINGS),
+        (linux_ctrl | Modifiers::SHIFT, OUTPUTS),
+    ] {
+        press(&ctx, &mut app, Key::Tab, modifiers);
+        assert_eq!(selected_tab(&ctx, &mut app), shown, "after {modifiers:?}");
+        assert!(!ctx.wants_keyboard_input(), "{modifiers:?} moved the focus");
+    }
+
+    press(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+    assert!(ctx.wants_keyboard_input(), "Tab focused the task menu");
+    press(&ctx, &mut app, Key::Tab, Modifiers::CTRL);
+    assert_eq!(
+        selected_tab(&ctx, &mut app),
+        OUTPUTS,
+        "a focused widget keeps Ctrl+Tab"
+    );
+}
+
+#[test]
+fn escape_cancels_a_live_key_wait_but_closes_the_menu_after_the_timeout() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    app.menu_keys = MenuKeys::new(Duration::from_secs(1));
+    let ctx = UiContext::default();
+    let press_at = |app: &mut App, key, time| {
+        frame_at(&ctx, app, vec![key_down(key, Modifiers::NONE)], Some(time));
+        frame_at(&ctx, app, vec![key_up(key, Modifiers::NONE)], Some(time));
+    };
+    open_task_menu(&ctx, &mut app);
+    press_at(&mut app, Key::C, 10.0);
+    press_at(&mut app, Key::Escape, 10.875);
+    assert_eq!(app.map.selected, Some((0, 0)), "Escape cancels the wait");
+    press_at(&mut app, Key::Escape, 11.0);
+    assert_eq!(app.map.selected, None, "the next Escape closes the menu");
+
+    open_task_menu(&ctx, &mut app);
+    press_at(&mut app, Key::C, 20.0);
+    press_at(&mut app, Key::Escape, 21.0);
+    assert_eq!(app.map.selected, None, "the wait has ended");
+}
+
+#[test]
 fn task_menu_resizes_from_its_left_and_top_edges() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = map_fixture(&directory);
@@ -407,7 +463,7 @@ fn task_menu_deletes_a_task_or_all_of_its_data() {
     let ctx = UiContext::default();
     let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
     let world = runtime.block_on(load(&app_data)).expect("load saved map");
-    let mut app = App::new(Map::from_world(world), saved);
+    let mut app = new_app(Map::from_world(world), saved);
     let select = |ctx: &UiContext, app: &mut App, cell, id: &str| {
         app.map.select(ctx, Some(cell));
         wait_for(ctx, app, "task menu", |app| {

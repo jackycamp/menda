@@ -1,5 +1,6 @@
 //! The side panel for one task.
 
+pub(super) mod keys;
 mod outputs;
 mod plan;
 mod plan_graph;
@@ -12,8 +13,10 @@ use eframe::egui::{self, Context, Ui};
 use egui_phosphor::regular;
 
 use crate::app_data::AppData;
+use crate::core::agent::Provider;
 use crate::ipc::{Operation, ResponseBody, Task, client};
 
+use self::keys::TabStep;
 use super::terminal::{Sessions, TaskConnectionStatus};
 use super::{PANEL_GAP, hex_button, panel_frame};
 
@@ -77,6 +80,19 @@ impl Tab {
             Self::Settings => regular::GEAR_SIX,
         }
     }
+
+    fn stepped(self, step: TabStep) -> Self {
+        let count = Self::ALL.len();
+        let index = Self::ALL
+            .iter()
+            .position(|tab| *tab == self)
+            .expect("Tab::ALL lists every tab");
+        let stepped = match step {
+            TabStep::Next => index + 1,
+            TabStep::Previous => index + count - 1,
+        };
+        Self::ALL[stepped % count]
+    }
 }
 
 #[derive(Default)]
@@ -127,14 +143,23 @@ impl Menu {
         self.tab = None;
     }
 
+    fn shown_tab(&self, id: &str) -> Option<Tab> {
+        self.tab
+            .as_ref()
+            .filter(|(selected, _)| selected == id)
+            .map(|(_, tab)| *tab)
+    }
+
+    pub(super) fn step_tab(&mut self, id: &str, step: TabStep) {
+        let shown = self.shown_tab(id).unwrap_or(Tab::Overview);
+        self.tab = Some((id.to_owned(), shown.stepped(step)));
+    }
+
     fn tab_bar(&mut self, ui: &mut Ui, id: &str) -> Tab {
-        let shown = match &self.tab {
-            Some((selected, tab)) if selected == id => *tab,
-            _ => {
-                self.confirm_delete = None;
-                Tab::Overview
-            }
-        };
+        let shown = self.shown_tab(id).unwrap_or_else(|| {
+            self.confirm_delete = None;
+            Tab::Overview
+        });
         let mut chosen = shown;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -151,6 +176,51 @@ impl Menu {
         chosen
     }
 
+    fn refresh_state(&mut self, id: &str, state: Option<State>) {
+        if let Some(next) = state
+            && self
+                .state
+                .as_ref()
+                .is_none_or(|(selected, prior)| selected != id || next.revision >= prior.revision)
+        {
+            self.state = Some((id.to_owned(), next));
+        }
+    }
+
+    fn state_for_agent_controls(&self, id: &str) -> Option<&State> {
+        let delete_pending = self
+            .command
+            .as_ref()
+            .is_some_and(|command| command.task_id == id);
+        self.state
+            .as_ref()
+            .filter(|(selected, _)| selected == id && !delete_pending)
+            .map(|(_, state)| state)
+    }
+
+    pub(super) fn open_agent(
+        &mut self,
+        ctx: &Context,
+        task: (&str, &str),
+        state: Option<State>,
+        provider_for_new_session: Provider,
+        app_data: &AppData,
+        terminals: &mut Sessions,
+    ) {
+        let connection = connection_status(state.as_ref());
+        self.refresh_state(task.0, state);
+        if let Some(state) = self.state_for_agent_controls(task.0) {
+            terminals.open_agent(
+                ctx,
+                task,
+                state.sessions.first(),
+                connection,
+                provider_for_new_session,
+                app_data,
+            );
+        }
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -160,15 +230,9 @@ impl Menu {
         terminals: &mut Sessions,
     ) {
         let (id, _) = task;
-        let connected = state.is_some();
-        if let Some(next) = state
-            && self
-                .state
-                .as_ref()
-                .is_none_or(|(selected, prior)| selected != id || next.revision >= prior.revision)
-        {
-            self.state = Some((id.to_owned(), next));
-        }
+        let connection = connection_status(state.as_ref());
+        let connected = connection == TaskConnectionStatus::Connected;
+        self.refresh_state(id, state);
         let chosen = self.tab_bar(ui, id);
         ui.separator();
 
@@ -212,18 +276,7 @@ impl Menu {
         };
         let operation = match chosen {
             Tab::Overview => {
-                let command_for_task = self
-                    .command
-                    .as_ref()
-                    .is_some_and(|command| command.task_id == id);
-                if let Some(state) = state
-                    && !command_for_task
-                {
-                    let connection = if connected {
-                        TaskConnectionStatus::Connected
-                    } else {
-                        TaskConnectionStatus::Disconnected
-                    };
+                if let Some(state) = self.state_for_agent_controls(id) {
                     terminals.show_agent_controls(
                         ui,
                         task,
@@ -259,6 +312,14 @@ impl Menu {
                 }
             }
         }
+    }
+}
+
+fn connection_status(feed_state: Option<&State>) -> TaskConnectionStatus {
+    if feed_state.is_some() {
+        TaskConnectionStatus::Connected
+    } else {
+        TaskConnectionStatus::Disconnected
     }
 }
 
