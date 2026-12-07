@@ -113,6 +113,10 @@ fn every_opening_of_a_card_starts_at_its_top() {
     );
 
     scroll_menu(&ctx, &mut app, -600.0);
+    assert!(
+        !menu_shows(&ctx, &mut app, "First task"),
+        "the wheel scrolls the first card again"
+    );
     app.map.select(&ctx, Some((1, -1)));
     settle(&ctx, &mut app);
     assert!(
