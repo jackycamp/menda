@@ -1,4 +1,4 @@
-//! Placement rows (search itself lives in core/geom.rs).
+//! Placement rows and the saved map view (search itself lives in core/geom.rs).
 
 use std::collections::{HashMap, HashSet};
 
@@ -48,7 +48,7 @@ pub(crate) fn view(connection: &Connection) -> Result<Option<MapView>, Error> {
 pub(crate) fn save_view(tx: &Transaction<'_>, view: &MapView) -> Result<(), Error> {
     if !view.is_valid() {
         return Err(Error::Validation(
-            "The map view needs a finite position, a positive zoom, and a cursor inside the map bounds.".into(),
+            "The map view needs a position and a cursor inside the map bounds, and a positive zoom.".into(),
         ));
     }
     let MapView {

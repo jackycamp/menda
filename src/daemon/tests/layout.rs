@@ -210,7 +210,7 @@ fn the_map_view_overwrites_one_row_and_records_no_event_or_receipt() {
     );
     assert_eq!(get_view(&mut store), Some(first));
     let second = MapView {
-        center: (-3.25, 12.5),
+        center: (-2_000_000.0, 2_000_000.0),
         scale: 3.0,
         cursor: (-1_000_000, 1_000_000),
         cursor_shown: false,
@@ -244,6 +244,13 @@ fn an_invalid_map_view_is_refused_and_the_saved_view_stays() {
             "infinite-center",
             MapView {
                 center: (f32::INFINITY, 0.0),
+                ..saved
+            },
+        ),
+        (
+            "far-center",
+            MapView {
+                center: (0.0, -2_000_001.0),
                 ..saved
             },
         ),
