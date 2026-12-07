@@ -557,15 +557,23 @@ fn replaced_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
     ctx.memory(|memory| memory.area_rect(last))
 }
 
+/// Returns the rect of the panel `id` when it takes the place of the other panel.
+/// `unshown_size` includes the panel frame and applies when the panel did not show yet.
+fn takeover_rect(ctx: &UiContext, id: egui::Id, unshown_size: Vec2) -> Option<Rect> {
+    let from = replaced_panel_rect(ctx, id)?;
+    let size = ctx
+        .memory(|memory| memory.area_rect(id))
+        .map_or(unshown_size, |rect| rect.size());
+    Some(Rect::from_min_size(
+        corner_aligned(from, size, ctx.screen_rect()),
+        size,
+    ))
+}
+
 /// Returns the rect where the panel `id` shows next, if it showed before.
 fn next_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
     let own = ctx.memory(|memory| memory.area_rect(id))?;
-    Some(replaced_panel_rect(ctx, id).map_or(own, |from| {
-        Rect::from_min_size(
-            corner_aligned(from, own.size(), ctx.screen_rect()),
-            own.size(),
-        )
-    }))
+    Some(takeover_rect(ctx, id, own.size()).unwrap_or(own))
 }
 
 /// Shows the panel, at the place of the other panel when that panel showed last.
@@ -593,13 +601,10 @@ fn show_panel_window(ctx: &UiContext, panel: PanelWindow, contents: impl FnOnce(
         .max_size(max)
         .default_size(size)
         .default_pos(screen.max - size - chrome - Vec2::splat(PANEL_GAP));
-    if let Some(from) = replaced_panel_rect(ctx, panel.id) {
-        let size = ctx
-            .memory(|memory| memory.area_rect(panel.id))
-            .map_or(size + chrome, |rect| rect.size());
+    if let Some(rect) = takeover_rect(ctx, panel.id, size + chrome) {
         // egui applies `current_pos` on every frame that passes it, so pass it
         // only on the first frame after the other panel showed.
-        window = window.current_pos(corner_aligned(from, size, screen));
+        window = window.current_pos(rect.min);
     }
     if window.show(ctx, contents).is_some() {
         ctx.data_mut(|data| data.insert_temp(last_panel_id(), panel.id));
