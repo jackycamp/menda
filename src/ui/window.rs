@@ -74,6 +74,10 @@ impl WindowTracker {
 
     // `zoom` is the egui zoom factor that the backend used for the rects in `input`.
     pub(super) fn observe(&mut self, input: &RawInput, zoom: f32) {
+        // eframe also calls the raw input hook for the frames of child viewports.
+        if input.viewport_id != ViewportId::ROOT {
+            return;
+        }
         let Some(info) = input.viewports.get(&ViewportId::ROOT) else {
             return;
         };
@@ -278,6 +282,19 @@ mod tests {
     fn a_frame_without_a_screen_size_records_nothing() {
         let mut tracker = WindowTracker::new(None);
         tracker.observe(&input(None, normal(Pos2::ZERO, MONITOR)), 1.0);
+        assert_eq!(tracker.window(), None);
+    }
+
+    #[test]
+    fn a_child_viewport_frame_records_nothing() {
+        let mut tracker = WindowTracker::new(None);
+        tracker.observe(
+            &RawInput {
+                viewport_id: ViewportId::from_hash_of("child"),
+                ..shown(pos2(100.0, 50.0), vec2(1000.0, 700.0))
+            },
+            1.0,
+        );
         assert_eq!(tracker.window(), None);
     }
 
