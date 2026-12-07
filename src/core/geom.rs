@@ -66,6 +66,27 @@ pub(crate) struct Placement {
     pub(crate) hex: Option<HexCell>,
 }
 
+// The center is in hex basis units and the scale is the hex radius in points.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MapView {
+    pub(crate) center: (f32, f32),
+    pub(crate) scale: f32,
+    pub(crate) cursor: HexCell,
+    pub(crate) cursor_shown: bool,
+}
+
+impl MapView {
+    pub(crate) fn is_valid(&self) -> bool {
+        let (x, y) = self.center;
+        x.is_finite()
+            && y.is_finite()
+            && self.scale.is_finite()
+            && self.scale > 0.0
+            && in_bounds(self.cursor)
+    }
+}
+
 const PROJECT_SPACING: i32 = 8;
 
 fn distance((q, r): HexCell, (x, y): HexCell) -> i32 {

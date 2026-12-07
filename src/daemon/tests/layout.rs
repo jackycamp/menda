@@ -1,9 +1,9 @@
-use super::store::{Store, draft, request};
-use crate::core::geom::Target;
+use super::store::{Store, counts, draft, request};
+use crate::core::geom::{MapView, Target};
 use crate::db::layout;
 use crate::db::project::projects;
 use crate::db::task::todos;
-use crate::ipc::{Operation, ResponseBody};
+use crate::ipc::{Fault, Operation, ResponseBody};
 
 #[test]
 fn new_tasks_get_distinct_hex_positions_without_cartesian_allocation() {
@@ -176,4 +176,110 @@ fn registration_uses_the_requested_hex_and_rejects_occupied_hexes_atomically() {
     assert!(saved.contains(&original[0]));
     assert!(saved.iter().any(|placement| placement.hex == Some((0, -1))));
     assert!(saved.iter().any(|placement| placement.hex == Some((2, 0))));
+}
+
+fn get_view(store: &mut Store) -> Option<MapView> {
+    let ResponseBody::MapView { view } = store
+        .handle(&request("get-view", Operation::GetMapView))
+        .expect("read the map view")
+    else {
+        panic!("expected the map view");
+    };
+    view
+}
+
+fn save_view(store: &mut Store, id: &str, view: MapView) -> Result<ResponseBody, Fault> {
+    store.handle(&request(id, Operation::SaveMapView { view }))
+}
+
+#[test]
+fn the_map_view_overwrites_one_row_and_records_no_event_or_receipt() {
+    let temp = tempfile::tempdir().expect("private app");
+    let path = temp.path().join("db");
+    let mut store = Store::open(&path).expect("store");
+    assert_eq!(get_view(&mut store), None);
+    let first = MapView {
+        center: (12.5, -3.25),
+        scale: 75.0,
+        cursor: (3, -2),
+        cursor_shown: true,
+    };
+    assert_eq!(
+        save_view(&mut store, "first", first).expect("save the first view"),
+        ResponseBody::MapView { view: Some(first) }
+    );
+    assert_eq!(get_view(&mut store), Some(first));
+    let second = MapView {
+        center: (-3.25, 12.5),
+        scale: 3.0,
+        cursor: (-1_000_000, 1_000_000),
+        cursor_shown: false,
+    };
+    save_view(&mut store, "second", second).expect("overwrite the view");
+    assert_eq!(counts(&store), (0, 0, 0, 0), "no event and no receipt");
+    let rows: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM map_view", [], |row| row.get(0))
+        .expect("count views");
+    assert_eq!(rows, 1);
+    drop(store);
+
+    let mut store = Store::open(&path).expect("reopen");
+    assert_eq!(get_view(&mut store), Some(second));
+}
+
+#[test]
+fn an_invalid_map_view_is_refused_and_the_saved_view_stays() {
+    let temp = tempfile::tempdir().expect("private app");
+    let mut store = Store::open(&temp.path().join("db")).expect("store");
+    let saved = MapView {
+        center: (12.5, -3.25),
+        scale: 75.0,
+        cursor: (0, 0),
+        cursor_shown: false,
+    };
+    save_view(&mut store, "saved", saved).expect("save a valid view");
+    for (id, view) in [
+        (
+            "infinite-center",
+            MapView {
+                center: (f32::INFINITY, 0.0),
+                ..saved
+            },
+        ),
+        (
+            "nan-center",
+            MapView {
+                center: (0.0, f32::NAN),
+                ..saved
+            },
+        ),
+        (
+            "zero-scale",
+            MapView {
+                scale: 0.0,
+                ..saved
+            },
+        ),
+        (
+            "nan-scale",
+            MapView {
+                scale: f32::NAN,
+                ..saved
+            },
+        ),
+        (
+            "outside-cursor",
+            MapView {
+                cursor: (1_000_001, 0),
+                ..saved
+            },
+        ),
+    ] {
+        assert_eq!(
+            save_view(&mut store, id, view).expect_err(id).code,
+            "validation"
+        );
+    }
+    assert_eq!(get_view(&mut store), Some(saved));
 }

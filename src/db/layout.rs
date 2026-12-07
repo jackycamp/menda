@@ -2,10 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::core::geom::{
-    HexCell, Placement, Target, in_bounds, next_project, next_task, reserve_owner,
+    HexCell, MapView, Placement, Target, in_bounds, next_project, next_task, reserve_owner,
 };
 
 use super::Error;
@@ -26,6 +26,44 @@ pub(crate) fn list(connection: &Connection) -> Result<Vec<Placement>, Error> {
             hex: read_hex(row, 5)?,
         })
     })?)
+}
+
+pub(crate) fn view(connection: &Connection) -> Result<Option<MapView>, Error> {
+    Ok(connection
+        .query_row(
+            "SELECT center_x,center_y,scale,cursor_q,cursor_r,cursor_shown FROM map_view WHERE id=1",
+            [],
+            |row| {
+                Ok(MapView {
+                    center: (row.get(0)?, row.get(1)?),
+                    scale: row.get(2)?,
+                    cursor: (row.get(3)?, row.get(4)?),
+                    cursor_shown: row.get(5)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub(crate) fn save_view(tx: &Transaction<'_>, view: &MapView) -> Result<(), Error> {
+    if !view.is_valid() {
+        return Err(Error::Validation(
+            "The map view needs a finite position, a positive zoom, and a cursor inside the map bounds.".into(),
+        ));
+    }
+    let MapView {
+        center: (x, y),
+        scale,
+        cursor: (q, r),
+        cursor_shown,
+    } = *view;
+    tx.execute(
+        "INSERT INTO map_view(id,center_x,center_y,scale,cursor_q,cursor_r,cursor_shown) VALUES(1,?1,?2,?3,?4,?5,?6)
+         ON CONFLICT(id) DO UPDATE SET center_x=excluded.center_x,center_y=excluded.center_y,scale=excluded.scale,
+         cursor_q=excluded.cursor_q,cursor_r=excluded.cursor_r,cursor_shown=excluded.cursor_shown",
+        params![x, y, scale, q, r, cursor_shown],
+    )?;
+    Ok(())
 }
 
 fn read_hex(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<HexCell>> {

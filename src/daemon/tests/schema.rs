@@ -2,7 +2,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 
-use super::store::{Store, counts, draft, request};
+use super::store::{Store, counts, created_task, draft, request};
 use crate::core::exec::{Execution, Phase, Spec, WorkspaceIdentity};
 use crate::core::geom::{Placement, Target};
 use crate::db::layout;
@@ -113,6 +113,7 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
         .execute_batch(
             "DROP INDEX one_execution_slot; DROP VIEW task_session_status; ALTER TABLE executions DROP COLUMN attention_observed_at; DROP INDEX execution_session_order; ALTER TABLE executions DROP COLUMN attention; ALTER TABLE executions DROP COLUMN owner_pid; ALTER TABLE executions DROP COLUMN kind; ALTER TABLE executions DROP COLUMN parent_execution_id; CREATE UNIQUE INDEX one_execution_slot ON executions(active) WHERE active=1; DROP TABLE task_step_events; DROP TABLE task_workflows;
          DROP TABLE task_outputs;
+         DROP TABLE map_view;
          ALTER TABLE tasks RENAME TO todos;
          ALTER TABLE todos DROP COLUMN task_report;
          ALTER TABLE map_positions DROP COLUMN r;
@@ -648,8 +649,61 @@ fn schema_twenty_keeps_saved_plan_session_and_clock_with_or_without_the_old_repa
                     .connection
                     .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
                     .unwrap(),
-                21
+                SCHEMA_VERSION
             );
         }
     }
+}
+
+#[test]
+fn schema_twenty_one_gets_an_empty_map_view_that_refuses_invalid_rows() {
+    let directory = tempfile::tempdir().expect("private app");
+    let path = directory.path().join("db");
+    let mut store = Store::open(&path).expect("create current schema");
+    let task = created_task(&mut store, "create", draft(directory.path()));
+    store
+        .connection
+        .execute_batch("DROP TABLE map_view; PRAGMA user_version=21;")
+        .expect("schema twenty-one");
+    drop(store);
+
+    let mut store = Store::open(&path).expect("upgrade schema twenty-one");
+    assert_eq!(
+        store
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .expect("schema version"),
+        SCHEMA_VERSION
+    );
+    assert_eq!(
+        store
+            .handle(&request("get-view", Operation::GetMapView))
+            .expect("read the map view"),
+        ResponseBody::MapView { view: None }
+    );
+    assert_eq!(
+        todo(&store.connection, &task.id).expect("preserved task"),
+        task
+    );
+    let insert = |values: &str| {
+        store.connection.execute(
+            &format!(
+                "INSERT INTO map_view(id,center_x,center_y,scale,cursor_q,cursor_r,cursor_shown) VALUES({values})"
+            ),
+            [],
+        )
+    };
+    for values in [
+        "2,0,0,60,0,0,0",
+        "1,1e999,0,60,0,0,0",
+        "1,0,1e300,60,0,0,0",
+        "1,0,0,NULL,0,0,0",
+        "1,0,0,0,0,0,0",
+        "1,0,0,60,1000001,0,0",
+        "1,0,0,60,0,0,2",
+    ] {
+        assert!(insert(values).is_err(), "the database accepted ({values})");
+    }
+    insert("1,0,0,60,0,0,0").expect("a valid row");
+    assert!(insert("1,0,0,60,0,0,0").is_err(), "a second row");
 }
