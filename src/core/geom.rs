@@ -1,4 +1,4 @@
-//! HexCell, territories, placement search (no SQL).
+//! HexCell, territories, placement search, the saved map view (no SQL).
 
 use std::collections::HashSet;
 
@@ -35,6 +35,8 @@ pub(crate) fn reserve_owner<T: Copy + Eq>(
 }
 
 const MAX_COORDINATE: i32 = 1_000_000;
+// In-bounds hex centers lie within 1.7 * MAX_COORDINATE basis units of the origin on each axis.
+const MAX_CENTER: f32 = 2.0 * MAX_COORDINATE as f32;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -64,6 +66,28 @@ pub(crate) struct Placement {
     pub(crate) revision: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) hex: Option<HexCell>,
+}
+
+// The center is in hex basis units and the scale is the hex radius in points.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MapView {
+    pub(crate) center: (f32, f32),
+    pub(crate) scale: f32,
+    pub(crate) cursor: HexCell,
+    pub(crate) cursor_shown: bool,
+}
+
+impl MapView {
+    pub(crate) fn is_valid(&self) -> bool {
+        let (x, y) = self.center;
+        let bound = -MAX_CENTER..=MAX_CENTER;
+        bound.contains(&x)
+            && bound.contains(&y)
+            && self.scale.is_finite()
+            && self.scale > 0.0
+            && in_bounds(self.cursor)
+    }
 }
 
 const PROJECT_SPACING: i32 = 8;

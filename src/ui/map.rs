@@ -11,6 +11,7 @@ use std::fmt;
 use anyhow::Result;
 use eframe::egui::{self, Color32, Context, Frame, Rect, RichText, Ui, Vec2, vec2};
 
+use crate::core::geom::MapView;
 pub use crate::core::geom::{HexCell, neighbors};
 #[cfg(test)]
 pub(super) use canvas::{CURSOR, GOLD};
@@ -99,6 +100,28 @@ impl Map {
 
     pub(super) fn recenter(&mut self, center: Vec2) {
         self.camera.recenter(center);
+    }
+
+    pub(super) fn current_view(&self) -> Option<MapView> {
+        let (center, scale) = self.camera.center_and_scale()?;
+        Some(MapView {
+            center: (center.x, center.y),
+            scale,
+            cursor: self.cursor.cell,
+            cursor_shown: self.cursor.shown,
+        })
+    }
+
+    pub(super) fn restore_view(&mut self, view: MapView) {
+        if !view.is_valid() {
+            return;
+        }
+        let (x, y) = view.center;
+        self.camera.restore(vec2(x, y), view.scale);
+        self.cursor = Cursor {
+            cell: view.cursor,
+            shown: view.cursor_shown,
+        };
     }
 
     /// Change the selected hex and request a redraw.

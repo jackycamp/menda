@@ -208,6 +208,13 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
         Operation::GetLayout => ResponseBody::Placements {
             placements: layout::list(transaction)?,
         },
+        Operation::GetMapView => ResponseBody::MapView {
+            view: layout::view(transaction)?,
+        },
+        Operation::SaveMapView { view } => {
+            layout::save_view(transaction, view)?;
+            ResponseBody::MapView { view: Some(*view) }
+        }
         Operation::GetTaskOutputs { id, before } => {
             let (outputs, next) = task::output_page(transaction, id, *before)?;
             ResponseBody::TaskOutputs { outputs, next }
