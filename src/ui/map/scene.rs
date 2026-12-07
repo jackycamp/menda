@@ -191,6 +191,14 @@ impl World {
 
     pub(crate) fn insert_saved(&mut self, project: Project, task: Option<Task>, cell: HexCell) {
         if let Some(task) = task {
+            // The status feed can add a created task before the form reads its reply.
+            if self
+                .tasks
+                .iter()
+                .any(|shown| shown.id.as_deref() == Some(task.id.as_str()))
+            {
+                return;
+            }
             let Some(index) = self
                 .projects
                 .iter()
@@ -359,6 +367,7 @@ mod tests {
         );
         assert_eq!(ids(&world), ["c", "b", "a"], "the load order, not ID order");
 
+        world.insert_saved(project("west"), Some(task("new", "west")), (1, 0));
         world.insert_saved(project("west"), Some(task("new", "west")), (1, 0));
         assert_eq!(ids(&world), ["c", "b", "a", "new"]);
 

@@ -1,6 +1,6 @@
 //! Keeps the ui's copy of tasks in sync with daemon events.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -8,9 +8,10 @@ use eframe::egui;
 use tokio::sync::watch;
 
 use crate::app_data::AppData;
+use crate::core::geom::{HexCell, Placement, Target};
 use crate::core::task::report::Status as ReportStatus;
 use crate::core::{exec, task::TaskStatus};
-use crate::ipc::{Cursor, EventPayload, ResponseBody, Task, client};
+use crate::ipc::{Change, Cursor, EventPayload, Operation, Project, ResponseBody, Task, client};
 
 use super::map::{Status, World};
 use super::task_menu;
@@ -86,11 +87,12 @@ impl Activity {
     }
 }
 
+// The project and hex let the map add a task that it did not load.
 #[derive(PartialEq, Eq)]
 struct SavedState {
-    title: String,
-    activity: Activity,
-    run: task_menu::State,
+    project: Project,
+    task: Task,
+    cell: Option<HexCell>,
 }
 
 struct Statuses {
@@ -141,7 +143,7 @@ impl Feed {
             .as_ref()?
             .by_task
             .get(id)
-            .map(|state| state.run.clone())
+            .map(|state| task_menu::State::saved(&state.task))
     }
 
     pub(super) fn rename_source(&self, id: &str) -> Option<(i64, String)> {
@@ -150,7 +152,7 @@ impl Feed {
             .as_ref()?
             .by_task
             .get(id)
-            .map(|state| (state.run.revision, state.title.clone()))
+            .map(|state| (state.task.revision, state.task.title.clone()))
     }
 
     pub(super) fn sync(&mut self, world: &mut World) -> bool {
@@ -165,13 +167,28 @@ impl Feed {
             world.sync_tasks(|task| {
                 let Some(id) = &task.id else { return true };
                 if let Some(status) = statuses.by_task.get(id) {
-                    task.title.clone_from(&status.title);
-                    task.activity.clone_from(&status.activity);
+                    task.title.clone_from(&status.task.title);
+                    task.activity = Activity::saved(&status.task);
                     true
                 } else {
                     self.pending_creates.contains_key(id)
                 }
             });
+            let shown: HashSet<&str> = world
+                .tasks
+                .iter()
+                .filter_map(|task| task.id.as_deref())
+                .collect();
+            let mut arrivals: Vec<_> = statuses
+                .by_task
+                .values()
+                .filter(|status| !shown.contains(status.task.id.as_str()))
+                .filter_map(|status| Some((status, status.cell?)))
+                .collect();
+            arrivals.sort_by_key(|(status, _)| (status.task.created_at, &status.task.id));
+            for (status, cell) in arrivals {
+                world.insert_saved(status.project.clone(), Some(status.task.clone()), cell);
+            }
         }
         self.updates.borrow().is_some()
     }
@@ -205,14 +222,49 @@ async fn subscribe(
     let mut subscription = client::Subscription::open(app_data).await?;
     loop {
         match subscription.next().await? {
-            ResponseBody::Snapshot { todos, cursor, .. } => {
-                send.send_replace(Some(Statuses {
-                    by_task: todos.into_iter().map(project_status).collect(),
-                    cursor,
-                }));
+            ResponseBody::Snapshot {
+                placements,
+                projects,
+                todos,
+                cursor,
+            } => {
+                let cells = task_cells(placements);
+                let projects: HashMap<_, _> = projects
+                    .into_iter()
+                    .map(|project| (project.id.clone(), project))
+                    .collect();
+                let by_task = todos
+                    .into_iter()
+                    .filter_map(|task| {
+                        let status = SavedState {
+                            project: projects.get(&task.project_id)?.clone(),
+                            cell: cells.get(&task.id).copied(),
+                            task,
+                        };
+                        Some((status.task.id.clone(), status))
+                    })
+                    .collect();
+                send.send_replace(Some(Statuses { by_task, cursor }));
                 ctx.request_repaint();
             }
             ResponseBody::Events { events, cursor, .. } => {
+                let unknown = send.borrow().as_ref().is_some_and(|states| {
+                    events.iter().any(|event| {
+                        matches!(&event.payload, EventPayload::Task(change)
+                            if !states.by_task.contains_key(&change.todo.id))
+                    })
+                });
+                // Task events do not carry the hex of a new task.
+                let cells = if unknown {
+                    let ResponseBody::Placements { placements } =
+                        client::request(app_data, Operation::GetLayout).await?
+                    else {
+                        bail!("Unexpected layout response");
+                    };
+                    task_cells(placements)
+                } else {
+                    HashMap::new()
+                };
                 if send.send_if_modified(|states| {
                     let Some(states) = states else { return false };
                     let mut changed = states.cursor != cursor;
@@ -220,9 +272,17 @@ async fn subscribe(
                     for event in events {
                         match event.payload {
                             EventPayload::Task(change) => {
-                                let (id, status) = project_status(change.todo);
-                                if states.by_task.get(&id) != Some(&status) {
-                                    states.by_task.insert(id, status);
+                                let Change { project, todo } = *change;
+                                let cell = cells.get(&todo.id).copied().or_else(|| {
+                                    states.by_task.get(&todo.id).and_then(|status| status.cell)
+                                });
+                                let status = SavedState {
+                                    project,
+                                    task: todo,
+                                    cell,
+                                };
+                                if states.by_task.get(&status.task.id) != Some(&status) {
+                                    states.by_task.insert(status.task.id.clone(), status);
                                     changed = true;
                                 }
                             }
@@ -242,17 +302,14 @@ async fn subscribe(
     }
 }
 
-fn project_status(task: Task) -> (String, SavedState) {
-    let activity = Activity::saved(&task);
-    let run = task_menu::State::saved(&task);
-    (
-        task.id,
-        SavedState {
-            title: task.title,
-            activity,
-            run,
-        },
-    )
+fn task_cells(placements: Vec<Placement>) -> HashMap<String, HexCell> {
+    placements
+        .into_iter()
+        .filter_map(|placement| match placement.target {
+            Target::Task { id } => Some((id, placement.hex?)),
+            Target::Project { .. } => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -261,9 +318,6 @@ mod tests {
 
     #[test]
     fn a_lagging_status_snapshot_keeps_an_acknowledged_new_task() {
-        use crate::core::geom::{Placement, Target};
-        use crate::ipc::Project;
-
         let project = Project {
             id: "test-project".into(),
             name: "Test observatory".into(),

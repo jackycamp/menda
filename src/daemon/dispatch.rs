@@ -264,6 +264,13 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
         Operation::CreateTodo { draft } => {
             mutation(scope, task::create(transaction, draft, None)?)?
         }
+        Operation::CreateTaskFromSession {
+            execution_id,
+            title,
+        } => {
+            let run = session::registered(transaction, execution_id)?;
+            mutation(scope, task::create_from_session(transaction, &run, title)?)?
+        }
         Operation::CreateTerritoryTask {
             project_id,
             title,
