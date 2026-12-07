@@ -4,8 +4,9 @@ use eframe::egui::{
 };
 
 use super::support::{
-    SCREEN, card_fixture, click, click_at, drag, escape, find_text, find_text_in, frame, key_down,
-    map_fixture, open_task_menu, press, task_menu_rect, terminal_panel_rect, text_position,
+    SCREEN, card_fixture, click, click_at, drag, drag_title, escape, find_text, find_text_in,
+    frame, key_down, map_fixture, open_task_menu, press, show_shell, task_menu_rect,
+    terminal_panel_rect, text_position,
 };
 use crate::ui::map::forms::Draft;
 use crate::ui::map::{CURSOR, GOLD, HexCell, basis};
@@ -437,14 +438,12 @@ fn enter_after_the_terminal_hides_moves_the_hex_clear_of_where_the_menu_opens() 
     let ctx = UiContext::default();
     install_icon_font(&ctx);
     let menu_size = open_task_menu(&ctx, &mut app).size();
-    app.terminals
-        .show_test_shell(&ctx, "fixture-task-0", directory.path(), "exec sleep 60");
-    frame(&ctx, &mut app, Vec::new());
-    let title = text_position(&frame(&ctx, &mut app, Vec::new()), "Test shell");
+    show_shell(&ctx, &mut app, &directory, "echo READY; exec sleep 60");
     let corner = terminal_panel_rect(&ctx).min;
-    drag(&ctx, &mut app, title, title - corner.to_vec2());
+    drag_title(&ctx, &mut app, -corner.to_vec2());
     escape(&ctx, &mut app, Modifiers::SHIFT);
-    assert!(!app.terminals.shown() && app.map.selected.is_none());
+    assert!(!app.terminals.shown(), "Shift+Escape hides the terminal");
+    assert_eq!(app.map.selected, None, "Shift+Escape also closes the card");
 
     let next_menu = Rect::from_min_size(Pos2::ZERO, menu_size);
     let start = Pos2::new(900.0, 300.0);

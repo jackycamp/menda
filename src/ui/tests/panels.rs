@@ -1,15 +1,11 @@
-use eframe::egui::{
-    Context as UiContext, Event, Modifiers, PointerButton, Pos2, Rect, Vec2, pos2, vec2,
-};
+use eframe::egui::{Context as UiContext, Modifiers, Pos2, Rect, pos2, vec2};
 
 use super::support::{
-    OUTPUTS, PANEL_CORNER, card_fixture, click, click_tab, drag, drag_menu, escape, frame,
-    frame_on, open_task_menu, task_menu_rect, terminal_panel_rect, text_position, typed_line,
-    wait_for,
+    OUTPUTS, PANEL_CORNER, card_fixture, click, click_on, click_tab, drag, drag_menu, drag_title,
+    escape, frame, frame_on, open_task_menu, show_shell, task_menu_rect, terminal_panel_rect,
+    text_position, typed_line, wait_for,
 };
 use crate::ui::{App, corner_aligned, install_icon_font};
-
-const TASK: &str = "fixture-task-0";
 
 fn fixture() -> (tempfile::TempDir, UiContext, App) {
     let directory = tempfile::tempdir().expect("private map data");
@@ -17,22 +13,6 @@ fn fixture() -> (tempfile::TempDir, UiContext, App) {
     let ctx = UiContext::default();
     install_icon_font(&ctx);
     (directory, ctx, app)
-}
-
-fn show_shell(ctx: &UiContext, app: &mut App, directory: &tempfile::TempDir, script: &str) {
-    app.terminals
-        .show_test_shell(ctx, TASK, directory.path(), script);
-    wait_for(ctx, app, "the test shell", |app| {
-        app.terminals
-            .shown_text()
-            .is_some_and(|text| text.contains("READY"))
-    });
-}
-
-fn drag_title(ctx: &UiContext, app: &mut App, offset: Vec2) -> Rect {
-    let title = text_position(&frame(ctx, app, Vec::new()), "Test shell");
-    drag(ctx, app, title, title + offset);
-    terminal_panel_rect(ctx)
 }
 
 #[test]
@@ -182,16 +162,7 @@ fn panels_stay_on_a_small_screen() {
     );
 
     let hide = text_position(&output, "Hide");
-    frame_on(&ctx, &mut app, small, vec![Event::PointerMoved(hide)]);
-    for pressed in [true, false] {
-        let button = Event::PointerButton {
-            pos: hide,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        frame_on(&ctx, &mut app, small, vec![button]);
-    }
+    click_on(&ctx, &mut app, small, hide);
     for _ in 0..3 {
         frame_on(&ctx, &mut app, small, Vec::new());
     }

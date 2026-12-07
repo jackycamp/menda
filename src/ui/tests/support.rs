@@ -154,11 +154,16 @@ pub(super) fn click_at(ctx: &UiContext, app: &mut App, pos: Pos2) {
 }
 
 pub(super) fn click_before_next_frame(ctx: &UiContext, app: &mut App, pos: Pos2) {
-    frame(ctx, app, vec![Event::PointerMoved(pos)]);
+    click_on(ctx, app, SCREEN, pos);
+}
+
+pub(super) fn click_on(ctx: &UiContext, app: &mut App, screen: Rect, pos: Pos2) {
+    frame_on(ctx, app, screen, vec![Event::PointerMoved(pos)]);
     for pressed in [true, false] {
-        frame(
+        frame_on(
             ctx,
             app,
+            screen,
             vec![Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
@@ -195,6 +200,28 @@ pub(super) fn terminal_panel_rect(ctx: &UiContext) -> Rect {
 }
 
 pub(super) const PANEL_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
+
+/// Shows a test shell for the first card fixture task. The script must print READY.
+pub(super) fn show_shell(
+    ctx: &UiContext,
+    app: &mut App,
+    directory: &tempfile::TempDir,
+    script: &str,
+) {
+    app.terminals
+        .show_test_shell(ctx, "fixture-task-0", directory.path(), script);
+    wait_for(ctx, app, "the test shell", |app| {
+        app.terminals
+            .shown_text()
+            .is_some_and(|text| text.contains("READY"))
+    });
+}
+
+pub(super) fn drag_title(ctx: &UiContext, app: &mut App, offset: Vec2) -> Rect {
+    let title = text_position(&frame(ctx, app, Vec::new()), "Test shell");
+    drag(ctx, app, title, title + offset);
+    terminal_panel_rect(ctx)
+}
 
 pub(super) fn open_task_menu(ctx: &UiContext, app: &mut App) -> Rect {
     click(ctx, app, "First task");
