@@ -84,28 +84,46 @@ fn task_menu_opens_at_its_default_size_and_scrolls_long_content() {
     assert_eq!(task_menu_rect(&ctx), menu, "scrolling keeps the menu size");
 }
 
+fn menu_shows(ctx: &UiContext, app: &mut App, label: &str) -> bool {
+    let output = frame(ctx, app, Vec::new());
+    find_text_in(&output, task_menu_rect(ctx), label).is_some()
+}
+
 #[test]
-fn another_card_opens_at_its_top() {
+fn every_opening_of_a_card_starts_at_its_top() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = card_fixture(&directory);
     for task in &mut app.map.world.tasks {
         task.objective = "Line\n".repeat(40);
     }
     let ctx = UiContext::default();
-    let menu = open_task_menu(&ctx, &mut app);
+    open_task_menu(&ctx, &mut app);
     scroll_menu(&ctx, &mut app, -600.0);
-    let output = frame(&ctx, &mut app, Vec::new());
     assert!(
-        find_text_in(&output, menu, "First task").is_none(),
+        !menu_shows(&ctx, &mut app, "First task"),
         "the wheel scrolls the first card"
     );
 
-    app.map.select(&ctx, Some((1, -1)));
-    let menu = settle(&ctx, &mut app);
-    let output = frame(&ctx, &mut app, Vec::new());
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(app.map.selected, None, "Escape closes the menu");
+    open_task_menu(&ctx, &mut app);
     assert!(
-        find_text_in(&output, menu, "Neighbor task").is_some(),
-        "the next card shows its title"
+        menu_shows(&ctx, &mut app, "First task"),
+        "the first card opens again at its top"
+    );
+
+    scroll_menu(&ctx, &mut app, -600.0);
+    app.map.select(&ctx, Some((1, -1)));
+    settle(&ctx, &mut app);
+    assert!(
+        menu_shows(&ctx, &mut app, "Neighbor task"),
+        "the next card opens at its top"
+    );
+    app.map.select(&ctx, Some((0, 0)));
+    settle(&ctx, &mut app);
+    assert!(
+        menu_shows(&ctx, &mut app, "First task"),
+        "the first card opens at its top after the next card"
     );
 }
 
