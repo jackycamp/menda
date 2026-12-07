@@ -10,7 +10,9 @@ use tokio::net::UnixStream;
 use tokio::time::{Instant, timeout};
 
 use super::framing::{IO_TIMEOUT, read_frame};
-use super::{MAX_REQUEST, MAX_RESPONSE, Operation, Request, Response, ResponseBody, VERSION};
+use super::{
+    Change, MAX_REQUEST, MAX_RESPONSE, Operation, Request, Response, ResponseBody, VERSION,
+};
 use crate::app_data::AppData;
 
 // A subscription keeps reading until the service disconnects.
@@ -178,8 +180,8 @@ async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
     Ok(())
 }
 
-// Menda can acknowledge a provider event without changing state.
-pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<()> {
+// None means that Menda acknowledged a provider event without changing state.
+pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<Option<Change>> {
     let request = new_request(operation);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -199,7 +201,7 @@ fn report_connection_error(error: io::Error) -> anyhow::Error {
     }
 }
 
-async fn send_report(socket: &Path, request: &Request) -> Result<()> {
+async fn send_report(socket: &Path, request: &Request) -> Result<Option<Change>> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let stream = UnixStream::connect(socket)
@@ -213,7 +215,8 @@ async fn send_report(socket: &Path, request: &Request) -> Result<()> {
                 continue;
             }
             ResponseBody::Error { message, .. } => bail!("{message}"),
-            ResponseBody::Mutation { .. } | ResponseBody::SessionEventIgnored => return Ok(()),
+            ResponseBody::Mutation { change, .. } => return Ok(Some(*change)),
+            ResponseBody::SessionEventIgnored => return Ok(None),
             _ => bail!("unexpected report response"),
         }
     }

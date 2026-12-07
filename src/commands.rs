@@ -2,7 +2,7 @@
 //! elsewhere (ipc client, ui, daemon, config).
 
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -43,7 +43,7 @@ enum Command {
         #[command(subcommand)]
         command: Config,
     },
-    /// Report task status, outputs or plan changes from an agent session.
+    /// Create tasks, or report task status, outputs or plan changes, from an agent session.
     Task {
         #[command(subcommand)]
         command: TaskCommand,
@@ -85,7 +85,7 @@ where
     let (prefix, result) = match command {
         Some(Command::Task { command }) => (
             "menda task",
-            report_command(data_dir, || send_task_report(command)),
+            report_command(data_dir, || task_command(command)),
         ),
         Some(Command::Session { command }) => (
             "menda session",
@@ -150,7 +150,7 @@ fn literal_separator(args: &[OsString], index: usize) -> bool {
 fn report_command(data_dir: Option<PathBuf>, run: impl FnOnce() -> Result<()>) -> Result<()> {
     ensure!(
         data_dir.is_none(),
-        "agent reports use the session socket, not --data-dir"
+        "agent session commands use the session socket, not --data-dir"
     );
     run()
 }
@@ -190,6 +190,8 @@ fn validate_config(root: PathBuf) -> Result<()> {
 
 #[derive(Subcommand)]
 enum TaskCommand {
+    /// Create a task in the current task's project and print its ID.
+    Create { title: String },
     /// Report an update for the current task.
     #[command(disable_help_flag = true)]
     Update {
@@ -240,8 +242,9 @@ enum OutputCommand {
     },
 }
 
-fn send_task_report(command: TaskCommand) -> Result<()> {
+fn task_command(command: TaskCommand) -> Result<()> {
     let report = match command {
+        TaskCommand::Create { title } => return create_task(title),
         TaskCommand::Step { id, state } => Report::Step(StepReport::Step { id, state }),
         TaskCommand::Update { message } => Report::Status(Status::Update(message)),
         TaskCommand::Blocked { message } => Report::Status(Status::Blocked(message)),
@@ -254,18 +257,45 @@ fn send_task_report(command: TaskCommand) -> Result<()> {
             Report::Workflow(WorkflowReport::SetWorkflow(plan(std::io::stdin().lock())?))
         }
     };
-    let execution_id = std::env::var(EXECUTION_ID_ENV)
-        .ok()
-        .and_then(|id| uuid::Uuid::parse_str(&id).ok())
-        .context("run this command from a Menda agent session")?;
-    let socket = std::env::var_os(SOCKET_ENV)
-        .context("run this command from a Menda agent session; MENDA_SOCKET is not set")?;
+    let session = AgentSession::from_env()?;
     report.validate()?;
     let operation = Operation::ReportTask {
-        execution_id: execution_id.to_string(),
+        execution_id: session.execution_id,
         report,
     };
-    client::send_from_session(Path::new(&socket), operation)
+    client::send_from_session(&session.socket, operation).map(drop)
+}
+
+fn create_task(title: String) -> Result<()> {
+    let session = AgentSession::from_env()?;
+    let operation = Operation::CreateTaskFromSession {
+        execution_id: session.execution_id,
+        title,
+    };
+    let change = client::send_from_session(&session.socket, operation)?
+        .context("Menda did not return the new task")?;
+    writeln!(std::io::stdout(), "{}", change.todo.id)?;
+    Ok(())
+}
+
+struct AgentSession {
+    execution_id: String,
+    socket: PathBuf,
+}
+
+impl AgentSession {
+    fn from_env() -> Result<Self> {
+        let execution_id = std::env::var(EXECUTION_ID_ENV)
+            .ok()
+            .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+            .context("run this command from a Menda agent session")?;
+        let socket = std::env::var_os(SOCKET_ENV)
+            .context("run this command from a Menda agent session; MENDA_SOCKET is not set")?;
+        Ok(Self {
+            execution_id: execution_id.to_string(),
+            socket: socket.into(),
+        })
+    }
 }
 
 fn plan(input: impl Read) -> Result<Plan> {
@@ -366,7 +396,7 @@ fn send_session_event(
         state,
         provider_session_id,
     };
-    client::send_from_session(Path::new(&socket), operation)
+    client::send_from_session(Path::new(&socket), operation).map(drop)
 }
 
 fn parse_attention(value: &str) -> Result<Attention, String> {

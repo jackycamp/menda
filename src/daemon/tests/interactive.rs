@@ -362,6 +362,61 @@ fn reports_arrive_live_and_a_blocker_outlasts_the_session() {
 }
 
 #[test]
+fn an_agent_creates_an_unstarted_task_in_its_own_project() {
+    let mut daemon = harness();
+    let caller = create(&daemon, "Caller", [0, 0]);
+    let session = open_session(&daemon, &caller, "codex", "create");
+    let mut subscriber = daemon.client();
+    let initial = subscriber.call(
+        &json!({"version":PROTOCOL_VERSION,"request_id":"created","kind":"subscribe","after":null}),
+    );
+    assert_eq!(initial["kind"], "snapshot", "{initial}");
+
+    let output = report_in(&daemon, &session, &["create", "Fix bug"], "", None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let created = loop {
+        let frame = subscriber.receive();
+        let events = frame["events"].as_array().expect("live events");
+        if let Some(event) = events
+            .iter()
+            .find(|event| event["event_type"] == "WorkstreamCreated")
+        {
+            break event["payload"]["todo"].clone();
+        }
+    };
+    let id = created["id"].as_str().expect("new task ID");
+    assert_eq!(
+        frontend_stdout(&output.stdout),
+        format!("{id}\n").as_bytes()
+    );
+    assert_ne!(created["id"], caller["id"]);
+    assert_eq!(created["project_id"], caller["project_id"]);
+    assert_eq!(created["title"], "Fix bug");
+    assert_eq!(created["status"], "todo");
+
+    rejected(
+        &report_in(&daemon, &session, &["create", "Fix\nbug"], "", None),
+        "a multi-line title",
+    );
+    close_session(&daemon, &session, "create");
+    rejected(
+        &report_in(&daemon, &session, &["create", "Too late"], "", None),
+        "a task from a closed session",
+    );
+    let tasks = daemon.client().call(&request("list_todos", "tasks"));
+    assert_eq!(
+        tasks["todos"].as_array().expect("tasks").len(),
+        2,
+        "{tasks}"
+    );
+    daemon.stop();
+}
+
+#[test]
 fn output_reports_save_paged_results_with_a_file_outside_the_project() {
     let mut daemon = harness();
     let task = create(&daemon, "Reported outputs", [0, 0]);

@@ -124,6 +124,10 @@ pub(crate) enum Operation {
     CreateTodo {
         draft: TaskDraft,
     },
+    CreateTaskFromSession {
+        execution_id: String,
+        title: String,
+    },
     CreateTerritoryTask {
         project_id: String,
         #[serde(default)]
@@ -172,6 +176,7 @@ impl Operation {
                 | Self::InteractiveExited { .. }
                 | Self::ReportTask { .. }
                 | Self::CreateTodo { .. }
+                | Self::CreateTaskFromSession { .. }
                 | Self::CreateTerritoryTask { .. }
                 | Self::UpdateTodo { .. }
                 | Self::RenameTodo { .. }

@@ -257,7 +257,9 @@ fn report_instructions() -> String {
          {{\"id\":\"verify\",\"name\":\"Verify the fix\",\"depends_on\":[\"inspect\"]}}]}}. \
          Keep the same ID for a step when its name or dependencies change. \
          Plans are optional. Mark each step with `{menda} task step ID started|done|failed|blocked`. \
-         For a blocked step also report `{menda} task blocked MESSAGE`."
+         For a blocked step also report `{menda} task blocked MESSAGE`. \
+         Only when the user asks for a new task, create it in this project with \
+         `{menda} task create TITLE`; it prints the new task's ID."
     )
 }
 
@@ -416,6 +418,7 @@ mod tests {
             "task output file PATH [LINE]",
             "task set-workflow",
             "task step ID started|done|failed|blocked",
+            "task create TITLE",
             "Plans are optional.",
         ] {
             assert!(instructions.contains(command), "{command}");
