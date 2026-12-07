@@ -11,7 +11,7 @@ mod terminal;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use eframe::egui::{
     self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Frame, RawInput, Response,
     Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2,
@@ -25,7 +25,7 @@ use self::terminal::Sessions;
 use self::window::run_window;
 use crate::app_data::AppData;
 use crate::config::Config;
-use crate::core::geom::{HexCell, in_bounds};
+use crate::core::geom::{HexCell, MapView, in_bounds};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 
@@ -35,13 +35,13 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
     let mut shut_down = Ok(());
 
     let window = runtime()
-        .and_then(|rt| rt.block_on(load(&app_data)))
-        .and_then(|world| {
+        .and_then(|rt| rt.block_on(load_map(&app_data)))
+        .and_then(|map| {
             let key_sequence_timeout = Config::load_or_create(&app_data.root)?.key_sequence_timeout;
             run_window(Box::new(|cc| {
                 let saved = SavedMap::new(app_data, &cc.egui_ctx)?;
                 Ok(Box::new(NativeApp {
-                    app: App::new(Map::from_world(world), saved, key_sequence_timeout),
+                    app: App::new(map, saved, key_sequence_timeout),
                     daemon: &mut daemon,
                     shut_down: &mut shut_down,
                 }))
@@ -76,6 +76,39 @@ async fn load(app_data: &AppData) -> Result<World> {
         bail!("expected the saved map");
     };
     Ok(World::saved(projects, todos, &placements))
+}
+
+async fn load_map(app_data: &AppData) -> Result<Map> {
+    let mut map = Map::from_world(load(app_data).await?);
+    match load_view(app_data).await {
+        Ok(Some(view)) => map.restore_view(view),
+        Ok(None) => {}
+        Err(error) => eprintln!("menda: could not read the saved map view: {error:#}"),
+    }
+    Ok(map)
+}
+
+async fn load_view(app_data: &AppData) -> Result<Option<MapView>> {
+    let ResponseBody::MapView { view } = client::request(app_data, Operation::GetMapView).await?
+    else {
+        bail!("expected the saved map view");
+    };
+    Ok(view)
+}
+
+// A stuck service must not hold up Quit.
+const VIEW_SAVE_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn save_view(app_data: &AppData, view: MapView) -> Result<()> {
+    let request = client::request(app_data, Operation::SaveMapView { view });
+    // The timer needs the runtime, so the timeout starts inside `block_on`.
+    let reply = runtime()?
+        .block_on(async { tokio::time::timeout(VIEW_SAVE_TIMEOUT, request).await })
+        .context("the service did not reply in time")??;
+    let ResponseBody::MapView { .. } = reply else {
+        bail!("expected the saved map view");
+    };
+    Ok(())
 }
 
 struct SavedMap {
@@ -404,6 +437,12 @@ impl eframe::App for NativeApp<'_> {
     }
 
     fn on_exit(&mut self) {
+        if self.daemon.is_some()
+            && let Some(view) = self.app.map.current_view()
+            && let Err(error) = save_view(&self.app.saved.app_data, view)
+        {
+            eprintln!("menda: could not save the map view: {error:#}");
+        }
         // On macOS, Quit runs this callback and does not return from the event loop.
         // Queued session events still need an active record after the PTY closes.
         let paused = self

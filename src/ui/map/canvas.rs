@@ -150,6 +150,16 @@ impl Camera {
         self.center = center;
     }
 
+    pub(super) fn position(&self) -> (Vec2, f32) {
+        (self.center, self.scale)
+    }
+
+    pub(super) fn restore(&mut self, center: Vec2, scale: f32) {
+        self.center = center;
+        self.scale = scale.clamp(MIN_SCALE, MAX_SCALE);
+        self.fit_on_open = false;
+    }
+
     fn origin(&self, rect: Rect) -> Pos2 {
         rect.center() - self.center * self.scale
     }
@@ -902,6 +912,28 @@ mod tests {
             camera.scale, MIN_SCALE,
             "nothing changes before the first frame"
         );
+    }
+
+    #[test]
+    fn a_restored_view_stays_inside_the_scale_limits_and_replaces_the_fit() {
+        let world = World::from_territories(
+            (0..10)
+                .map(|index| SceneTerritory {
+                    name: format!("Project {index}"),
+                    anchor: (index * 8, 0),
+                    workspace: "/fixture".into(),
+                    tasks: Vec::new(),
+                })
+                .collect(),
+        )
+        .expect("fixture world");
+        let mut camera = Camera::new(&world);
+        assert!(camera.fit_on_open);
+        camera.restore(vec2(4.0, -2.0), 500.0);
+        assert_eq!(camera.position(), (vec2(4.0, -2.0), MAX_SCALE));
+        assert!(!camera.fit_on_open);
+        camera.restore(Vec2::ZERO, 0.5);
+        assert_eq!(camera.position(), (Vec2::ZERO, MIN_SCALE));
     }
 
     #[test]
