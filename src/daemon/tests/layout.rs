@@ -326,19 +326,20 @@ fn a_save_writes_the_view_or_window_that_it_carries_and_keeps_the_other() {
         maximized: true,
     };
     assert_eq!(
-        save(&mut store, "window-only", None, Some(window)).expect("save only the window"),
+        save_view(&mut store, "view-only", VIEW).expect("save only the view"),
         ResponseBody::MapView {
-            view: None,
-            window: Some(window)
+            view: Some(VIEW),
+            window: None
         }
     );
     assert_eq!(
-        save_view(&mut store, "view-only", VIEW).expect("save only the view"),
+        save(&mut store, "window-only", None, Some(window)).expect("save only the window"),
         ResponseBody::MapView {
             view: Some(VIEW),
             window: Some(window)
         }
     );
+    assert_eq!(get_saved(&mut store), (Some(VIEW), Some(window)));
     let zoomed_out = MapView {
         scale: 30.0,
         ..VIEW
