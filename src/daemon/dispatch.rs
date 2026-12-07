@@ -210,10 +210,17 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
         },
         Operation::GetMapView => ResponseBody::MapView {
             view: layout::view(transaction)?,
+            window: layout::window(transaction)?,
         },
-        Operation::SaveMapView { view } => {
+        Operation::SaveMapView { view, window } => {
             layout::save_view(transaction, view)?;
-            ResponseBody::MapView { view: Some(*view) }
+            if let Some(window) = window {
+                layout::save_window(transaction, window)?;
+            }
+            ResponseBody::MapView {
+                view: Some(*view),
+                window: *window,
+            }
         }
         Operation::GetTaskOutputs { id, before } => {
             let (outputs, next) = task::output_page(transaction, id, *before)?;

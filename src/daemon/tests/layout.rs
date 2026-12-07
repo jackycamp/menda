@@ -1,5 +1,5 @@
 use super::store::{Store, counts, draft, request};
-use crate::core::geom::{MapView, Target};
+use crate::core::geom::{MapView, Target, WindowState};
 use crate::db::layout;
 use crate::db::project::projects;
 use crate::db::task::todos;
@@ -178,18 +178,31 @@ fn registration_uses_the_requested_hex_and_rejects_occupied_hexes_atomically() {
     assert!(saved.iter().any(|placement| placement.hex == Some((2, 0))));
 }
 
-fn get_view(store: &mut Store) -> Option<MapView> {
-    let ResponseBody::MapView { view } = store
+fn get_saved(store: &mut Store) -> (Option<MapView>, Option<WindowState>) {
+    let ResponseBody::MapView { view, window } = store
         .handle(&request("get-view", Operation::GetMapView))
         .expect("read the map view")
     else {
         panic!("expected the map view");
     };
-    view
+    (view, window)
+}
+
+fn get_view(store: &mut Store) -> Option<MapView> {
+    get_saved(store).0
+}
+
+fn save(
+    store: &mut Store,
+    id: &str,
+    view: MapView,
+    window: Option<WindowState>,
+) -> Result<ResponseBody, Fault> {
+    store.handle(&request(id, Operation::SaveMapView { view, window }))
 }
 
 fn save_view(store: &mut Store, id: &str, view: MapView) -> Result<ResponseBody, Fault> {
-    store.handle(&request(id, Operation::SaveMapView { view }))
+    save(store, id, view, None)
 }
 
 #[test]
@@ -206,7 +219,10 @@ fn the_map_view_overwrites_one_row_and_records_no_event_or_receipt() {
     };
     assert_eq!(
         save_view(&mut store, "first", first).expect("save the first view"),
-        ResponseBody::MapView { view: Some(first) }
+        ResponseBody::MapView {
+            view: Some(first),
+            window: None
+        }
     );
     assert_eq!(get_view(&mut store), Some(first));
     let second = MapView {
@@ -289,4 +305,123 @@ fn an_invalid_map_view_is_refused_and_the_saved_view_stays() {
         );
     }
     assert_eq!(get_view(&mut store), Some(saved));
+}
+
+const VIEW: MapView = MapView {
+    center: (12.5, -3.25),
+    scale: 75.0,
+    cursor: (3, -2),
+    cursor_shown: true,
+};
+
+#[test]
+fn the_window_is_saved_with_the_view_and_stays_when_a_save_omits_it() {
+    let temp = tempfile::tempdir().expect("private app");
+    let path = temp.path().join("db");
+    let mut store = Store::open(&path).expect("store");
+    assert_eq!(get_saved(&mut store), (None, None));
+    let window = WindowState {
+        size: (1000.0, 700.5),
+        position: Some((-1440.0, 25.0)),
+        maximized: true,
+    };
+    assert_eq!(
+        save(&mut store, "first", VIEW, Some(window)).expect("save the view and the window"),
+        ResponseBody::MapView {
+            view: Some(VIEW),
+            window: Some(window)
+        }
+    );
+    assert_eq!(get_saved(&mut store), (Some(VIEW), Some(window)));
+    let zoomed_out = MapView {
+        scale: 30.0,
+        ..VIEW
+    };
+    save_view(&mut store, "view-only", zoomed_out).expect("save only the view");
+    assert_eq!(get_saved(&mut store), (Some(zoomed_out), Some(window)));
+    let unplaced = WindowState {
+        size: (700.0, 520.0),
+        position: None,
+        maximized: false,
+    };
+    save(&mut store, "unplaced", zoomed_out, Some(unplaced))
+        .expect("save a window without a position");
+    assert_eq!(counts(&store), (0, 0, 0, 0), "no event and no receipt");
+    let rows: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM window_state", [], |row| row.get(0))
+        .expect("count windows");
+    assert_eq!(rows, 1);
+    drop(store);
+
+    let mut store = Store::open(&path).expect("reopen");
+    assert_eq!(get_saved(&mut store), (Some(zoomed_out), Some(unplaced)));
+}
+
+#[test]
+fn an_invalid_window_is_refused_and_neither_the_view_nor_the_window_changes() {
+    let temp = tempfile::tempdir().expect("private app");
+    let mut store = Store::open(&temp.path().join("db")).expect("store");
+    let window = WindowState {
+        size: (1280.0, 825.0),
+        position: Some((10.0, 30.0)),
+        maximized: false,
+    };
+    save(&mut store, "saved", VIEW, Some(window)).expect("save a valid view and window");
+    let zoomed_out = MapView {
+        scale: 30.0,
+        ..VIEW
+    };
+    for (id, invalid) in [
+        (
+            "nan-width",
+            WindowState {
+                size: (f32::NAN, 825.0),
+                ..window
+            },
+        ),
+        (
+            "zero-height",
+            WindowState {
+                size: (1280.0, 0.0),
+                ..window
+            },
+        ),
+        (
+            "wide",
+            WindowState {
+                size: (100_001.0, 825.0),
+                ..window
+            },
+        ),
+        (
+            "infinite-height",
+            WindowState {
+                size: (1280.0, f32::INFINITY),
+                ..window
+            },
+        ),
+        (
+            "far-position",
+            WindowState {
+                position: Some((0.0, -100_001.0)),
+                ..window
+            },
+        ),
+        (
+            "nan-position",
+            WindowState {
+                position: Some((f32::NAN, 0.0)),
+                ..window
+            },
+        ),
+    ] {
+        assert_eq!(
+            save(&mut store, id, zoomed_out, Some(invalid))
+                .expect_err(id)
+                .code,
+            "validation"
+        );
+    }
+    assert_eq!(get_saved(&mut store), (Some(VIEW), Some(window)));
 }

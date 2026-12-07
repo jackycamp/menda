@@ -71,7 +71,7 @@ impl Fixture {
     }
 
     fn saved_view(&self) -> Option<MapView> {
-        let ResponseBody::MapView { view } = self
+        let ResponseBody::MapView { view, .. } = self
             .rt
             .block_on(client::request(&self.app_data, Operation::GetMapView))
             .expect("read the saved map view")

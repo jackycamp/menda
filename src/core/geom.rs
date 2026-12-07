@@ -1,4 +1,4 @@
-//! HexCell, territories, placement search, the saved map view (no SQL).
+//! HexCell, territories, placement search, the saved map view and window (no SQL).
 
 use std::collections::HashSet;
 
@@ -87,6 +87,30 @@ impl MapView {
             && self.scale.is_finite()
             && self.scale > 0.0
             && in_bounds(self.cursor)
+    }
+}
+
+const MAX_WINDOW_EXTENT: f32 = 100_000.0;
+
+// Logical points at egui zoom 1: the inner size and the outer top-left corner.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WindowState {
+    pub(crate) size: (f32, f32),
+    pub(crate) position: Option<(f32, f32)>,
+    pub(crate) maximized: bool,
+}
+
+impl WindowState {
+    pub(crate) fn is_valid(&self) -> bool {
+        let (width, height) = self.size;
+        let extent = 1.0..=MAX_WINDOW_EXTENT;
+        let bound = -MAX_WINDOW_EXTENT..=MAX_WINDOW_EXTENT;
+        extent.contains(&width)
+            && extent.contains(&height)
+            && self
+                .position
+                .is_none_or(|(x, y)| bound.contains(&x) && bound.contains(&y))
     }
 }
 

@@ -91,6 +91,8 @@ pub(crate) enum Operation {
     // and a resent request writes the same row again.
     SaveMapView {
         view: crate::core::geom::MapView,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<crate::core::geom::WindowState>,
     },
     GetExecutions {
         id: String,
@@ -254,6 +256,8 @@ pub(crate) enum ResponseBody {
     },
     MapView {
         view: Option<crate::core::geom::MapView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<crate::core::geom::WindowState>,
     },
     TaskOutputs {
         outputs: Vec<crate::core::task::output::SavedOutput>,

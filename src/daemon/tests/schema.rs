@@ -4,7 +4,7 @@ use rusqlite::{Connection, params};
 
 use super::store::{Store, counts, created_task, draft, request};
 use crate::core::exec::{Execution, Phase, Spec, WorkspaceIdentity};
-use crate::core::geom::{Placement, Target};
+use crate::core::geom::{MapView, Placement, Target, WindowState};
 use crate::db::layout;
 use crate::db::migrations::SCHEMA_VERSION;
 use crate::db::task::todo;
@@ -114,6 +114,7 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
             "DROP INDEX one_execution_slot; DROP VIEW task_session_status; ALTER TABLE executions DROP COLUMN attention_observed_at; DROP INDEX execution_session_order; ALTER TABLE executions DROP COLUMN attention; ALTER TABLE executions DROP COLUMN owner_pid; ALTER TABLE executions DROP COLUMN kind; ALTER TABLE executions DROP COLUMN parent_execution_id; CREATE UNIQUE INDEX one_execution_slot ON executions(active) WHERE active=1; DROP TABLE task_step_events; DROP TABLE task_workflows;
          DROP TABLE task_outputs;
          DROP TABLE map_view;
+         DROP TABLE window_state;
          ALTER TABLE tasks RENAME TO todos;
          ALTER TABLE todos DROP COLUMN task_report;
          ALTER TABLE map_positions DROP COLUMN r;
@@ -663,7 +664,7 @@ fn schema_twenty_one_gets_an_empty_map_view_that_refuses_invalid_rows() {
     let task = created_task(&mut store, "create", draft(directory.path()));
     store
         .connection
-        .execute_batch("DROP TABLE map_view; PRAGMA user_version=21;")
+        .execute_batch("DROP TABLE map_view; DROP TABLE window_state; PRAGMA user_version=21;")
         .expect("schema twenty-one");
     drop(store);
 
@@ -679,7 +680,10 @@ fn schema_twenty_one_gets_an_empty_map_view_that_refuses_invalid_rows() {
         store
             .handle(&request("get-view", Operation::GetMapView))
             .expect("read the map view"),
-        ResponseBody::MapView { view: None }
+        ResponseBody::MapView {
+            view: None,
+            window: None
+        }
     );
     assert_eq!(
         todo(&store.connection, &task.id).expect("preserved task"),
@@ -707,4 +711,92 @@ fn schema_twenty_one_gets_an_empty_map_view_that_refuses_invalid_rows() {
     }
     insert("1,0,0,60,0,0,0").expect("a valid row");
     assert!(insert("1,0,0,60,0,0,0").is_err(), "a second row");
+}
+
+#[test]
+fn schema_twenty_two_gets_an_empty_window_state_that_refuses_invalid_rows() {
+    let directory = tempfile::tempdir().expect("private app");
+    let path = directory.path().join("db");
+    let mut store = Store::open(&path).expect("create current schema");
+    let view = MapView {
+        center: (12.5, -3.25),
+        scale: 75.0,
+        cursor: (3, -2),
+        cursor_shown: true,
+    };
+    store
+        .handle(&request(
+            "save-view",
+            Operation::SaveMapView { view, window: None },
+        ))
+        .expect("save the map view");
+    store
+        .connection
+        .execute_batch("DROP TABLE window_state; PRAGMA user_version=22;")
+        .expect("schema twenty-two");
+    drop(store);
+
+    let mut store = Store::open(&path).expect("upgrade schema twenty-two");
+    assert_eq!(
+        store
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .expect("schema version"),
+        SCHEMA_VERSION
+    );
+    let get = |store: &mut Store| {
+        store
+            .handle(&request("get-view", Operation::GetMapView))
+            .expect("read the map view")
+    };
+    assert_eq!(
+        get(&mut store),
+        ResponseBody::MapView {
+            view: Some(view),
+            window: None
+        }
+    );
+    let insert = |store: &Store, values: &str| {
+        store.connection.execute(
+            &format!("INSERT INTO window_state(id,width,height,x,y,maximized) VALUES({values})"),
+            [],
+        )
+    };
+    for values in [
+        "2,1280,825,NULL,NULL,0",
+        "1,1e999,825,NULL,NULL,0",
+        "1,1280,100001,NULL,NULL,0",
+        "1,1280,0,NULL,NULL,0",
+        "1,NULL,825,NULL,NULL,0",
+        "1,1280,825,10,NULL,0",
+        "1,1280,825,NULL,10,0",
+        "1,1280,825,-100001,10,0",
+        "1,1280,825,NULL,NULL,2",
+    ] {
+        assert!(
+            insert(&store, values).is_err(),
+            "the database accepted ({values})"
+        );
+    }
+    insert(&store, "1,1280,825,NULL,NULL,0").expect("a valid row without a position");
+    assert!(
+        insert(&store, "1,1280,825,NULL,NULL,0").is_err(),
+        "a second row"
+    );
+    store
+        .connection
+        .execute("DELETE FROM window_state", [])
+        .expect("remove the row");
+    insert(&store, "1,1280,825,-1440,25,1").expect("a valid row with a position");
+    assert_eq!(
+        get(&mut store),
+        ResponseBody::MapView {
+            view: Some(view),
+            window: Some(WindowState {
+                size: (1280.0, 825.0),
+                position: Some((-1440.0, 25.0)),
+                maximized: true,
+            })
+        }
+    );
 }
