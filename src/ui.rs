@@ -359,8 +359,7 @@ impl Map {
 
     /// Apply this frame's map key presses and remove them from the input.
     pub fn handle_keys(&mut self, ctx: &UiContext) {
-        let panel = ctx.memory(|memory| memory.area_rect(task_menu::task_menu_id()));
-        self.apply_keys(ctx, panel);
+        self.apply_keys(ctx, next_panel_rect(ctx, task_menu::task_menu_id()));
     }
 
     /// Show the current selection in the standard map details panel.
@@ -556,6 +555,17 @@ fn replaced_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
         .data(|data| data.get_temp::<egui::Id>(last_panel_id()))
         .filter(|last| *last != id)?;
     ctx.memory(|memory| memory.area_rect(last))
+}
+
+/// Returns the rect where the panel `id` shows next, if it showed before.
+fn next_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
+    let own = ctx.memory(|memory| memory.area_rect(id))?;
+    Some(replaced_panel_rect(ctx, id).map_or(own, |from| {
+        Rect::from_min_size(
+            corner_aligned(from, own.size(), ctx.screen_rect()),
+            own.size(),
+        )
+    }))
 }
 
 /// Shows the panel, at the place of the other panel when that panel showed last.

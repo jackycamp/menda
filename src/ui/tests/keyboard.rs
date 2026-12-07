@@ -4,8 +4,8 @@ use eframe::egui::{
 };
 
 use super::support::{
-    SCREEN, click, click_at, drag, escape, find_text, find_text_in, frame, key_down, map_fixture,
-    press, task_menu_rect, text_position,
+    SCREEN, card_fixture, click, click_at, drag, escape, find_text, find_text_in, frame, key_down,
+    map_fixture, open_task_menu, press, task_menu_rect, terminal_panel_rect, text_position,
 };
 use crate::ui::map::forms::Draft;
 use crate::ui::map::{CURSOR, GOLD, HexCell, basis};
@@ -429,6 +429,51 @@ fn the_first_enter_moves_the_hex_clear_of_the_menu_once_it_opens() {
     assert!(
         task_menu_rect(&ctx).contains(task),
         "the card covers where the task was"
+    );
+}
+
+#[test]
+fn enter_after_the_terminal_hides_moves_the_hex_clear_of_where_the_menu_opens() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    let menu_size = open_task_menu(&ctx, &mut app).size();
+    app.terminals
+        .show_test_shell(&ctx, "fixture-task-0", directory.path(), "exec sleep 60");
+    frame(&ctx, &mut app, Vec::new());
+    let title = text_position(&frame(&ctx, &mut app, Vec::new()), "Test shell");
+    let corner = terminal_panel_rect(&ctx).min;
+    drag(&ctx, &mut app, title, title - corner.to_vec2());
+    escape(&ctx, &mut app, Modifiers::SHIFT);
+    assert!(!app.terminals.shown() && app.map.selected.is_none());
+
+    let next_menu = Rect::from_min_size(Pos2::ZERO, menu_size);
+    let start = Pos2::new(900.0, 300.0);
+    drag(&ctx, &mut app, start, start - vec2(420.0, 205.0));
+    press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
+    let cursor = outline(&frame(&ctx, &mut app, Vec::new()), CURSOR).expect("the cursor");
+    assert!(
+        next_menu.contains(cursor.center()),
+        "the menu will open over the cursor {cursor:?}"
+    );
+
+    let output = frame(&ctx, &mut app, vec![key_down(Key::Enter, Modifiers::NONE)]);
+    assert!(app.map.selected.is_some(), "Enter opens the hex");
+    assert!(
+        task_menu_rect(&ctx).min.distance(next_menu.min) < 1.0,
+        "the menu opens where the terminal was: {:?}",
+        task_menu_rect(&ctx)
+    );
+    selection_clear_of_the_menu(&ctx, &output);
+    let (center, _) = app.map.viewpoint();
+    for _ in 0..3 {
+        selection_clear_of_the_menu(&ctx, &frame(&ctx, &mut app, Vec::new()));
+    }
+    let (after, _) = app.map.viewpoint();
+    assert!(
+        (after - center).length() < 1e-3,
+        "the camera moved after the menu opened: {center:?} to {after:?}"
     );
 }
 
