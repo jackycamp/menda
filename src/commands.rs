@@ -307,6 +307,9 @@ enum SessionCommand {
         /// Bind the provider session using the hook payload on stdin.
         #[arg(long, conflicts_with = "payload")]
         bind_session: bool,
+        /// Report working instead if the Claude Stop payload on stdin lists a running background task.
+        #[arg(long, conflicts_with_all = ["bind_session", "payload"])]
+        unless_background: bool,
         /// Optional completion event appended by Codex.
         payload: Option<String>,
     },
@@ -316,24 +319,24 @@ fn send_session_event(
     SessionCommand::Event {
         state,
         bind_session,
+        unless_background,
         payload,
     }: SessionCommand,
 ) -> Result<()> {
     let observed_at = crate::core::exec::attention_time();
     let mut state = Some(state);
     let mut provider_session_id = None;
-    if bind_session {
-        state = None;
-        let mut bytes = Vec::new();
-        std::io::stdin()
-            .lock()
-            .take(MAX_HOOK_PAYLOAD + 1)
-            .read_to_end(&mut bytes)?;
+    if unless_background {
         ensure!(
-            bytes.len() as u64 <= MAX_HOOK_PAYLOAD,
-            "hook payload is too large"
+            state == Some(Attention::Idle),
+            "--unless-background needs the idle state"
         );
-        let payload: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if background_task_running(&hook_payload()?) {
+            state = Some(Attention::Working);
+        }
+    } else if bind_session {
+        state = None;
+        let payload = hook_payload()?;
         provider_session_id = Some(
             payload["session_id"]
                 .as_str()
@@ -369,11 +372,60 @@ fn send_session_event(
     client::send_from_session(Path::new(&socket), operation)
 }
 
+fn hook_payload() -> Result<serde_json::Value> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_HOOK_PAYLOAD + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_HOOK_PAYLOAD,
+        "hook payload is too large"
+    );
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+// Claude Code fires Stop when the main turn ends, even while background
+// subagents or shells still run. Versions before background_tasks omit it.
+fn background_task_running(payload: &serde_json::Value) -> bool {
+    payload["background_tasks"]
+        .as_array()
+        .is_some_and(|tasks| tasks.iter().any(|task| task["status"] == "running"))
+}
+
 fn parse_attention(value: &str) -> Result<Attention, String> {
     match value {
         "working" => Ok(Attention::Working),
         "waiting" => Ok(Attention::Waiting),
         "idle" => Ok(Attention::Idle),
         _ => Err("expected working, waiting, or idle".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::background_task_running;
+
+    #[test]
+    fn only_a_running_background_task_keeps_the_session_working() {
+        for (payload, running) in [
+            (json!({}), false),
+            (json!({"background_tasks": []}), false),
+            (
+                json!({"background_tasks": [{"type": "shell", "status": "completed"}]}),
+                false,
+            ),
+            (
+                json!({"background_tasks": [
+                    {"type": "shell", "status": "completed"},
+                    {"type": "subagent", "status": "running"}
+                ]}),
+                true,
+            ),
+        ] {
+            assert_eq!(background_task_running(&payload), running, "{payload}");
+        }
     }
 }
