@@ -1,8 +1,6 @@
 use std::time::{Duration, Instant};
 
-use eframe::egui::{
-    Context as UiContext, FullOutput, Key, Modifiers, Pos2, RawInput, Rect, Vec2, pos2, vec2,
-};
+use eframe::egui::{Context as UiContext, Key, Modifiers, Pos2, RawInput, Rect, Vec2, pos2, vec2};
 
 use super::support::{
     SCREEN, WINDOW, drag, find_text, fixture_daemon, fixture_repository, frame, new_app, press,
@@ -129,11 +127,6 @@ const VALID: MapView = MapView {
     cursor: (8, 0),
     cursor_shown: true,
 };
-
-fn native_frame(ctx: &UiContext, native: &mut NativeApp<'_>, mut input: RawInput) -> FullOutput {
-    eframe::App::raw_input_hook(native, ctx, &mut input);
-    ctx.run(input, |ctx| native.app.draw(ctx))
-}
 
 #[test]
 fn quit_saves_the_zoom_position_and_cursor_and_the_next_start_restores_them() {
@@ -293,11 +286,9 @@ fn quit_saves_the_window_with_the_view_and_the_next_start_opens_it() {
         daemon: &mut fixture.daemon,
         shut_down: &mut shut_down,
     };
-    native_frame(
-        &ctx,
-        &mut native,
-        shown_window(pos2(80.0, 40.0), vec2(800.0, 560.0)),
-    );
+    let mut input = shown_window(pos2(80.0, 40.0), vec2(800.0, 560.0));
+    eframe::App::raw_input_hook(&mut native, &ctx, &mut input);
+    let _ = ctx.run(input, |ctx| native.app.draw(ctx));
     eframe::App::on_exit(&mut native);
     shut_down.expect("quit stops the service cleanly");
 
