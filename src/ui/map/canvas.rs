@@ -272,10 +272,7 @@ impl Camera {
         } else {
             self.paint_far_grid(&painter, view.rect);
         }
-        // The closures below borrow `self`, so the atlas leaves `self` until the tasks are painted.
-        let mut marks = self.marks.take();
-        let mut mark_mesh = egui::Mesh::default();
-        let mut labels = Vec::new();
+        let mut overlays = Vec::new();
         let animation_area = view.rect.expand(self.scale);
         let tile_lift = |cell, activity: Option<&Activity>| {
             let period = match activity?.run {
@@ -364,38 +361,45 @@ impl Camera {
                 Stroke::new(if highlight.is_some() { 2.5 } else { 1.1 }, edge),
             );
             if let Some(task) = task {
-                let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
-                let has_mark = add_status_mark(
-                    &mut mark_mesh,
-                    &mut marks,
-                    ui.ctx(),
-                    center,
-                    self.scale,
-                    task.activity.kind,
-                );
-                if self.scale >= 42.0 {
-                    labels.push((center, &task.title, has_mark));
+                let mark = status_mark(self.scale, task.activity.kind);
+                if mark.is_some() || self.scale >= 42.0 {
+                    let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
+                    overlays.push((center, &task.title, mark));
                 }
             }
         }
-        self.marks = marks;
-        // A texture change ends a batch, so the marks share one mesh, and the titles
-        // go after it. A mark and a title stay inside the top face of their hex.
-        if !mark_mesh.is_empty() {
-            painter.add(mark_mesh);
-        }
-        for (center, title, has_mark) in labels {
-            let caption: String = title.chars().take(17).collect();
-            let text = painter.layout_no_wrap(
-                caption,
-                FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
-                Color32::PLACEHOLDER,
-            );
-            let origin = Align2::CENTER_CENTER.anchor_size(center, text.size()).min;
-            if has_mark {
-                painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
+        // A texture change ends a batch, so all marks share one mesh, and the titles go
+        // after it. Title ends and X tips can then cover a raised or adjacent front hex by a
+        // few points. One draw call for all marks is worth that.
+        if overlays.iter().any(|(_, _, mark)| mark.is_some()) {
+            let atlas = self
+                .marks
+                .get_or_insert_with(|| MarkAtlas::load(ui.ctx(), MARK_TEXELS));
+            let mut mesh = egui::Mesh::with_texture(atlas.texture_id());
+            let longer = MARK_SHARE * ROOT_3 * self.scale;
+            let pixels_per_point = ui.ctx().pixels_per_point();
+            for &(center, _, mark) in &overlays {
+                if let Some((icon, color)) = mark {
+                    let (rect, uv) = atlas.quad(icon, center, longer, pixels_per_point);
+                    mesh.add_rect_with_uv(rect, uv, color);
+                }
             }
-            painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
+            painter.add(mesh);
+        }
+        if self.scale >= 42.0 {
+            for (center, title, mark) in overlays {
+                let caption: String = title.chars().take(17).collect();
+                let text = painter.layout_no_wrap(
+                    caption,
+                    FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
+                    Color32::PLACEHOLDER,
+                );
+                let origin = Align2::CENTER_CENTER.anchor_size(center, text.size()).min;
+                if mark.is_some() {
+                    painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
+                }
+                painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
+            }
         }
         if animating {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -617,33 +621,16 @@ fn tile_color(activity: Option<&Activity>, territory: Color32) -> Color32 {
     }
 }
 
-// Returns true when a symbol occupies the center behind the task title.
-fn add_status_mark(
-    mesh: &mut egui::Mesh,
-    marks: &mut Option<MarkAtlas>,
-    ctx: &egui::Context,
-    center: Pos2,
-    scale: f32,
-    kind: Status,
-) -> bool {
+fn status_mark(scale: f32, kind: Status) -> Option<(Icon, Color32)> {
     if scale < 7.0 {
-        return false;
+        return None;
     }
-    let (icon, color) = match kind {
-        Status::Blocked => (Icon::Prohibit, RED_MARK),
-        Status::Failed => (Icon::X, RED_MARK),
-        Status::Waiting => (Icon::HandPalm, YELLOW_MARK),
-        _ => return false,
-    };
-    let marks = marks.get_or_insert_with(|| MarkAtlas::load(ctx, MARK_TEXELS));
-    let longer = MARK_SHARE * ROOT_3 * scale;
-    let face = marks.face_size(icon, longer);
-    // The mark lies on the top face, so it has the tilt of the face.
-    let rect = Rect::from_center_size(center, vec2(face.x, face.y * TILT));
-    let uv = marks.uv(icon, longer * ctx.pixels_per_point());
-    mesh.texture_id = marks.texture_id();
-    mesh.add_rect_with_uv(rect, uv, color);
-    true
+    match kind {
+        Status::Blocked => Some((Icon::Prohibit, RED_MARK)),
+        Status::Failed => Some((Icon::X, RED_MARK)),
+        Status::Waiting => Some((Icon::HandPalm, YELLOW_MARK)),
+        _ => None,
+    }
 }
 
 pub(super) fn status_color(kind: Status) -> Color32 {
@@ -1006,7 +993,7 @@ mod tests {
         let ctx = egui::Context::default();
         let camera = camera_over(VIEW);
         let center = camera.center_of(VIEW, (0, 0)) - vec2(0.0, LIFT * camera.scale);
-        let longer = MARK_SHARE * ROOT_3 * camera.scale;
+        let longer = 0.7 * ROOT_3 * camera.scale;
         // The last value is the width of the glyph ink divided by its height.
         for (status, expected) in [
             (Status::Blocked, Some((Icon::Prohibit, RED_MARK, 1.0))),
