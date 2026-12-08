@@ -1,12 +1,12 @@
-//! Placement rows, the saved map view and window (search itself lives in core/geom.rs).
+//! Placement rows, the saved map view, window and task menu (search itself lives in core/geom.rs).
 
 use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::core::geom::{
-    HexCell, MapView, Placement, Target, WindowState, in_bounds, next_project, next_task,
-    reserve_owner,
+    HexCell, MapView, Placement, Target, TaskMenuState, WindowState, in_bounds, next_project,
+    next_task, reserve_owner,
 };
 
 use super::Error;
@@ -100,6 +100,49 @@ pub(crate) fn save_window(tx: &Transaction<'_>, window: &WindowState) -> Result<
          ON CONFLICT(id) DO UPDATE SET width=excluded.width,height=excluded.height,x=excluded.x,y=excluded.y,
          maximized=excluded.maximized",
         params![width, height, x, y, maximized],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn task_menu(connection: &Connection) -> Result<Option<TaskMenuState>, Error> {
+    Ok(connection
+        .query_row(
+            "SELECT x,y,width,height,menu_width,menu_height,terminal_width,terminal_height
+             FROM task_menu_state WHERE id=1",
+            [],
+            |row| {
+                Ok(TaskMenuState {
+                    position: (row.get(0)?, row.get(1)?),
+                    size: (row.get(2)?, row.get(3)?),
+                    menu_size: row.get::<_, Option<f32>>(4)?.zip(row.get(5)?),
+                    terminal_size: row.get::<_, Option<f32>>(6)?.zip(row.get(7)?),
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub(crate) fn save_task_menu(tx: &Transaction<'_>, task_menu: &TaskMenuState) -> Result<(), Error> {
+    if !task_menu.is_valid() {
+        return Err(Error::Validation(
+            "The task menu needs sizes from 1 to 100000 points and a position within 100000 points of the origin.".into(),
+        ));
+    }
+    let TaskMenuState {
+        position: (x, y),
+        size: (width, height),
+        menu_size,
+        terminal_size,
+    } = *task_menu;
+    let (menu_width, menu_height) = menu_size.unzip();
+    let (terminal_width, terminal_height) = terminal_size.unzip();
+    tx.execute(
+        "INSERT INTO task_menu_state(id,x,y,width,height,menu_width,menu_height,terminal_width,terminal_height)
+         VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8)
+         ON CONFLICT(id) DO UPDATE SET x=excluded.x,y=excluded.y,width=excluded.width,height=excluded.height,
+         menu_width=excluded.menu_width,menu_height=excluded.menu_height,
+         terminal_width=excluded.terminal_width,terminal_height=excluded.terminal_height",
+        params![x, y, width, height, menu_width, menu_height, terminal_width, terminal_height],
     )?;
     Ok(())
 }

@@ -115,6 +115,7 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
          DROP TABLE task_outputs;
          DROP TABLE map_view;
          DROP TABLE window_state;
+         DROP TABLE task_menu_state;
          ALTER TABLE tasks RENAME TO todos;
          ALTER TABLE todos DROP COLUMN task_report;
          ALTER TABLE map_positions DROP COLUMN r;
@@ -664,7 +665,10 @@ fn schema_twenty_one_gets_an_empty_map_view_that_refuses_invalid_rows() {
     let task = created_task(&mut store, "create", draft(directory.path()));
     store
         .connection
-        .execute_batch("DROP TABLE map_view; DROP TABLE window_state; PRAGMA user_version=21;")
+        .execute_batch(
+            "DROP TABLE map_view; DROP TABLE window_state; DROP TABLE task_menu_state;
+             PRAGMA user_version=21;",
+        )
         .expect("schema twenty-one");
     drop(store);
 
@@ -682,7 +686,8 @@ fn schema_twenty_one_gets_an_empty_map_view_that_refuses_invalid_rows() {
             .expect("read the map view"),
         ResponseBody::MapView {
             view: None,
-            window: None
+            window: None,
+            task_menu: None,
         }
     );
     assert_eq!(
@@ -730,12 +735,15 @@ fn schema_twenty_two_gets_an_empty_window_state_that_refuses_invalid_rows() {
             Operation::SaveMapView {
                 view: Some(view),
                 window: None,
+                task_menu: None,
             },
         ))
         .expect("save the map view");
     store
         .connection
-        .execute_batch("DROP TABLE window_state; PRAGMA user_version=22;")
+        .execute_batch(
+            "DROP TABLE window_state; DROP TABLE task_menu_state; PRAGMA user_version=22;",
+        )
         .expect("schema twenty-two");
     drop(store);
 
@@ -756,7 +764,8 @@ fn schema_twenty_two_gets_an_empty_window_state_that_refuses_invalid_rows() {
         get(&mut store),
         ResponseBody::MapView {
             view: Some(view),
-            window: None
+            window: None,
+            task_menu: None,
         }
     );
     let insert = |store: &Store, values: &str| {
@@ -799,7 +808,82 @@ fn schema_twenty_two_gets_an_empty_window_state_that_refuses_invalid_rows() {
                 size: (1280.0, 825.0),
                 position: Some((-1440.0, 25.0)),
                 maximized: true,
-            })
+            }),
+            task_menu: None,
         }
     );
+}
+
+#[test]
+fn schema_twenty_three_gets_an_empty_task_menu_state_that_refuses_invalid_rows() {
+    let directory = tempfile::tempdir().expect("private app");
+    let path = directory.path().join("db");
+    let mut store = Store::open(&path).expect("create current schema");
+    let view = MapView {
+        center: (12.5, -3.25),
+        scale: 75.0,
+        cursor: (3, -2),
+        cursor_shown: true,
+    };
+    let window = WindowState {
+        size: (1280.0, 825.0),
+        position: Some((-1440.0, 25.0)),
+        maximized: false,
+    };
+    store
+        .handle(&request(
+            "save-view",
+            Operation::SaveMapView {
+                view: Some(view),
+                window: Some(window),
+                task_menu: None,
+            },
+        ))
+        .expect("save the map view and the window");
+    store
+        .connection
+        .execute_batch("DROP TABLE task_menu_state; PRAGMA user_version=23;")
+        .expect("schema twenty-three");
+    drop(store);
+
+    let mut store = Store::open(&path).expect("upgrade schema twenty-three");
+    assert_eq!(
+        store
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .expect("schema version"),
+        SCHEMA_VERSION
+    );
+    let get = |store: &mut Store| {
+        store
+            .handle(&request("get-view", Operation::GetMapView))
+            .expect("read the map view")
+    };
+    assert_eq!(
+        get(&mut store),
+        ResponseBody::MapView {
+            view: Some(view),
+            window: Some(window),
+            task_menu: None,
+        }
+    );
+    let insert = |store: &Store, values: &str| {
+        store.connection.execute(
+            &format!(
+                "INSERT INTO task_menu_state(id,x,y,width,height,menu_width,menu_height,terminal_width,terminal_height)
+                 VALUES({values})"
+            ),
+            [],
+        )
+    };
+    for values in [
+        "2,0,0,450,342,NULL,NULL,NULL,NULL",
+        "1,0,0,450,342,450,NULL,NULL,NULL",
+        "1,0,0,450,342,NULL,NULL,100001,342",
+    ] {
+        assert!(
+            insert(&store, values).is_err(),
+            "the database accepted ({values})"
+        );
+    }
 }

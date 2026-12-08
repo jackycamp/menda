@@ -148,6 +148,7 @@ fn saved_map_view(transaction: &Transaction<'_>) -> Result<ResponseBody, db::Err
     Ok(ResponseBody::MapView {
         view: layout::view(transaction)?,
         window: layout::window(transaction)?,
+        task_menu: layout::task_menu(transaction)?,
     })
 }
 
@@ -216,12 +217,19 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
             placements: layout::list(transaction)?,
         },
         Operation::GetMapView => saved_map_view(transaction)?,
-        Operation::SaveMapView { view, window } => {
+        Operation::SaveMapView {
+            view,
+            window,
+            task_menu,
+        } => {
             if let Some(view) = view {
                 layout::save_view(transaction, view)?;
             }
             if let Some(window) = window {
                 layout::save_window(transaction, window)?;
+            }
+            if let Some(task_menu) = task_menu {
+                layout::save_task_menu(transaction, task_menu)?;
             }
             saved_map_view(transaction)?
         }

@@ -1,11 +1,15 @@
 use eframe::egui::{Context as UiContext, Modifiers, Pos2, Rect, pos2, vec2};
 
 use super::support::{
-    OUTPUTS, PANEL_CORNER, card_fixture, click, click_on, click_tab, drag, drag_menu, drag_title,
-    escape, frame, frame_on, open_task_menu, show_shell, task_menu_rect, terminal_panel_rect,
-    text_position, typed_line, wait_for,
+    OUTPUTS, PANEL_CORNER, SCREEN, card_fixture, click, click_on, click_tab, drag, drag_menu,
+    drag_title, escape, frame, frame_on, near, open_task_menu, settle, show_shell, task_menu_rect,
+    terminal_panel_rect, text_position, typed_line, wait_for,
 };
-use crate::ui::{App, corner_aligned, install_icon_font};
+use crate::core::geom::TaskMenuState;
+use crate::ui::task_menu::task_menu_id;
+use crate::ui::{
+    App, corner_aligned, install_icon_font, next_panel_rect, restore_task_menu, task_menu_state,
+};
 
 fn fixture() -> (tempfile::TempDir, UiContext, App) {
     let directory = tempfile::tempdir().expect("private map data");
@@ -195,6 +199,16 @@ fn the_menu_and_the_terminal_share_one_position() {
     );
 
     let terminal = drag_title(&ctx, &mut app, vec2(300.0, 200.0));
+    assert_eq!(
+        task_menu_state(&ctx),
+        Some(TaskMenuState {
+            position: terminal.min.into(),
+            size: terminal.size().into(),
+            menu_size: Some(menu_size.into()),
+            terminal_size: Some(terminal.size().into()),
+        }),
+        "Quit would save the terminal place and the size of each panel"
+    );
     click(&ctx, &mut app, "Hide");
     let menu = task_menu_rect(&ctx);
     assert!(
@@ -309,5 +323,98 @@ fn a_panel_that_takes_the_place_of_another_stays_on_the_screen() {
         corner_aligned(from, vec2(1500.0, 900.0), screen),
         screen.min,
         "a panel larger than the screen"
+    );
+}
+
+#[test]
+fn a_restored_menu_opens_at_the_saved_place_and_the_terminal_takes_it_at_its_saved_size() {
+    let place = Rect::from_min_size(pos2(120.0, 90.0), vec2(500.0, 400.0));
+    let saved = TaskMenuState {
+        position: place.min.into(),
+        size: place.size().into(),
+        menu_size: Some(place.size().into()),
+        terminal_size: Some((640.0, 420.0)),
+    };
+    let (directory, ctx, mut app) = fixture();
+    restore_task_menu(&ctx, Some(saved));
+    frame(&ctx, &mut app, Vec::new());
+    assert_eq!(
+        next_panel_rect(&ctx, task_menu_id()),
+        Some(place),
+        "the map keys know the saved place before the menu opens"
+    );
+
+    app.map.select(&ctx, Some((0, 0)));
+    let menu = settle(&ctx, &mut app);
+    assert!(
+        near(menu, place),
+        "the menu opens at the saved place: {menu:?}"
+    );
+    assert_eq!(
+        task_menu_state(&ctx).and_then(|state| state.terminal_size),
+        Some((640.0, 420.0)),
+        "the terminal keeps its saved size until it shows"
+    );
+
+    show_shell(&ctx, &mut app, &directory, "echo READY; exec sleep 60");
+    let terminal = terminal_panel_rect(&ctx);
+    assert!(
+        near(terminal, Rect::from_min_size(place.min, vec2(640.0, 420.0))),
+        "the terminal opens at the left-top corner of the place at its saved size: {terminal:?}"
+    );
+}
+
+#[test]
+fn a_restored_panel_fits_a_smaller_window() {
+    let saved = TaskMenuState {
+        position: (1500.0, 900.0),
+        size: (1600.0, 1000.0),
+        menu_size: Some((20.0, 20.0)),
+        terminal_size: Some((1600.0, 1000.0)),
+    };
+    let (directory, ctx, mut app) = fixture();
+    restore_task_menu(&ctx, Some(saved));
+    app.map.select(&ctx, Some((0, 0)));
+    let menu = settle(&ctx, &mut app);
+    assert!(
+        (menu.size() - vec2(330.0, 94.0)).length() < 1.0 && SCREEN.contains_rect(menu),
+        "the menu opens at its minimum size inside the window: {menu:?}"
+    );
+
+    show_shell(&ctx, &mut app, &directory, "echo READY; exec sleep 60");
+    let terminal = terminal_panel_rect(&ctx);
+    assert!(
+        near(terminal, SCREEN),
+        "the terminal shrinks to the window: {terminal:?}"
+    );
+}
+
+#[test]
+fn the_saved_place_is_in_points_at_zoom_one() {
+    let (_directory, ctx, mut app) = fixture();
+    ctx.options_mut(|options| options.zoom_factor = 1.25);
+    app.map.select(&ctx, Some((0, 0)));
+    settle(&ctx, &mut app);
+    let menu = drag_menu(&ctx, &mut app, vec2(-500.0, -300.0));
+    let scaled = menu * 1.25;
+    let saved = task_menu_state(&ctx);
+    assert_eq!(
+        saved,
+        Some(TaskMenuState {
+            position: scaled.min.into(),
+            size: scaled.size().into(),
+            menu_size: Some(scaled.size().into()),
+            terminal_size: None,
+        })
+    );
+
+    let (_directory, ctx, mut app) = fixture();
+    ctx.options_mut(|options| options.zoom_factor = 1.25);
+    restore_task_menu(&ctx, saved);
+    app.map.select(&ctx, Some((0, 0)));
+    let restored = settle(&ctx, &mut app);
+    assert!(
+        near(restored, menu),
+        "the menu opens at the same place at the same zoom: {menu:?} to {restored:?}"
     );
 }

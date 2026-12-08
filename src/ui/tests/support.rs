@@ -233,6 +233,10 @@ pub(super) fn terminal_panel_rect(ctx: &UiContext) -> Rect {
 
 pub(super) const PANEL_CORNER: Pos2 = Pos2::new(1182.0, 792.0);
 
+pub(super) fn near(rect: Rect, expected: Rect) -> bool {
+    rect.min.distance(expected.min) < 1.0 && (rect.size() - expected.size()).length() < 1.0
+}
+
 /// Shows a test shell for the first card fixture task. The script must print READY.
 pub(super) fn show_shell(
     ctx: &UiContext,

@@ -27,7 +27,7 @@ use self::terminal::Sessions;
 use self::window::{WindowTracker, run_saved_window};
 use crate::app_data::AppData;
 use crate::config::Config;
-use crate::core::geom::{HexCell, MapView, WindowState, in_bounds};
+use crate::core::geom::{HexCell, SavedLayout, TaskMenuState, in_bounds};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 
@@ -38,15 +38,17 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
 
     let window = runtime()
         .and_then(|rt| rt.block_on(load_map(&app_data)))
-        .and_then(|(map, saved_window)| {
+        .and_then(|(map, layout)| {
             let key_sequence_timeout = Config::load_or_create(&app_data.root)?.key_sequence_timeout;
             run_saved_window(
-                saved_window,
+                layout.window,
                 Box::new(|cc| {
+                    restore_task_menu(&cc.egui_ctx, layout.task_menu);
                     let saved = SavedMap::new(app_data, &cc.egui_ctx)?;
                     Ok(Box::new(NativeApp {
                         app: App::new(map, saved, key_sequence_timeout),
-                        window: WindowTracker::new(saved_window),
+                        window: WindowTracker::new(layout.window),
+                        ctx: cc.egui_ctx.clone(),
                         daemon: &mut daemon,
                         shut_down: &mut shut_down,
                     }))
@@ -84,37 +86,51 @@ async fn load(app_data: &AppData) -> Result<World> {
     Ok(World::saved(projects, todos, &placements))
 }
 
-async fn load_map(app_data: &AppData) -> Result<(Map, Option<WindowState>)> {
+async fn load_map(app_data: &AppData) -> Result<(Map, SavedLayout)> {
     let mut map = Map::from_world(load(app_data).await?);
-    let window = match load_view(app_data).await {
-        Ok((view, window)) => {
-            if let Some(view) = view {
-                map.restore_view(view);
-            }
-            window
-        }
-        Err(error) => {
-            eprintln!("menda: could not read the saved map view and window: {error:#}");
-            None
-        }
-    };
-    Ok((map, window))
+    let layout = load_view(app_data).await.unwrap_or_else(|error| {
+        eprintln!("menda: could not read the saved map view, window and task menu: {error:#}");
+        SavedLayout::default()
+    });
+    if let Some(view) = layout.view {
+        map.restore_view(view);
+    }
+    Ok((map, layout))
 }
 
-async fn load_view(app_data: &AppData) -> Result<(Option<MapView>, Option<WindowState>)> {
-    let ResponseBody::MapView { view, window } =
-        client::request(app_data, Operation::GetMapView).await?
+async fn load_view(app_data: &AppData) -> Result<SavedLayout> {
+    let ResponseBody::MapView {
+        view,
+        window,
+        task_menu,
+    } = client::request(app_data, Operation::GetMapView).await?
     else {
         bail!("expected the saved map view");
     };
-    Ok((view, window))
+    Ok(SavedLayout {
+        view,
+        window,
+        task_menu,
+    })
 }
 
 // A stuck service must not hold up Quit.
 const VIEW_SAVE_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn save_view(app_data: &AppData, view: Option<MapView>, window: Option<WindowState>) -> Result<()> {
-    let request = client::request(app_data, Operation::SaveMapView { view, window });
+fn save_view(app_data: &AppData, layout: SavedLayout) -> Result<()> {
+    let SavedLayout {
+        view,
+        window,
+        task_menu,
+    } = layout;
+    let request = client::request(
+        app_data,
+        Operation::SaveMapView {
+            view,
+            window,
+            task_menu,
+        },
+    );
     // The timer needs the runtime, so the timeout starts inside `block_on`.
     let reply = runtime()?
         .block_on(async { tokio::time::timeout(VIEW_SAVE_TIMEOUT, request).await })
@@ -435,6 +451,7 @@ fn draw_map_and_minimap(
 struct NativeApp<'a> {
     app: App,
     window: WindowTracker,
+    ctx: UiContext,
     daemon: &'a mut Option<Mendaemon>,
     shut_down: &'a mut Result<()>,
 }
@@ -451,13 +468,16 @@ impl eframe::App for NativeApp<'_> {
     }
 
     fn on_exit(&mut self) {
-        let view = self.app.map.current_view();
-        let window = self.window.window();
+        let layout = SavedLayout {
+            view: self.app.map.current_view(),
+            window: self.window.window(),
+            task_menu: task_menu_state(&self.ctx),
+        };
         if self.daemon.is_some()
-            && (view.is_some() || window.is_some())
-            && let Err(error) = save_view(&self.app.saved.app_data, view, window)
+            && layout != SavedLayout::default()
+            && let Err(error) = save_view(&self.app.saved.app_data, layout)
         {
-            eprintln!("menda: could not save the map view and window: {error:#}");
+            eprintln!("menda: could not save the map view, window and task menu: {error:#}");
         }
         // On macOS, Quit runs this callback and does not return from the event loop.
         // Queued session events still need an active record after the PTY closes.
@@ -557,6 +577,64 @@ fn last_panel_id() -> egui::Id {
     egui::Id::new("last-shown-panel")
 }
 
+fn saved_task_menu_id() -> egui::Id {
+    egui::Id::new("saved-task-menu")
+}
+
+fn restore_task_menu(ctx: &UiContext, saved: Option<TaskMenuState>) {
+    if let Some(saved) = saved.filter(TaskMenuState::is_valid) {
+        ctx.data_mut(|data| data.insert_temp(saved_task_menu_id(), saved));
+    }
+}
+
+fn saved_task_menu(ctx: &UiContext) -> Option<TaskMenuState> {
+    ctx.data(|data| data.get_temp(saved_task_menu_id()))
+}
+
+fn saved_size_at_zoom_one(saved: &TaskMenuState, id: egui::Id) -> Option<(f32, f32)> {
+    if id == task_menu::task_menu_id() {
+        saved.menu_size
+    } else if id == terminal::panel_id() {
+        saved.terminal_size
+    } else {
+        None
+    }
+}
+
+fn saved_size(ctx: &UiContext, id: egui::Id) -> Option<Vec2> {
+    let size = saved_size_at_zoom_one(&saved_task_menu(ctx)?, id)?;
+    Some(Vec2::from(size) / ctx.zoom_factor())
+}
+
+fn saved_place(ctx: &UiContext) -> Option<Rect> {
+    let saved = saved_task_menu(ctx)?;
+    let place = Rect::from_min_size(saved.position.into(), saved.size.into());
+    Some(place / ctx.zoom_factor())
+}
+
+fn task_menu_state(ctx: &UiContext) -> Option<TaskMenuState> {
+    let zoom = ctx.zoom_factor();
+    let rect_at_zoom_one = |id| {
+        ctx.memory(|memory| memory.area_rect(id))
+            .map(|area| area * zoom)
+    };
+    let last = ctx.data(|data| data.get_temp::<egui::Id>(last_panel_id()))?;
+    let place = rect_at_zoom_one(last)?;
+    let saved = saved_task_menu(ctx);
+    let size = |id| {
+        rect_at_zoom_one(id)
+            .map(|area| area.size().into())
+            .or_else(|| saved_size_at_zoom_one(saved.as_ref()?, id))
+    };
+    let state = TaskMenuState {
+        position: place.min.into(),
+        size: place.size().into(),
+        menu_size: size(task_menu::task_menu_id()),
+        terminal_size: size(terminal::panel_id()),
+    };
+    state.is_valid().then_some(state)
+}
+
 /// Returns the left-top position for a panel of `size` that takes the place of `from`.
 ///
 /// On each axis, the panel keeps the edge of `from` that is nearer to the screen edge,
@@ -579,10 +657,11 @@ fn corner_aligned(from: Rect, size: Vec2, screen: Rect) -> Pos2 {
 
 /// Returns the rect of the other panel when it showed after the panel `id`.
 fn replaced_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
-    let last = ctx
-        .data(|data| data.get_temp::<egui::Id>(last_panel_id()))
-        .filter(|last| *last != id)?;
-    ctx.memory(|memory| memory.area_rect(last))
+    match ctx.data(|data| data.get_temp::<egui::Id>(last_panel_id())) {
+        Some(last) if last != id => ctx.memory(|memory| memory.area_rect(last)),
+        Some(_) => None,
+        None => saved_place(ctx),
+    }
 }
 
 /// Returns the rect of the panel `id` when it takes the place of the other panel.
@@ -598,10 +677,12 @@ fn takeover_rect(ctx: &UiContext, id: egui::Id, unshown_size: Vec2) -> Option<Re
     ))
 }
 
-/// Returns the rect where the panel `id` shows next, if it showed before.
 fn next_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
-    let own = ctx.memory(|memory| memory.area_rect(id))?;
-    Some(takeover_rect(ctx, id, own.size()).unwrap_or(own))
+    let own = ctx.memory(|memory| memory.area_rect(id));
+    let size = own
+        .map(|rect| rect.size())
+        .or_else(|| Some(saved_size(ctx, id)?.min(ctx.screen_rect().size())))?;
+    takeover_rect(ctx, id, size).or(own)
 }
 
 /// Shows the panel, at the place of the other panel when that panel showed last.
@@ -613,9 +694,12 @@ fn show_panel_window(ctx: &UiContext, panel: PanelWindow, contents: impl FnOnce(
     let max = (screen.size() - chrome)
         .max(Vec2::ZERO)
         .min(vec2(panel.max_width, f32::INFINITY));
-    let size = panel
-        .default_size
-        .min(screen.size() - chrome - Vec2::splat(2.0 * PANEL_GAP));
+    let size = match saved_size(ctx, panel.id) {
+        Some(saved) => (saved - chrome).max(panel.min_size).min(max),
+        None => panel
+            .default_size
+            .min(screen.size() - chrome - Vec2::splat(2.0 * PANEL_GAP)),
+    };
     let mut window = egui::Window::new(panel.title)
         .id(panel.id)
         .title_bar(false)
