@@ -5,7 +5,7 @@ use eframe::egui::{
 
 use super::support::{
     SCREEN, card_fixture, click, click_at, drag, drag_title, escape, find_text, find_text_in,
-    frame, key_down, map_fixture, open_task_menu, press, show_shell, task_menu_rect,
+    frame, key_down, map_fixture, near, open_task_menu, press, show_shell, task_menu_rect,
     terminal_panel_rect, text_position,
 };
 use crate::core::geom::TaskMenuState;
@@ -453,7 +453,7 @@ fn the_first_enter_after_a_restart_moves_the_hex_clear_of_the_restored_menu() {
     assert_eq!(app.map.selected, Some((0, 0)), "Enter opens the hex");
     let menu = task_menu_rect(&ctx);
     assert!(
-        menu.min.distance(place.min) < 1.0 && (menu.size() - place.size()).length() < 1.0,
+        near(menu, place),
         "the menu opens at the saved place: {menu:?}"
     );
     selection_clear_of_the_menu(&ctx, &output);

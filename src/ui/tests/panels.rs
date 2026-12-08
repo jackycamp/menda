@@ -2,7 +2,7 @@ use eframe::egui::{Context as UiContext, Modifiers, Pos2, Rect, pos2, vec2};
 
 use super::support::{
     OUTPUTS, PANEL_CORNER, SCREEN, card_fixture, click, click_on, click_tab, drag, drag_menu,
-    drag_title, escape, frame, frame_on, open_task_menu, settle, show_shell, task_menu_rect,
+    drag_title, escape, frame, frame_on, near, open_task_menu, settle, show_shell, task_menu_rect,
     terminal_panel_rect, text_position, typed_line, wait_for,
 };
 use crate::core::geom::TaskMenuState;
@@ -314,10 +314,6 @@ fn a_panel_that_takes_the_place_of_another_stays_on_the_screen() {
         screen.min,
         "a panel larger than the screen"
     );
-}
-
-fn near(rect: Rect, expected: Rect) -> bool {
-    rect.min.distance(expected.min) < 1.0 && (rect.size() - expected.size()).length() < 1.0
 }
 
 #[test]

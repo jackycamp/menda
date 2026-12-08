@@ -28,7 +28,7 @@ use self::terminal::Sessions;
 use self::window::{WindowTracker, run_saved_window};
 use crate::app_data::AppData;
 use crate::config::Config;
-use crate::core::geom::{HexCell, MapView, TaskMenuState, WindowState, in_bounds};
+use crate::core::geom::{HexCell, SavedLayout, TaskMenuState, in_bounds};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 
@@ -39,16 +39,16 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
 
     let window = runtime()
         .and_then(|rt| rt.block_on(load_map(&app_data)))
-        .and_then(|(map, saved_window, saved_task_menu)| {
+        .and_then(|(map, layout)| {
             let key_sequence_timeout = Config::load_or_create(&app_data.root)?.key_sequence_timeout;
             run_saved_window(
-                saved_window,
+                layout.window,
                 Box::new(|cc| {
-                    restore_task_menu(&cc.egui_ctx, saved_task_menu);
+                    restore_task_menu(&cc.egui_ctx, layout.task_menu);
                     let saved = SavedMap::new(app_data, &cc.egui_ctx)?;
                     Ok(Box::new(NativeApp {
                         app: App::new(map, saved, key_sequence_timeout),
-                        window: WindowTracker::new(saved_window),
+                        window: WindowTracker::new(layout.window),
                         ctx: cc.egui_ctx.clone(),
                         daemon: &mut daemon,
                         shut_down: &mut shut_down,
@@ -87,26 +87,19 @@ async fn load(app_data: &AppData) -> Result<World> {
     Ok(World::saved(projects, todos, &placements))
 }
 
-async fn load_map(app_data: &AppData) -> Result<(Map, Option<WindowState>, Option<TaskMenuState>)> {
+async fn load_map(app_data: &AppData) -> Result<(Map, SavedLayout)> {
     let mut map = Map::from_world(load(app_data).await?);
-    let (window, task_menu) = match load_view(app_data).await {
-        Ok((view, window, task_menu)) => {
-            if let Some(view) = view {
-                map.restore_view(view);
-            }
-            (window, task_menu)
-        }
-        Err(error) => {
-            eprintln!("menda: could not read the saved map view, window and task menu: {error:#}");
-            (None, None)
-        }
-    };
-    Ok((map, window, task_menu))
+    let layout = load_view(app_data).await.unwrap_or_else(|error| {
+        eprintln!("menda: could not read the saved map view, window and task menu: {error:#}");
+        SavedLayout::default()
+    });
+    if let Some(view) = layout.view {
+        map.restore_view(view);
+    }
+    Ok((map, layout))
 }
 
-async fn load_view(
-    app_data: &AppData,
-) -> Result<(Option<MapView>, Option<WindowState>, Option<TaskMenuState>)> {
+async fn load_view(app_data: &AppData) -> Result<SavedLayout> {
     let ResponseBody::MapView {
         view,
         window,
@@ -115,18 +108,22 @@ async fn load_view(
     else {
         bail!("expected the saved map view");
     };
-    Ok((view, window, task_menu))
+    Ok(SavedLayout {
+        view,
+        window,
+        task_menu,
+    })
 }
 
 // A stuck service must not hold up Quit.
 const VIEW_SAVE_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn save_view(
-    app_data: &AppData,
-    view: Option<MapView>,
-    window: Option<WindowState>,
-    task_menu: Option<TaskMenuState>,
-) -> Result<()> {
+fn save_view(app_data: &AppData, layout: SavedLayout) -> Result<()> {
+    let SavedLayout {
+        view,
+        window,
+        task_menu,
+    } = layout;
     let request = client::request(
         app_data,
         Operation::SaveMapView {
@@ -472,12 +469,14 @@ impl eframe::App for NativeApp<'_> {
     }
 
     fn on_exit(&mut self) {
-        let view = self.app.map.current_view();
-        let window = self.window.window();
-        let task_menu = task_menu_state(&self.ctx);
+        let layout = SavedLayout {
+            view: self.app.map.current_view(),
+            window: self.window.window(),
+            task_menu: task_menu_state(&self.ctx),
+        };
         if self.daemon.is_some()
-            && (view.is_some() || window.is_some() || task_menu.is_some())
-            && let Err(error) = save_view(&self.app.saved.app_data, view, window, task_menu)
+            && layout != SavedLayout::default()
+            && let Err(error) = save_view(&self.app.saved.app_data, layout)
         {
             eprintln!("menda: could not save the map view, window and task menu: {error:#}");
         }
@@ -583,7 +582,7 @@ fn saved_task_menu_id() -> egui::Id {
     egui::Id::new("saved-task-menu")
 }
 
-/// Keeps a valid saved place and panel sizes for the panels of this run.
+/// Must run before any panel shows, because the saved place applies only until then.
 fn restore_task_menu(ctx: &UiContext, saved: Option<TaskMenuState>) {
     if let Some(saved) = saved.filter(TaskMenuState::is_valid) {
         ctx.data_mut(|data| data.insert_temp(saved_task_menu_id(), saved));
@@ -594,7 +593,7 @@ fn saved_task_menu(ctx: &UiContext) -> Option<TaskMenuState> {
     ctx.data(|data| data.get_temp(saved_task_menu_id()))
 }
 
-fn saved_panel_size(saved: &TaskMenuState, id: egui::Id) -> Option<(f32, f32)> {
+fn saved_size_at_zoom_one(saved: &TaskMenuState, id: egui::Id) -> Option<(f32, f32)> {
     if id == task_menu::task_menu_id() {
         saved.menu_size
     } else if id == terminal::panel_id() {
@@ -606,7 +605,7 @@ fn saved_panel_size(saved: &TaskMenuState, id: egui::Id) -> Option<(f32, f32)> {
 
 /// Returns the saved size of the panel `id` with its frame, in points at the current zoom.
 fn saved_size(ctx: &UiContext, id: egui::Id) -> Option<Vec2> {
-    let size = saved_panel_size(&saved_task_menu(ctx)?, id)?;
+    let size = saved_size_at_zoom_one(&saved_task_menu(ctx)?, id)?;
     Some(Vec2::from(size) / ctx.zoom_factor())
 }
 
@@ -618,20 +617,21 @@ fn saved_place(ctx: &UiContext) -> Option<Rect> {
 
 /// Returns the place of the panel that showed last and the size of each panel, in points at
 /// zoom 1. A panel that did not show in this run keeps its saved size.
-/// Returns `None` before any panel shows.
+/// Returns `None` before any panel shows, and when a value is outside the bounds that the
+/// service accepts, because the service would then refuse the whole save.
 fn task_menu_state(ctx: &UiContext) -> Option<TaskMenuState> {
     let zoom = ctx.zoom_factor();
-    let rect = |id| {
+    let rect_at_zoom_one = |id| {
         ctx.memory(|memory| memory.area_rect(id))
-            .map(|rect| rect * zoom)
+            .map(|area| area * zoom)
     };
     let last = ctx.data(|data| data.get_temp::<egui::Id>(last_panel_id()))?;
-    let place = rect(last)?;
+    let place = rect_at_zoom_one(last)?;
     let saved = saved_task_menu(ctx);
     let size = |id| {
-        rect(id)
-            .map(|rect| rect.size().into())
-            .or_else(|| saved.and_then(|saved| saved_panel_size(&saved, id)))
+        rect_at_zoom_one(id)
+            .map(|area| area.size().into())
+            .or_else(|| saved_size_at_zoom_one(saved.as_ref()?, id))
     };
     let state = TaskMenuState {
         position: place.min.into(),

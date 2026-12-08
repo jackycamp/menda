@@ -90,15 +90,16 @@ impl MapView {
     }
 }
 
-const MAX_WINDOW_EXTENT: f32 = 100_000.0;
+// The CHECKs in migrations 023 and 024 use the same bound.
+const MAX_SAVED_EXTENT: f32 = 100_000.0;
 
 fn valid_extent((width, height): (f32, f32)) -> bool {
-    let extent = 1.0..=MAX_WINDOW_EXTENT;
+    let extent = 1.0..=MAX_SAVED_EXTENT;
     extent.contains(&width) && extent.contains(&height)
 }
 
 fn valid_position((x, y): (f32, f32)) -> bool {
-    let bound = -MAX_WINDOW_EXTENT..=MAX_WINDOW_EXTENT;
+    let bound = -MAX_SAVED_EXTENT..=MAX_SAVED_EXTENT;
     bound.contains(&x) && bound.contains(&y)
 }
 
@@ -136,6 +137,14 @@ impl TaskMenuState {
             && self.menu_size.is_none_or(valid_extent)
             && self.terminal_size.is_none_or(valid_extent)
     }
+}
+
+// Not a wire type: `SaveMapView` and the `MapView` reply carry these fields one by one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SavedLayout {
+    pub(crate) view: Option<MapView>,
+    pub(crate) window: Option<WindowState>,
+    pub(crate) task_menu: Option<TaskMenuState>,
 }
 
 const PROJECT_SPACING: i32 = 8;

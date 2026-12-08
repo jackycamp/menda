@@ -1,5 +1,5 @@
 use super::store::{Store, counts, draft, request};
-use crate::core::geom::{MapView, Target, TaskMenuState, WindowState};
+use crate::core::geom::{MapView, SavedLayout, Target, TaskMenuState, WindowState};
 use crate::db::layout;
 use crate::db::project::projects;
 use crate::db::task::todos;
@@ -178,9 +178,7 @@ fn registration_uses_the_requested_hex_and_rejects_occupied_hexes_atomically() {
     assert!(saved.iter().any(|placement| placement.hex == Some((2, 0))));
 }
 
-type Saved = (Option<MapView>, Option<WindowState>, Option<TaskMenuState>);
-
-fn get_saved(store: &mut Store) -> Saved {
+fn get_saved(store: &mut Store) -> SavedLayout {
     let ResponseBody::MapView {
         view,
         window,
@@ -191,11 +189,15 @@ fn get_saved(store: &mut Store) -> Saved {
     else {
         panic!("expected the map view");
     };
-    (view, window, task_menu)
+    SavedLayout {
+        view,
+        window,
+        task_menu,
+    }
 }
 
 fn get_view(store: &mut Store) -> Option<MapView> {
-    get_saved(store).0
+    get_saved(store).view
 }
 
 fn save(
@@ -349,7 +351,7 @@ fn a_save_writes_the_view_or_window_that_it_carries_and_keeps_the_other() {
     let temp = tempfile::tempdir().expect("private app");
     let path = temp.path().join("db");
     let mut store = Store::open(&path).expect("store");
-    assert_eq!(get_saved(&mut store), (None, None, None));
+    assert_eq!(get_saved(&mut store), SavedLayout::default());
     let window = WindowState {
         size: (1000.0, 700.5),
         position: Some((-1440.0, 25.0)),
@@ -371,7 +373,14 @@ fn a_save_writes_the_view_or_window_that_it_carries_and_keeps_the_other() {
             task_menu: None,
         }
     );
-    assert_eq!(get_saved(&mut store), (Some(VIEW), Some(window), None));
+    assert_eq!(
+        get_saved(&mut store),
+        SavedLayout {
+            view: Some(VIEW),
+            window: Some(window),
+            task_menu: None
+        }
+    );
     let zoomed_out = MapView {
         scale: 30.0,
         ..VIEW
@@ -401,7 +410,11 @@ fn a_save_writes_the_view_or_window_that_it_carries_and_keeps_the_other() {
     let mut store = Store::open(&path).expect("reopen");
     assert_eq!(
         get_saved(&mut store),
-        (Some(zoomed_out), Some(unplaced), None)
+        SavedLayout {
+            view: Some(zoomed_out),
+            window: Some(unplaced),
+            task_menu: None
+        }
     );
 }
 
@@ -470,7 +483,14 @@ fn an_invalid_window_is_refused_and_neither_the_view_nor_the_window_changes() {
             "validation"
         );
     }
-    assert_eq!(get_saved(&mut store), (Some(VIEW), Some(window), None));
+    assert_eq!(
+        get_saved(&mut store),
+        SavedLayout {
+            view: Some(VIEW),
+            window: Some(window),
+            task_menu: None
+        }
+    );
 }
 
 const TASK_MENU: TaskMenuState = TaskMenuState {
@@ -508,7 +528,11 @@ fn a_save_writes_the_task_menu_that_it_carries_and_keeps_the_view_and_window() {
     save_view(&mut store, "view-only", zoomed_out).expect("save only the view");
     assert_eq!(
         get_saved(&mut store),
-        (Some(zoomed_out), Some(window), Some(TASK_MENU))
+        SavedLayout {
+            view: Some(zoomed_out),
+            window: Some(window),
+            task_menu: Some(TASK_MENU)
+        }
     );
 
     let menu_only = TaskMenuState {
@@ -530,7 +554,11 @@ fn a_save_writes_the_task_menu_that_it_carries_and_keeps_the_view_and_window() {
     let mut store = Store::open(&path).expect("reopen");
     assert_eq!(
         get_saved(&mut store),
-        (Some(zoomed_out), Some(window), Some(menu_only))
+        SavedLayout {
+            view: Some(zoomed_out),
+            window: Some(window),
+            task_menu: Some(menu_only)
+        }
     );
 }
 
@@ -602,5 +630,12 @@ fn an_invalid_task_menu_is_refused_and_nothing_changes() {
             "validation"
         );
     }
-    assert_eq!(get_saved(&mut store), (Some(VIEW), None, Some(TASK_MENU)));
+    assert_eq!(
+        get_saved(&mut store),
+        SavedLayout {
+            view: Some(VIEW),
+            window: None,
+            task_menu: Some(TASK_MENU)
+        }
+    );
 }
