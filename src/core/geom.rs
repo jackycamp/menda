@@ -117,8 +117,6 @@ impl WindowState {
     }
 }
 
-// Logical points at egui zoom 1, with the panel frame. `position` and `size` are the rect of
-// the panel that showed last.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TaskMenuState {

@@ -632,7 +632,6 @@ fn task_menu_state(ctx: &UiContext) -> Option<TaskMenuState> {
         menu_size: size(task_menu::task_menu_id()),
         terminal_size: size(terminal::panel_id()),
     };
-    // The service refuses the whole save when one value is out of bounds.
     state.is_valid().then_some(state)
 }
 
