@@ -11,10 +11,9 @@ use crate::core::geom::{MapView, SavedLayout, TaskMenuState, WindowState};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::{Map, SceneTerritory};
+use crate::ui::panel::restore_task_menu;
 use crate::ui::window::WindowTracker;
-use crate::ui::{
-    App, NativeApp, SavedMap, VIEW_SAVE_TIMEOUT, load_map, restore_task_menu, runtime, save_view,
-};
+use crate::ui::{App, NativeApp, SavedMap, VIEW_SAVE_TIMEOUT, load_map, runtime, save_view};
 
 struct Fixture {
     _directory: tempfile::TempDir,

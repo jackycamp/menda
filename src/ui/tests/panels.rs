@@ -6,10 +6,9 @@ use super::support::{
     terminal_panel_rect, text_position, typed_line, wait_for,
 };
 use crate::core::geom::TaskMenuState;
+use crate::ui::panel::{self, corner_aligned, restore_task_menu, task_menu_state};
 use crate::ui::task_menu::task_menu_id;
-use crate::ui::{
-    App, corner_aligned, install_icon_font, next_panel_rect, restore_task_menu, task_menu_state,
-};
+use crate::ui::{App, install_icon_font};
 
 fn fixture() -> (tempfile::TempDir, UiContext, App) {
     let directory = tempfile::tempdir().expect("private map data");
@@ -339,7 +338,7 @@ fn a_restored_menu_opens_at_the_saved_place_and_the_terminal_takes_it_at_its_sav
     restore_task_menu(&ctx, Some(saved));
     frame(&ctx, &mut app, Vec::new());
     assert_eq!(
-        next_panel_rect(&ctx, task_menu_id()),
+        panel::next_rect(&ctx, task_menu_id()),
         Some(place),
         "the map keys know the saved place before the menu opens"
     );
