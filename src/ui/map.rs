@@ -4,6 +4,7 @@ mod canvas;
 mod cursor;
 pub(super) mod forms;
 mod keys;
+mod marks;
 mod scene;
 
 use std::fmt;
