@@ -23,7 +23,6 @@ fn panel_frame() -> Frame {
         })
 }
 
-/// The sizes exclude the panel frame.
 pub(super) struct PanelWindow {
     pub(super) id: egui::Id,
     pub(super) title: &'static str,
@@ -94,10 +93,6 @@ pub(super) fn task_menu_state(ctx: &UiContext) -> Option<TaskMenuState> {
     state.is_valid().then_some(state)
 }
 
-/// Returns the left-top position for a panel of `size` that takes the place of `from`.
-///
-/// On each axis, the panel keeps the edge of `from` that is nearer to the screen edge,
-/// and the panel stays on the screen.
 pub(super) fn corner_aligned(from: Rect, size: Vec2, screen: Rect) -> Pos2 {
     let x = if from.center().x > screen.center().x {
         from.right() - size.x
@@ -114,7 +109,6 @@ pub(super) fn corner_aligned(from: Rect, size: Vec2, screen: Rect) -> Pos2 {
     pos2(x.clamp(screen.min.x, max.x), y.clamp(screen.min.y, max.y))
 }
 
-/// Returns the rect of the other panel when it showed after the panel `id`.
 fn replaced_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
     match ctx.data(|data| data.get_temp::<egui::Id>(last_panel_id())) {
         Some(last) if last != id => ctx.memory(|memory| memory.area_rect(last)),
@@ -123,8 +117,6 @@ fn replaced_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
     }
 }
 
-/// Returns the rect of the panel `id` when it takes the place of the other panel.
-/// `unshown_size` includes the panel frame and applies when the panel did not show yet.
 fn takeover_rect(ctx: &UiContext, id: egui::Id, unshown_size: Vec2) -> Option<Rect> {
     let from = replaced_panel_rect(ctx, id)?;
     let size = ctx
@@ -144,8 +136,6 @@ pub(super) fn next_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
     takeover_rect(ctx, id, size).or(own)
 }
 
-/// Shows the panel, at the place of the other panel when that panel showed last.
-/// This panel then counts as the panel that showed last.
 pub(super) fn show(ctx: &UiContext, panel: PanelWindow, contents: impl FnOnce(&mut Ui)) {
     let screen = ctx.screen_rect();
     let frame = panel_frame();
