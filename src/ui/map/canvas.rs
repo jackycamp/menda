@@ -5,20 +5,24 @@ use std::time::Duration;
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
 };
-use egui_phosphor::bold;
 
 use super::keys::Zoom;
+use super::marks::{Icon, MarkAtlas};
 use super::scene::{Status, World};
 use super::{CORNERS, ROOT_3, TILT, basis};
 use crate::core::geom::{HexCell, neighbors};
 use crate::ui::task_feed::{Activity, RunAppearance};
-use crate::ui::{bold_icon_family, bold_icons_installed};
 
 const LIFT: f32 = 0.23;
 const MIN_SCALE: f32 = 3.0;
 const GRID_SCALE: f32 = 12.0;
 const DEFAULT_SCALE: f32 = 60.0;
 const MAX_SCALE: f32 = 118.0;
+/// The longer ink side of a status mark as a share of the face height before the tilt.
+const MARK_SHARE: f32 = 0.7;
+/// The longer ink side of the largest mark level in texels: the mark at `MAX_SCALE` on a
+/// 2x display, so that the texture is not magnified there.
+const MARK_TEXELS: f32 = 2.0 * MARK_SHARE * ROOT_3 * MAX_SCALE;
 const ZOOM_STEP: f32 = 1.25;
 const PROJECT_COLORS: [Color32; 4] = [
     Color32::from_rgb(52, 88, 77),
@@ -46,6 +50,7 @@ pub(super) struct Camera {
     fit_on_open: bool,
     pan_from: Option<Pos2>,
     grid_texture: Option<egui::TextureHandle>,
+    marks: Option<MarkAtlas>,
     view: Option<Rect>,
 }
 
@@ -96,6 +101,7 @@ impl Camera {
             fit_on_open: world.projects.len() >= 10,
             pan_from: None,
             grid_texture: None,
+            marks: None,
             view: None,
         }
     }
@@ -266,6 +272,8 @@ impl Camera {
         } else {
             self.paint_far_grid(&painter, view.rect);
         }
+        // The closures below borrow `self`, so the atlas leaves `self` until the tasks are painted.
+        let mut marks = self.marks.take();
         let animation_area = view.rect.expand(self.scale);
         let tile_lift = |cell, activity: Option<&Activity>| {
             let period = match activity?.run {
@@ -355,7 +363,8 @@ impl Camera {
             );
             if let Some(task) = task {
                 let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
-                let has_mark = paint_status_mark(&painter, center, self.scale, task.activity.kind);
+                let has_mark =
+                    paint_status_mark(&painter, &mut marks, center, self.scale, task.activity.kind);
                 if self.scale >= 42.0 {
                     let caption: String = task.title.chars().take(17).collect();
                     let text = painter.layout_no_wrap(
@@ -371,6 +380,7 @@ impl Camera {
                 }
             }
         }
+        self.marks = marks;
         if animating {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
@@ -592,27 +602,29 @@ fn tile_color(activity: Option<&Activity>, territory: Color32) -> Color32 {
 }
 
 // Returns true when a symbol occupies the center behind the task title.
-fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Status) -> bool {
+fn paint_status_mark(
+    painter: &Painter,
+    marks: &mut Option<MarkAtlas>,
+    center: Pos2,
+    scale: f32,
+    kind: Status,
+) -> bool {
     if scale < 7.0 {
         return false;
     }
-    // The longer side of the glyph's ink per point of font size, measured at 400 points.
-    let (icon, color, ink_per_point) = match kind {
-        Status::Blocked => (bold::PROHIBIT, RED_MARK, 0.845),
-        Status::Failed => (bold::X, RED_MARK, 0.66),
-        Status::Waiting => (bold::HAND_PALM, YELLOW_MARK, 0.91),
+    let (icon, color) = match kind {
+        Status::Blocked => (Icon::Prohibit, RED_MARK),
+        Status::Failed => (Icon::X, RED_MARK),
+        Status::Waiting => (Icon::HandPalm, YELLOW_MARK),
         _ => return false,
     };
-    if !bold_icons_installed(painter.ctx()) {
-        return false;
-    }
-    // The longer side is 70% of the projected face height. Whole points limit the
-    // number of cached font sizes during a zoom.
-    let size = (scale * ROOT_3 * TILT * 0.7 / ink_per_point).round();
-    let font = FontId::new(size, bold_icon_family());
-    let galley = painter.layout_no_wrap(icon.to_owned(), font, color);
-    let ink_center = galley.mesh_bounds.center().to_vec2();
-    painter.galley(center - ink_center, galley, color);
+    let marks = marks.get_or_insert_with(|| MarkAtlas::load(painter.ctx(), MARK_TEXELS));
+    let longer = MARK_SHARE * ROOT_3 * scale;
+    let face = marks.face_size(icon, longer);
+    // The mark lies on the top face, so it has the tilt of the face.
+    let rect = Rect::from_center_size(center, vec2(face.x, face.y * TILT));
+    let uv = marks.uv(icon, longer * painter.ctx().pixels_per_point());
+    painter.image(marks.texture_id(), rect, uv, color);
     true
 }
 
@@ -639,7 +651,7 @@ fn contains(points: &[Pos2; 6], pointer: Pos2) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::epaint::{ColorMode, PathShape, TextShape};
+    use eframe::egui::epaint::{ColorMode, Mesh, PathShape, Vertex};
     use eframe::egui::{Event, RawInput};
 
     use super::*;
@@ -658,6 +670,7 @@ mod tests {
             fit_on_open: false,
             pan_from: None,
             grid_texture: None,
+            marks: None,
             view: Some(view),
         }
     }
@@ -741,32 +754,21 @@ mod tests {
             .collect()
     }
 
-    fn texts(ctx: &egui::Context, status: Status) -> Vec<TextShape> {
+    fn painted_task(ctx: &egui::Context, status: Status) -> (Vec<Shape>, Camera) {
         let world = one_task_world(status);
         let mut camera = camera_over(VIEW);
-        frame(ctx, None, |ui| {
+        let shapes = frame(ctx, None, |ui| {
             camera.show(ui, &world, None, None, None);
-        })
-        .into_iter()
-        .filter_map(|shape| match shape {
-            Shape::Text(text) => Some(text),
-            _ => None,
-        })
-        .collect()
+        });
+        (shapes, camera)
     }
 
-    fn is_bold_icon(text: &TextShape) -> bool {
-        text.galley
-            .job
-            .sections
+    fn title_shadows(shapes: &[Shape]) -> usize {
+        shapes
             .iter()
-            .any(|section| section.format.font_id.family == bold_icon_family())
-    }
-
-    fn title_shadows(texts: &[TextShape]) -> usize {
-        texts
-            .iter()
-            .filter(|text| text.fallback_color == TITLE_SHADOW)
+            .filter(
+                |shape| matches!(shape, Shape::Text(text) if text.fallback_color == TITLE_SHADOW),
+            )
             .count()
     }
 
@@ -979,16 +981,16 @@ mod tests {
     }
 
     #[test]
-    fn blocked_failed_and_waiting_tasks_show_a_bold_icon_at_the_hex_center() {
+    fn blocked_failed_and_waiting_tasks_show_a_tilted_icon_at_the_hex_center() {
         let ctx = egui::Context::default();
-        crate::ui::install_icon_font(&ctx);
         let camera = camera_over(VIEW);
         let center = camera.center_of(VIEW, (0, 0)) - vec2(0.0, LIFT * camera.scale);
-        let mark_size = 0.7 * camera.scale * ROOT_3 * TILT;
+        let longer = MARK_SHARE * ROOT_3 * camera.scale;
+        // The last value is the width of the glyph ink divided by its height.
         for (status, expected) in [
-            (Status::Blocked, Some((bold::PROHIBIT, RED_MARK))),
-            (Status::Failed, Some((bold::X, RED_MARK))),
-            (Status::Waiting, Some((bold::HAND_PALM, YELLOW_MARK))),
+            (Status::Blocked, Some((Icon::Prohibit, RED_MARK, 1.0))),
+            (Status::Failed, Some((Icon::X, RED_MARK, 1.0))),
+            (Status::Waiting, Some((Icon::HandPalm, YELLOW_MARK, 0.79))),
             (Status::Idle, None),
             (Status::Queued, None),
             (Status::Running, None),
@@ -997,47 +999,69 @@ mod tests {
             (Status::Cancelling, None),
             (Status::Stopped, None),
         ] {
-            let texts = texts(&ctx, status);
+            let (shapes, camera) = painted_task(&ctx, status);
             assert_eq!(
-                title_shadows(&texts),
+                title_shadows(&shapes),
                 usize::from(expected.is_some()),
                 "{status:?} title shadows"
             );
-            let icons: Vec<_> = texts.iter().filter(|text| is_bold_icon(text)).collect();
-            let Some((icon, color)) = expected else {
+            let meshes: Vec<&Mesh> = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Mesh(mesh) => Some(&**mesh),
+                    _ => None,
+                })
+                .collect();
+            let Some((icon, color, aspect)) = expected else {
                 assert!(
-                    icons.is_empty(),
+                    meshes.is_empty(),
                     "{status:?} shows {} marks, not none",
-                    icons.len()
+                    meshes.len()
                 );
                 continue;
             };
-            let [mark] = icons[..] else {
-                panic!("{status:?} shows {} marks, not one", icons.len());
+            let [mesh] = meshes[..] else {
+                panic!("{status:?} shows {} marks, not one", meshes.len());
             };
-            let format = &mark.galley.job.sections[0].format;
-            assert_eq!(mark.galley.job.text, icon, "{status:?}");
-            assert_eq!(format.color, color, "{status:?}");
-            assert_eq!(format.font_id.size.fract(), 0.0, "{status:?} font size");
-            let ink = mark.galley.mesh_bounds.translate(mark.pos.to_vec2());
+            let atlas = camera.marks.as_ref().expect("a mark loads the atlas");
+            assert_eq!(mesh.texture_id, atlas.texture_id(), "{status:?} texture");
             assert!(
-                ink.center().distance(center) < 0.01,
-                "{status:?} mark is centered at {:?}, not {center:?}",
-                ink.center()
+                mesh.vertices.iter().all(|vertex| vertex.color == color),
+                "{status:?} tint"
             );
-            let side = ink.width().max(ink.height());
+            let corners = |point: fn(&Vertex) -> Pos2| {
+                Rect::from_points(&mesh.vertices.iter().map(point).collect::<Vec<_>>())
+            };
+            assert_eq!(
+                corners(|vertex| vertex.uv),
+                atlas.uv(icon, longer * ctx.pixels_per_point()),
+                "{status:?} icon"
+            );
+            let rect = corners(|vertex| vertex.pos);
             assert!(
-                (side / mark_size - 1.0).abs() < 0.05,
-                "{status:?} mark is {side} points, not {mark_size}"
+                rect.center().distance(center) < 0.01,
+                "{status:?} mark is centered at {:?}, not {center:?}",
+                rect.center()
+            );
+            let face = if aspect >= 1.0 {
+                vec2(longer, longer / aspect)
+            } else {
+                vec2(longer * aspect, longer)
+            };
+            let tilted = vec2(face.x, face.y * TILT);
+            assert!(
+                (rect.width() / tilted.x - 1.0).abs() < 0.02,
+                "{status:?} mark is {} wide, not {}",
+                rect.width(),
+                tilted.x
+            );
+            assert!(
+                (rect.height() / tilted.y - 1.0).abs() < 0.02,
+                "{status:?} mark is {} high, not {}",
+                rect.height(),
+                tilted.y
             );
         }
-    }
-
-    #[test]
-    fn a_host_without_the_bold_icons_paints_no_mark_and_does_not_panic() {
-        let texts = texts(&egui::Context::default(), Status::Blocked);
-        assert!(texts.iter().any(|text| text.galley.text() == "Task"));
-        assert_eq!(title_shadows(&texts), 0);
     }
 
     #[test]
@@ -1072,6 +1096,7 @@ mod tests {
             fit_on_open: false,
             pan_from: None,
             grid_texture: None,
+            marks: None,
             view: None,
         };
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));
@@ -1092,6 +1117,7 @@ mod tests {
             fit_on_open: false,
             pan_from: None,
             grid_texture: None,
+            marks: None,
             view: None,
         };
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));

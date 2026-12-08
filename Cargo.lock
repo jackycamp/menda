@@ -1482,6 +1482,7 @@ dependencies = [
 name = "menda"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "alacritty_terminal",
  "anyhow",
  "clap",
