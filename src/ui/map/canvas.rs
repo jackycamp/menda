@@ -19,10 +19,8 @@ const GRID_SCALE: f32 = 12.0;
 const DEFAULT_SCALE: f32 = 60.0;
 const MAX_SCALE: f32 = 118.0;
 const TITLE_SCALE: f32 = 42.0;
-/// The longer ink side of a status mark as a share of the face height before the tilt.
 const MARK_SHARE: f32 = 0.7;
-/// The longer ink side of the largest mark level in texels: the mark at `MAX_SCALE` on a
-/// 2x display, so that the texture is not magnified there.
+/// The largest mark on a 2x display, so the texture is not magnified there.
 const MARK_TEXELS: f32 = 2.0 * MARK_SHARE * ROOT_3 * MAX_SCALE;
 const ZOOM_STEP: f32 = 1.25;
 const PROJECT_COLORS: [Color32; 4] = [
@@ -369,9 +367,8 @@ impl Camera {
                 }
             }
         }
-        // A texture change ends a batch, so all marks share one mesh, and the titles go
-        // after it. Title ends and X tips can then cover a raised or adjacent front hex by a
-        // few points. One draw call for all marks is worth that.
+        // Each texture switch is a draw call, so all marks share one mesh and the titles go
+        // after it. Titles can then cover a raised front hex by a few points.
         if overlays.iter().any(|(_, _, mark)| mark.is_some()) {
             let atlas = self
                 .marks
@@ -995,7 +992,6 @@ mod tests {
         let camera = camera_over(VIEW);
         let center = camera.center_of(VIEW, (0, 0)) - vec2(0.0, LIFT * camera.scale);
         let longer = 0.7 * ROOT_3 * camera.scale;
-        // The last value is the width of the glyph ink divided by its height.
         for (status, expected) in [
             (Status::Blocked, Some((Icon::Prohibit, RED_MARK, 1.0))),
             (Status::Failed, Some((Icon::X, RED_MARK, 1.0))),

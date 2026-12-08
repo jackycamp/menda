@@ -9,13 +9,10 @@ use egui_phosphor::bold;
 
 use super::TILT;
 
-/// egui-wgpu 0.31 makes each texture with one mip level and ignores
-/// `TextureOptions::mipmap_mode`, so the atlas holds its own levels. See
-/// <https://github.com/emilk/egui/blob/0.31.1/crates/egui-wgpu/src/renderer.rs>.
-/// Each level is half the size of the level before it, so the sampler never shrinks a level
-/// more than twofold.
+/// egui-wgpu 0.31 ignores `mipmap_mode`, so the atlas holds its own mip levels:
+/// <https://github.com/emilk/egui/blob/0.31.1/crates/egui-wgpu/src/renderer.rs>
 const LEVELS: usize = 6;
-/// Transparent texels around each glyph, so linear filtering does not read a neighbor.
+/// Keeps linear filtering from reading a neighbor glyph.
 const MARGIN: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +25,6 @@ pub(super) enum Icon {
 impl Icon {
     const ALL: [Self; 3] = [Self::Prohibit, Self::X, Self::HandPalm];
 
-    /// The position in `ALL`, which is in declaration order.
     fn index(self) -> usize {
         self as usize
     }
@@ -58,9 +54,9 @@ const _: () = {
 
 #[derive(Clone, Copy, Debug)]
 struct Sprite {
-    /// The ink size before the tilt, with a longer side of 1.
+    /// Untilted ink size with a longer side of 1.
     face: Vec2,
-    /// The ink rect of each level, largest first.
+    /// Largest level first.
     uv: [Rect; LEVELS],
 }
 
@@ -71,7 +67,7 @@ pub(super) struct MarkAtlas {
 }
 
 impl MarkAtlas {
-    /// `largest` is the longer ink side of the largest level in texels, before the tilt.
+    /// `largest` is the untilted longer ink side of level 0, in texels.
     pub(super) fn load(ctx: &Context, largest: f32) -> Self {
         let (image, sprites) = rasterize(largest);
         Self {
@@ -85,8 +81,7 @@ impl MarkAtlas {
         self.texture.id()
     }
 
-    /// Returns the screen rect and the texture rect of a mark that lies on the tilted top
-    /// face, with `longer` points as the longer ink side before the tilt.
+    /// Returns the screen rect and the uv rect. `longer` is the untilted longer ink side.
     pub(super) fn quad(
         &self,
         icon: Icon,
@@ -99,27 +94,25 @@ impl MarkAtlas {
         (rect, self.uv(icon, longer * pixels_per_point))
     }
 
-    /// The ink rect of the smallest level that has at least `pixels` texels on its longer
-    /// side, or of the largest level.
+    /// The smallest level with at least `pixels` texels on its longer side, else level 0.
     fn uv(&self, icon: Icon, pixels: f32) -> Rect {
         let level = (self.largest / pixels).log2().floor();
         self.sprites[icon.index()].uv[level.clamp(0.0, (LEVELS - 1) as f32) as usize]
     }
 }
 
-/// A glyph outlined at one level, with its exact ink rect inside its whole-texel bounds.
 struct Outlined {
     glyph: OutlinedGlyph,
+    /// Relative to the top left of `glyph.px_bounds()`.
     ink: Rect,
 }
 
 impl Outlined {
-    /// `bounds` is the outline box in font units, and `longer` the longer ink side in texels.
+    /// `bounds` is in font units, and `longer` in texels.
     fn new(font: &FontRef<'_>, id: GlyphId, bounds: ab_glyph::Rect, longer: f32) -> Self {
         let units = ink_units(bounds);
         let per_unit = longer / units.max_elem();
-        // The raster has the tilt of the drawn mark, so a texel covers the same number
-        // of screen pixels on both axes.
+        // Squash y like the face, so a texel has the same screen size on both axes.
         let scale = per_unit * font.height_unscaled();
         let glyph = font
             .outline_glyph(id.with_scale(PxScale {
@@ -144,14 +137,11 @@ impl Outlined {
     }
 }
 
-// ab_glyph puts the top edge, the largest font y, in `bounds.min.y`.
-// Font units point up, and texels point down.
+// ab_glyph puts the top edge (the largest font y) in `bounds.min.y`.
 fn ink_units(bounds: ab_glyph::Rect) -> Vec2 {
     vec2(bounds.max.x - bounds.min.x, bounds.min.y - bounds.max.y)
 }
 
-/// Draws every icon at every level into one image whose texels are the glyph coverage.
-/// Each level of glyphs fills one row of the image.
 fn rasterize(largest: f32) -> (ColorImage, [Sprite; Icon::ALL.len()]) {
     let font = FontRef::try_from_slice(egui_phosphor::Variant::Bold.font_bytes())
         .expect("Phosphor Bold is a valid font");
@@ -189,9 +179,8 @@ fn rasterize(largest: f32) -> (ColorImage, [Sprite; Icon::ALL.len()]) {
     for (level, icon, outlined, [x, y]) in cells {
         outlined.glyph.draw(|gx, gy, coverage| {
             let alpha = (coverage.min(1.0) * 255.0).round() as u8;
-            // The egui font atlas uses this encoding too: the shader multiplies the vertex
-            // color by the texel as it is stored. `Color32::from_white_alpha` gamma-encodes
-            // the color channels, which gives the edges a light rim.
+            // Same encoding as the egui font atlas. `from_white_alpha` gamma-encodes the
+            // color channels, which gives a light rim.
             image[(x + gx as usize, y + gy as usize)] =
                 Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha);
         });
@@ -225,9 +214,8 @@ mod tests {
             "each texel holds the coverage in all four channels"
         );
         let size = vec2(image.size[0] as f32, image.size[1] as f32);
-        // `ring` tells if there is ink at the top and the left of the ink box, as in the circle
-        // of the prohibit sign. Levels 4 and 5 are too small for solid ink at those points.
-        // The aspect alone tells the hand from the square icons.
+        // `ring`: ink at the top and left edge midpoints, as on the prohibit circle.
+        // Levels 4 and 5 are too small to check.
         for (icon, aspect, ring) in [
             (Icon::Prohibit, 1.0, Some(true)),
             (Icon::X, 1.0, Some(false)),
