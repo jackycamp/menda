@@ -28,6 +28,7 @@ pub(super) enum Icon {
 impl Icon {
     const ALL: [Self; 3] = [Self::Prohibit, Self::X, Self::HandPalm];
 
+    /// The position in `ALL`, which is in declaration order.
     fn index(self) -> usize {
         self as usize
     }
@@ -43,6 +44,17 @@ impl Icon {
             .expect("a Phosphor icon is one character")
     }
 }
+
+const _: () = {
+    let mut index = 0;
+    while index < Icon::ALL.len() {
+        assert!(
+            Icon::ALL[index] as usize == index,
+            "Icon::ALL is in declaration order"
+        );
+        index += 1;
+    }
+};
 
 #[derive(Clone, Copy, Debug)]
 struct Sprite {
@@ -89,7 +101,7 @@ impl MarkAtlas {
 
     /// The ink rect of the smallest level that has at least `pixels` texels on its longer
     /// side, or of the largest level.
-    pub(super) fn uv(&self, icon: Icon, pixels: f32) -> Rect {
+    fn uv(&self, icon: Icon, pixels: f32) -> Rect {
         let level = (self.largest / pixels).log2().floor();
         self.sprites[icon.index()].uv[level.clamp(0.0, (LEVELS - 1) as f32) as usize]
     }

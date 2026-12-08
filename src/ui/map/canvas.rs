@@ -18,6 +18,7 @@ const MIN_SCALE: f32 = 3.0;
 const GRID_SCALE: f32 = 12.0;
 const DEFAULT_SCALE: f32 = 60.0;
 const MAX_SCALE: f32 = 118.0;
+const TITLE_SCALE: f32 = 42.0;
 /// The longer ink side of a status mark as a share of the face height before the tilt.
 const MARK_SHARE: f32 = 0.7;
 /// The longer ink side of the largest mark level in texels: the mark at `MAX_SCALE` on a
@@ -362,7 +363,7 @@ impl Camera {
             );
             if let Some(task) = task {
                 let mark = status_mark(self.scale, task.activity.kind);
-                if mark.is_some() || self.scale >= 42.0 {
+                if mark.is_some() || self.scale >= TITLE_SCALE {
                     let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
                     overlays.push((center, &task.title, mark));
                 }
@@ -386,7 +387,7 @@ impl Camera {
             }
             painter.add(mesh);
         }
-        if self.scale >= 42.0 {
+        if self.scale >= TITLE_SCALE {
             for (center, title, mark) in overlays {
                 let caption: String = title.chars().take(17).collect();
                 let text = painter.layout_no_wrap(
@@ -1042,7 +1043,7 @@ mod tests {
             };
             assert_eq!(
                 corners(|vertex| vertex.uv),
-                atlas.uv(icon, longer * ctx.pixels_per_point()),
+                atlas.quad(icon, center, longer, ctx.pixels_per_point()).1,
                 "{status:?} icon"
             );
             let rect = corners(|vertex| vertex.pos);
@@ -1070,6 +1071,29 @@ mod tests {
                 tilted.y
             );
         }
+    }
+
+    #[test]
+    fn marks_show_without_titles_down_to_the_cutoff_scale() {
+        let world = task_world(&[((0, 0), Status::Blocked)]);
+        let mut camera = Camera {
+            scale: 20.0,
+            ..camera_over(VIEW)
+        };
+        let shapes = frame(&egui::Context::default(), None, |ui| {
+            camera.show(ui, &world, None, None, None);
+        });
+        let meshes = shapes
+            .iter()
+            .filter(|shape| matches!(shape, Shape::Mesh(_)))
+            .count();
+        let titles = shapes
+            .iter()
+            .filter(|shape| matches!(shape, Shape::Text(text) if text.galley.text() == "Task"))
+            .count();
+        assert_eq!((meshes, titles), (1, 0), "one mark and no title");
+        assert_eq!(status_mark(6.9, Status::Blocked), None);
+        assert!(status_mark(7.0, Status::Blocked).is_some());
     }
 
     #[test]
