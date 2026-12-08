@@ -274,6 +274,8 @@ impl Camera {
         }
         // The closures below borrow `self`, so the atlas leaves `self` until the tasks are painted.
         let mut marks = self.marks.take();
+        let mut mark_mesh = egui::Mesh::default();
+        let mut labels = Vec::new();
         let animation_area = view.rect.expand(self.scale);
         let tile_lift = |cell, activity: Option<&Activity>| {
             let period = match activity?.run {
@@ -363,24 +365,38 @@ impl Camera {
             );
             if let Some(task) = task {
                 let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
-                let has_mark =
-                    paint_status_mark(&painter, &mut marks, center, self.scale, task.activity.kind);
+                let has_mark = add_status_mark(
+                    &mut mark_mesh,
+                    &mut marks,
+                    ui.ctx(),
+                    center,
+                    self.scale,
+                    task.activity.kind,
+                );
                 if self.scale >= 42.0 {
-                    let caption: String = task.title.chars().take(17).collect();
-                    let text = painter.layout_no_wrap(
-                        caption,
-                        FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
-                        Color32::PLACEHOLDER,
-                    );
-                    let origin = Align2::CENTER_CENTER.anchor_size(center, text.size()).min;
-                    if has_mark {
-                        painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
-                    }
-                    painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
+                    labels.push((center, &task.title, has_mark));
                 }
             }
         }
         self.marks = marks;
+        // A texture change ends a batch, so the marks share one mesh, and the titles
+        // go after it. A mark and a title stay inside the top face of their hex.
+        if !mark_mesh.is_empty() {
+            painter.add(mark_mesh);
+        }
+        for (center, title, has_mark) in labels {
+            let caption: String = title.chars().take(17).collect();
+            let text = painter.layout_no_wrap(
+                caption,
+                FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
+                Color32::PLACEHOLDER,
+            );
+            let origin = Align2::CENTER_CENTER.anchor_size(center, text.size()).min;
+            if has_mark {
+                painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
+            }
+            painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
+        }
         if animating {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
@@ -602,9 +618,10 @@ fn tile_color(activity: Option<&Activity>, territory: Color32) -> Color32 {
 }
 
 // Returns true when a symbol occupies the center behind the task title.
-fn paint_status_mark(
-    painter: &Painter,
+fn add_status_mark(
+    mesh: &mut egui::Mesh,
     marks: &mut Option<MarkAtlas>,
+    ctx: &egui::Context,
     center: Pos2,
     scale: f32,
     kind: Status,
@@ -618,13 +635,14 @@ fn paint_status_mark(
         Status::Waiting => (Icon::HandPalm, YELLOW_MARK),
         _ => return false,
     };
-    let marks = marks.get_or_insert_with(|| MarkAtlas::load(painter.ctx(), MARK_TEXELS));
+    let marks = marks.get_or_insert_with(|| MarkAtlas::load(ctx, MARK_TEXELS));
     let longer = MARK_SHARE * ROOT_3 * scale;
     let face = marks.face_size(icon, longer);
     // The mark lies on the top face, so it has the tilt of the face.
     let rect = Rect::from_center_size(center, vec2(face.x, face.y * TILT));
-    let uv = marks.uv(icon, longer * painter.ctx().pixels_per_point());
-    painter.image(marks.texture_id(), rect, uv, color);
+    let uv = marks.uv(icon, longer * ctx.pixels_per_point());
+    mesh.texture_id = marks.texture_id();
+    mesh.add_rect_with_uv(rect, uv, color);
     true
 }
 
@@ -688,18 +706,21 @@ mod tests {
         );
     }
 
-    fn one_task_world(status: Status) -> World {
+    fn task_world(tasks: &[(HexCell, Status)]) -> World {
         World::from_territories(vec![SceneTerritory {
             name: "Fixture".into(),
             anchor: (0, 0),
             workspace: "/fixture".into(),
-            tasks: vec![SceneTask {
-                cell: (0, 0),
-                title: "Task".into(),
-                objective: String::new(),
-                status,
-                detail: None,
-            }],
+            tasks: tasks
+                .iter()
+                .map(|&(cell, status)| SceneTask {
+                    cell,
+                    title: "Task".into(),
+                    objective: String::new(),
+                    status,
+                    detail: None,
+                })
+                .collect(),
         }])
         .expect("fixture world")
     }
@@ -733,7 +754,7 @@ mod tests {
         cursor: Option<HexCell>,
         hover: Option<HexCell>,
     ) -> Vec<PathShape> {
-        let world = one_task_world(Status::Idle);
+        let world = task_world(&[((0, 0), Status::Idle)]);
         let ctx = egui::Context::default();
         let mut camera = Camera::new(&world);
         let mut shapes = Vec::new();
@@ -755,7 +776,7 @@ mod tests {
     }
 
     fn painted_task(ctx: &egui::Context, status: Status) -> (Vec<Shape>, Camera) {
-        let world = one_task_world(status);
+        let world = task_world(&[((0, 0), status)]);
         let mut camera = camera_over(VIEW);
         let shapes = frame(ctx, None, |ui| {
             camera.show(ui, &world, None, None, None);
@@ -1062,6 +1083,41 @@ mod tests {
                 tilted.y
             );
         }
+    }
+
+    #[test]
+    fn the_marks_share_one_mesh_under_the_titles() {
+        let world = task_world(&[
+            ((0, 0), Status::Blocked),
+            ((1, 0), Status::Failed),
+            ((0, 1), Status::Waiting),
+            ((1, -1), Status::Idle),
+        ]);
+        let ctx = egui::Context::default();
+        let mut camera = camera_over(VIEW);
+        let shapes = frame(&ctx, None, |ui| {
+            camera.show(ui, &world, None, None, None);
+        });
+        let meshes: Vec<_> = shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, shape)| match shape {
+                Shape::Mesh(mesh) => Some((index, mesh)),
+                _ => None,
+            })
+            .collect();
+        let [(index, mesh)] = meshes[..] else {
+            panic!("the marks are in {} meshes, not one", meshes.len());
+        };
+        assert_eq!(mesh.vertices.len(), 12, "three marks");
+        let titles: Vec<_> = shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, shape)| matches!(shape, Shape::Text(text) if text.galley.text() == "Task"))
+            .map(|(title, _)| title)
+            .collect();
+        assert_eq!(titles.len(), 7, "four titles and three shadows");
+        assert!(titles.iter().all(|&title| title > index), "{titles:?}");
     }
 
     #[test]
