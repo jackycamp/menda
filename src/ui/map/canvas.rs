@@ -5,11 +5,13 @@ use std::time::Duration;
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
 };
+use egui_phosphor::bold;
 
 use super::keys::Zoom;
 use super::scene::{Status, World};
 use super::{CORNERS, ROOT_3, TILT, basis};
 use crate::core::geom::{HexCell, neighbors};
+use crate::ui::bold_icon_family;
 use crate::ui::task_feed::{Activity, RunAppearance};
 
 const LIFT: f32 = 0.23;
@@ -597,60 +599,35 @@ fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Status) 
     if scale < 7.0 {
         return false;
     }
-    // Diameter is 70% of the projected face height, including the stroke.
-    let radius = scale * ROOT_3 * TILT * 0.35;
-    let stroke = Stroke::new((radius * 0.31).max(1.0), RED_MARK);
-    let extent = radius - stroke.width * 0.5;
-    match kind {
-        Status::Blocked => {
-            let offset = extent * std::f32::consts::FRAC_1_SQRT_2;
-            let slash = vec2(offset, -offset);
-            painter.circle_stroke(center, extent, stroke);
-            painter.line_segment([center - slash, center + slash], stroke);
-        }
-        Status::Failed => {
-            let rising = vec2(extent, -extent);
-            let falling = vec2(extent, extent);
-            painter.line_segment([center - rising, center + rising], stroke);
-            painter.line_segment([center - falling, center + falling], stroke);
-        }
-        Status::Waiting => paint_waiting_hand(painter, center, radius),
+    // `extent` is the longer side of the glyph's visible bounds per point of font size,
+    // measured at 400 points.
+    let (icon, color, extent) = match kind {
+        Status::Blocked => (bold::PROHIBIT, RED_MARK, 0.845),
+        Status::Failed => (bold::X, RED_MARK, 0.66),
+        Status::Waiting => (bold::HAND_PALM, YELLOW_MARK, 0.91),
         _ => return false,
+    };
+    let family = bold_icon_family();
+    // Hosts that call `Map::draw` without `run_window` do not have this family,
+    // and egui panics on a family without fonts.
+    let installed = painter.ctx().fonts(|fonts| {
+        fonts
+            .lock()
+            .fonts
+            .definitions()
+            .families
+            .contains_key(&family)
+    });
+    if !installed {
+        return false;
     }
+    // The longer side is 70% of the projected face height. Whole points limit the
+    // number of cached font sizes during a zoom.
+    let size = (scale * ROOT_3 * TILT * 0.7 / extent).round();
+    let galley = painter.layout_no_wrap(icon.to_owned(), FontId::new(size, family), color);
+    let ink_center = galley.mesh_bounds.center().to_vec2();
+    painter.galley(center - ink_center, galley, color);
     true
-}
-
-fn paint_waiting_hand(painter: &Painter, center: Pos2, radius: f32) {
-    let at = |x, y| center + vec2(x, y) * radius;
-    let fingers = [(-0.42, -0.72), (-0.12, -1.0), (0.18, -0.87), (0.48, -0.64)];
-    for (x, tip) in fingers {
-        painter.rect_filled(
-            Rect::from_min_max(at(x - 0.12, tip), at(x + 0.12, 0.18)),
-            radius * 0.12,
-            YELLOW_MARK,
-        );
-    }
-    let thumb = at(-0.79, -0.12);
-    let thumb_radius = radius * 0.14;
-    painter.line_segment(
-        [thumb, at(-0.43, 0.48)],
-        Stroke::new(2.0 * thumb_radius, YELLOW_MARK),
-    );
-    painter.circle_filled(thumb, thumb_radius, YELLOW_MARK);
-    let palm = [
-        (-0.54, -0.22),
-        (0.60, -0.22),
-        (0.60, 0.47),
-        (0.36, 1.0),
-        (-0.32, 1.0),
-        (-0.57, 0.49),
-    ];
-    polygon(
-        painter,
-        &palm.map(|(x, y)| at(x, y)),
-        YELLOW_MARK,
-        Stroke::NONE,
-    );
 }
 
 pub(super) fn status_color(kind: Status) -> Color32 {
@@ -676,7 +653,7 @@ fn contains(points: &[Pos2; 6], pointer: Pos2) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::epaint::{ColorMode, PathShape};
+    use eframe::egui::epaint::{ColorMode, PathShape, TextShape};
     use eframe::egui::{Event, RawInput};
 
     use super::*;
@@ -712,12 +689,8 @@ mod tests {
         );
     }
 
-    fn painted(
-        selected: Option<HexCell>,
-        cursor: Option<HexCell>,
-        hover: Option<HexCell>,
-    ) -> Vec<PathShape> {
-        let world = World::from_territories(vec![SceneTerritory {
+    fn one_task_world(status: Status) -> World {
+        World::from_territories(vec![SceneTerritory {
             name: "Fixture".into(),
             anchor: (0, 0),
             workspace: "/fixture".into(),
@@ -725,11 +698,19 @@ mod tests {
                 cell: (0, 0),
                 title: "Task".into(),
                 objective: String::new(),
-                status: Status::Idle,
+                status,
                 detail: None,
             }],
         }])
-        .expect("fixture world");
+        .expect("fixture world")
+    }
+
+    fn painted(
+        selected: Option<HexCell>,
+        cursor: Option<HexCell>,
+        hover: Option<HexCell>,
+    ) -> Vec<PathShape> {
+        let world = one_task_world(Status::Idle);
         let ctx = egui::Context::default();
         let mut camera = Camera::new(&world);
         let mut output = None;
@@ -756,6 +737,39 @@ mod tests {
             .into_iter()
             .filter_map(|shape| match shape.shape {
                 Shape::Path(path) if path.points.len() == 6 => Some(path),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn bold_icons(ctx: &egui::Context, status: Status) -> Vec<TextShape> {
+        let world = one_task_world(status);
+        let mut camera = camera_over(VIEW);
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(VIEW),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| camera.show(ui, &world, None, None, None));
+            },
+        );
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                Shape::Text(text)
+                    if text
+                        .galley
+                        .job
+                        .sections
+                        .iter()
+                        .any(|section| section.format.font_id.family == bold_icon_family()) =>
+                {
+                    Some(text)
+                }
                 _ => None,
             })
             .collect()
@@ -967,6 +981,47 @@ mod tests {
         let paths = painted(None, Some((0, 0)), Some((0, 0)));
         assert!(stroked(&paths, Color32::WHITE).is_empty());
         assert_eq!(stroked(&paths, CURSOR).len(), 1);
+    }
+
+    #[test]
+    fn blocked_failed_and_waiting_tasks_show_a_bold_icon_at_the_hex_center() {
+        let ctx = egui::Context::default();
+        crate::ui::install_icon_font(&ctx);
+        let camera = camera_over(VIEW);
+        let center = camera.center_of(VIEW, (0, 0)) - vec2(0.0, LIFT * camera.scale);
+        let mark_size = 0.7 * camera.scale * ROOT_3 * TILT;
+        for (status, expected) in [
+            (Status::Blocked, Some((bold::PROHIBIT, RED_MARK))),
+            (Status::Failed, Some((bold::X, RED_MARK))),
+            (Status::Waiting, Some((bold::HAND_PALM, YELLOW_MARK))),
+            (Status::Idle, None),
+        ] {
+            let icons = bold_icons(&ctx, status);
+            let Some((icon, color)) = expected else {
+                assert!(icons.is_empty(), "{status:?} shows no mark");
+                continue;
+            };
+            let [mark] = &icons[..] else {
+                panic!("{status:?} shows {} marks, not one", icons.len());
+            };
+            let format = &mark.galley.job.sections[0].format;
+            assert_eq!(mark.galley.job.text, icon, "{status:?}");
+            assert_eq!(format.color, color, "{status:?}");
+            assert_eq!(format.font_id.size.fract(), 0.0, "{status:?} font size");
+            let ink = mark.galley.mesh_bounds.translate(mark.pos.to_vec2());
+            assert_near(ink.center(), center);
+            let side = ink.width().max(ink.height());
+            assert!(
+                (side / mark_size - 1.0).abs() < 0.05,
+                "{status:?} mark is {side} points, not {mark_size}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_without_the_bold_icons_paints_no_mark_and_does_not_panic() {
+        let icons = bold_icons(&egui::Context::default(), Status::Blocked);
+        assert!(icons.is_empty());
     }
 
     #[test]

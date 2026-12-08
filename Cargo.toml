@@ -19,7 +19,7 @@ test = true
 [dependencies]
 alacritty_terminal = { version = "0.25", default-features = false }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
-egui-phosphor = { version = "0.9", default-features = false, features = ["regular"] }
+egui-phosphor = { version = "0.9", default-features = false, features = ["regular", "bold"] }
 anyhow = "1"
 fs2 = "0.4"
 rusqlite = { version = "0.41", features = ["bundled"] }

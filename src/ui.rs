@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use eframe::egui::{
-    self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Frame, Pos2, RawInput, Rect,
-    Response, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    self, Align2, Color32, Context as UiContext, CursorIcon, FontFamily, FontId, Frame, Pos2,
+    RawInput, Rect, Response, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 
 use self::map::forms::{Draft, Form, Saved, name_text};
@@ -59,9 +59,24 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
     window.and(shut_down).and(stopped)
 }
 
+// The bold icons use the same codepoints as the regular icons in the proportional family,
+// so they need a family of their own.
+const BOLD_ICONS: &str = "phosphor-bold";
+
+fn bold_icon_family() -> FontFamily {
+    FontFamily::Name(BOLD_ICONS.into())
+}
+
 fn install_icon_font(ctx: &UiContext) {
     let mut fonts = eframe::egui::FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    fonts.font_data.insert(
+        BOLD_ICONS.into(),
+        egui_phosphor::Variant::Bold.font_data().into(),
+    );
+    fonts
+        .families
+        .insert(bold_icon_family(), vec![BOLD_ICONS.into()]);
     ctx.set_fonts(fonts);
 }
 
@@ -645,6 +660,28 @@ const TEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod icon_font_tests {
+    use eframe::egui::{Context, FontDefinitions};
+
+    use super::*;
+
+    #[test]
+    fn the_bold_icons_have_their_own_family_and_proportional_text_keeps_the_regular_icons() {
+        let ctx = Context::default();
+        install_icon_font(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let families = ctx.fonts(|fonts| fonts.lock().fonts.definitions().families.clone());
+        let mut regular_only = FontDefinitions::default();
+        egui_phosphor::add_to_fonts(&mut regular_only, egui_phosphor::Variant::Regular);
+        assert_eq!(
+            families[&FontFamily::Proportional],
+            regular_only.families[&FontFamily::Proportional]
+        );
+        assert_eq!(families[&bold_icon_family()], [BOLD_ICONS]);
+    }
+}
 
 #[cfg(test)]
 mod hex_button_tests {
