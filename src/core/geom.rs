@@ -90,7 +90,6 @@ impl MapView {
     }
 }
 
-// Migrations 023 and 024 CHECK the same bound.
 const MAX_SAVED_EXTENT: f32 = 100_000.0;
 
 fn valid_extent((width, height): (f32, f32)) -> bool {
