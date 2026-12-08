@@ -1,4 +1,4 @@
-//! HexCell, territories, placement search, the saved map view and window (no SQL).
+//! HexCell, territories, placement search, the saved map view, window and task menu (no SQL).
 
 use std::collections::HashSet;
 
@@ -92,6 +92,16 @@ impl MapView {
 
 const MAX_WINDOW_EXTENT: f32 = 100_000.0;
 
+fn valid_extent((width, height): (f32, f32)) -> bool {
+    let extent = 1.0..=MAX_WINDOW_EXTENT;
+    extent.contains(&width) && extent.contains(&height)
+}
+
+fn valid_position((x, y): (f32, f32)) -> bool {
+    let bound = -MAX_WINDOW_EXTENT..=MAX_WINDOW_EXTENT;
+    bound.contains(&x) && bound.contains(&y)
+}
+
 // Logical points at egui zoom 1: the inner size and the outer top-left corner.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -103,14 +113,28 @@ pub(crate) struct WindowState {
 
 impl WindowState {
     pub(crate) fn is_valid(&self) -> bool {
-        let (width, height) = self.size;
-        let extent = 1.0..=MAX_WINDOW_EXTENT;
-        let bound = -MAX_WINDOW_EXTENT..=MAX_WINDOW_EXTENT;
-        extent.contains(&width)
-            && extent.contains(&height)
-            && self
-                .position
-                .is_none_or(|(x, y)| bound.contains(&x) && bound.contains(&y))
+        valid_extent(self.size) && self.position.is_none_or(valid_position)
+    }
+}
+
+// Logical points at egui zoom 1, outer panel rects (with the frame). The task menu and the
+// terminal share one place: `position` and `size` are the rect of the panel that showed last.
+// A panel size is `None` until that panel shows.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TaskMenuState {
+    pub(crate) position: (f32, f32),
+    pub(crate) size: (f32, f32),
+    pub(crate) menu_size: Option<(f32, f32)>,
+    pub(crate) terminal_size: Option<(f32, f32)>,
+}
+
+impl TaskMenuState {
+    pub(crate) fn is_valid(&self) -> bool {
+        valid_position(self.position)
+            && valid_extent(self.size)
+            && self.menu_size.is_none_or(valid_extent)
+            && self.terminal_size.is_none_or(valid_extent)
     }
 }
 

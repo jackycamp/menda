@@ -74,7 +74,7 @@ impl Fixture {
     }
 
     fn saved(&self) -> (Option<MapView>, Option<WindowState>) {
-        let ResponseBody::MapView { view, window } = self
+        let ResponseBody::MapView { view, window, .. } = self
             .rt
             .block_on(client::request(&self.app_data, Operation::GetMapView))
             .expect("read the saved map view")
@@ -321,6 +321,7 @@ fn quit_before_any_frame_keeps_the_saved_window() {
             Operation::SaveMapView {
                 view: Some(VALID),
                 window: Some(maximized),
+                task_menu: None,
             },
         ))
         .expect("save a window");

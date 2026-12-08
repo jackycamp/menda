@@ -94,6 +94,8 @@ pub(crate) enum Operation {
         view: Option<crate::core::geom::MapView>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<crate::core::geom::WindowState>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_menu: Option<crate::core::geom::TaskMenuState>,
     },
     GetExecutions {
         id: String,
@@ -259,6 +261,8 @@ pub(crate) enum ResponseBody {
         view: Option<crate::core::geom::MapView>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<crate::core::geom::WindowState>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_menu: Option<crate::core::geom::TaskMenuState>,
     },
     TaskOutputs {
         outputs: Vec<crate::core::task::output::SavedOutput>,

@@ -102,7 +102,7 @@ async fn load_map(app_data: &AppData) -> Result<(Map, Option<WindowState>)> {
 }
 
 async fn load_view(app_data: &AppData) -> Result<(Option<MapView>, Option<WindowState>)> {
-    let ResponseBody::MapView { view, window } =
+    let ResponseBody::MapView { view, window, .. } =
         client::request(app_data, Operation::GetMapView).await?
     else {
         bail!("expected the saved map view");
@@ -114,7 +114,14 @@ async fn load_view(app_data: &AppData) -> Result<(Option<MapView>, Option<Window
 const VIEW_SAVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn save_view(app_data: &AppData, view: Option<MapView>, window: Option<WindowState>) -> Result<()> {
-    let request = client::request(app_data, Operation::SaveMapView { view, window });
+    let request = client::request(
+        app_data,
+        Operation::SaveMapView {
+            view,
+            window,
+            task_menu: None,
+        },
+    );
     // The timer needs the runtime, so the timeout starts inside `block_on`.
     let reply = runtime()?
         .block_on(async { tokio::time::timeout(VIEW_SAVE_TIMEOUT, request).await })
