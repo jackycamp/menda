@@ -1,6 +1,3 @@
--- Logical points at egui zoom 1, outer panel rects. x, y, width and height are the rect of the
--- panel that showed last. A panel size is NULL until that panel shows. The bounds match
--- TaskMenuState::is_valid.
 CREATE TABLE task_menu_state (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     x REAL NOT NULL CHECK(x BETWEEN -100000 AND 100000),

@@ -1,6 +1,5 @@
 //! Main entrypoint for what gets drawn on the map and all other components, as well as handler
-//! registration for user interactions. Also: hex button, panel style, and the shared place of
-//! the task menu and the terminal that Quit saves.
+//! registration for user interactions. Also: hex button, panel style.
 
 mod keys;
 pub mod map;
@@ -582,7 +581,6 @@ fn saved_task_menu_id() -> egui::Id {
     egui::Id::new("saved-task-menu")
 }
 
-/// Must run before any panel shows, because the saved place applies only until then.
 fn restore_task_menu(ctx: &UiContext, saved: Option<TaskMenuState>) {
     if let Some(saved) = saved.filter(TaskMenuState::is_valid) {
         ctx.data_mut(|data| data.insert_temp(saved_task_menu_id(), saved));
@@ -603,7 +601,6 @@ fn saved_size_at_zoom_one(saved: &TaskMenuState, id: egui::Id) -> Option<(f32, f
     }
 }
 
-/// Returns the saved size of the panel `id` with its frame, in points at the current zoom.
 fn saved_size(ctx: &UiContext, id: egui::Id) -> Option<Vec2> {
     let size = saved_size_at_zoom_one(&saved_task_menu(ctx)?, id)?;
     Some(Vec2::from(size) / ctx.zoom_factor())
@@ -615,10 +612,6 @@ fn saved_place(ctx: &UiContext) -> Option<Rect> {
     Some(place / ctx.zoom_factor())
 }
 
-/// Returns the place of the panel that showed last and the size of each panel, in points at
-/// zoom 1. A panel that did not show in this run keeps its saved size.
-/// Returns `None` before any panel shows, and when a value is outside the bounds that the
-/// service accepts, because the service would then refuse the whole save.
 fn task_menu_state(ctx: &UiContext) -> Option<TaskMenuState> {
     let zoom = ctx.zoom_factor();
     let rect_at_zoom_one = |id| {
@@ -639,6 +632,7 @@ fn task_menu_state(ctx: &UiContext) -> Option<TaskMenuState> {
         menu_size: size(task_menu::task_menu_id()),
         terminal_size: size(terminal::panel_id()),
     };
+    // The service refuses the whole save when one value is out of bounds.
     state.is_valid().then_some(state)
 }
 
@@ -663,7 +657,6 @@ fn corner_aligned(from: Rect, size: Vec2, screen: Rect) -> Pos2 {
 }
 
 /// Returns the rect of the other panel when it showed after the panel `id`.
-/// Before any panel shows, the saved place counts as the panel that showed last.
 fn replaced_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
     match ctx.data(|data| data.get_temp::<egui::Id>(last_panel_id())) {
         Some(last) if last != id => ctx.memory(|memory| memory.area_rect(last)),
@@ -688,7 +681,6 @@ fn takeover_rect(ctx: &UiContext, id: egui::Id, unshown_size: Vec2) -> Option<Re
 /// Returns the rect where the panel `id` shows next, if it showed before or has a saved size.
 fn next_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
     let own = ctx.memory(|memory| memory.area_rect(id));
-    // `show_panel_window` also keeps a saved size inside the window.
     let size = own
         .map(|rect| rect.size())
         .or_else(|| Some(saved_size(ctx, id)?.min(ctx.screen_rect().size())))?;
@@ -696,7 +688,7 @@ fn next_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
 }
 
 /// Shows the panel, at the place of the other panel when that panel showed last.
-/// This panel then counts as the panel that showed last. A saved size replaces the default size.
+/// This panel then counts as the panel that showed last.
 fn show_panel_window(ctx: &UiContext, panel: PanelWindow, contents: impl FnOnce(&mut Ui)) {
     let screen = ctx.screen_rect();
     let frame = panel_frame();
@@ -705,7 +697,6 @@ fn show_panel_window(ctx: &UiContext, panel: PanelWindow, contents: impl FnOnce(
         .max(Vec2::ZERO)
         .min(vec2(panel.max_width, f32::INFINITY));
     let size = match saved_size(ctx, panel.id) {
-        // `max` wins over `min_size`, as in egui's resize clamp, so the panel fits a small window.
         Some(saved) => (saved - chrome).max(panel.min_size).min(max),
         None => panel
             .default_size

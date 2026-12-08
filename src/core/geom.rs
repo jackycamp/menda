@@ -90,7 +90,7 @@ impl MapView {
     }
 }
 
-// The CHECKs in migrations 023 and 024 use the same bound.
+// Migrations 023 and 024 CHECK the same bound.
 const MAX_SAVED_EXTENT: f32 = 100_000.0;
 
 fn valid_extent((width, height): (f32, f32)) -> bool {
@@ -118,9 +118,8 @@ impl WindowState {
     }
 }
 
-// Logical points at egui zoom 1, outer panel rects (with the frame). The task menu and the
-// terminal share one place: `position` and `size` are the rect of the panel that showed last.
-// A panel size is `None` until that panel shows.
+// Logical points at egui zoom 1, with the panel frame. `position` and `size` are the rect of
+// the panel that showed last.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TaskMenuState {
@@ -139,7 +138,6 @@ impl TaskMenuState {
     }
 }
 
-// Not a wire type: `SaveMapView` and the `MapView` reply carry these fields one by one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct SavedLayout {
     pub(crate) view: Option<MapView>,
