@@ -15,8 +15,9 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use eframe::egui::{
-    self, Align2, Color32, Context as UiContext, CursorIcon, FontFamily, FontId, Frame, Pos2,
-    RawInput, Rect, Response, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    self, Align2, Color32, Context as UiContext, CursorIcon, FontDefinitions, FontFamily, FontId,
+    Frame, Pos2, RawInput, Rect, Response, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2,
+    vec2,
 };
 
 use self::map::forms::{Draft, Form, Saved, name_text};
@@ -67,8 +68,14 @@ fn bold_icon_family() -> FontFamily {
     FontFamily::Name(BOLD_ICONS.into())
 }
 
-fn install_icon_font(ctx: &UiContext) {
-    let mut fonts = eframe::egui::FontDefinitions::default();
+// Hosts that call `Map::draw` without `run_window` do not have this family,
+// and egui panics on a font family that is not registered.
+fn bold_icons_installed(ctx: &UiContext) -> bool {
+    ctx.fonts(|fonts| fonts.families().contains(&bold_icon_family()))
+}
+
+fn icon_fonts() -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     fonts.font_data.insert(
         BOLD_ICONS.into(),
@@ -77,7 +84,11 @@ fn install_icon_font(ctx: &UiContext) {
     fonts
         .families
         .insert(bold_icon_family(), vec![BOLD_ICONS.into()]);
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+fn install_icon_font(ctx: &UiContext) {
+    ctx.set_fonts(icon_fonts());
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {
@@ -415,6 +426,7 @@ impl Map {
     /// Draw the canvas and minimap. Return the clicked canvas hex without selecting it.
     ///
     /// Pass the elapsed time in seconds to animate selected and running tasks.
+    /// Status marks show only with the fonts that [`run_window`](map::run_window) installs.
     pub fn draw(&mut self, ctx: &UiContext, animation_time: Option<f64>) -> Option<HexCell> {
         draw_map_and_minimap(self, ctx, animation_time)
     }
@@ -663,23 +675,31 @@ mod tests;
 
 #[cfg(test)]
 mod icon_font_tests {
-    use eframe::egui::{Context, FontDefinitions};
-
     use super::*;
 
     #[test]
-    fn the_bold_icons_have_their_own_family_and_proportional_text_keeps_the_regular_icons() {
-        let ctx = Context::default();
-        install_icon_font(&ctx);
-        let _ = ctx.run(Default::default(), |_| {});
-        let families = ctx.fonts(|fonts| fonts.lock().fonts.definitions().families.clone());
+    fn the_bold_icons_add_only_their_own_family_and_font_to_the_regular_icon_fonts() {
+        let mut fonts = icon_fonts();
+        assert_eq!(
+            fonts.families.remove(&bold_icon_family()),
+            Some(vec![BOLD_ICONS.to_owned()])
+        );
+        let bold = fonts
+            .font_data
+            .remove(BOLD_ICONS)
+            .expect("bold icon font data");
+        // `assert_eq!` would print the font files.
+        assert!(
+            *bold == egui_phosphor::Variant::Bold.font_data(),
+            "the bold icon font is not Phosphor Bold"
+        );
         let mut regular_only = FontDefinitions::default();
         egui_phosphor::add_to_fonts(&mut regular_only, egui_phosphor::Variant::Regular);
-        assert_eq!(
-            families[&FontFamily::Proportional],
-            regular_only.families[&FontFamily::Proportional]
+        assert!(
+            fonts == regular_only,
+            "the other fonts differ from the regular icon fonts: {:?}",
+            fonts.families
         );
-        assert_eq!(families[&bold_icon_family()], [BOLD_ICONS]);
     }
 }
 

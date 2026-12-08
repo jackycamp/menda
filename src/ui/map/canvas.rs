@@ -11,8 +11,8 @@ use super::keys::Zoom;
 use super::scene::{Status, World};
 use super::{CORNERS, ROOT_3, TILT, basis};
 use crate::core::geom::{HexCell, neighbors};
-use crate::ui::bold_icon_family;
 use crate::ui::task_feed::{Activity, RunAppearance};
+use crate::ui::{bold_icon_family, bold_icons_installed};
 
 const LIFT: f32 = 0.23;
 const MIN_SCALE: f32 = 3.0;
@@ -34,6 +34,7 @@ const RED_HEX: Color32 = Color32::from_rgb(165, 61, 70);
 const RED_MARK: Color32 = Color32::from_rgb(145, 54, 62);
 const YELLOW_HEX: Color32 = Color32::from_rgb(164, 125, 36);
 const YELLOW_MARK: Color32 = Color32::from_rgb(144, 110, 32);
+const TITLE_SHADOW: Color32 = Color32::from_black_alpha(225);
 const UNSTARTED_HEX: Color32 = Color32::from_rgba_premultiplied(98, 98, 98, 192);
 const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 210);
 const RUNNING_PULSE_PERIOD: f64 = 2.6;
@@ -364,11 +365,7 @@ impl Camera {
                     );
                     let origin = Align2::CENTER_CENTER.anchor_size(center, text.size()).min;
                     if has_mark {
-                        painter.galley(
-                            origin + vec2(0.0, 1.0),
-                            text.clone(),
-                            Color32::from_black_alpha(225),
-                        );
+                        painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
                     }
                     painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
                 }
@@ -599,32 +596,21 @@ fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Status) 
     if scale < 7.0 {
         return false;
     }
-    // `extent` is the longer side of the glyph's visible bounds per point of font size,
-    // measured at 400 points.
-    let (icon, color, extent) = match kind {
+    // The longer side of the glyph's ink per point of font size, measured at 400 points.
+    let (icon, color, ink_per_point) = match kind {
         Status::Blocked => (bold::PROHIBIT, RED_MARK, 0.845),
         Status::Failed => (bold::X, RED_MARK, 0.66),
         Status::Waiting => (bold::HAND_PALM, YELLOW_MARK, 0.91),
         _ => return false,
     };
-    let family = bold_icon_family();
-    // Hosts that call `Map::draw` without `run_window` do not have this family,
-    // and egui panics on a family without fonts.
-    let installed = painter.ctx().fonts(|fonts| {
-        fonts
-            .lock()
-            .fonts
-            .definitions()
-            .families
-            .contains_key(&family)
-    });
-    if !installed {
+    if !bold_icons_installed(painter.ctx()) {
         return false;
     }
     // The longer side is 70% of the projected face height. Whole points limit the
     // number of cached font sizes during a zoom.
-    let size = (scale * ROOT_3 * TILT * 0.7 / extent).round();
-    let galley = painter.layout_no_wrap(icon.to_owned(), FontId::new(size, family), color);
+    let size = (scale * ROOT_3 * TILT * 0.7 / ink_per_point).round();
+    let font = FontId::new(size, bold_icon_family());
+    let galley = painter.layout_no_wrap(icon.to_owned(), font, color);
     let ink_center = galley.mesh_bounds.center().to_vec2();
     painter.galley(center - ink_center, galley, color);
     true
@@ -705,6 +691,30 @@ mod tests {
         .expect("fixture world")
     }
 
+    fn frame(
+        ctx: &egui::Context,
+        pointer: Option<Pos2>,
+        mut show: impl FnMut(&mut Ui),
+    ) -> Vec<Shape> {
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(VIEW),
+                events: pointer.map(Event::PointerMoved).into_iter().collect(),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| show(ui));
+            },
+        );
+        output
+            .shapes
+            .into_iter()
+            .map(|clipped| clipped.shape)
+            .collect()
+    }
+
     fn painted(
         selected: Option<HexCell>,
         cursor: Option<HexCell>,
@@ -713,66 +723,51 @@ mod tests {
         let world = one_task_world(Status::Idle);
         let ctx = egui::Context::default();
         let mut camera = Camera::new(&world);
-        let mut output = None;
+        let mut shapes = Vec::new();
         for pointer in [
             None,
             hover.map(|cell| camera_over(VIEW).center_of(VIEW, cell)),
         ] {
-            output = Some(ctx.run(
-                RawInput {
-                    screen_rect: Some(VIEW),
-                    events: pointer.map(Event::PointerMoved).into_iter().collect(),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE)
-                        .show(ctx, |ui| camera.show(ui, &world, selected, cursor, None));
-                },
-            ));
+            shapes = frame(&ctx, pointer, |ui| {
+                camera.show(ui, &world, selected, cursor, None);
+            });
         }
-        output
-            .expect("two frames ran")
-            .shapes
+        shapes
             .into_iter()
-            .filter_map(|shape| match shape.shape {
+            .filter_map(|shape| match shape {
                 Shape::Path(path) if path.points.len() == 6 => Some(path),
                 _ => None,
             })
             .collect()
     }
 
-    fn bold_icons(ctx: &egui::Context, status: Status) -> Vec<TextShape> {
+    fn texts(ctx: &egui::Context, status: Status) -> Vec<TextShape> {
         let world = one_task_world(status);
         let mut camera = camera_over(VIEW);
-        let output = ctx.run(
-            RawInput {
-                screen_rect: Some(VIEW),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE)
-                    .show(ctx, |ui| camera.show(ui, &world, None, None, None));
-            },
-        );
-        output
-            .shapes
-            .into_iter()
-            .filter_map(|shape| match shape.shape {
-                Shape::Text(text)
-                    if text
-                        .galley
-                        .job
-                        .sections
-                        .iter()
-                        .any(|section| section.format.font_id.family == bold_icon_family()) =>
-                {
-                    Some(text)
-                }
-                _ => None,
-            })
-            .collect()
+        frame(ctx, None, |ui| {
+            camera.show(ui, &world, None, None, None);
+        })
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect()
+    }
+
+    fn is_bold_icon(text: &TextShape) -> bool {
+        text.galley
+            .job
+            .sections
+            .iter()
+            .any(|section| section.format.font_id.family == bold_icon_family())
+    }
+
+    fn title_shadows(texts: &[TextShape]) -> usize {
+        texts
+            .iter()
+            .filter(|text| text.fallback_color == TITLE_SHADOW)
+            .count()
     }
 
     fn stroked(paths: &[PathShape], color: Color32) -> Vec<&PathShape> {
@@ -995,13 +990,29 @@ mod tests {
             (Status::Failed, Some((bold::X, RED_MARK))),
             (Status::Waiting, Some((bold::HAND_PALM, YELLOW_MARK))),
             (Status::Idle, None),
+            (Status::Queued, None),
+            (Status::Running, None),
+            (Status::Updated, None),
+            (Status::Completed, None),
+            (Status::Cancelling, None),
+            (Status::Stopped, None),
         ] {
-            let icons = bold_icons(&ctx, status);
+            let texts = texts(&ctx, status);
+            assert_eq!(
+                title_shadows(&texts),
+                usize::from(expected.is_some()),
+                "{status:?} title shadows"
+            );
+            let icons: Vec<_> = texts.iter().filter(|text| is_bold_icon(text)).collect();
             let Some((icon, color)) = expected else {
-                assert!(icons.is_empty(), "{status:?} shows no mark");
+                assert!(
+                    icons.is_empty(),
+                    "{status:?} shows {} marks, not none",
+                    icons.len()
+                );
                 continue;
             };
-            let [mark] = &icons[..] else {
+            let [mark] = icons[..] else {
                 panic!("{status:?} shows {} marks, not one", icons.len());
             };
             let format = &mark.galley.job.sections[0].format;
@@ -1009,7 +1020,11 @@ mod tests {
             assert_eq!(format.color, color, "{status:?}");
             assert_eq!(format.font_id.size.fract(), 0.0, "{status:?} font size");
             let ink = mark.galley.mesh_bounds.translate(mark.pos.to_vec2());
-            assert_near(ink.center(), center);
+            assert!(
+                ink.center().distance(center) < 0.01,
+                "{status:?} mark is centered at {:?}, not {center:?}",
+                ink.center()
+            );
             let side = ink.width().max(ink.height());
             assert!(
                 (side / mark_size - 1.0).abs() < 0.05,
@@ -1020,8 +1035,9 @@ mod tests {
 
     #[test]
     fn a_host_without_the_bold_icons_paints_no_mark_and_does_not_panic() {
-        let icons = bold_icons(&egui::Context::default(), Status::Blocked);
-        assert!(icons.is_empty());
+        let texts = texts(&egui::Context::default(), Status::Blocked);
+        assert!(texts.iter().any(|text| text.galley.text() == "Task"));
+        assert_eq!(title_shadows(&texts), 0);
     }
 
     #[test]
