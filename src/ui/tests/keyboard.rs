@@ -435,7 +435,7 @@ fn the_first_enter_moves_the_hex_clear_of_the_menu_once_it_opens() {
 #[test]
 fn the_first_enter_after_a_restart_moves_the_hex_clear_of_the_restored_menu() {
     let (_directory, ctx, mut app) = fixture();
-    let place = Rect::from_center_size(hex_point((0, 0)), vec2(450.0, 342.0));
+    let place = Rect::from_center_size(hex_point((0, 0)), vec2(520.0, 380.0));
     restore_task_menu(
         &ctx,
         Some(TaskMenuState {

@@ -4,7 +4,7 @@ use eframe::egui::{Context as UiContext, Key, Modifiers, Pos2, RawInput, Rect, V
 
 use super::support::{
     SCREEN, WINDOW, drag, drag_menu, find_text, fixture_daemon, fixture_repository, frame, near,
-    new_app, press, settle, shown_window,
+    new_app, press, settle, shown_window, task_menu_rect,
 };
 use crate::app_data::AppData;
 use crate::core::geom::{MapView, SavedLayout, TaskMenuState, WindowState};
@@ -396,7 +396,14 @@ fn quit_saves_the_task_menu_place_and_the_next_start_opens_the_menu_there() {
     let (mut app, _) = fixture.app(&ctx);
     app.map.select(&ctx, Some((0, 0)));
     settle(&ctx, &mut app);
-    let menu = drag_menu(&ctx, &mut app, vec2(-500.0, -300.0));
+    let moved = drag_menu(&ctx, &mut app, vec2(-500.0, -300.0));
+    let left = Pos2::new(moved.left() + 0.5, moved.center().y);
+    drag(&ctx, &mut app, left, left - vec2(80.0, 0.0));
+    let menu = task_menu_rect(&ctx);
+    assert!(
+        (menu.size() - moved.size() - vec2(80.0, 0.0)).length() < 1.0,
+        "the left edge makes the menu wider: {moved:?} to {menu:?}"
+    );
     fixture.quit(&ctx, app, WindowTracker::new(None));
 
     fixture.restart();
@@ -426,5 +433,10 @@ fn quit_saves_the_task_menu_place_and_the_next_start_opens_the_menu_there() {
     assert!(
         near(restored, menu),
         "the menu opens at the saved place: {menu:?} to {restored:?}"
+    );
+    let dragged = drag_menu(&ctx, &mut app, vec2(200.0, 150.0));
+    assert!(
+        near(dragged, restored.translate(vec2(200.0, 150.0))),
+        "the restored menu moves with a drag: {restored:?} to {dragged:?}"
     );
 }
