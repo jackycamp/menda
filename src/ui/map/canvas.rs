@@ -596,7 +596,6 @@ fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Status) 
     if scale < 7.0 {
         return false;
     }
-    // Longer ink side per point of font size, measured at 400 points.
     let (icon, color, ink_per_point) = match kind {
         Status::Blocked => (bold::PROHIBIT, RED_MARK, 0.845),
         Status::Failed => (bold::X, RED_MARK, 0.66),
