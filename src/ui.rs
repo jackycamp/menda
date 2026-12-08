@@ -678,7 +678,6 @@ fn takeover_rect(ctx: &UiContext, id: egui::Id, unshown_size: Vec2) -> Option<Re
     ))
 }
 
-/// Returns the rect where the panel `id` shows next, if it showed before or has a saved size.
 fn next_panel_rect(ctx: &UiContext, id: egui::Id) -> Option<Rect> {
     let own = ctx.memory(|memory| memory.area_rect(id));
     let size = own
