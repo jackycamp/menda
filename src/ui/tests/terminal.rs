@@ -573,6 +573,7 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
     eframe::App::on_exit(&mut NativeApp {
         app,
         window: WindowTracker::new(None),
+        ctx,
         daemon: &mut fixture.daemon,
         shut_down: &mut shut_down,
     });

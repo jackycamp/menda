@@ -3,16 +3,18 @@ use std::time::{Duration, Instant};
 use eframe::egui::{Context as UiContext, Key, Modifiers, Pos2, RawInput, Rect, Vec2, pos2, vec2};
 
 use super::support::{
-    SCREEN, WINDOW, drag, find_text, fixture_daemon, fixture_repository, frame, new_app, press,
-    shown_window,
+    SCREEN, WINDOW, drag, drag_menu, find_text, fixture_daemon, fixture_repository, frame, new_app,
+    press, settle, shown_window,
 };
 use crate::app_data::AppData;
-use crate::core::geom::{MapView, WindowState};
+use crate::core::geom::{MapView, TaskMenuState, WindowState};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::{Map, SceneTerritory};
 use crate::ui::window::WindowTracker;
-use crate::ui::{App, NativeApp, SavedMap, VIEW_SAVE_TIMEOUT, load_map, runtime, save_view};
+use crate::ui::{
+    App, NativeApp, SavedMap, VIEW_SAVE_TIMEOUT, load_map, restore_task_menu, runtime, save_view,
+};
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -49,19 +51,21 @@ impl Fixture {
     }
 
     fn app(&self, ctx: &UiContext) -> (App, Option<WindowState>) {
-        let (map, window) = self
+        let (map, window, task_menu) = self
             .rt
             .block_on(load_map(&self.app_data))
             .expect("load the saved map");
+        restore_task_menu(ctx, task_menu);
         let saved = SavedMap::new(self.app_data.clone(), ctx).expect("start the status feed");
         (new_app(map, saved), window)
     }
 
-    fn quit(&mut self, app: App, window: WindowTracker) {
+    fn quit(&mut self, ctx: &UiContext, app: App, window: WindowTracker) {
         let mut shut_down = Ok(());
         eframe::App::on_exit(&mut NativeApp {
             app,
             window,
+            ctx: ctx.clone(),
             daemon: &mut self.daemon,
             shut_down: &mut shut_down,
         });
@@ -73,15 +77,19 @@ impl Fixture {
         self.daemon = Some(fixture_daemon(self.app_data.clone()));
     }
 
-    fn saved(&self) -> (Option<MapView>, Option<WindowState>) {
-        let ResponseBody::MapView { view, window, .. } = self
+    fn saved(&self) -> (Option<MapView>, Option<WindowState>, Option<TaskMenuState>) {
+        let ResponseBody::MapView {
+            view,
+            window,
+            task_menu,
+        } = self
             .rt
             .block_on(client::request(&self.app_data, Operation::GetMapView))
             .expect("read the saved map view")
         else {
             panic!("expected the saved map view");
         };
-        (view, window)
+        (view, window, task_menu)
     }
 }
 
@@ -155,7 +163,7 @@ fn quit_saves_the_zoom_position_and_cursor_and_the_next_start_restores_them() {
         cursor.is_some_and(|cell| cell != (0, 0)),
         "cursor {cursor:?}"
     );
-    fixture.quit(app, WindowTracker::new(None));
+    fixture.quit(&ctx, app, WindowTracker::new(None));
     assert!(
         !fixture.app_data.socket().exists(),
         "Quit removes the socket"
@@ -185,10 +193,10 @@ fn a_failed_save_does_not_change_the_quit() {
     frame(&ctx, &mut app, Vec::new());
     press(&ctx, &mut app, Key::Plus, Modifiers::NONE);
     std::fs::remove_file(fixture.app_data.socket()).expect("hide the service from the save");
-    fixture.quit(app, WindowTracker::new(None));
+    fixture.quit(&ctx, app, WindowTracker::new(None));
 
     fixture.restart();
-    assert_eq!(fixture.saved(), (None, None));
+    assert_eq!(fixture.saved(), (None, None, None));
 }
 
 #[test]
@@ -198,7 +206,7 @@ fn a_service_that_does_not_reply_holds_up_the_save_only_until_the_timeout() {
     let _silent =
         std::os::unix::net::UnixListener::bind(app_data.socket()).expect("bind a silent socket");
     let started = Instant::now();
-    let error = save_view(&app_data, Some(VALID), Some(WINDOW)).expect_err("no reply");
+    let error = save_view(&app_data, Some(VALID), Some(WINDOW), None).expect_err("no reply");
     let waited = started.elapsed();
     assert!(
         waited >= VIEW_SAVE_TIMEOUT && waited < VIEW_SAVE_TIMEOUT + Duration::from_secs(1),
@@ -283,6 +291,7 @@ fn quit_saves_the_window_with_the_view_and_the_next_start_opens_it() {
     let mut native = NativeApp {
         app,
         window: WindowTracker::new(saved),
+        ctx: ctx.clone(),
         daemon: &mut fixture.daemon,
         shut_down: &mut shut_down,
     };
@@ -306,7 +315,7 @@ fn quit_before_any_frame_keeps_the_saved_window() {
     let mut fixture = Fixture::new();
     let ctx = UiContext::default();
     let (app, saved) = fixture.app(&ctx);
-    fixture.quit(app, WindowTracker::new(saved));
+    fixture.quit(&ctx, app, WindowTracker::new(saved));
     fixture.restart();
     assert_eq!(fixture.saved().1, None, "no window to save");
 
@@ -327,9 +336,9 @@ fn quit_before_any_frame_keeps_the_saved_window() {
         .expect("save a window");
     let (app, saved) = fixture.app(&ctx);
     assert_eq!(saved, Some(maximized));
-    fixture.quit(app, WindowTracker::new(saved));
+    fixture.quit(&ctx, app, WindowTracker::new(saved));
     fixture.restart();
-    assert_eq!(fixture.saved(), (Some(VALID), Some(maximized)));
+    assert_eq!(fixture.saved(), (Some(VALID), Some(maximized), None));
 }
 
 #[test]
@@ -341,6 +350,7 @@ fn quit_saves_the_window_when_the_map_has_no_view_to_save() {
     let mut native = NativeApp {
         app: new_app(large_map(), saved),
         window: WindowTracker::new(None),
+        ctx: ctx.clone(),
         daemon: &mut fixture.daemon,
         shut_down: &mut shut_down,
     };
@@ -354,5 +364,45 @@ fn quit_saves_the_window_when_the_map_has_no_view_to_save() {
     shut_down.expect("quit stops the service cleanly");
 
     fixture.restart();
-    assert_eq!(fixture.saved(), (None, Some(WINDOW)));
+    assert_eq!(fixture.saved(), (None, Some(WINDOW), None));
+}
+
+#[test]
+fn quit_saves_the_task_menu_place_and_the_next_start_opens_the_menu_there() {
+    let mut fixture = Fixture::new();
+    let ctx = UiContext::default();
+    let (mut app, _) = fixture.app(&ctx);
+    app.map.select(&ctx, Some((0, 0)));
+    settle(&ctx, &mut app);
+    let menu = drag_menu(&ctx, &mut app, vec2(-500.0, -300.0));
+    fixture.quit(&ctx, app, WindowTracker::new(None));
+
+    fixture.restart();
+    let place = TaskMenuState {
+        position: menu.min.into(),
+        size: menu.size().into(),
+        menu_size: Some(menu.size().into()),
+        terminal_size: None,
+    };
+    assert_eq!(fixture.saved().2, Some(place));
+
+    let ctx = UiContext::default();
+    let (mut app, _) = fixture.app(&ctx);
+    frame(&ctx, &mut app, Vec::new());
+    fixture.quit(&ctx, app, WindowTracker::new(None));
+    fixture.restart();
+    assert_eq!(
+        fixture.saved().2,
+        Some(place),
+        "a run without a panel keeps the saved place"
+    );
+
+    let ctx = UiContext::default();
+    let (mut app, _) = fixture.app(&ctx);
+    app.map.select(&ctx, Some((0, 0)));
+    let restored = settle(&ctx, &mut app);
+    assert!(
+        restored.min.distance(menu.min) < 1.0 && (restored.size() - menu.size()).length() < 1.0,
+        "the menu opens at the saved place: {menu:?} to {restored:?}"
+    );
 }
