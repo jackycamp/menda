@@ -596,7 +596,7 @@ fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Status) 
     if scale < 7.0 {
         return false;
     }
-    // The longer side of the glyph's ink per point of font size, measured at 400 points.
+    // Longer ink side per point of font size, measured at 400 points.
     let (icon, color, ink_per_point) = match kind {
         Status::Blocked => (bold::PROHIBIT, RED_MARK, 0.845),
         Status::Failed => (bold::X, RED_MARK, 0.66),
@@ -606,8 +606,7 @@ fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Status) 
     if !bold_icons_installed(painter.ctx()) {
         return false;
     }
-    // The longer side is 70% of the projected face height. Whole points limit the
-    // number of cached font sizes during a zoom.
+    // Whole points keep a zoom from adding many glyph sizes to the font cache.
     let size = (scale * ROOT_3 * TILT * 0.7 / ink_per_point).round();
     let font = FontId::new(size, bold_icon_family());
     let galley = painter.layout_no_wrap(icon.to_owned(), font, color);

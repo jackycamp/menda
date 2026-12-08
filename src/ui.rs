@@ -60,16 +60,14 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
     window.and(shut_down).and(stopped)
 }
 
-// The bold icons use the same codepoints as the regular icons in the proportional family,
-// so they need a family of their own.
+// Bold reuses the Regular codepoints, so it cannot go in the proportional family.
 const BOLD_ICONS: &str = "phosphor-bold";
 
 fn bold_icon_family() -> FontFamily {
     FontFamily::Name(BOLD_ICONS.into())
 }
 
-// Hosts that call `Map::draw` without `run_window` do not have this family,
-// and egui panics on a font family that is not registered.
+// egui panics on an unregistered family, and hosts without `run_window` lack this one.
 fn bold_icons_installed(ctx: &UiContext) -> bool {
     ctx.fonts(|fonts| fonts.families().contains(&bold_icon_family()))
 }
@@ -426,7 +424,7 @@ impl Map {
     /// Draw the canvas and minimap. Return the clicked canvas hex without selecting it.
     ///
     /// Pass the elapsed time in seconds to animate selected and running tasks.
-    /// Status marks show only with the fonts that [`run_window`](map::run_window) installs.
+    /// Status marks need the fonts from [`run_window`](map::run_window).
     pub fn draw(&mut self, ctx: &UiContext, animation_time: Option<f64>) -> Option<HexCell> {
         draw_map_and_minimap(self, ctx, animation_time)
     }
@@ -688,7 +686,6 @@ mod icon_font_tests {
             .font_data
             .remove(BOLD_ICONS)
             .expect("bold icon font data");
-        // `assert_eq!` would print the font files.
         assert!(
             *bold == egui_phosphor::Variant::Bold.font_data(),
             "the bold icon font is not Phosphor Bold"
