@@ -466,14 +466,14 @@ fn default_text_size(screen: Rect) -> Vec2 {
 
 pub(super) fn show_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
     let header = vec2(0.0, header_height(&ctx.style().spacing));
-    let panel = PanelWindow {
+    let window = PanelWindow {
         id: panel_id(),
         title: "Terminal",
         default_size: default_text_size(ctx.screen_rect()) + header,
         min_size: TERMINAL_MIN_SIZE,
         max_width: f32::INFINITY,
     };
-    panel::show(ctx, panel, contents);
+    panel::show(ctx, window, contents);
 }
 
 pub(super) fn panel_id() -> egui::Id {

@@ -428,7 +428,7 @@ const TASK_MENU_MAX_WIDTH: f32 = 760.0;
 /// Shows `contents` for the hex `card`. Each opening of a card starts at its top:
 /// the first frame after another card or after a frame without the menu.
 pub(super) fn show_panel(ctx: &Context, card: HexCell, contents: impl FnOnce(&mut Ui)) {
-    let panel = PanelWindow {
+    let window = PanelWindow {
         id: task_menu_id(),
         title: "Task menu",
         default_size: TASK_MENU_SIZE,
@@ -436,7 +436,7 @@ pub(super) fn show_panel(ctx: &Context, card: HexCell, contents: impl FnOnce(&mu
         max_width: TASK_MENU_MAX_WIDTH,
     };
     let shown_card = task_menu_id().with("shown-card");
-    panel::show(ctx, panel, |ui| {
+    panel::show(ctx, window, |ui| {
         let opens = !ctx.memory(|memory| memory.areas().visible_last_frame(&ui.layer_id()))
             || ctx.data(|data| data.get_temp::<HexCell>(shown_card)) != Some(card);
         ctx.data_mut(|data| data.insert_temp(shown_card, card));
