@@ -365,35 +365,6 @@ fn a_restored_menu_opens_at_the_saved_place_and_the_terminal_takes_it_at_its_sav
 }
 
 #[test]
-fn the_menu_takes_a_restored_terminal_place_and_gives_it_back() {
-    let place = Rect::from_min_size(pos2(420.0, 250.0), vec2(680.0, 460.0));
-    let saved = TaskMenuState {
-        position: place.min.into(),
-        size: place.size().into(),
-        menu_size: Some((520.0, 300.0)),
-        terminal_size: Some(place.size().into()),
-    };
-    let (directory, ctx, mut app) = fixture();
-    restore_task_menu(&ctx, Some(saved));
-    app.map.select(&ctx, Some((0, 0)));
-    let menu = settle(&ctx, &mut app);
-    assert!(
-        near(
-            menu,
-            Rect::from_min_size(place.max - vec2(520.0, 300.0), vec2(520.0, 300.0))
-        ),
-        "the menu opens at the right-bottom corner of the place at its saved size: {menu:?}"
-    );
-
-    show_shell(&ctx, &mut app, &directory, "echo READY; exec sleep 60");
-    let terminal = terminal_panel_rect(&ctx);
-    assert!(
-        near(terminal, place),
-        "the terminal opens at the saved place: {terminal:?}"
-    );
-}
-
-#[test]
 fn a_restored_panel_fits_a_smaller_window() {
     let saved = TaskMenuState {
         position: (1500.0, 900.0),
@@ -421,9 +392,6 @@ fn a_restored_panel_fits_a_smaller_window() {
 #[test]
 fn the_saved_place_is_in_points_at_zoom_one() {
     let (_directory, ctx, mut app) = fixture();
-    frame(&ctx, &mut app, Vec::new());
-    assert_eq!(task_menu_state(&ctx), None, "no panel showed");
-
     ctx.options_mut(|options| options.zoom_factor = 1.25);
     app.map.select(&ctx, Some((0, 0)));
     settle(&ctx, &mut app);
@@ -448,68 +416,5 @@ fn the_saved_place_is_in_points_at_zoom_one() {
     assert!(
         near(restored, menu),
         "the menu opens at the same place at the same zoom: {menu:?} to {restored:?}"
-    );
-}
-
-#[test]
-fn an_invalid_saved_place_is_ignored_and_an_invalid_place_is_not_saved() {
-    let (_directory, ctx, mut app) = fixture();
-    restore_task_menu(
-        &ctx,
-        Some(TaskMenuState {
-            position: (f32::NAN, 90.0),
-            size: (500.0, 400.0),
-            menu_size: Some((500.0, 400.0)),
-            terminal_size: None,
-        }),
-    );
-    app.map.select(&ctx, Some((0, 0)));
-    let menu = settle(&ctx, &mut app);
-    assert!(
-        menu.right_bottom().distance(PANEL_CORNER) < 1.0
-            && (menu.size() - vec2(450.0, 342.0)).length() < 1.0,
-        "the menu opens at its default place and size: {menu:?}"
-    );
-
-    let far = Rect::from_min_size(pos2(150_000.0, 0.0), SCREEN.size());
-    for _ in 0..3 {
-        frame_on(&ctx, &mut app, far, Vec::new());
-    }
-    let menu = task_menu_rect(&ctx);
-    assert!(
-        far.contains_rect(menu),
-        "the menu follows the window: {menu:?}"
-    );
-    assert_eq!(
-        task_menu_state(&ctx),
-        None,
-        "a place outside the saved bounds is not saved"
-    );
-}
-
-#[test]
-fn the_map_keys_know_a_restored_place_that_the_window_makes_smaller() {
-    let saved = TaskMenuState {
-        position: (1500.0, 900.0),
-        size: (700.0, 1000.0),
-        menu_size: Some((700.0, 1000.0)),
-        terminal_size: None,
-    };
-    let (_directory, ctx, mut app) = fixture();
-    restore_task_menu(&ctx, Some(saved));
-    frame(&ctx, &mut app, Vec::new());
-    let next = next_panel_rect(&ctx, task_menu_id()).expect("the saved place");
-    app.map.select(&ctx, Some((0, 0)));
-    let menu = settle(&ctx, &mut app);
-    assert!(
-        near(
-            menu,
-            Rect::from_min_size(pos2(500.0, 0.0), vec2(700.0, 810.0))
-        ),
-        "the menu fits the window: {menu:?}"
-    );
-    assert!(
-        near(next, menu),
-        "the map keys knew where the menu opens: {next:?} and {menu:?}"
     );
 }

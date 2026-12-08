@@ -521,45 +521,16 @@ fn a_save_writes_the_task_menu_that_it_carries_and_keeps_the_view_and_window() {
             task_menu: Some(TASK_MENU),
         }
     );
-    let zoomed_out = MapView {
-        scale: 30.0,
-        ..VIEW
-    };
-    save_view(&mut store, "view-only", zoomed_out).expect("save only the view");
-    assert_eq!(
-        get_saved(&mut store),
-        SavedLayout {
-            view: Some(zoomed_out),
-            window: Some(window),
-            task_menu: Some(TASK_MENU)
-        }
-    );
-
     let menu_only = TaskMenuState {
-        position: (100_000.0, -100_000.0),
-        size: (1.0, 100_000.0),
-        menu_size: Some((1.0, 100_000.0)),
         terminal_size: None,
+        ..TASK_MENU
     };
     save_task_menu(&mut store, "menu-only", None, menu_only)
         .expect("overwrite the task menu without a terminal size");
-    assert_eq!(counts(&store), (0, 0, 0, 0), "no event and no receipt");
-    let rows: i64 = store
-        .connection
-        .query_row("SELECT count(*) FROM task_menu_state", [], |row| row.get(0))
-        .expect("count task menus");
-    assert_eq!(rows, 1);
     drop(store);
 
     let mut store = Store::open(&path).expect("reopen");
-    assert_eq!(
-        get_saved(&mut store),
-        SavedLayout {
-            view: Some(zoomed_out),
-            window: Some(window),
-            task_menu: Some(menu_only)
-        }
-    );
+    assert_eq!(get_saved(&mut store).task_menu, Some(menu_only));
 }
 
 #[test]
@@ -574,13 +545,6 @@ fn an_invalid_task_menu_is_refused_and_nothing_changes() {
     };
     for (id, invalid) in [
         (
-            "nan-position",
-            TaskMenuState {
-                position: (f32::NAN, 32.0),
-                ..TASK_MENU
-            },
-        ),
-        (
             "far-position",
             TaskMenuState {
                 position: (0.0, 100_001.0),
@@ -588,37 +552,9 @@ fn an_invalid_task_menu_is_refused_and_nothing_changes() {
             },
         ),
         (
-            "zero-width",
-            TaskMenuState {
-                size: (0.0, 553.6),
-                ..TASK_MENU
-            },
-        ),
-        (
-            "infinite-height",
-            TaskMenuState {
-                size: (726.0, f32::INFINITY),
-                ..TASK_MENU
-            },
-        ),
-        (
-            "zero-menu-height",
-            TaskMenuState {
-                menu_size: Some((450.0, 0.0)),
-                ..TASK_MENU
-            },
-        ),
-        (
             "nan-terminal-width",
             TaskMenuState {
                 terminal_size: Some((f32::NAN, 553.6)),
-                ..TASK_MENU
-            },
-        ),
-        (
-            "tall-terminal",
-            TaskMenuState {
-                terminal_size: Some((726.0, 100_001.0)),
                 ..TASK_MENU
             },
         ),

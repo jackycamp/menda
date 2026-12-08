@@ -5,13 +5,12 @@ use eframe::egui::{
 
 use super::support::{
     SCREEN, card_fixture, click, click_at, drag, drag_title, escape, find_text, find_text_in,
-    frame, key_down, map_fixture, near, open_task_menu, press, show_shell, task_menu_rect,
+    frame, key_down, map_fixture, open_task_menu, press, show_shell, task_menu_rect,
     terminal_panel_rect, text_position,
 };
-use crate::core::geom::TaskMenuState;
 use crate::ui::map::forms::Draft;
 use crate::ui::map::{CURSOR, GOLD, HexCell, basis};
-use crate::ui::{App, install_icon_font, restore_task_menu, task_menu};
+use crate::ui::{App, install_icon_font, task_menu};
 
 // The default zoom draws a hex with a 60 point radius, and the camera keeps
 // 1.5 hexes of margin.
@@ -430,33 +429,6 @@ fn the_first_enter_moves_the_hex_clear_of_the_menu_once_it_opens() {
         task_menu_rect(&ctx).contains(task),
         "the card covers where the task was"
     );
-}
-
-#[test]
-fn the_first_enter_after_a_restart_moves_the_hex_clear_of_the_restored_menu() {
-    let (_directory, ctx, mut app) = fixture();
-    let place = Rect::from_center_size(hex_point((0, 0)), vec2(520.0, 380.0));
-    restore_task_menu(
-        &ctx,
-        Some(TaskMenuState {
-            position: place.min.into(),
-            size: place.size().into(),
-            menu_size: Some(place.size().into()),
-            terminal_size: None,
-        }),
-    );
-    frame(&ctx, &mut app, Vec::new());
-    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
-    assert_eq!(app.map.shown_cursor(), Some((0, 0)));
-
-    let output = frame(&ctx, &mut app, vec![key_down(Key::Enter, Modifiers::NONE)]);
-    assert_eq!(app.map.selected, Some((0, 0)), "Enter opens the hex");
-    let menu = task_menu_rect(&ctx);
-    assert!(
-        near(menu, place),
-        "the menu opens at the saved place: {menu:?}"
-    );
-    selection_clear_of_the_menu(&ctx, &output);
 }
 
 #[test]

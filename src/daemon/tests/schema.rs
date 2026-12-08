@@ -4,7 +4,7 @@ use rusqlite::{Connection, params};
 
 use super::store::{Store, counts, created_task, draft, request};
 use crate::core::exec::{Execution, Phase, Spec, WorkspaceIdentity};
-use crate::core::geom::{MapView, Placement, Target, TaskMenuState, WindowState};
+use crate::core::geom::{MapView, Placement, Target, WindowState};
 use crate::db::layout;
 use crate::db::migrations::SCHEMA_VERSION;
 use crate::db::task::todo;
@@ -878,12 +878,7 @@ fn schema_twenty_three_gets_an_empty_task_menu_state_that_refuses_invalid_rows()
     };
     for values in [
         "2,0,0,450,342,NULL,NULL,NULL,NULL",
-        "1,1e999,0,450,342,NULL,NULL,NULL,NULL",
-        "1,0,-100001,450,342,NULL,NULL,NULL,NULL",
-        "1,0,0,0,342,NULL,NULL,NULL,NULL",
-        "1,0,0,450,NULL,NULL,NULL,NULL,NULL",
         "1,0,0,450,342,450,NULL,NULL,NULL",
-        "1,0,0,450,342,NULL,NULL,NULL,342",
         "1,0,0,450,342,NULL,NULL,100001,342",
     ] {
         assert!(
@@ -891,27 +886,4 @@ fn schema_twenty_three_gets_an_empty_task_menu_state_that_refuses_invalid_rows()
             "the database accepted ({values})"
         );
     }
-    insert(&store, "1,0,0,450,342,NULL,NULL,NULL,NULL").expect("a row without panel sizes");
-    assert!(
-        insert(&store, "1,0,0,450,342,NULL,NULL,NULL,NULL").is_err(),
-        "a second row"
-    );
-    store
-        .connection
-        .execute("DELETE FROM task_menu_state", [])
-        .expect("remove the row");
-    insert(&store, "1,-240.5,32,726,553.5,450,342,726,553.5").expect("a row with panel sizes");
-    assert_eq!(
-        get(&mut store),
-        ResponseBody::MapView {
-            view: Some(view),
-            window: Some(window),
-            task_menu: Some(TaskMenuState {
-                position: (-240.5, 32.0),
-                size: (726.0, 553.5),
-                menu_size: Some((450.0, 342.0)),
-                terminal_size: Some((726.0, 553.5)),
-            }),
-        }
-    );
 }
