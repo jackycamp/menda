@@ -18,8 +18,9 @@ use crate::core::geom::HexCell;
 use crate::ipc::{Operation, ResponseBody, Task, client};
 
 use self::keys::TabStep;
+use super::hex_button;
+use super::panel::{self, PanelWindow};
 use super::terminal::{Sessions, TaskConnectionStatus};
-use super::{PanelWindow, hex_button, show_panel_window};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct State {
@@ -435,7 +436,7 @@ pub(super) fn show_panel(ctx: &Context, card: HexCell, contents: impl FnOnce(&mu
         max_width: TASK_MENU_MAX_WIDTH,
     };
     let shown_card = task_menu_id().with("shown-card");
-    show_panel_window(ctx, panel, |ui| {
+    panel::show(ctx, panel, |ui| {
         let opens = !ctx.memory(|memory| memory.areas().visible_last_frame(&ui.layer_id()))
             || ctx.data(|data| data.get_temp::<HexCell>(shown_card)) != Some(card);
         ctx.data_mut(|data| data.insert_temp(shown_card, card));

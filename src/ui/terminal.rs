@@ -26,7 +26,7 @@ use self::launch::{InteractiveSession, Refused};
 use self::pty::Terminal;
 use self::reporting::{ReportDrain, ReportTicket};
 use crate::app_data::AppData;
-use crate::ui::{PanelWindow, show_panel_window};
+use crate::ui::panel::{self, PanelWindow};
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
@@ -473,7 +473,7 @@ pub(super) fn show_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
         min_size: TERMINAL_MIN_SIZE,
         max_width: f32::INFINITY,
     };
-    show_panel_window(ctx, panel, contents);
+    panel::show(ctx, panel, contents);
 }
 
 pub(super) fn panel_id() -> egui::Id {
