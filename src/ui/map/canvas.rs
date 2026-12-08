@@ -20,7 +20,6 @@ const DEFAULT_SCALE: f32 = 60.0;
 const MAX_SCALE: f32 = 118.0;
 const TITLE_SCALE: f32 = 42.0;
 const MARK_SHARE: f32 = 0.7;
-/// The largest mark on a 2x display, so the texture is not magnified there.
 const MARK_TEXELS: f32 = 2.0 * MARK_SHARE * ROOT_3 * MAX_SCALE;
 const ZOOM_STEP: f32 = 1.25;
 const PROJECT_COLORS: [Color32; 4] = [
@@ -367,8 +366,7 @@ impl Camera {
                 }
             }
         }
-        // Each texture switch is a draw call, so all marks share one mesh and the titles go
-        // after it. Titles can then cover a raised front hex by a few points.
+        // Each texture switch is a draw call, so all marks share one mesh and titles follow it.
         if overlays.iter().any(|(_, _, mark)| mark.is_some()) {
             let atlas = self
                 .marks

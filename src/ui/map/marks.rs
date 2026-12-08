@@ -12,7 +12,6 @@ use super::TILT;
 /// egui-wgpu 0.31 ignores `mipmap_mode`, so the atlas holds its own mip levels:
 /// <https://github.com/emilk/egui/blob/0.31.1/crates/egui-wgpu/src/renderer.rs>
 const LEVELS: usize = 6;
-/// Keeps linear filtering from reading a neighbor glyph.
 const MARGIN: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,9 +53,7 @@ const _: () = {
 
 #[derive(Clone, Copy, Debug)]
 struct Sprite {
-    /// Untilted ink size with a longer side of 1.
     face: Vec2,
-    /// Largest level first.
     uv: [Rect; LEVELS],
 }
 
@@ -67,7 +64,6 @@ pub(super) struct MarkAtlas {
 }
 
 impl MarkAtlas {
-    /// `largest` is the untilted longer ink side of level 0, in texels.
     pub(super) fn load(ctx: &Context, largest: f32) -> Self {
         let (image, sprites) = rasterize(largest);
         Self {
@@ -81,7 +77,6 @@ impl MarkAtlas {
         self.texture.id()
     }
 
-    /// Returns the screen rect and the uv rect. `longer` is the untilted longer ink side.
     pub(super) fn quad(
         &self,
         icon: Icon,
@@ -94,7 +89,6 @@ impl MarkAtlas {
         (rect, self.uv(icon, longer * pixels_per_point))
     }
 
-    /// The smallest level with at least `pixels` texels on its longer side, else level 0.
     fn uv(&self, icon: Icon, pixels: f32) -> Rect {
         let level = (self.largest / pixels).log2().floor();
         self.sprites[icon.index()].uv[level.clamp(0.0, (LEVELS - 1) as f32) as usize]
@@ -103,16 +97,13 @@ impl MarkAtlas {
 
 struct Outlined {
     glyph: OutlinedGlyph,
-    /// Relative to the top left of `glyph.px_bounds()`.
     ink: Rect,
 }
 
 impl Outlined {
-    /// `bounds` is in font units, and `longer` in texels.
     fn new(font: &FontRef<'_>, id: GlyphId, bounds: ab_glyph::Rect, longer: f32) -> Self {
         let units = ink_units(bounds);
         let per_unit = longer / units.max_elem();
-        // Squash y like the face, so a texel has the same screen size on both axes.
         let scale = per_unit * font.height_unscaled();
         let glyph = font
             .outline_glyph(id.with_scale(PxScale {
@@ -179,8 +170,7 @@ fn rasterize(largest: f32) -> (ColorImage, [Sprite; Icon::ALL.len()]) {
     for (level, icon, outlined, [x, y]) in cells {
         outlined.glyph.draw(|gx, gy, coverage| {
             let alpha = (coverage.min(1.0) * 255.0).round() as u8;
-            // Same encoding as the egui font atlas. `from_white_alpha` gamma-encodes the
-            // color channels, which gives a light rim.
+            // The egui font atlas encoding. `from_white_alpha` would give a light rim.
             image[(x + gx as usize, y + gy as usize)] =
                 Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha);
         });
@@ -214,8 +204,6 @@ mod tests {
             "each texel holds the coverage in all four channels"
         );
         let size = vec2(image.size[0] as f32, image.size[1] as f32);
-        // `ring`: ink at the top and left edge midpoints, as on the prohibit circle.
-        // Levels 4 and 5 are too small to check.
         for (icon, aspect, ring) in [
             (Icon::Prohibit, 1.0, Some(true)),
             (Icon::X, 1.0, Some(false)),
