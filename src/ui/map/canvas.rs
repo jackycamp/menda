@@ -514,26 +514,21 @@ impl Camera {
             let [.., before, last] = points[..] else {
                 continue;
             };
-            let mut covered: Vec<Rect> = titles
-                .iter()
-                .copied()
-                .filter(|title| title.intersects(bounds))
-                .collect();
-            let title_count = covered.len();
-            covered.extend(
-                labels
+            let near = |texts: &[Rect]| -> Vec<Rect> {
+                texts
                     .iter()
                     .copied()
-                    .filter(|label| label.intersects(bounds)),
-            );
-            let head = arrowhead(before, last, gap, arrow, &covered)
-                .or_else(|| arrowhead(before, last, gap, arrow, &covered[..title_count]));
+                    .filter(|text| text.intersects(bounds))
+                    .collect()
+            };
+            let (near_titles, near_labels) = (near(titles), near(labels));
+            let head = arrowhead(before, last, gap, arrow, &near_titles, &near_labels);
             let length: f32 = points
                 .windows(2)
                 .map(|pair| pair[0].distance(pair[1]))
                 .sum();
-            let end = head.map_or(length - gap, |[_, left, right]| {
-                length - last.distance(left.lerp(right, 0.5)) - 0.5 * spacing
+            let end = head.map_or(length - gap, |(_, base_distance)| {
+                length - base_distance - 0.5 * spacing
             });
             let run = end - gap;
             if run >= 0.0 {
@@ -544,8 +539,9 @@ impl Camera {
                     along(&points, distances)
                         .filter(|&center| {
                             area.contains(center)
-                                && !covered
+                                && !near_titles
                                     .iter()
+                                    .chain(&near_labels)
                                     .any(|text| text.expand(clearance).contains(center))
                         })
                         .map(|center| {
@@ -558,7 +554,7 @@ impl Camera {
                         }),
                 );
             }
-            if let Some(head) = head {
+            if let Some((head, _)) = head {
                 shapes.push(Shape::convex_polygon(head.to_vec(), LINK, edge));
             }
         }
@@ -690,27 +686,32 @@ fn arrowhead(
     last: Pos2,
     gap: f32,
     arrow: f32,
-    covered: &[Rect],
-) -> Option<[Pos2; 3]> {
+    titles: &[Rect],
+    labels: &[Rect],
+) -> Option<([Pos2; 3], f32)> {
     let direction = (last - before).normalized();
     let edge_distance = last.distance(before) / 2.0;
     let step = (arrow * 0.1).max(0.5);
-    let mut length = arrow;
-    while length >= arrow * 0.4 {
-        let mut back = gap;
-        while back <= (edge_distance - length).max(gap) {
-            let tip = last - direction * back;
-            let base = tip - direction * length;
-            let side = direction.rot90() * (length * 0.35);
-            let head = [tip, base + side, base - side];
-            if !covered.iter().any(|text| overlaps(&head, text.expand(1.5))) {
-                return Some(head);
-            }
-            back += step;
-        }
-        length *= 0.8;
-    }
-    None
+    let clear = |head: &[Pos2; 3], texts: &[Rect]| {
+        !texts.iter().any(|text| overlaps(head, text.expand(1.5)))
+    };
+    [labels, &[]].into_iter().find_map(|avoided_labels| {
+        [1.0, 0.8, 0.64, 0.51, 0.41].into_iter().find_map(|share| {
+            let length = arrow * share;
+            let limit = (edge_distance - length).max(gap);
+            (0..)
+                .map(|index| gap + step * index as f32)
+                .take_while(|&back| back <= limit)
+                .find_map(|back| {
+                    let tip = last - direction * back;
+                    let base = tip - direction * length;
+                    let side = direction.rot90() * (length * 0.35);
+                    let head = [tip, base + side, base - side];
+                    (clear(&head, titles) && clear(&head, avoided_labels))
+                        .then_some((head, back + length))
+                })
+        })
+    })
 }
 
 fn overlaps(triangle: &[Pos2; 3], rect: Rect) -> bool {
