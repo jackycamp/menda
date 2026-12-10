@@ -359,6 +359,8 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
     use crate::core::geom::Target;
 
@@ -439,30 +441,45 @@ mod tests {
 
     #[test]
     fn links_join_tasks_in_any_arrival_order_and_leave_with_either_end() {
-        let anchor = placed(Target::Project { id: "p".into() }, (0, 0));
-        let mut world = World::saved(vec![project("p")], Vec::new(), &[anchor]);
+        let linked = |id: &str, from: &str| {
+            let mut task = task(id, "p");
+            task.linked_from = vec![from.into()];
+            task
+        };
+        let placements = [
+            placed(Target::Project { id: "p".into() }, (0, 0)),
+            placed(Target::Task { id: "d".into() }, (2, 0)),
+            placed(Target::Task { id: "c".into() }, (1, 1)),
+        ];
+        let mut world = World::saved(
+            vec![project("p")],
+            vec![linked("d", "c"), linked("c", "b")],
+            &placements,
+        );
+        let links = |world: &World| world.links.iter().copied().collect::<HashSet<_>>();
+        assert_eq!(links(&world), HashSet::from([((1, 1), (2, 0))]));
+
         for (id, from, cell) in [
             ("e", "d", (3, 0)),
-            ("d", "c", (2, 0)),
-            ("c", "b", (1, 1)),
             ("b", "a", (1, 0)),
             ("a", "not-shown", (0, 0)),
         ] {
-            let mut task = task(id, "p");
-            task.linked_from = vec![from.into()];
-            world.insert_saved(project("p"), Some(task), cell);
+            world.insert_saved(project("p"), Some(linked(id, from)), cell);
         }
         assert_eq!(
-            world.links,
-            [
+            links(&world),
+            HashSet::from([
                 ((2, 0), (3, 0)),
                 ((1, 1), (2, 0)),
                 ((1, 0), (1, 1)),
-                ((0, 0), (1, 0))
-            ]
+                ((0, 0), (1, 0)),
+            ])
         );
 
         world.sync_tasks(|task| task.id.as_deref() != Some("c"));
-        assert_eq!(world.links, [((2, 0), (3, 0)), ((0, 0), (1, 0))]);
+        assert_eq!(
+            links(&world),
+            HashSet::from([((2, 0), (3, 0)), ((0, 0), (1, 0))])
+        );
     }
 }
