@@ -403,7 +403,6 @@ impl Camera {
             .collect();
         let title_rects: Vec<_> = titles.iter().map(|&(rect, ..)| rect).collect();
         let label_rects: Vec<_> = labels.iter().map(|&(rect, _)| rect).collect();
-        self.paint_links(&painter, view.rect, world, &title_rects, &label_rects);
         // Each texture switch is a draw call, so all marks share one mesh and titles follow it.
         if overlays.iter().any(|(_, _, mark)| mark.is_some()) {
             let atlas = self
@@ -420,6 +419,7 @@ impl Camera {
             }
             painter.add(mesh);
         }
+        self.paint_links(&painter, view.rect, world, &title_rects, &label_rects);
         for (rect, text, shadow) in titles {
             if shadow {
                 painter.galley(rect.min + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
@@ -1277,7 +1277,7 @@ mod tests {
     }
 
     #[test]
-    fn links_paint_between_the_tiles_and_the_marks_and_keep_clear_of_text() {
+    fn links_paint_between_the_marks_and_the_titles_and_keep_clear_of_text() {
         let task = |cell, status, linked_from| SceneTask {
             cell,
             title: "Linked task".into(),
@@ -1316,19 +1316,19 @@ mod tests {
             .filter(|(_, shape)| matches!(shape, Shape::Path(_)))
             .count();
         assert_eq!(heads, 2, "one arrowhead for each link");
-        let last_tile = shapes
-            .iter()
-            .rposition(|shape| matches!(shape, Shape::Path(top) if top.points.len() == 6))
-            .expect("tile tops");
         let mesh = shapes
             .iter()
             .position(|shape| matches!(shape, Shape::Mesh(_)))
             .expect("mark mesh");
+        let first_text = shapes
+            .iter()
+            .position(|shape| matches!(shape, Shape::Text(_)))
+            .expect("titles");
         assert!(
             links
                 .iter()
-                .all(|&(index, _)| last_tile < index && index < mesh),
-            "links after tile {last_tile} and before mesh {mesh}"
+                .all(|&(index, _)| mesh < index && index < first_text),
+            "links after mesh {mesh} and before text {first_text}"
         );
         let texts: Vec<Rect> = shapes
             .iter()
