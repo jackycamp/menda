@@ -1,10 +1,11 @@
 //! Camera (pan, zoom) and painting.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::epaint::CircleShape;
 use eframe::egui::{
-    self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
+    self, Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
 };
 
 use super::keys::Zoom;
@@ -53,6 +54,13 @@ pub(super) struct Camera {
     grid_texture: Option<egui::TextureHandle>,
     marks: Option<MarkAtlas>,
     view: Option<Rect>,
+}
+
+struct Title {
+    rect: Rect,
+    clear: Rect,
+    text: Arc<Galley>,
+    shadow: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -364,10 +372,11 @@ impl Camera {
             if let Some(task) = task {
                 let mark = status_mark(self.scale, task.activity.kind);
                 if mark.is_some() || self.scale >= TITLE_SCALE {
-                    let at =
-                        |lift: f32| self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
-                    let top = pulse.map_or(LIFT, |_| LIFT + pulse_height(self.scale));
-                    let travel = Rect::from_two_pos(at(LIFT), at(top));
+                    let at = |level: f32| {
+                        self.center_of(view.rect, cell) - vec2(0.0, level * self.scale)
+                    };
+                    let peak = pulse.map_or(LIFT, |_| LIFT + pulse_height(self.scale));
+                    let travel = Rect::from_two_pos(at(LIFT), at(peak));
                     overlays.push((at(lift), &task.title, mark, travel));
                 }
             }
@@ -382,9 +391,12 @@ impl Camera {
                         FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
                         Color32::PLACEHOLDER,
                     );
-                    let rect = Align2::CENTER_CENTER.anchor_size(center, text.size());
-                    let clear = travel.expand2(text.size() / 2.0);
-                    (rect, clear, text, mark.is_some())
+                    Title {
+                        rect: Align2::CENTER_CENTER.anchor_size(center, text.size()),
+                        clear: travel.expand2(text.size() / 2.0),
+                        text,
+                        shadow: mark.is_some(),
+                    }
                 })
                 .collect()
         } else {
@@ -405,7 +417,7 @@ impl Camera {
                 })
             })
             .collect();
-        let title_rects: Vec<_> = titles.iter().map(|&(_, clear, ..)| clear).collect();
+        let title_rects: Vec<_> = titles.iter().map(|title| title.clear).collect();
         let label_rects: Vec<_> = labels.iter().map(|&(rect, _)| rect).collect();
         // Each texture switch is a draw call, so all marks share one mesh and titles follow it.
         if overlays.iter().any(|(_, _, mark, _)| mark.is_some()) {
@@ -424,11 +436,15 @@ impl Camera {
             painter.add(mesh);
         }
         self.paint_links(&painter, view.rect, world, &title_rects, &label_rects);
-        for (rect, _, text, shadow) in titles {
-            if shadow {
-                painter.galley(rect.min + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
+        for title in titles {
+            if title.shadow {
+                painter.galley(
+                    title.rect.min + vec2(0.0, 1.0),
+                    title.text.clone(),
+                    TITLE_SHADOW,
+                );
             }
-            painter.galley(rect.min, text, Color32::from_rgb(244, 238, 217));
+            painter.galley(title.rect.min, title.text, Color32::from_rgb(244, 238, 217));
         }
         if animating {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
