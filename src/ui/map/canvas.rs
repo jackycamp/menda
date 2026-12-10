@@ -364,15 +364,18 @@ impl Camera {
             if let Some(task) = task {
                 let mark = status_mark(self.scale, task.activity.kind);
                 if mark.is_some() || self.scale >= TITLE_SCALE {
-                    let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
-                    overlays.push((center, &task.title, mark));
+                    let at =
+                        |lift: f32| self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
+                    let top = pulse.map_or(LIFT, |_| LIFT + pulse_height(self.scale));
+                    let travel = Rect::from_two_pos(at(LIFT), at(top));
+                    overlays.push((at(lift), &task.title, mark, travel));
                 }
             }
         }
         let titles: Vec<_> = if self.scale >= TITLE_SCALE {
             overlays
                 .iter()
-                .map(|&(center, title, mark)| {
+                .map(|&(center, title, mark, travel)| {
                     let caption: String = title.chars().take(17).collect();
                     let text = painter.layout_no_wrap(
                         caption,
@@ -380,7 +383,8 @@ impl Camera {
                         Color32::PLACEHOLDER,
                     );
                     let rect = Align2::CENTER_CENTER.anchor_size(center, text.size());
-                    (rect, text, mark.is_some())
+                    let clear = travel.expand2(text.size() / 2.0);
+                    (rect, clear, text, mark.is_some())
                 })
                 .collect()
         } else {
@@ -401,17 +405,17 @@ impl Camera {
                 })
             })
             .collect();
-        let title_rects: Vec<_> = titles.iter().map(|&(rect, ..)| rect).collect();
+        let title_rects: Vec<_> = titles.iter().map(|&(_, clear, ..)| clear).collect();
         let label_rects: Vec<_> = labels.iter().map(|&(rect, _)| rect).collect();
         // Each texture switch is a draw call, so all marks share one mesh and titles follow it.
-        if overlays.iter().any(|(_, _, mark)| mark.is_some()) {
+        if overlays.iter().any(|(_, _, mark, _)| mark.is_some()) {
             let atlas = self
                 .marks
                 .get_or_insert_with(|| MarkAtlas::load(ui.ctx(), MARK_TEXELS));
             let mut mesh = egui::Mesh::with_texture(atlas.texture_id());
             let longer = MARK_SHARE * ROOT_3 * self.scale;
             let pixels_per_point = ui.ctx().pixels_per_point();
-            for &(center, _, mark) in &overlays {
+            for &(center, _, mark, _) in &overlays {
                 if let Some((icon, color)) = mark {
                     let (rect, uv) = atlas.quad(icon, center, longer, pixels_per_point);
                     mesh.add_rect_with_uv(rect, uv, color);
@@ -420,7 +424,7 @@ impl Camera {
             painter.add(mesh);
         }
         self.paint_links(&painter, view.rect, world, &title_rects, &label_rects);
-        for (rect, text, shadow) in titles {
+        for (rect, _, text, shadow) in titles {
             if shadow {
                 painter.galley(rect.min + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
             }
@@ -746,8 +750,11 @@ fn along(points: &[Pos2], distances: impl Iterator<Item = f32>) -> impl Iterator
 fn pulse_lift(scale: f32, time: f64, (q, r): HexCell, period: f64) -> f32 {
     let offset = (i64::from(q) * 37 + i64::from(r) * 53).rem_euclid(97) as f64 / 97.0;
     let angle = (time / period + offset) * std::f64::consts::TAU;
-    let height = (scale * 0.10).clamp(0.6, 8.0) / scale;
-    LIFT + height * (0.5 - 0.5 * angle.cos()) as f32
+    LIFT + pulse_height(scale) * (0.5 - 0.5 * angle.cos()) as f32
+}
+
+fn pulse_height(scale: f32) -> f32 {
+    (scale * 0.10).clamp(0.6, 8.0) / scale
 }
 
 fn tile_color(activity: Option<&Activity>, territory: Color32) -> Color32 {
