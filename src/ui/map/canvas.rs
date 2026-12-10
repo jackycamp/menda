@@ -1357,9 +1357,7 @@ mod tests {
                         dot.center,
                         Vec2::splat(2.0 * dot.radius),
                     )),
-                    Shape::Path(head) => {
-                        !overlaps(&[head.points[0], head.points[1], head.points[2]], text)
-                    }
+                    Shape::Path(head) => !head.points.iter().any(|&point| text.contains(point)),
                     _ => true,
                 };
                 assert!(clear, "{shape:?} overlaps the text at {text:?}");

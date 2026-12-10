@@ -456,7 +456,11 @@ mod tests {
             vec![linked("d", "c"), linked("c", "b")],
             &placements,
         );
-        let links = |world: &World| world.links.iter().copied().collect::<HashSet<_>>();
+        let links = |world: &World| {
+            let links: HashSet<_> = world.links.iter().copied().collect();
+            assert_eq!(world.links.len(), links.len(), "{:?}", world.links);
+            links
+        };
         assert_eq!(links(&world), HashSet::from([((1, 1), (2, 0))]));
 
         for (id, from, cell) in [
