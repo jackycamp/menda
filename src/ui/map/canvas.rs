@@ -1316,67 +1316,76 @@ mod tests {
             workspace: "/fixture".into(),
             tasks: vec![
                 task((0, 0), Status::Waiting, Vec::new()),
-                task((1, 0), Status::Idle, vec![(0, 0)]),
+                task((1, 0), Status::Running, vec![(0, 0)]),
                 task((0, 2), Status::Idle, vec![(0, 0)]),
             ],
         }])
         .expect("linked world");
         let ctx = egui::Context::default();
         let mut camera = camera_over(VIEW);
-        let shapes = frame(&ctx, None, |ui| {
-            camera.show(ui, &world, None, None, None);
-        });
-        let links: Vec<_> = shapes
-            .iter()
-            .enumerate()
-            .filter(|(_, shape)| match shape {
-                Shape::Circle(dot) => dot.fill == LINK,
-                Shape::Path(head) => head.fill == LINK,
-                _ => false,
-            })
-            .collect();
-        let heads = links
-            .iter()
-            .filter(|(_, shape)| matches!(shape, Shape::Path(_)))
-            .count();
-        assert_eq!(heads, 2, "one arrowhead for each link");
-        let mesh = shapes
-            .iter()
-            .position(|shape| matches!(shape, Shape::Mesh(_)))
-            .expect("mark mesh");
-        let first_text = shapes
-            .iter()
-            .position(|shape| matches!(shape, Shape::Text(_)))
-            .expect("titles");
-        assert!(
-            links
+        let mut first = None;
+        for step in 0..12 {
+            let time = RUNNING_PULSE_PERIOD * f64::from(step) / 12.0;
+            let shapes = frame(&ctx, None, |ui| {
+                camera.show(ui, &world, None, None, Some(time));
+            });
+            let links: Vec<_> = shapes
                 .iter()
-                .all(|&(index, _)| mesh < index && index < first_text),
-            "links after mesh {mesh} and before text {first_text}"
-        );
-        let texts: Vec<Rect> = shapes
-            .iter()
-            .filter_map(|shape| match shape {
-                Shape::Text(text) => Some(Rect::from_min_size(text.pos, text.galley.size())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            texts.len(),
-            5,
-            "three titles, a shadow, and the territory name"
-        );
-        for (_, shape) in &links {
-            for &text in &texts {
-                let clear = match shape {
-                    Shape::Circle(dot) => !text.intersects(Rect::from_center_size(
-                        dot.center,
-                        Vec2::splat(2.0 * dot.radius),
-                    )),
-                    Shape::Path(head) => !head.points.iter().any(|&point| text.contains(point)),
-                    _ => true,
-                };
-                assert!(clear, "{shape:?} overlaps the text at {text:?}");
+                .enumerate()
+                .filter(|(_, shape)| match shape {
+                    Shape::Circle(dot) => dot.fill == LINK,
+                    Shape::Path(head) => head.fill == LINK,
+                    _ => false,
+                })
+                .collect();
+            let heads = links
+                .iter()
+                .filter(|(_, shape)| matches!(shape, Shape::Path(_)))
+                .count();
+            assert_eq!(heads, 2, "one arrowhead for each link");
+            let mesh = shapes
+                .iter()
+                .position(|shape| matches!(shape, Shape::Mesh(_)))
+                .expect("mark mesh");
+            let first_text = shapes
+                .iter()
+                .position(|shape| matches!(shape, Shape::Text(_)))
+                .expect("titles");
+            assert!(
+                links
+                    .iter()
+                    .all(|&(index, _)| mesh < index && index < first_text),
+                "links after mesh {mesh} and before text {first_text}"
+            );
+            let texts: Vec<Rect> = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Text(text) => Some(Rect::from_min_size(text.pos, text.galley.size())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                texts.len(),
+                5,
+                "three titles, a shadow, and the territory name"
+            );
+            for (_, shape) in &links {
+                for &text in &texts {
+                    let clear = match shape {
+                        Shape::Circle(dot) => !text.intersects(Rect::from_center_size(
+                            dot.center,
+                            Vec2::splat(2.0 * dot.radius),
+                        )),
+                        Shape::Path(head) => !head.points.iter().any(|&point| text.contains(point)),
+                        _ => true,
+                    };
+                    assert!(clear, "{shape:?} overlaps the text at {text:?}");
+                }
+            }
+            let links: Vec<_> = links.into_iter().map(|(_, shape)| shape.clone()).collect();
+            match &first {
+                Some(first) => assert_eq!(first, &links, "the links move at {time}"),
+                None => first = Some(links),
             }
         }
     }
