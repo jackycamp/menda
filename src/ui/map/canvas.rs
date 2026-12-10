@@ -369,7 +369,41 @@ impl Camera {
                 }
             }
         }
-        self.paint_links(&painter, view.rect, world);
+        let titles: Vec<_> = if self.scale >= TITLE_SCALE {
+            overlays
+                .iter()
+                .map(|&(center, title, mark)| {
+                    let caption: String = title.chars().take(17).collect();
+                    let text = painter.layout_no_wrap(
+                        caption,
+                        FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
+                        Color32::PLACEHOLDER,
+                    );
+                    let rect = Align2::CENTER_CENTER.anchor_size(center, text.size());
+                    (rect, text, mark.is_some())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let labels: Vec<_> = world
+            .projects
+            .iter()
+            .filter_map(|project| {
+                let at = self.center_of(view.rect, project.anchor) - vec2(0.0, self.scale * 0.92);
+                view.rect.expand(40.0).contains(at).then(|| {
+                    let text = painter.layout_no_wrap(
+                        project.name.to_uppercase(),
+                        FontId::proportional(14.0),
+                        Color32::WHITE,
+                    );
+                    (Align2::CENTER_CENTER.anchor_size(at, text.size()), text)
+                })
+            })
+            .collect();
+        let title_rects: Vec<_> = titles.iter().map(|&(rect, ..)| rect).collect();
+        let label_rects: Vec<_> = labels.iter().map(|&(rect, _)| rect).collect();
+        self.paint_links(&painter, view.rect, world, &title_rects, &label_rects);
         // Each texture switch is a draw call, so all marks share one mesh and titles follow it.
         if overlays.iter().any(|(_, _, mark)| mark.is_some()) {
             let atlas = self
@@ -386,20 +420,11 @@ impl Camera {
             }
             painter.add(mesh);
         }
-        if self.scale >= TITLE_SCALE {
-            for (center, title, mark) in overlays {
-                let caption: String = title.chars().take(17).collect();
-                let text = painter.layout_no_wrap(
-                    caption,
-                    FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
-                    Color32::PLACEHOLDER,
-                );
-                let origin = Align2::CENTER_CENTER.anchor_size(center, text.size()).min;
-                if mark.is_some() {
-                    painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
-                }
-                painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
+        for (rect, text, shadow) in titles {
+            if shadow {
+                painter.galley(rect.min + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
             }
+            painter.galley(rect.min, text, Color32::from_rgb(244, 238, 217));
         }
         if animating {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -420,17 +445,8 @@ impl Camera {
                 );
             }
         }
-        for project in &world.projects {
-            let at = self.center_of(view.rect, project.anchor) - vec2(0.0, self.scale * 0.92);
-            if view.rect.expand(40.0).contains(at) {
-                painter.text(
-                    at,
-                    Align2::CENTER_CENTER,
-                    project.name.to_uppercase(),
-                    FontId::proportional(14.0),
-                    Color32::WHITE,
-                );
-            }
+        for (rect, text) in labels {
+            painter.galley(rect.min, text, Color32::WHITE);
         }
         clicked
     }
@@ -468,51 +484,79 @@ impl Camera {
         painter.extend(dashes);
     }
 
-    fn paint_links(&self, painter: &Painter, rect: Rect, world: &World) {
+    fn paint_links(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        world: &World,
+        titles: &[Rect],
+        labels: &[Rect],
+    ) {
         let dot = (self.scale * 0.05).clamp(0.8, 4.5);
         let spacing = (self.scale * 0.22).max(dot * 3.0);
         let arrow = (self.scale * 0.3).clamp(2.5, 30.0);
         let gap = self.scale * 0.24;
         let edge = Stroke::new((dot * 0.3).max(0.5), LINK_EDGE);
+        let clearance = dot + edge.width;
         let area = rect.expand(self.scale * 2.0);
+        let lifted = |cell| self.center_of(rect, cell) - vec2(0.0, LIFT * self.scale);
         let mut shapes = Vec::new();
         for &(from, to) in &world.links {
-            let points: Vec<Pos2> = hex_line(from, to)
-                .map(|cell| self.center_of(rect, cell) - vec2(0.0, LIFT * self.scale))
-                .collect();
+            let bounds = Rect::from_two_pos(lifted(from), lifted(to)).expand(self.scale);
+            if !area.intersects(bounds) {
+                continue;
+            }
+            let points: Vec<Pos2> = hex_line(from, to).map(lifted).collect();
             let [.., before, last] = points[..] else {
                 continue;
             };
-            if !area.intersects(Rect::from_two_pos(points[0], last)) {
-                continue;
-            }
+            let mut covered: Vec<Rect> = titles
+                .iter()
+                .copied()
+                .filter(|title| title.intersects(bounds))
+                .collect();
+            let title_count = covered.len();
+            covered.extend(
+                labels
+                    .iter()
+                    .copied()
+                    .filter(|label| label.intersects(bounds)),
+            );
+            let head = arrowhead(before, last, gap, arrow, &covered)
+                .or_else(|| arrowhead(before, last, gap, arrow, &covered[..title_count]));
             let length: f32 = points
                 .windows(2)
                 .map(|pair| pair[0].distance(pair[1]))
                 .sum();
-            let run = length - 2.0 * gap - arrow - 0.5 * spacing;
+            let end = head.map_or(length - gap, |[_, left, right]| {
+                length - last.distance(left.lerp(right, 0.5)) - 0.5 * spacing
+            });
+            let run = end - gap;
             if run >= 0.0 {
                 let steps = (run / spacing).round();
                 let distances =
                     (0..=steps as usize).map(|step| gap + run * step as f32 / steps.max(1.0));
-                shapes.extend(along(&points, distances).map(|center| {
-                    Shape::Circle(CircleShape {
-                        center,
-                        radius: dot,
-                        fill: LINK,
-                        stroke: edge,
-                    })
-                }));
+                shapes.extend(
+                    along(&points, distances)
+                        .filter(|&center| {
+                            area.contains(center)
+                                && !covered
+                                    .iter()
+                                    .any(|text| text.expand(clearance).contains(center))
+                        })
+                        .map(|center| {
+                            Shape::Circle(CircleShape {
+                                center,
+                                radius: dot,
+                                fill: LINK,
+                                stroke: edge,
+                            })
+                        }),
+                );
             }
-            let direction = (last - before).normalized();
-            let tip = last - direction * gap;
-            let base = tip - direction * arrow;
-            let side = direction.rot90() * (arrow * 0.45);
-            shapes.push(Shape::convex_polygon(
-                vec![tip, base + side, base - side],
-                LINK,
-                edge,
-            ));
+            if let Some(head) = head {
+                shapes.push(Shape::convex_polygon(head.to_vec(), LINK, edge));
+            }
         }
         painter.extend(shapes);
     }
@@ -635,6 +679,52 @@ fn grid_tile() -> egui::ColorImage {
         }
     }
     image
+}
+
+fn arrowhead(
+    before: Pos2,
+    last: Pos2,
+    gap: f32,
+    arrow: f32,
+    covered: &[Rect],
+) -> Option<[Pos2; 3]> {
+    let direction = (last - before).normalized();
+    let edge_distance = last.distance(before) / 2.0;
+    let step = (arrow * 0.1).max(0.5);
+    let mut length = arrow;
+    while length >= arrow * 0.4 {
+        let mut back = gap;
+        while back <= (edge_distance - length).max(gap) {
+            let tip = last - direction * back;
+            let base = tip - direction * length;
+            let side = direction.rot90() * (length * 0.35);
+            let head = [tip, base + side, base - side];
+            if !covered.iter().any(|text| overlaps(&head, text.expand(1.5))) {
+                return Some(head);
+            }
+            back += step;
+        }
+        length *= 0.8;
+    }
+    None
+}
+
+fn overlaps(triangle: &[Pos2; 3], rect: Rect) -> bool {
+    let corners = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ];
+    Rect::from_points(triangle).intersects(rect)
+        && (0..3).all(|i| {
+            let [a, b, c] = [triangle[i], triangle[(i + 1) % 3], triangle[(i + 2) % 3]];
+            let normal = (b - a).rot90();
+            let inside = normal.dot(c - a);
+            corners
+                .iter()
+                .any(|&corner| normal.dot(corner - a) * inside > 0.0)
+        })
 }
 
 fn along(points: &[Pos2], distances: impl Iterator<Item = f32>) -> impl Iterator<Item = Pos2> {
@@ -1184,6 +1274,89 @@ mod tests {
             .collect();
         assert_eq!(titles.len(), 7, "four titles and three shadows");
         assert!(titles.iter().all(|&title| title > index), "{titles:?}");
+    }
+
+    #[test]
+    fn links_paint_between_the_tiles_and_the_marks_and_keep_clear_of_text() {
+        let task = |cell, status, linked_from| SceneTask {
+            cell,
+            title: "Linked task".into(),
+            objective: String::new(),
+            status,
+            detail: None,
+            linked_from,
+        };
+        let world = World::from_territories(vec![SceneTerritory {
+            name: "Fixture".into(),
+            anchor: (0, 0),
+            workspace: "/fixture".into(),
+            tasks: vec![
+                task((0, 0), Status::Waiting, Vec::new()),
+                task((1, 0), Status::Idle, vec![(0, 0)]),
+                task((0, 2), Status::Idle, vec![(0, 0)]),
+            ],
+        }])
+        .expect("linked world");
+        let ctx = egui::Context::default();
+        let mut camera = camera_over(VIEW);
+        let shapes = frame(&ctx, None, |ui| {
+            camera.show(ui, &world, None, None, None);
+        });
+        let links: Vec<_> = shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, shape)| match shape {
+                Shape::Circle(dot) => dot.fill == LINK,
+                Shape::Path(head) => head.fill == LINK,
+                _ => false,
+            })
+            .collect();
+        let heads = links
+            .iter()
+            .filter(|(_, shape)| matches!(shape, Shape::Path(_)))
+            .count();
+        assert_eq!(heads, 2, "one arrowhead for each link");
+        let last_tile = shapes
+            .iter()
+            .rposition(|shape| matches!(shape, Shape::Path(top) if top.points.len() == 6))
+            .expect("tile tops");
+        let mesh = shapes
+            .iter()
+            .position(|shape| matches!(shape, Shape::Mesh(_)))
+            .expect("mark mesh");
+        assert!(
+            links
+                .iter()
+                .all(|&(index, _)| last_tile < index && index < mesh),
+            "links after tile {last_tile} and before mesh {mesh}"
+        );
+        let texts: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) => Some(Rect::from_min_size(text.pos, text.galley.size())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts.len(),
+            5,
+            "three titles, a shadow, and the territory name"
+        );
+        for (_, shape) in &links {
+            for &text in &texts {
+                let clear = match shape {
+                    Shape::Circle(dot) => !text.intersects(Rect::from_center_size(
+                        dot.center,
+                        Vec2::splat(2.0 * dot.radius),
+                    )),
+                    Shape::Path(head) => {
+                        !overlaps(&[head.points[0], head.points[1], head.points[2]], text)
+                    }
+                    _ => true,
+                };
+                assert!(clear, "{shape:?} overlaps the text at {text:?}");
+            }
+        }
     }
 
     #[test]
