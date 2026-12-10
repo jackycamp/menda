@@ -175,7 +175,13 @@ pub(super) fn backfill_v12(tx: &Transaction<'_>) -> Result<(), Error> {
         let id = id?;
         place_project(tx, &id, None, TaskTable::SchemaTwelve)?;
         for task_id in tasks.query_map([&id], |r| r.get::<_, String>(0))? {
-            place_task(tx, &task_id?, &id, None, TaskTable::SchemaTwelve)?;
+            place_task(
+                tx,
+                &task_id?,
+                &id,
+                Spot::NearAnchor,
+                TaskTable::SchemaTwelve,
+            )?;
         }
     }
     Ok(())
@@ -223,20 +229,27 @@ fn place_project(
     )
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Spot<'a> {
+    NearAnchor,
+    At(HexCell),
+    NearTask(&'a str),
+}
+
 pub(super) fn task(
     tx: &Transaction<'_>,
     id: &str,
     owner: &str,
-    requested: Option<HexCell>,
+    spot: Spot<'_>,
 ) -> Result<(), Error> {
-    place_task(tx, id, owner, requested, TaskTable::Current)
+    place_task(tx, id, owner, spot, TaskTable::Current)
 }
 
 fn place_task(
     tx: &Transaction<'_>,
     id: &str,
     owner: &str,
-    requested: Option<HexCell>,
+    spot: Spot<'_>,
     table: TaskTable,
 ) -> Result<(), Error> {
     let anchor = tx.query_row(
@@ -246,19 +259,31 @@ fn place_task(
     )?;
     let occupied = ownership(tx, Some(id), table)?;
     let target = Target::Task { id: id.into() };
-    if let Some(cell) = requested {
-        let anchor_is_free = cell == anchor
-            && occupied
-                .get(&cell)
-                .is_some_and(|(project, task)| project == owner && !task);
-        let reserved = reserve_owner(cell, |at| {
-            occupied.get(&at).map(|(project, _)| project.as_str())
-        });
-        if !in_bounds(cell) || (!anchor_is_free && reserved != Some(owner)) {
-            return Err(Error::HexNotAvailable);
+    let origin = match spot {
+        Spot::At(cell) => {
+            let anchor_is_free = cell == anchor
+                && occupied
+                    .get(&cell)
+                    .is_some_and(|(project, task)| project == owner && !task);
+            let reserved = reserve_owner(cell, |at| {
+                occupied.get(&at).map(|(project, _)| project.as_str())
+            });
+            if !in_bounds(cell) || (!anchor_is_free && reserved != Some(owner)) {
+                return Err(Error::HexNotAvailable);
+            }
+            return set(tx, &target, cell);
         }
-        return set(tx, &target, cell);
-    }
+        Spot::NearAnchor => anchor,
+        Spot::NearTask(task) => tx
+            .query_row(
+                "SELECT q,r FROM map_positions WHERE kind='task' AND entity_id=?1",
+                [task],
+                |row| read_hex(row, 0),
+            )
+            .optional()?
+            .flatten()
+            .unwrap_or(anchor),
+    };
     let mut own_tasks = HashSet::new();
     let mut foreign = HashSet::new();
     for (cell, (project, is_task)) in occupied {
@@ -268,7 +293,7 @@ fn place_task(
             own_tasks.insert(cell);
         }
     }
-    let next = next_task(anchor, &own_tasks, &foreign).ok_or(Error::LayoutFull)?;
+    let next = next_task(anchor, origin, &own_tasks, &foreign).ok_or(Error::LayoutFull)?;
     set(tx, &target, next)
 }
 

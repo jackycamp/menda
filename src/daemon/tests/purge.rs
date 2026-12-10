@@ -244,6 +244,13 @@ fn purge_removes_every_task_record_and_artifact_but_keeps_source_and_other_tasks
     let source = root.path().join("repo");
     let git_before = git_state(&source);
     let artifacts = record_history(&store, &task);
+    store
+        .connection
+        .execute(
+            "INSERT INTO task_links(from_task_id,to_task_id) VALUES(?1,?2),(?2,?1)",
+            [&task.id, &other.id],
+        )
+        .expect("links in both directions");
     let covered: Vec<String> = task_rows(&store, &task.id)
         .into_iter()
         .map(|(table, _)| table)

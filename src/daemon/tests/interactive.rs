@@ -4,6 +4,7 @@ use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 use super::support::{DaemonFixture, PROTOCOL_VERSION, frontend_child, frontend_stdout, request};
+use crate::core::geom::{HexCell, neighbors};
 use serde_json::{Value, json};
 
 const FOREIGN_RUN: &str = "00000000-0000-0000-0000-000000000000";
@@ -364,7 +365,9 @@ fn reports_arrive_live_and_a_blocker_outlasts_the_session() {
 #[test]
 fn an_agent_creates_an_unstarted_task_in_its_own_project() {
     let mut daemon = harness();
-    let caller = create(&daemon, "Caller", [0, 0]);
+    create(&daemon, "First", [0, 0]);
+    let caller = create(&daemon, "Caller", [-1, 0]);
+    assert_eq!(caller.get("linked_from"), None, "{caller}");
     let session = open_session(&daemon, &caller, "codex", "create");
     let mut subscriber = daemon.client();
     let initial = subscriber.call(
@@ -396,6 +399,26 @@ fn an_agent_creates_an_unstarted_task_in_its_own_project() {
     assert_eq!(created["project_id"], caller["project_id"]);
     assert_eq!(created["title"], "Fix bug");
     assert_eq!(created["status"], "todo");
+    assert_eq!(created["linked_from"], json!([caller["id"]]));
+    assert_eq!(
+        status(&daemon, &created)["linked_from"],
+        created["linked_from"]
+    );
+    let layout = daemon
+        .client()
+        .call(&request("get_layout", "created-layout"));
+    let hex = |task: &Value| -> HexCell {
+        let placements = layout["placements"].as_array().expect("placements");
+        let placement = placements
+            .iter()
+            .find(|placement| placement["target"]["id"] == task["id"])
+            .expect("task placement");
+        serde_json::from_value(placement["hex"].clone()).expect("task hex")
+    };
+    assert!(
+        neighbors(hex(&caller)).any(|cell| cell == hex(&created)),
+        "{layout}"
+    );
 
     for title in ["Fix\nbug", "   ", &"Ω".repeat(257)] {
         rejected(
@@ -411,7 +434,7 @@ fn an_agent_creates_an_unstarted_task_in_its_own_project() {
     let tasks = daemon.client().call(&request("list_todos", "tasks"));
     assert_eq!(
         tasks["todos"].as_array().expect("tasks").len(),
-        2,
+        3,
         "{tasks}"
     );
     daemon.stop();

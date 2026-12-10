@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
 use crate::core::exec::{Attention, Execution, Phase};
-use crate::core::geom::{HexCell, Placement};
+use crate::core::geom::Placement;
 use crate::core::task::output::{Output, SavedOutput};
 use crate::core::task::plan::{Graph, Plan, SavedPlan};
 use crate::core::task::report::{Report, SavedStatus, Status, StepReport, WorkflowReport};
@@ -14,7 +14,7 @@ use crate::core::task::{Task, TaskDraft, TaskStatus, title};
 
 use super::Error;
 use super::events::TaskChange;
-use super::layout;
+use super::layout::{self, Spot};
 use super::project::{project, read_project};
 use super::rows::{bounded_rows, read_json, timestamp};
 use super::session::set_attention;
@@ -22,7 +22,7 @@ use super::session::set_attention;
 pub(crate) fn create(
     transaction: &Transaction<'_>,
     draft: &TaskDraft,
-    territory: Option<(&str, Option<HexCell>)>,
+    territory: Option<(&str, Spot<'_>)>,
 ) -> Result<TaskChange, Error> {
     if territory.is_none() {
         draft.validate().map_err(Error::Validation)?;
@@ -51,6 +51,7 @@ pub(crate) fn create(
         planned: None,
         managed: None,
         checkout: None,
+        linked_from: Vec::new(),
         id: id.to_string(),
         project_id: project.id.clone(),
         title,
@@ -67,7 +68,7 @@ pub(crate) fn create(
         transaction,
         &todo.id,
         &todo.project_id,
-        territory.and_then(|(_, hex)| hex),
+        territory.map_or(Spot::NearAnchor, |(_, spot)| spot),
     )?;
     Ok(TaskChange {
         event_type: "WorkstreamCreated",
@@ -82,7 +83,7 @@ pub(crate) fn create_in_territory(
     project_id: &str,
     title: &str,
     objective: &str,
-    hex: Option<HexCell>,
+    spot: Spot<'_>,
 ) -> Result<TaskChange, Error> {
     let repo_path = transaction
         .query_row(
@@ -99,7 +100,7 @@ pub(crate) fn create_in_territory(
         acceptance: String::new(),
         base_branch: None,
     };
-    create(transaction, &draft, Some((project_id, hex)))
+    create(transaction, &draft, Some((project_id, spot)))
 }
 
 // The caller gets `run` from `session::registered`.
@@ -109,8 +110,20 @@ pub(crate) fn create_from_session(
     title: &str,
 ) -> Result<TaskChange, Error> {
     let title = title::checked(title).map_err(Error::Validation)?;
-    let project_id = todo(transaction, &run.task_id)?.project_id;
-    create_in_territory(transaction, &project_id, title, "", None)
+    let creator = todo(transaction, &run.task_id)?;
+    let mut change = create_in_territory(
+        transaction,
+        &creator.project_id,
+        title,
+        "",
+        Spot::NearTask(&creator.id),
+    )?;
+    transaction.execute(
+        "INSERT INTO task_links(from_task_id,to_task_id) VALUES(?1,?2)",
+        params![creator.id, change.task.id],
+    )?;
+    change.task.linked_from.push(creator.id);
+    Ok(change)
 }
 
 // The placement is the task's revised map position when the task moved to another project.
@@ -142,7 +155,7 @@ pub(crate) fn update(
     transaction.execute("UPDATE tasks SET project_id=?1,title=?2,objective=?3,acceptance=?4,revision=?5,updated_at=?6 WHERE id=?7 AND status='todo'",
         params![todo.project_id, todo.title, todo.objective, todo.acceptance, todo.revision, todo.updated_at, todo.id])?;
     let placement = if project_changed {
-        layout::task(transaction, &todo.id, &todo.project_id, None)?;
+        layout::task(transaction, &todo.id, &todo.project_id, Spot::NearAnchor)?;
         Some(layout::revise_task(transaction, &todo.id)?)
     } else {
         None
@@ -179,7 +192,8 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
         ORDER BY status.active DESC,status.ordinal DESC)),
     (SELECT max(id) FROM task_step_events WHERE task_id=tasks.id),
     CASE WHEN json_valid(managed) THEN managed END,
-    CASE WHEN json_valid(checkout) THEN checkout END";
+    CASE WHEN json_valid(checkout) THEN checkout END,
+    (SELECT json_group_array(from_task_id ORDER BY rowid) FROM task_links WHERE to_task_id=tasks.id)";
 
 pub(crate) fn todo(connection: &Connection, id: &str) -> Result<Task, Error> {
     connection
@@ -204,6 +218,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Task> {
         planned: read_json(row, 8)?,
         managed: read_json(row, 17)?,
         checkout: read_json(row, 18)?,
+        linked_from: read_json(row, 19)?.unwrap_or_default(),
         id: row.get(0)?,
         project_id: row.get(1)?,
         title: row.get(2)?,
@@ -595,6 +610,7 @@ const PURGED_ROWS: &[&str] = &[
     "DELETE FROM task_outputs WHERE task_id=?1",
     "DELETE FROM task_workflows WHERE task_id=?1",
     "DELETE FROM task_step_events WHERE task_id=?1",
+    "DELETE FROM task_links WHERE from_task_id=?1 OR to_task_id=?1",
     "DELETE FROM attempts WHERE workstream_id=?1",
     "DELETE FROM main_sessions WHERE task_id=?1",
     // Older databases can still hold these inert ownership records.

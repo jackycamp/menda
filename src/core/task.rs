@@ -58,6 +58,8 @@ pub(crate) struct Task {
     pub(crate) managed: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) checkout: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) linked_from: Vec<String>,
     pub(crate) id: String,
     pub(crate) project_id: String,
     pub(crate) title: String,
