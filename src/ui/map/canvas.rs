@@ -11,7 +11,7 @@ use super::keys::Zoom;
 use super::marks::{Icon, MarkAtlas};
 use super::scene::{Status, World};
 use super::{CORNERS, ROOT_3, TILT, basis};
-use crate::core::geom::{HexCell, line, nearest_cell, neighbors};
+use crate::core::geom::{HexCell, hex_line, nearest_cell, neighbors};
 use crate::ui::task_feed::{Activity, RunAppearance};
 
 const LIFT: f32 = 0.23;
@@ -477,7 +477,7 @@ impl Camera {
         let area = rect.expand(self.scale * 2.0);
         let mut shapes = Vec::new();
         for &(from, to) in &world.links {
-            let points: Vec<Pos2> = line(from, to)
+            let points: Vec<Pos2> = hex_line(from, to)
                 .map(|cell| self.center_of(rect, cell) - vec2(0.0, LIFT * self.scale))
                 .collect();
             let [.., before, last] = points[..] else {

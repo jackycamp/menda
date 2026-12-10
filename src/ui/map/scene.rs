@@ -68,7 +68,6 @@ pub struct SceneTask {
     pub status: Status,
     /// An optional explanation of the status.
     pub detail: Option<String>,
-    /// The hexes of the tasks that link to this task.
     pub linked_from: Vec<HexCell>,
 }
 

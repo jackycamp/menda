@@ -204,7 +204,7 @@ pub(crate) fn nearest_cell(q: f64, r: f64) -> HexCell {
 }
 
 // The small offsets break ties where the line runs along a hex edge.
-pub(crate) fn line(from: HexCell, to: HexCell) -> impl Iterator<Item = HexCell> {
+pub(crate) fn hex_line(from: HexCell, to: HexCell) -> impl Iterator<Item = HexCell> {
     let steps = distance(from, to);
     let (dq, dr) = (f64::from(to.0 - from.0), f64::from(to.1 - from.1));
     (0..=steps).map(move |step| {
