@@ -185,6 +185,35 @@ pub(crate) fn next_task(
         .min_by_key(|&(q, r)| (distance((q, r), origin), -q, r))
 }
 
+pub(crate) fn nearest_cell(q: f64, r: f64) -> HexCell {
+    let s = -q - r;
+    let (round_q, round_r, round_s) = (q.round(), r.round(), s.round());
+    let (dq, dr, ds) = (
+        (round_q - q).abs(),
+        (round_r - r).abs(),
+        (round_s - s).abs(),
+    );
+    let (q, r) = if dq > dr && dq > ds {
+        (-round_r - round_s, round_r)
+    } else if dr > ds {
+        (round_q, -round_q - round_s)
+    } else {
+        (round_q, round_r)
+    };
+    (q as i32, r as i32)
+}
+
+// The small offsets break ties where the line runs along a hex edge.
+pub(crate) fn line(from: HexCell, to: HexCell) -> impl Iterator<Item = HexCell> {
+    let steps = distance(from, to);
+    let (dq, dr) = (f64::from(to.0 - from.0), f64::from(to.1 - from.1));
+    (0..=steps).map(move |step| {
+        let share = f64::from(step) / f64::from(steps.max(1));
+        let (q, r) = nearest_cell(dq * share + 1e-6, dr * share + 2e-6);
+        (from.0 + q, from.1 + r)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

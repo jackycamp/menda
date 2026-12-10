@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use eframe::egui::epaint::CircleShape;
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
 };
@@ -10,7 +11,7 @@ use super::keys::Zoom;
 use super::marks::{Icon, MarkAtlas};
 use super::scene::{Status, World};
 use super::{CORNERS, ROOT_3, TILT, basis};
-use crate::core::geom::{HexCell, neighbors};
+use crate::core::geom::{HexCell, line, nearest_cell, neighbors};
 use crate::ui::task_feed::{Activity, RunAppearance};
 
 const LIFT: f32 = 0.23;
@@ -39,6 +40,8 @@ const YELLOW_MARK: Color32 = Color32::from_rgb(144, 110, 32);
 const TITLE_SHADOW: Color32 = Color32::from_black_alpha(225);
 const UNSTARTED_HEX: Color32 = Color32::from_rgba_premultiplied(98, 98, 98, 192);
 const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 210);
+const LINK: Color32 = Color32::from_rgb(236, 236, 228);
+const LINK_EDGE: Color32 = Color32::from_black_alpha(150);
 const RUNNING_PULSE_PERIOD: f64 = 2.6;
 const SELECTED_PULSE_PERIOD: f64 = 3.2;
 
@@ -366,6 +369,7 @@ impl Camera {
                 }
             }
         }
+        self.paint_links(&painter, view.rect, world);
         // Each texture switch is a draw call, so all marks share one mesh and titles follow it.
         if overlays.iter().any(|(_, _, mark)| mark.is_some()) {
             let atlas = self
@@ -464,6 +468,55 @@ impl Camera {
         painter.extend(dashes);
     }
 
+    fn paint_links(&self, painter: &Painter, rect: Rect, world: &World) {
+        let dot = (self.scale * 0.05).clamp(0.8, 4.5);
+        let spacing = (self.scale * 0.22).max(dot * 3.0);
+        let arrow = (self.scale * 0.3).clamp(2.5, 30.0);
+        let gap = self.scale * 0.24;
+        let edge = Stroke::new((dot * 0.3).max(0.5), LINK_EDGE);
+        let area = rect.expand(self.scale * 2.0);
+        let mut shapes = Vec::new();
+        for &(from, to) in &world.links {
+            let points: Vec<Pos2> = line(from, to)
+                .map(|cell| self.center_of(rect, cell) - vec2(0.0, LIFT * self.scale))
+                .collect();
+            let [.., before, last] = points[..] else {
+                continue;
+            };
+            if !area.intersects(Rect::from_two_pos(points[0], last)) {
+                continue;
+            }
+            let length: f32 = points
+                .windows(2)
+                .map(|pair| pair[0].distance(pair[1]))
+                .sum();
+            let run = length - 2.0 * gap - arrow - 0.5 * spacing;
+            if run >= 0.0 {
+                let steps = (run / spacing).round();
+                let distances =
+                    (0..=steps as usize).map(|step| gap + run * step as f32 / steps.max(1.0));
+                shapes.extend(along(&points, distances).map(|center| {
+                    Shape::Circle(CircleShape {
+                        center,
+                        radius: dot,
+                        fill: LINK,
+                        stroke: edge,
+                    })
+                }));
+            }
+            let direction = (last - before).normalized();
+            let tip = last - direction * gap;
+            let base = tip - direction * arrow;
+            let side = direction.rot90() * (arrow * 0.45);
+            shapes.push(Shape::convex_polygon(
+                vec![tip, base + side, base - side],
+                LINK,
+                edge,
+            ));
+        }
+        painter.extend(shapes);
+    }
+
     fn paint_far_grid(&mut self, painter: &Painter, rect: Rect) {
         let origin = self.origin(rect);
         let period = self.scale * vec2(3.0, ROOT_3 * TILT);
@@ -493,16 +546,7 @@ impl Camera {
         let point = (pointer - self.origin(rect)) / self.scale;
         let q = point.x / 1.5;
         let r = point.y / (ROOT_3 * TILT) - q * 0.5;
-        let third = -q - r;
-        let (a, b, c) = (q.round(), r.round(), third.round());
-        let (dq, dr, dc) = ((a - q).abs(), (b - r).abs(), (c - third).abs());
-        if dq > dr && dq > dc {
-            ((-b - c) as i32, b as i32)
-        } else if dr > dc {
-            (a as i32, (-a - c) as i32)
-        } else {
-            (a as i32, b as i32)
-        }
+        nearest_cell(f64::from(q), f64::from(r))
     }
 
     fn fit(&mut self, rect: Rect, world: &World) {
@@ -591,6 +635,22 @@ fn grid_tile() -> egui::ColorImage {
         }
     }
     image
+}
+
+fn along(points: &[Pos2], distances: impl Iterator<Item = f32>) -> impl Iterator<Item = Pos2> {
+    let mut segments = points.windows(2).peekable();
+    let mut walked = 0.0;
+    distances.map_while(move |distance| {
+        loop {
+            let pair = segments.peek()?;
+            let length = pair[0].distance(pair[1]);
+            if distance <= walked + length {
+                return Some(pair[0].lerp(pair[1], (distance - walked) / length));
+            }
+            walked += length;
+            segments.next();
+        }
+    })
 }
 
 fn pulse_lift(scale: f32, time: f64, (q, r): HexCell, period: f64) -> f32 {
@@ -702,6 +762,7 @@ mod tests {
                     objective: String::new(),
                     status,
                     detail: None,
+                    linked_from: Vec::new(),
                 })
                 .collect(),
         }])
@@ -1140,6 +1201,8 @@ mod tests {
             )]
             .into(),
             reserves: neighbors(anchor).map(|cell| (cell, 0)).collect(),
+            links: Vec::new(),
+            scene_links: Vec::new(),
         };
         assert_eq!(
             reserve_frontier(&world, (0, 1)).collect::<Vec<_>>(),
