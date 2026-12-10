@@ -55,7 +55,7 @@ pub(crate) enum EventPayload {
     },
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
     ReportTask {
@@ -86,6 +86,17 @@ pub(crate) enum Operation {
         provider: crate::core::agent::Provider,
     },
     GetLayout,
+    GetMapView,
+    // Not a mutation: it records no event or receipt, subscribers do not need it,
+    // and a resent request writes the same rows again.
+    SaveMapView {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<crate::core::geom::MapView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<crate::core::geom::WindowState>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_menu: Option<crate::core::geom::TaskMenuState>,
+    },
     GetExecutions {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,7 +248,7 @@ impl Response {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponseBody {
     SessionEventIgnored,
@@ -250,6 +261,13 @@ pub(crate) enum ResponseBody {
     },
     Placements {
         placements: Vec<crate::core::geom::Placement>,
+    },
+    MapView {
+        view: Option<crate::core::geom::MapView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<crate::core::geom::WindowState>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_menu: Option<crate::core::geom::TaskMenuState>,
     },
     TaskOutputs {
         outputs: Vec<crate::core::task::output::SavedOutput>,

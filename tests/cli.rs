@@ -119,6 +119,7 @@ fn a_bare_separator_is_rejected_before_dispatch_or_reading_stdin() {
         vec!["task", "output", "file", "--", "--"],
         vec!["session", "event", "working", "--"],
         vec!["session", "event", "idle", "--bind-session", "--"],
+        vec!["session", "event", "idle", "--unless-background", "--"],
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_menda"))
             .args(&args)

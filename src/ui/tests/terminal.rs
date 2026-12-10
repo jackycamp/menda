@@ -8,7 +8,7 @@ use rustix::process::{Pid, test_kill_process};
 use super::support::{
     MONITORING, OVERVIEW, SETTINGS, card_text, card_text_matching, click, click_before_next_frame,
     click_tab, find_text, find_text_matching, fixture_daemon, fixture_repository, frame, frame_at,
-    new_app, press, text_position, typed, wait_for,
+    new_app, press, text_position, typed, typed_line, wait_for,
 };
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
@@ -16,6 +16,7 @@ use crate::core::exec::{Attention, Phase, SessionStatus};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::Map;
+use crate::ui::window::WindowTracker;
 use crate::ui::{App, NativeApp, SavedMap, install_icon_font, load, runtime};
 
 struct Fixture {
@@ -219,20 +220,7 @@ done
 }
 
 fn input(ctx: &UiContext, app: &mut App, message: &str) {
-    frame(
-        ctx,
-        app,
-        vec![
-            Event::Text(message.into()),
-            Event::Key {
-                key: Key::Enter,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            },
-        ],
-    );
+    frame(ctx, app, typed_line(message));
 }
 
 const RESUME: &str = "Resume agent session";
@@ -584,6 +572,8 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
     let mut shut_down = Ok(());
     eframe::App::on_exit(&mut NativeApp {
         app,
+        window: WindowTracker::new(None),
+        ctx,
         daemon: &mut fixture.daemon,
         shut_down: &mut shut_down,
     });

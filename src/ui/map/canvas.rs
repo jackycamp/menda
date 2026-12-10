@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 
 use super::keys::Zoom;
+use super::marks::{Icon, MarkAtlas};
 use super::scene::{Status, World};
 use super::{CORNERS, ROOT_3, TILT, basis};
 use crate::core::geom::{HexCell, neighbors};
@@ -17,6 +18,9 @@ const MIN_SCALE: f32 = 3.0;
 const GRID_SCALE: f32 = 12.0;
 const DEFAULT_SCALE: f32 = 60.0;
 const MAX_SCALE: f32 = 118.0;
+const TITLE_SCALE: f32 = 42.0;
+const MARK_SHARE: f32 = 0.7;
+const MARK_TEXELS: f32 = 2.0 * MARK_SHARE * ROOT_3 * MAX_SCALE;
 const ZOOM_STEP: f32 = 1.25;
 const PROJECT_COLORS: [Color32; 4] = [
     Color32::from_rgb(52, 88, 77),
@@ -32,6 +36,7 @@ const RED_HEX: Color32 = Color32::from_rgb(165, 61, 70);
 const RED_MARK: Color32 = Color32::from_rgb(145, 54, 62);
 const YELLOW_HEX: Color32 = Color32::from_rgb(164, 125, 36);
 const YELLOW_MARK: Color32 = Color32::from_rgb(144, 110, 32);
+const TITLE_SHADOW: Color32 = Color32::from_black_alpha(225);
 const UNSTARTED_HEX: Color32 = Color32::from_rgba_premultiplied(98, 98, 98, 192);
 const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 210);
 const RUNNING_PULSE_PERIOD: f64 = 2.6;
@@ -43,6 +48,7 @@ pub(super) struct Camera {
     fit_on_open: bool,
     pan_from: Option<Pos2>,
     grid_texture: Option<egui::TextureHandle>,
+    marks: Option<MarkAtlas>,
     view: Option<Rect>,
 }
 
@@ -93,6 +99,7 @@ impl Camera {
             fit_on_open: world.projects.len() >= 10,
             pan_from: None,
             grid_texture: None,
+            marks: None,
             view: None,
         }
     }
@@ -148,6 +155,17 @@ impl Camera {
 
     pub(super) fn recenter(&mut self, center: Vec2) {
         self.center = center;
+    }
+
+    // A large map has no view to save until a frame with a positive size fits it.
+    pub(super) fn center_and_scale(&self) -> Option<(Vec2, f32)> {
+        (!self.fit_on_open).then_some((self.center, self.scale))
+    }
+
+    pub(super) fn restore(&mut self, center: Vec2, scale: f32) {
+        self.center = center;
+        self.scale = scale.clamp(MIN_SCALE, MAX_SCALE);
+        self.fit_on_open = false;
     }
 
     fn origin(&self, rect: Rect) -> Pos2 {
@@ -252,6 +270,7 @@ impl Camera {
         } else {
             self.paint_far_grid(&painter, view.rect);
         }
+        let mut overlays = Vec::new();
         let animation_area = view.rect.expand(self.scale);
         let tile_lift = |cell, activity: Option<&Activity>| {
             let period = match activity?.run {
@@ -340,25 +359,42 @@ impl Camera {
                 Stroke::new(if highlight.is_some() { 2.5 } else { 1.1 }, edge),
             );
             if let Some(task) = task {
-                let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
-                let has_mark = paint_status_mark(&painter, center, self.scale, task.activity.kind);
-                if self.scale >= 42.0 {
-                    let caption: String = task.title.chars().take(17).collect();
-                    let text = painter.layout_no_wrap(
-                        caption,
-                        FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
-                        Color32::PLACEHOLDER,
-                    );
-                    let origin = Align2::CENTER_CENTER.anchor_size(center, text.size()).min;
-                    if has_mark {
-                        painter.galley(
-                            origin + vec2(0.0, 1.0),
-                            text.clone(),
-                            Color32::from_black_alpha(225),
-                        );
-                    }
-                    painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
+                let mark = status_mark(self.scale, task.activity.kind);
+                if mark.is_some() || self.scale >= TITLE_SCALE {
+                    let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
+                    overlays.push((center, &task.title, mark));
                 }
+            }
+        }
+        // Each texture switch is a draw call, so all marks share one mesh and titles follow it.
+        if overlays.iter().any(|(_, _, mark)| mark.is_some()) {
+            let atlas = self
+                .marks
+                .get_or_insert_with(|| MarkAtlas::load(ui.ctx(), MARK_TEXELS));
+            let mut mesh = egui::Mesh::with_texture(atlas.texture_id());
+            let longer = MARK_SHARE * ROOT_3 * self.scale;
+            let pixels_per_point = ui.ctx().pixels_per_point();
+            for &(center, _, mark) in &overlays {
+                if let Some((icon, color)) = mark {
+                    let (rect, uv) = atlas.quad(icon, center, longer, pixels_per_point);
+                    mesh.add_rect_with_uv(rect, uv, color);
+                }
+            }
+            painter.add(mesh);
+        }
+        if self.scale >= TITLE_SCALE {
+            for (center, title, mark) in overlays {
+                let caption: String = title.chars().take(17).collect();
+                let text = painter.layout_no_wrap(
+                    caption,
+                    FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
+                    Color32::PLACEHOLDER,
+                );
+                let origin = Align2::CENTER_CENTER.anchor_size(center, text.size()).min;
+                if mark.is_some() {
+                    painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
+                }
+                painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
             }
         }
         if animating {
@@ -492,9 +528,7 @@ impl Camera {
     }
 }
 
-// The panel covers its whole column, because the task menu moves its top edge
-// one frame after the card changes. The strips above and below are a fallback
-// for narrow views, and the menu can still grow over them.
+// The strips above and below the panel are a fallback for narrow views.
 fn uncovered(view: Rect, panel: Rect, hex_width: f32) -> Rect {
     if !view.intersects(panel) {
         return view;
@@ -583,65 +617,16 @@ fn tile_color(activity: Option<&Activity>, territory: Color32) -> Color32 {
     }
 }
 
-// Returns true when a symbol occupies the center behind the task title.
-fn paint_status_mark(painter: &Painter, center: Pos2, scale: f32, kind: Status) -> bool {
+fn status_mark(scale: f32, kind: Status) -> Option<(Icon, Color32)> {
     if scale < 7.0 {
-        return false;
+        return None;
     }
-    // Diameter is 70% of the projected face height, including the stroke.
-    let radius = scale * ROOT_3 * TILT * 0.35;
-    let stroke = Stroke::new((radius * 0.31).max(1.0), RED_MARK);
-    let extent = radius - stroke.width * 0.5;
     match kind {
-        Status::Blocked => {
-            let offset = extent * std::f32::consts::FRAC_1_SQRT_2;
-            let slash = vec2(offset, -offset);
-            painter.circle_stroke(center, extent, stroke);
-            painter.line_segment([center - slash, center + slash], stroke);
-        }
-        Status::Failed => {
-            let rising = vec2(extent, -extent);
-            let falling = vec2(extent, extent);
-            painter.line_segment([center - rising, center + rising], stroke);
-            painter.line_segment([center - falling, center + falling], stroke);
-        }
-        Status::Waiting => paint_waiting_hand(painter, center, radius),
-        _ => return false,
+        Status::Blocked => Some((Icon::Prohibit, RED_MARK)),
+        Status::Failed => Some((Icon::X, RED_MARK)),
+        Status::Waiting => Some((Icon::HandPalm, YELLOW_MARK)),
+        _ => None,
     }
-    true
-}
-
-fn paint_waiting_hand(painter: &Painter, center: Pos2, radius: f32) {
-    let at = |x, y| center + vec2(x, y) * radius;
-    let fingers = [(-0.42, -0.72), (-0.12, -1.0), (0.18, -0.87), (0.48, -0.64)];
-    for (x, tip) in fingers {
-        painter.rect_filled(
-            Rect::from_min_max(at(x - 0.12, tip), at(x + 0.12, 0.18)),
-            radius * 0.12,
-            YELLOW_MARK,
-        );
-    }
-    let thumb = at(-0.79, -0.12);
-    let thumb_radius = radius * 0.14;
-    painter.line_segment(
-        [thumb, at(-0.43, 0.48)],
-        Stroke::new(2.0 * thumb_radius, YELLOW_MARK),
-    );
-    painter.circle_filled(thumb, thumb_radius, YELLOW_MARK);
-    let palm = [
-        (-0.54, -0.22),
-        (0.60, -0.22),
-        (0.60, 0.47),
-        (0.36, 1.0),
-        (-0.32, 1.0),
-        (-0.57, 0.49),
-    ];
-    polygon(
-        painter,
-        &palm.map(|(x, y)| at(x, y)),
-        YELLOW_MARK,
-        Stroke::NONE,
-    );
 }
 
 pub(super) fn status_color(kind: Status) -> Color32 {
@@ -667,7 +652,7 @@ fn contains(points: &[Pos2; 6], pointer: Pos2) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::epaint::{ColorMode, PathShape};
+    use eframe::egui::epaint::{ColorMode, Mesh, PathShape, Vertex};
     use eframe::egui::{Event, RawInput};
 
     use super::*;
@@ -686,6 +671,7 @@ mod tests {
             fit_on_open: false,
             pan_from: None,
             grid_texture: None,
+            marks: None,
             view: Some(view),
         }
     }
@@ -703,53 +689,91 @@ mod tests {
         );
     }
 
+    fn task_world(tasks: &[(HexCell, Status)]) -> World {
+        World::from_territories(vec![SceneTerritory {
+            name: "Fixture".into(),
+            anchor: (0, 0),
+            workspace: "/fixture".into(),
+            tasks: tasks
+                .iter()
+                .map(|&(cell, status)| SceneTask {
+                    cell,
+                    title: "Task".into(),
+                    objective: String::new(),
+                    status,
+                    detail: None,
+                })
+                .collect(),
+        }])
+        .expect("fixture world")
+    }
+
+    fn frame(
+        ctx: &egui::Context,
+        pointer: Option<Pos2>,
+        mut show: impl FnMut(&mut Ui),
+    ) -> Vec<Shape> {
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(VIEW),
+                events: pointer.map(Event::PointerMoved).into_iter().collect(),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| show(ui));
+            },
+        );
+        output
+            .shapes
+            .into_iter()
+            .map(|clipped| clipped.shape)
+            .collect()
+    }
+
     fn painted(
         selected: Option<HexCell>,
         cursor: Option<HexCell>,
         hover: Option<HexCell>,
     ) -> Vec<PathShape> {
-        let world = World::from_territories(vec![SceneTerritory {
-            name: "Fixture".into(),
-            anchor: (0, 0),
-            workspace: "/fixture".into(),
-            tasks: vec![SceneTask {
-                cell: (0, 0),
-                title: "Task".into(),
-                objective: String::new(),
-                status: Status::Idle,
-                detail: None,
-            }],
-        }])
-        .expect("fixture world");
+        let world = task_world(&[((0, 0), Status::Idle)]);
         let ctx = egui::Context::default();
         let mut camera = Camera::new(&world);
-        let mut output = None;
+        let mut shapes = Vec::new();
         for pointer in [
             None,
             hover.map(|cell| camera_over(VIEW).center_of(VIEW, cell)),
         ] {
-            output = Some(ctx.run(
-                RawInput {
-                    screen_rect: Some(VIEW),
-                    events: pointer.map(Event::PointerMoved).into_iter().collect(),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE)
-                        .show(ctx, |ui| camera.show(ui, &world, selected, cursor, None));
-                },
-            ));
+            shapes = frame(&ctx, pointer, |ui| {
+                camera.show(ui, &world, selected, cursor, None);
+            });
         }
-        output
-            .expect("two frames ran")
-            .shapes
+        shapes
             .into_iter()
-            .filter_map(|shape| match shape.shape {
+            .filter_map(|shape| match shape {
                 Shape::Path(path) if path.points.len() == 6 => Some(path),
                 _ => None,
             })
             .collect()
+    }
+
+    fn painted_task(ctx: &egui::Context, status: Status) -> (Vec<Shape>, Camera) {
+        let world = task_world(&[((0, 0), status)]);
+        let mut camera = camera_over(VIEW);
+        let shapes = frame(ctx, None, |ui| {
+            camera.show(ui, &world, None, None, None);
+        });
+        (shapes, camera)
+    }
+
+    fn title_shadows(shapes: &[Shape]) -> usize {
+        shapes
+            .iter()
+            .filter(
+                |shape| matches!(shape, Shape::Text(text) if text.fallback_color == TITLE_SHADOW),
+            )
+            .count()
     }
 
     fn stroked(paths: &[PathShape], color: Color32) -> Vec<&PathShape> {
@@ -905,6 +929,18 @@ mod tests {
     }
 
     #[test]
+    fn a_restored_scale_stays_inside_the_scale_limits() {
+        let mut camera = camera_over(VIEW);
+        camera.restore(vec2(4.0, -2.0), 500.0);
+        assert_eq!(
+            camera.center_and_scale(),
+            Some((vec2(4.0, -2.0), MAX_SCALE))
+        );
+        camera.restore(Vec2::ZERO, 0.5);
+        assert_eq!(camera.center_and_scale(), Some((Vec2::ZERO, MIN_SCALE)));
+    }
+
+    #[test]
     fn the_cursor_has_its_own_outline_on_each_kind_of_hex() {
         let paths = painted(None, None, None);
         assert!(stroked(&paths, CURSOR).is_empty(), "no cursor, no outline");
@@ -949,6 +985,147 @@ mod tests {
     }
 
     #[test]
+    fn blocked_failed_and_waiting_tasks_show_a_tilted_icon_at_the_hex_center() {
+        let ctx = egui::Context::default();
+        let camera = camera_over(VIEW);
+        let center = camera.center_of(VIEW, (0, 0)) - vec2(0.0, LIFT * camera.scale);
+        let longer = 0.7 * ROOT_3 * camera.scale;
+        for (status, expected) in [
+            (Status::Blocked, Some((Icon::Prohibit, RED_MARK, 1.0))),
+            (Status::Failed, Some((Icon::X, RED_MARK, 1.0))),
+            (Status::Waiting, Some((Icon::HandPalm, YELLOW_MARK, 0.79))),
+            (Status::Idle, None),
+            (Status::Queued, None),
+            (Status::Running, None),
+            (Status::Updated, None),
+            (Status::Completed, None),
+            (Status::Cancelling, None),
+            (Status::Stopped, None),
+        ] {
+            let (shapes, camera) = painted_task(&ctx, status);
+            assert_eq!(
+                title_shadows(&shapes),
+                usize::from(expected.is_some()),
+                "{status:?} title shadows"
+            );
+            let meshes: Vec<&Mesh> = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Mesh(mesh) => Some(&**mesh),
+                    _ => None,
+                })
+                .collect();
+            let Some((icon, color, aspect)) = expected else {
+                assert!(
+                    meshes.is_empty(),
+                    "{status:?} shows {} marks, not none",
+                    meshes.len()
+                );
+                continue;
+            };
+            let [mesh] = meshes[..] else {
+                panic!("{status:?} shows {} marks, not one", meshes.len());
+            };
+            let atlas = camera.marks.as_ref().expect("a mark loads the atlas");
+            assert_eq!(mesh.texture_id, atlas.texture_id(), "{status:?} texture");
+            assert!(
+                mesh.vertices.iter().all(|vertex| vertex.color == color),
+                "{status:?} tint"
+            );
+            let corners = |point: fn(&Vertex) -> Pos2| {
+                Rect::from_points(&mesh.vertices.iter().map(point).collect::<Vec<_>>())
+            };
+            assert_eq!(
+                corners(|vertex| vertex.uv),
+                atlas.quad(icon, center, longer, ctx.pixels_per_point()).1,
+                "{status:?} icon"
+            );
+            let rect = corners(|vertex| vertex.pos);
+            assert!(
+                rect.center().distance(center) < 0.01,
+                "{status:?} mark is centered at {:?}, not {center:?}",
+                rect.center()
+            );
+            let face = if aspect >= 1.0 {
+                vec2(longer, longer / aspect)
+            } else {
+                vec2(longer * aspect, longer)
+            };
+            let tilted = vec2(face.x, face.y * TILT);
+            assert!(
+                (rect.width() / tilted.x - 1.0).abs() < 0.02,
+                "{status:?} mark is {} wide, not {}",
+                rect.width(),
+                tilted.x
+            );
+            assert!(
+                (rect.height() / tilted.y - 1.0).abs() < 0.02,
+                "{status:?} mark is {} high, not {}",
+                rect.height(),
+                tilted.y
+            );
+        }
+    }
+
+    #[test]
+    fn marks_show_without_titles_down_to_the_cutoff_scale() {
+        let world = task_world(&[((0, 0), Status::Blocked)]);
+        let mut camera = Camera {
+            scale: 20.0,
+            ..camera_over(VIEW)
+        };
+        let shapes = frame(&egui::Context::default(), None, |ui| {
+            camera.show(ui, &world, None, None, None);
+        });
+        let meshes = shapes
+            .iter()
+            .filter(|shape| matches!(shape, Shape::Mesh(_)))
+            .count();
+        let titles = shapes
+            .iter()
+            .filter(|shape| matches!(shape, Shape::Text(text) if text.galley.text() == "Task"))
+            .count();
+        assert_eq!((meshes, titles), (1, 0), "one mark and no title");
+        assert_eq!(status_mark(6.9, Status::Blocked), None);
+        assert!(status_mark(7.0, Status::Blocked).is_some());
+    }
+
+    #[test]
+    fn the_marks_share_one_mesh_under_the_titles() {
+        let world = task_world(&[
+            ((0, 0), Status::Blocked),
+            ((1, 0), Status::Failed),
+            ((0, 1), Status::Waiting),
+            ((1, -1), Status::Idle),
+        ]);
+        let ctx = egui::Context::default();
+        let mut camera = camera_over(VIEW);
+        let shapes = frame(&ctx, None, |ui| {
+            camera.show(ui, &world, None, None, None);
+        });
+        let meshes: Vec<_> = shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, shape)| match shape {
+                Shape::Mesh(mesh) => Some((index, mesh)),
+                _ => None,
+            })
+            .collect();
+        let [(index, mesh)] = meshes[..] else {
+            panic!("the marks are in {} meshes, not one", meshes.len());
+        };
+        assert_eq!(mesh.vertices.len(), 12, "three marks");
+        let titles: Vec<_> = shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, shape)| matches!(shape, Shape::Text(text) if text.galley.text() == "Task"))
+            .map(|(title, _)| title)
+            .collect();
+        assert_eq!(titles.len(), 7, "four titles and three shadows");
+        assert!(titles.iter().all(|&title| title > index), "{titles:?}");
+    }
+
+    #[test]
     fn reserve_frontier_excludes_edges_against_claims_and_reserves() {
         let anchor = (0, 0);
         let mut world = World {
@@ -980,6 +1157,7 @@ mod tests {
             fit_on_open: false,
             pan_from: None,
             grid_texture: None,
+            marks: None,
             view: None,
         };
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));
@@ -1000,6 +1178,7 @@ mod tests {
             fit_on_open: false,
             pan_from: None,
             grid_texture: None,
+            marks: None,
             view: None,
         };
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));

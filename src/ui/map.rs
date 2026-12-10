@@ -4,6 +4,7 @@ mod canvas;
 mod cursor;
 pub(super) mod forms;
 mod keys;
+mod marks;
 mod scene;
 
 use std::fmt;
@@ -11,6 +12,7 @@ use std::fmt;
 use anyhow::Result;
 use eframe::egui::{self, Color32, Context, Frame, Rect, RichText, Ui, Vec2, vec2};
 
+use crate::core::geom::MapView;
 pub use crate::core::geom::{HexCell, neighbors};
 #[cfg(test)]
 pub(super) use canvas::{CURSOR, GOLD};
@@ -101,6 +103,28 @@ impl Map {
         self.camera.recenter(center);
     }
 
+    pub(super) fn current_view(&self) -> Option<MapView> {
+        let (center, scale) = self.camera.center_and_scale()?;
+        Some(MapView {
+            center: (center.x, center.y),
+            scale,
+            cursor: self.cursor.cell,
+            cursor_shown: self.cursor.shown,
+        })
+    }
+
+    pub(super) fn restore_view(&mut self, view: MapView) {
+        if !view.is_valid() {
+            return;
+        }
+        let (x, y) = view.center;
+        self.camera.restore(vec2(x, y), view.scale);
+        self.cursor = Cursor {
+            cell: view.cursor,
+            shown: view.cursor_shown,
+        };
+    }
+
     /// Change the selected hex and request a redraw.
     ///
     /// A selected hex also moves the keyboard cursor, but a hidden cursor stays hidden.
@@ -171,8 +195,8 @@ impl Map {
         self.reveal(cell, panel);
     }
 
-    // egui keeps the rect of a closed panel, so the rect alone does not mean
-    // the panel is open. On Enter it shows where the panel opens.
+    // `panel` is where the panel shows next, also while it is closed, so the
+    // rect alone does not mean that the panel is open.
     fn reveal(&mut self, cell: HexCell, panel: Option<Rect>) {
         let covered = panel.filter(|_| self.selected.is_some());
         self.camera.reveal(cell, covered);

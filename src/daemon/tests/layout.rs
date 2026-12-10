@@ -1,9 +1,9 @@
-use super::store::{Store, draft, request};
-use crate::core::geom::Target;
+use super::store::{Store, counts, draft, request};
+use crate::core::geom::{MapView, SavedLayout, Target, TaskMenuState, WindowState};
 use crate::db::layout;
 use crate::db::project::projects;
 use crate::db::task::todos;
-use crate::ipc::{Operation, ResponseBody};
+use crate::ipc::{Fault, Operation, ResponseBody};
 
 #[test]
 fn new_tasks_get_distinct_hex_positions_without_cartesian_allocation() {
@@ -176,4 +176,402 @@ fn registration_uses_the_requested_hex_and_rejects_occupied_hexes_atomically() {
     assert!(saved.contains(&original[0]));
     assert!(saved.iter().any(|placement| placement.hex == Some((0, -1))));
     assert!(saved.iter().any(|placement| placement.hex == Some((2, 0))));
+}
+
+fn get_saved(store: &mut Store) -> SavedLayout {
+    let ResponseBody::MapView {
+        view,
+        window,
+        task_menu,
+    } = store
+        .handle(&request("get-view", Operation::GetMapView))
+        .expect("read the map view")
+    else {
+        panic!("expected the map view");
+    };
+    SavedLayout {
+        view,
+        window,
+        task_menu,
+    }
+}
+
+fn get_view(store: &mut Store) -> Option<MapView> {
+    get_saved(store).view
+}
+
+fn save(
+    store: &mut Store,
+    id: &str,
+    view: Option<MapView>,
+    window: Option<WindowState>,
+) -> Result<ResponseBody, Fault> {
+    store.handle(&request(
+        id,
+        Operation::SaveMapView {
+            view,
+            window,
+            task_menu: None,
+        },
+    ))
+}
+
+fn save_task_menu(
+    store: &mut Store,
+    id: &str,
+    view: Option<MapView>,
+    task_menu: TaskMenuState,
+) -> Result<ResponseBody, Fault> {
+    store.handle(&request(
+        id,
+        Operation::SaveMapView {
+            view,
+            window: None,
+            task_menu: Some(task_menu),
+        },
+    ))
+}
+
+fn save_view(store: &mut Store, id: &str, view: MapView) -> Result<ResponseBody, Fault> {
+    save(store, id, Some(view), None)
+}
+
+#[test]
+fn the_map_view_overwrites_one_row_and_records_no_event_or_receipt() {
+    let temp = tempfile::tempdir().expect("private app");
+    let path = temp.path().join("db");
+    let mut store = Store::open(&path).expect("store");
+    assert_eq!(get_view(&mut store), None);
+    let first = MapView {
+        center: (12.5, -3.25),
+        scale: 75.0,
+        cursor: (3, -2),
+        cursor_shown: true,
+    };
+    assert_eq!(
+        save_view(&mut store, "first", first).expect("save the first view"),
+        ResponseBody::MapView {
+            view: Some(first),
+            window: None,
+            task_menu: None,
+        }
+    );
+    assert_eq!(get_view(&mut store), Some(first));
+    let second = MapView {
+        center: (-2_000_000.0, 2_000_000.0),
+        scale: 3.0,
+        cursor: (-1_000_000, 1_000_000),
+        cursor_shown: false,
+    };
+    save_view(&mut store, "second", second).expect("overwrite the view");
+    assert_eq!(counts(&store), (0, 0, 0, 0), "no event and no receipt");
+    let rows: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM map_view", [], |row| row.get(0))
+        .expect("count views");
+    assert_eq!(rows, 1);
+    drop(store);
+
+    let mut store = Store::open(&path).expect("reopen");
+    assert_eq!(get_view(&mut store), Some(second));
+}
+
+#[test]
+fn an_invalid_map_view_is_refused_and_the_saved_view_stays() {
+    let temp = tempfile::tempdir().expect("private app");
+    let mut store = Store::open(&temp.path().join("db")).expect("store");
+    let saved = MapView {
+        center: (12.5, -3.25),
+        scale: 75.0,
+        cursor: (0, 0),
+        cursor_shown: false,
+    };
+    save_view(&mut store, "saved", saved).expect("save a valid view");
+    for (id, view) in [
+        (
+            "infinite-center",
+            MapView {
+                center: (f32::INFINITY, 0.0),
+                ..saved
+            },
+        ),
+        (
+            "far-center",
+            MapView {
+                center: (0.0, -2_000_001.0),
+                ..saved
+            },
+        ),
+        (
+            "nan-center",
+            MapView {
+                center: (0.0, f32::NAN),
+                ..saved
+            },
+        ),
+        (
+            "zero-scale",
+            MapView {
+                scale: 0.0,
+                ..saved
+            },
+        ),
+        (
+            "nan-scale",
+            MapView {
+                scale: f32::NAN,
+                ..saved
+            },
+        ),
+        (
+            "outside-cursor",
+            MapView {
+                cursor: (1_000_001, 0),
+                ..saved
+            },
+        ),
+    ] {
+        assert_eq!(
+            save_view(&mut store, id, view).expect_err(id).code,
+            "validation"
+        );
+    }
+    assert_eq!(get_view(&mut store), Some(saved));
+}
+
+const VIEW: MapView = MapView {
+    center: (12.5, -3.25),
+    scale: 75.0,
+    cursor: (3, -2),
+    cursor_shown: true,
+};
+
+#[test]
+fn a_save_writes_the_view_or_window_that_it_carries_and_keeps_the_other() {
+    let temp = tempfile::tempdir().expect("private app");
+    let path = temp.path().join("db");
+    let mut store = Store::open(&path).expect("store");
+    assert_eq!(get_saved(&mut store), SavedLayout::default());
+    let window = WindowState {
+        size: (1000.0, 700.5),
+        position: Some((-1440.0, 25.0)),
+        maximized: true,
+    };
+    assert_eq!(
+        save_view(&mut store, "view-only", VIEW).expect("save only the view"),
+        ResponseBody::MapView {
+            view: Some(VIEW),
+            window: None,
+            task_menu: None,
+        }
+    );
+    assert_eq!(
+        save(&mut store, "window-only", None, Some(window)).expect("save only the window"),
+        ResponseBody::MapView {
+            view: Some(VIEW),
+            window: Some(window),
+            task_menu: None,
+        }
+    );
+    assert_eq!(
+        get_saved(&mut store),
+        SavedLayout {
+            view: Some(VIEW),
+            window: Some(window),
+            task_menu: None
+        }
+    );
+    let zoomed_out = MapView {
+        scale: 30.0,
+        ..VIEW
+    };
+    let unplaced = WindowState {
+        size: (700.0, 520.0),
+        position: None,
+        maximized: false,
+    };
+    assert_eq!(
+        save(&mut store, "both", Some(zoomed_out), Some(unplaced))
+            .expect("save the view and a window without a position"),
+        ResponseBody::MapView {
+            view: Some(zoomed_out),
+            window: Some(unplaced),
+            task_menu: None,
+        }
+    );
+    assert_eq!(counts(&store), (0, 0, 0, 0), "no event and no receipt");
+    let rows: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM window_state", [], |row| row.get(0))
+        .expect("count windows");
+    assert_eq!(rows, 1);
+    drop(store);
+
+    let mut store = Store::open(&path).expect("reopen");
+    assert_eq!(
+        get_saved(&mut store),
+        SavedLayout {
+            view: Some(zoomed_out),
+            window: Some(unplaced),
+            task_menu: None
+        }
+    );
+}
+
+#[test]
+fn an_invalid_window_is_refused_and_neither_the_view_nor_the_window_changes() {
+    let temp = tempfile::tempdir().expect("private app");
+    let mut store = Store::open(&temp.path().join("db")).expect("store");
+    let window = WindowState {
+        size: (1280.0, 825.0),
+        position: Some((10.0, 30.0)),
+        maximized: false,
+    };
+    save(&mut store, "saved", Some(VIEW), Some(window)).expect("save a valid view and window");
+    let zoomed_out = MapView {
+        scale: 30.0,
+        ..VIEW
+    };
+    for (id, invalid) in [
+        (
+            "nan-width",
+            WindowState {
+                size: (f32::NAN, 825.0),
+                ..window
+            },
+        ),
+        (
+            "zero-height",
+            WindowState {
+                size: (1280.0, 0.0),
+                ..window
+            },
+        ),
+        (
+            "wide",
+            WindowState {
+                size: (100_001.0, 825.0),
+                ..window
+            },
+        ),
+        (
+            "infinite-height",
+            WindowState {
+                size: (1280.0, f32::INFINITY),
+                ..window
+            },
+        ),
+        (
+            "far-position",
+            WindowState {
+                position: Some((0.0, -100_001.0)),
+                ..window
+            },
+        ),
+        (
+            "nan-position",
+            WindowState {
+                position: Some((f32::NAN, 0.0)),
+                ..window
+            },
+        ),
+    ] {
+        assert_eq!(
+            save(&mut store, id, Some(zoomed_out), Some(invalid))
+                .expect_err(id)
+                .code,
+            "validation"
+        );
+    }
+    assert_eq!(
+        get_saved(&mut store),
+        SavedLayout {
+            view: Some(VIEW),
+            window: Some(window),
+            task_menu: None
+        }
+    );
+}
+
+const TASK_MENU: TaskMenuState = TaskMenuState {
+    position: (-240.5, 32.0),
+    size: (726.0, 553.6),
+    menu_size: Some((450.0, 342.0)),
+    terminal_size: Some((726.0, 553.6)),
+};
+
+#[test]
+fn a_save_writes_the_task_menu_that_it_carries_and_keeps_the_view_and_window() {
+    let temp = tempfile::tempdir().expect("private app");
+    let path = temp.path().join("db");
+    let mut store = Store::open(&path).expect("store");
+    let window = WindowState {
+        size: (1280.0, 825.0),
+        position: Some((10.0, 30.0)),
+        maximized: false,
+    };
+    save(&mut store, "view-and-window", Some(VIEW), Some(window))
+        .expect("save the view and the window");
+    assert_eq!(
+        save_task_menu(&mut store, "task-menu-only", None, TASK_MENU)
+            .expect("save only the task menu"),
+        ResponseBody::MapView {
+            view: Some(VIEW),
+            window: Some(window),
+            task_menu: Some(TASK_MENU),
+        }
+    );
+    let menu_only = TaskMenuState {
+        terminal_size: None,
+        ..TASK_MENU
+    };
+    save_task_menu(&mut store, "menu-only", None, menu_only)
+        .expect("overwrite the task menu without a terminal size");
+    drop(store);
+
+    let mut store = Store::open(&path).expect("reopen");
+    assert_eq!(get_saved(&mut store).task_menu, Some(menu_only));
+}
+
+#[test]
+fn an_invalid_task_menu_is_refused_and_nothing_changes() {
+    let temp = tempfile::tempdir().expect("private app");
+    let mut store = Store::open(&temp.path().join("db")).expect("store");
+    save_task_menu(&mut store, "saved", Some(VIEW), TASK_MENU)
+        .expect("save a valid view and task menu");
+    let zoomed_out = MapView {
+        scale: 30.0,
+        ..VIEW
+    };
+    for (id, invalid) in [
+        (
+            "far-position",
+            TaskMenuState {
+                position: (0.0, 100_001.0),
+                ..TASK_MENU
+            },
+        ),
+        (
+            "nan-terminal-width",
+            TaskMenuState {
+                terminal_size: Some((f32::NAN, 553.6)),
+                ..TASK_MENU
+            },
+        ),
+    ] {
+        assert_eq!(
+            save_task_menu(&mut store, id, Some(zoomed_out), invalid)
+                .expect_err(id)
+                .code,
+            "validation"
+        );
+    }
+    assert_eq!(
+        get_saved(&mut store),
+        SavedLayout {
+            view: Some(VIEW),
+            window: None,
+            task_menu: Some(TASK_MENU)
+        }
+    );
 }

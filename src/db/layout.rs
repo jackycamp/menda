@@ -1,11 +1,12 @@
-//! Placement rows (search itself lives in core/geom.rs).
+//! Placement rows, the saved map view, window and task menu (search itself lives in core/geom.rs).
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::core::geom::{
-    HexCell, Placement, Target, in_bounds, next_project, next_task, reserve_owner,
+    HexCell, MapView, Placement, Target, TaskMenuState, WindowState, in_bounds, next_project,
+    next_task, reserve_owner,
 };
 
 use super::Error;
@@ -26,6 +27,124 @@ pub(crate) fn list(connection: &Connection) -> Result<Vec<Placement>, Error> {
             hex: read_hex(row, 5)?,
         })
     })?)
+}
+
+pub(crate) fn view(connection: &Connection) -> Result<Option<MapView>, Error> {
+    Ok(connection
+        .query_row(
+            "SELECT center_x,center_y,scale,cursor_q,cursor_r,cursor_shown FROM map_view WHERE id=1",
+            [],
+            |row| {
+                Ok(MapView {
+                    center: (row.get(0)?, row.get(1)?),
+                    scale: row.get(2)?,
+                    cursor: (row.get(3)?, row.get(4)?),
+                    cursor_shown: row.get(5)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub(crate) fn save_view(tx: &Transaction<'_>, view: &MapView) -> Result<(), Error> {
+    if !view.is_valid() {
+        return Err(Error::Validation(
+            "The map view needs a position and a cursor inside the map bounds, and a positive zoom.".into(),
+        ));
+    }
+    let MapView {
+        center: (x, y),
+        scale,
+        cursor: (q, r),
+        cursor_shown,
+    } = *view;
+    tx.execute(
+        "INSERT INTO map_view(id,center_x,center_y,scale,cursor_q,cursor_r,cursor_shown) VALUES(1,?1,?2,?3,?4,?5,?6)
+         ON CONFLICT(id) DO UPDATE SET center_x=excluded.center_x,center_y=excluded.center_y,scale=excluded.scale,
+         cursor_q=excluded.cursor_q,cursor_r=excluded.cursor_r,cursor_shown=excluded.cursor_shown",
+        params![x, y, scale, q, r, cursor_shown],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn window(connection: &Connection) -> Result<Option<WindowState>, Error> {
+    Ok(connection
+        .query_row(
+            "SELECT width,height,x,y,maximized FROM window_state WHERE id=1",
+            [],
+            |row| {
+                Ok(WindowState {
+                    size: (row.get(0)?, row.get(1)?),
+                    position: row.get::<_, Option<f32>>(2)?.zip(row.get(3)?),
+                    maximized: row.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub(crate) fn save_window(tx: &Transaction<'_>, window: &WindowState) -> Result<(), Error> {
+    if !window.is_valid() {
+        return Err(Error::Validation(
+            "The window needs a size from 1 to 100000 points and a position within 100000 points of the origin.".into(),
+        ));
+    }
+    let WindowState {
+        size: (width, height),
+        position,
+        maximized,
+    } = *window;
+    let (x, y) = position.unzip();
+    tx.execute(
+        "INSERT INTO window_state(id,width,height,x,y,maximized) VALUES(1,?1,?2,?3,?4,?5)
+         ON CONFLICT(id) DO UPDATE SET width=excluded.width,height=excluded.height,x=excluded.x,y=excluded.y,
+         maximized=excluded.maximized",
+        params![width, height, x, y, maximized],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn task_menu(connection: &Connection) -> Result<Option<TaskMenuState>, Error> {
+    Ok(connection
+        .query_row(
+            "SELECT x,y,width,height,menu_width,menu_height,terminal_width,terminal_height
+             FROM task_menu_state WHERE id=1",
+            [],
+            |row| {
+                Ok(TaskMenuState {
+                    position: (row.get(0)?, row.get(1)?),
+                    size: (row.get(2)?, row.get(3)?),
+                    menu_size: row.get::<_, Option<f32>>(4)?.zip(row.get(5)?),
+                    terminal_size: row.get::<_, Option<f32>>(6)?.zip(row.get(7)?),
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub(crate) fn save_task_menu(tx: &Transaction<'_>, task_menu: &TaskMenuState) -> Result<(), Error> {
+    if !task_menu.is_valid() {
+        return Err(Error::Validation(
+            "The task menu needs sizes from 1 to 100000 points and a position within 100000 points of the origin.".into(),
+        ));
+    }
+    let TaskMenuState {
+        position: (x, y),
+        size: (width, height),
+        menu_size,
+        terminal_size,
+    } = *task_menu;
+    let (menu_width, menu_height) = menu_size.unzip();
+    let (terminal_width, terminal_height) = terminal_size.unzip();
+    tx.execute(
+        "INSERT INTO task_menu_state(id,x,y,width,height,menu_width,menu_height,terminal_width,terminal_height)
+         VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8)
+         ON CONFLICT(id) DO UPDATE SET x=excluded.x,y=excluded.y,width=excluded.width,height=excluded.height,
+         menu_width=excluded.menu_width,menu_height=excluded.menu_height,
+         terminal_width=excluded.terminal_width,terminal_height=excluded.terminal_height",
+        params![x, y, width, height, menu_width, menu_height, terminal_width, terminal_height],
+    )?;
+    Ok(())
 }
 
 fn read_hex(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<HexCell>> {

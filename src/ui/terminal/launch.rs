@@ -219,7 +219,7 @@ fn configure(
                 |state: &str| json!([{"hooks":[{"type":"command","command":command(state)}]}]);
             let settings = json!({"hooks":{
                 "Notification":[{"matcher":"permission_prompt|idle_prompt","hooks":[{"type":"command","command":command("waiting")}]}],
-                "Stop":hook("idle"),"UserPromptSubmit":hook("working")
+                "Stop":hook("idle --unless-background"),"UserPromptSubmit":hook("working")
             }});
             let mut file = tempfile::NamedTempFile::new_in(app_data.root.join("run"))?;
             serde_json::to_writer(file.as_file_mut(), &settings)?;
@@ -396,7 +396,7 @@ mod tests {
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
         for (event, state) in [
-            ("Stop", "idle"),
+            ("Stop", "idle --unless-background"),
             ("Notification", "waiting"),
             ("UserPromptSubmit", "working"),
         ] {

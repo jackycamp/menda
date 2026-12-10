@@ -4,8 +4,9 @@ use eframe::egui::{
 };
 
 use super::support::{
-    SCREEN, click, click_at, drag, escape, find_text, find_text_in, frame, key_down, map_fixture,
-    press, task_menu_rect, text_position,
+    SCREEN, card_fixture, click, click_at, drag, drag_title, escape, find_text, find_text_in,
+    frame, key_down, map_fixture, open_task_menu, press, show_shell, task_menu_rect,
+    terminal_panel_rect, text_position,
 };
 use crate::ui::map::forms::Draft;
 use crate::ui::map::{CURSOR, GOLD, HexCell, basis};
@@ -59,12 +60,10 @@ fn selection_clear_of_the_menu(ctx: &UiContext, output: &FullOutput) -> Pos2 {
     hex.center()
 }
 
-// The drag puts the task (1, -1), which has a tall card, and the reserve (1, 0)
-// below it in the task menu's column.
-fn tall_card_in_the_menu_column() -> (tempfile::TempDir, UiContext, App, Vec2) {
+// The drag puts the task (1, -1) and the reserve (1, 0) below it in the task
+// menu's column.
+fn task_in_the_menu_column() -> (tempfile::TempDir, UiContext, App, Vec2) {
     let (directory, ctx, mut app) = fixture();
-    app.map.world.tasks[1].objective =
-        "Check that the map keeps the selected hex clear of the task menu. ".repeat(18);
     frame(&ctx, &mut app, Vec::new());
     let shift = vec2(310.0, 108.0);
     let start = Pos2::new(300.0, 300.0);
@@ -371,8 +370,8 @@ fn the_camera_keeps_the_cursor_clear_of_the_edges_and_the_task_menu() {
 }
 
 #[test]
-fn a_task_card_that_grows_after_a_step_does_not_cover_the_task() {
-    let (_directory, ctx, mut app, shift) = tall_card_in_the_menu_column();
+fn a_step_into_the_menu_column_moves_the_hex_clear_of_the_menu() {
+    let (_directory, ctx, mut app, shift) = task_in_the_menu_column();
     click_at(&ctx, &mut app, hex_point((1, 0)) + shift);
     assert_eq!(app.map.selected, Some((1, 0)));
     for _ in 0..3 {
@@ -393,7 +392,7 @@ fn a_task_card_that_grows_after_a_step_does_not_cover_the_task() {
 
 #[test]
 fn enter_near_the_menu_moves_the_hex_clear_of_the_menu() {
-    let (_directory, ctx, mut app, _) = tall_card_in_the_menu_column();
+    let (_directory, ctx, mut app, _) = task_in_the_menu_column();
     click(&ctx, &mut app, "Neighbor task");
     escape(&ctx, &mut app, Modifiers::NONE);
     assert_eq!(app.map.selected, None);
@@ -414,7 +413,7 @@ fn enter_near_the_menu_moves_the_hex_clear_of_the_menu() {
 
 #[test]
 fn the_first_enter_moves_the_hex_clear_of_the_menu_once_it_opens() {
-    let (_directory, ctx, mut app, _) = tall_card_in_the_menu_column();
+    let (_directory, ctx, mut app, _) = task_in_the_menu_column();
     let menu = ctx.memory(|memory| memory.area_rect(task_menu::task_menu_id()));
     assert_eq!(menu, None, "the menu has not opened yet");
     press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
@@ -433,8 +432,51 @@ fn the_first_enter_moves_the_hex_clear_of_the_menu_once_it_opens() {
 }
 
 #[test]
+fn enter_after_the_terminal_hides_moves_the_hex_clear_of_where_the_menu_opens() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    let menu_size = open_task_menu(&ctx, &mut app).size();
+    show_shell(&ctx, &mut app, &directory, "echo READY; exec sleep 60");
+    let corner = terminal_panel_rect(&ctx).min;
+    drag_title(&ctx, &mut app, -corner.to_vec2());
+    escape(&ctx, &mut app, Modifiers::SHIFT);
+    assert!(!app.terminals.shown(), "Shift+Escape hides the terminal");
+    assert_eq!(app.map.selected, None, "Shift+Escape also closes the card");
+
+    let next_menu = Rect::from_min_size(Pos2::ZERO, menu_size);
+    let start = Pos2::new(900.0, 300.0);
+    drag(&ctx, &mut app, start, start - vec2(420.0, 205.0));
+    press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
+    let cursor = outline(&frame(&ctx, &mut app, Vec::new()), CURSOR).expect("the cursor");
+    assert!(
+        next_menu.contains(cursor.center()),
+        "the menu will open over the cursor {cursor:?}"
+    );
+
+    let output = frame(&ctx, &mut app, vec![key_down(Key::Enter, Modifiers::NONE)]);
+    assert!(app.map.selected.is_some(), "Enter opens the hex");
+    assert!(
+        task_menu_rect(&ctx).min.distance(next_menu.min) < 1.0,
+        "the menu opens where the terminal was: {:?}",
+        task_menu_rect(&ctx)
+    );
+    selection_clear_of_the_menu(&ctx, &output);
+    let (center, _) = app.map.viewpoint();
+    for _ in 0..3 {
+        selection_clear_of_the_menu(&ctx, &frame(&ctx, &mut app, Vec::new()));
+    }
+    let (after, _) = app.map.viewpoint();
+    assert!(
+        (after - center).length() < 1e-3,
+        "the camera moved after the menu opened: {center:?} to {after:?}"
+    );
+}
+
+#[test]
 fn a_later_selection_cancels_the_reveal_after_enter() {
-    let (_directory, ctx, mut app, _) = tall_card_in_the_menu_column();
+    let (_directory, ctx, mut app, _) = task_in_the_menu_column();
     press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
     frame(&ctx, &mut app, vec![key_down(Key::Enter, Modifiers::NONE)]);
     assert_eq!(app.map.selected, Some((1, -1)));
@@ -451,7 +493,7 @@ fn a_later_selection_cancels_the_reveal_after_enter() {
 
 #[test]
 fn the_reveal_after_enter_lapses_when_the_map_misses_the_next_frame() {
-    let (_directory, ctx, mut app, _) = tall_card_in_the_menu_column();
+    let (_directory, ctx, mut app, _) = task_in_the_menu_column();
     press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
     frame(
         &ctx,

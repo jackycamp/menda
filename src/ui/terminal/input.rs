@@ -1,4 +1,4 @@
-//! Keys -> bytes, dropped files -> pasted paths.
+//! Keys -> bytes or scroll lines, dropped files -> pasted paths.
 
 use alacritty_terminal::term::TermMode;
 use eframe::egui::{DroppedFile, Event, Key, Modifiers};
@@ -17,14 +17,34 @@ pub(super) fn is_copy(event: &Event, modifiers: Modifiers) -> bool {
     }
 }
 
+/// A positive count moves the view up into the history, as `Scroll::Delta` does.
+pub(super) fn scroll_lines(event: &Event, screen_lines: usize) -> Option<i32> {
+    let Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if !plain_ctrl(*modifiers) {
+        return None;
+    }
+    let half = (screen_lines / 2).max(1) as i32;
+    match key {
+        Key::K => Some(1),
+        Key::J => Some(-1),
+        Key::U => Some(half),
+        Key::D => Some(-half),
+        _ => None,
+    }
+}
+
 pub(super) fn encode(event: &Event, mode: TermMode, modifiers: Modifiers) -> Option<Vec<u8>> {
     // egui-winit translates Linux Ctrl+C and Ctrl+X into clipboard events
     // without their own modifiers. Do not interrupt for an ordinary copy key.
-    let terminal_control = cfg!(target_os = "linux")
-        && modifiers.ctrl
-        && !modifiers.shift
-        && !modifiers.alt
-        && !modifiers.mac_cmd;
+    let terminal_control = cfg!(target_os = "linux") && plain_ctrl(modifiers);
     match event {
         Event::Copy if terminal_control => Some(vec![0x03]),
         Event::Cut if terminal_control => Some(vec![0x18]),
@@ -40,6 +60,10 @@ pub(super) fn encode(event: &Event, mode: TermMode, modifiers: Modifiers) -> Opt
         } => key_bytes(*key, *modifiers, mode),
         _ => None,
     }
+}
+
+fn plain_ctrl(modifiers: Modifiers) -> bool {
+    modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.mac_cmd
 }
 
 pub(super) fn paste(text: &str, mode: TermMode) -> Vec<u8> {
@@ -157,6 +181,45 @@ mod tests {
                 modifiers,
             };
             assert_eq!(is_copy(&event, modifiers), copy);
+        }
+    }
+
+    #[test]
+    fn only_plain_control_scroll_keys_move_the_view() {
+        let press = |key, modifiers, repeat| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers,
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        for (modifiers, repeat) in [(Modifiers::CTRL, false), (ctrl, true)] {
+            for (key, lines) in [(Key::K, 1), (Key::J, -1), (Key::U, 12), (Key::D, -12)] {
+                assert_eq!(
+                    scroll_lines(&press(key, modifiers, repeat), 25),
+                    Some(lines)
+                );
+            }
+        }
+        for (key, modifiers) in [
+            (Key::J, Modifiers::CTRL | Modifiers::SHIFT),
+            (Key::K, Modifiers::CTRL | Modifiers::ALT),
+            (
+                Key::U,
+                Modifiers {
+                    mac_cmd: true,
+                    ..ctrl
+                },
+            ),
+            (Key::J, Modifiers::NONE),
+            (Key::C, Modifiers::CTRL),
+        ] {
+            assert_eq!(scroll_lines(&press(key, modifiers, false), 25), None);
         }
     }
 

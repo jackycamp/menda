@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use anyhow::Result;
-use eframe::egui::{self, Align2, Color32, Context, Key, Modifiers, RichText, Ui, Vec2, vec2};
+use eframe::egui::style::Spacing;
+use eframe::egui::{
+    self, Align, Color32, Context, Key, Label, Layout, Modifiers, Rect, RichText, Ui, Vec2, vec2,
+};
 
 use self::agent::AgentLaunch;
 pub(super) use self::agent::TaskConnectionStatus;
@@ -23,7 +26,7 @@ use self::launch::{InteractiveSession, Refused};
 use self::pty::Terminal;
 use self::reporting::{ReportDrain, ReportTicket};
 use crate::app_data::AppData;
-use crate::ui::{PANEL_GAP, panel_frame};
+use crate::ui::panel::{self, PanelWindow};
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 
@@ -210,7 +213,8 @@ impl Sessions {
                 },
             };
             slot.state = match result.and_then(|prepared| prepared.start(ctx)) {
-                Ok(terminal) => {
+                Ok(mut terminal) => {
+                    terminal.scroll_keys = key.target == Target::Agent;
                     if self.shown.is_none() && selected == Some(key.task.as_str()) {
                         show = Some(key.clone());
                     }
@@ -323,60 +327,47 @@ impl Sessions {
         true
     }
 
-    pub(super) fn panel_size(&self, ctx: &Context) -> Vec2 {
-        let screen = ctx.screen_rect();
-        vec2(
-            (screen.width() * 0.58).clamp(430.0, 900.0),
-            (screen.height() * 0.56).clamp(260.0, 660.0),
-        )
-    }
-
-    pub(super) fn pane(&mut self, ui: &mut Ui, size: Vec2) {
-        let Some(key) = &self.shown else { return };
+    pub(super) fn pane(&mut self, ui: &mut Ui) {
         let Some(Slot {
             request,
             title,
             state: TerminalState::Open(terminal),
-        }) = self.slots.get_mut(key)
+        }) = self.shown.as_ref().and_then(|key| self.slots.get_mut(key))
         else {
+            // An egui window takes the size of its content, so every path fills the panel.
+            ui.allocate_space(ui.available_size());
             return;
         };
-        ui.set_width(size.x);
-        let hide = ui
-            .horizontal(|ui| {
-                ui.label(RichText::new(title.as_str()).strong().color(Color32::WHITE));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.button("Hide").on_hover_text("Shift+Escape").clicked()
-                })
-                .inner
-            })
-            .inner;
-        let close = ui
-            .horizontal(|ui| {
-                let status = if terminal.ended() {
-                    terminal.exit_message()
-                } else {
-                    request.status_label()
-                };
-                ui.label(RichText::new(status).color(MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.small_button("Close terminal").clicked()
-                })
-                .inner
-            })
-            .inner;
-        if close {
-            let key = key.clone();
-            self.hide(ui.ctx());
-            self.close_slot(key);
-        } else if hide {
-            self.hide(ui.ctx());
+        let hide = header_row(
+            ui,
+            RichText::new(title.as_str()).strong().color(Color32::WHITE),
+            |ui| ui.button("Hide").on_hover_text("Shift+Escape").clicked(),
+        );
+        let status = if terminal.ended() {
+            terminal.exit_message()
         } else {
-            ui.add_space(6.0);
-            ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_min_size(size);
-                terminal.show(ui, std::mem::take(&mut self.focus));
-            });
+            request.status_label()
+        };
+        let close = header_row(ui, RichText::new(status).color(MUTED), |ui| {
+            ui.small_button("Close terminal").clicked()
+        });
+        if close || hide {
+            ui.allocate_space(ui.available_size());
+            let key = self.shown.clone();
+            self.hide(ui.ctx());
+            if close && let Some(key) = key {
+                self.close_slot(key);
+            }
+        } else {
+            ui.add_space(HEADER_GAP);
+            // egui drops the focus on a press outside the focused widget, and plain
+            // Escape then hides the terminal.
+            let refocus = ui
+                .ctx()
+                .drag_stopped_id()
+                .and_then(|id| ui.ctx().read_response(id))
+                .is_some_and(|response| response.layer_id == ui.layer_id());
+            terminal.show(ui, std::mem::take(&mut self.focus) || refocus);
         }
     }
 
@@ -436,28 +427,57 @@ impl Sessions {
             },
         );
     }
+}
 
-    #[cfg(test)]
-    pub(super) fn agent_text(&self, task: &str) -> Option<String> {
-        match self
-            .slots
-            .get(&SlotKey::agent(task))
-            .map(|slot| &slot.state)
-        {
-            Some(TerminalState::Open(terminal)) => Some(terminal.test_text()),
-            _ => None,
-        }
-    }
+const HEADER_GAP: f32 = 6.0;
+const HEADER_ROWS: f32 = 2.0;
+const TERMINAL_MIN_SIZE: Vec2 = vec2(360.0, 200.0);
+
+fn header_row(ui: &mut Ui, text: RichText, button: impl FnOnce(&mut Ui) -> bool) -> bool {
+    let height = header_row_height(ui.spacing());
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    let clicked = button(&mut row);
+    row.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        // A selectable label takes the drag, and the drag must move the panel.
+        ui.add(Label::new(text).selectable(false).truncate());
+    });
+    clicked
+}
+
+fn header_row_height(spacing: &Spacing) -> f32 {
+    spacing.interact_size.y
+}
+
+fn header_height(spacing: &Spacing) -> f32 {
+    HEADER_ROWS * (header_row_height(spacing) + spacing.item_spacing.y) + HEADER_GAP
+}
+
+fn default_text_size(screen: Rect) -> Vec2 {
+    vec2(
+        (screen.width() * 0.58).clamp(430.0, 900.0),
+        (screen.height() * 0.56).clamp(260.0, 660.0),
+    )
 }
 
 pub(super) fn show_panel(ctx: &Context, contents: impl FnOnce(&mut Ui)) {
-    egui::Area::new(egui::Id::new("task-command"))
-        .anchor(Align2::RIGHT_BOTTOM, [-PANEL_GAP, -PANEL_GAP])
-        .order(egui::Order::Foreground)
-        .movable(false)
-        .show(ctx, |ui| {
-            panel_frame().show(ui, contents);
-        });
+    let header = vec2(0.0, header_height(&ctx.style().spacing));
+    let window = PanelWindow {
+        id: panel_id(),
+        title: "Terminal",
+        default_size: default_text_size(ctx.screen_rect()) + header,
+        min_size: TERMINAL_MIN_SIZE,
+        max_width: f32::INFINITY,
+    };
+    panel::show(ctx, window, contents);
+}
+
+pub(super) fn panel_id() -> egui::Id {
+    egui::Id::new("task-command")
 }
 
 #[derive(Debug)]

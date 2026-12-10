@@ -1,20 +1,23 @@
 //! Main entrypoint for what gets drawn on the map and all other components, as well as handler
-//! registration for user interactions. Also: native window setup, hex button, panel style.
+//! registration for user interactions. Also: hex button.
 
 mod keys;
 pub mod map;
 mod minimap;
+mod panel;
 mod task_feed;
 mod task_menu;
 mod terminal;
+// A private module keeps `run_window` public only through its re-export in `map`.
+mod window;
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use eframe::egui::{
-    self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Frame, RawInput, Response,
-    Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2,
+    self, Align2, Color32, Context as UiContext, CursorIcon, FontId, RawInput, Response, Sense,
+    Stroke, Ui, WidgetInfo, WidgetType, vec2,
 };
 
 use self::map::forms::{Draft, Form, Saved, name_text};
@@ -22,10 +25,10 @@ use self::map::{Map, Selection, Territory, World};
 use self::task_feed::Feed;
 use self::task_menu::keys::{MenuKeyAction, MenuKeys};
 use self::terminal::Sessions;
-use self::window::run_window;
+use self::window::{WindowTracker, run_saved_window};
 use crate::app_data::AppData;
 use crate::config::Config;
-use crate::core::geom::{HexCell, in_bounds};
+use crate::core::geom::{HexCell, SavedLayout, in_bounds};
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, client};
 
@@ -35,17 +38,23 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
     let mut shut_down = Ok(());
 
     let window = runtime()
-        .and_then(|rt| rt.block_on(load(&app_data)))
-        .and_then(|world| {
+        .and_then(|rt| rt.block_on(load_map(&app_data)))
+        .and_then(|(map, layout)| {
             let key_sequence_timeout = Config::load_or_create(&app_data.root)?.key_sequence_timeout;
-            run_window(Box::new(|cc| {
-                let saved = SavedMap::new(app_data, &cc.egui_ctx)?;
-                Ok(Box::new(NativeApp {
-                    app: App::new(Map::from_world(world), saved, key_sequence_timeout),
-                    daemon: &mut daemon,
-                    shut_down: &mut shut_down,
-                }))
-            }))
+            run_saved_window(
+                layout.window,
+                Box::new(|cc| {
+                    panel::restore_task_menu(&cc.egui_ctx, layout.task_menu);
+                    let saved = SavedMap::new(app_data, &cc.egui_ctx)?;
+                    Ok(Box::new(NativeApp {
+                        app: App::new(map, saved, key_sequence_timeout),
+                        window: WindowTracker::new(layout.window),
+                        ctx: cc.egui_ctx.clone(),
+                        daemon: &mut daemon,
+                        shut_down: &mut shut_down,
+                    }))
+                }),
+            )
         });
 
     // Startup errors can return before the window receives its exit callback.
@@ -76,6 +85,61 @@ async fn load(app_data: &AppData) -> Result<World> {
         bail!("expected the saved map");
     };
     Ok(World::saved(projects, todos, &placements))
+}
+
+async fn load_map(app_data: &AppData) -> Result<(Map, SavedLayout)> {
+    let mut map = Map::from_world(load(app_data).await?);
+    let layout = load_view(app_data).await.unwrap_or_else(|error| {
+        eprintln!("menda: could not read the saved map view, window and task menu: {error:#}");
+        SavedLayout::default()
+    });
+    if let Some(view) = layout.view {
+        map.restore_view(view);
+    }
+    Ok((map, layout))
+}
+
+async fn load_view(app_data: &AppData) -> Result<SavedLayout> {
+    let ResponseBody::MapView {
+        view,
+        window,
+        task_menu,
+    } = client::request(app_data, Operation::GetMapView).await?
+    else {
+        bail!("expected the saved map view");
+    };
+    Ok(SavedLayout {
+        view,
+        window,
+        task_menu,
+    })
+}
+
+// A stuck service must not hold up Quit.
+const VIEW_SAVE_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn save_view(app_data: &AppData, layout: SavedLayout) -> Result<()> {
+    let SavedLayout {
+        view,
+        window,
+        task_menu,
+    } = layout;
+    let request = client::request(
+        app_data,
+        Operation::SaveMapView {
+            view,
+            window,
+            task_menu,
+        },
+    );
+    // The timer needs the runtime, so the timeout starts inside `block_on`.
+    let reply = runtime()?
+        .block_on(async { tokio::time::timeout(VIEW_SAVE_TIMEOUT, request).await })
+        .context("the service did not reply in time")??;
+    let ResponseBody::MapView { .. } = reply else {
+        bail!("expected the saved map view");
+    };
+    Ok(())
 }
 
 struct SavedMap {
@@ -319,15 +383,13 @@ impl App {
         });
 
         if self.terminals.shown() {
-            terminal::show_panel(ctx, |ui| {
-                self.terminals.pane(ui, self.terminals.panel_size(ctx));
-            });
+            terminal::show_panel(ctx, |ui| self.terminals.pane(ui));
             return;
         }
         let Some(cell) = self.map.selected else {
             return;
         };
-        task_menu::show_panel(ctx, |ui| {
+        task_menu::show_panel(ctx, cell, |ui| {
             if let Some(form) = &mut self.saved.form
                 && form.rename_id().is_none()
             {
@@ -361,14 +423,13 @@ impl Map {
 
     /// Apply this frame's map key presses and remove them from the input.
     pub fn handle_keys(&mut self, ctx: &UiContext) {
-        let panel = ctx.memory(|memory| memory.area_rect(task_menu::task_menu_id()));
-        self.apply_keys(ctx, panel);
+        self.apply_keys(ctx, panel::next_rect(ctx, task_menu::task_menu_id()));
     }
 
     /// Show the current selection in the standard map details panel.
     pub fn show_details(&self, ctx: &UiContext) {
         if let Some(cell) = self.selected {
-            task_menu::show_panel(ctx, |ui| self.selection(cell).show(ui));
+            task_menu::show_panel(ctx, cell, |ui| self.selection(cell).show(ui));
         }
     }
 }
@@ -390,6 +451,8 @@ fn draw_map_and_minimap(
 
 struct NativeApp<'a> {
     app: App,
+    window: WindowTracker,
+    ctx: UiContext,
     daemon: &'a mut Option<Mendaemon>,
     shut_down: &'a mut Result<()>,
 }
@@ -400,10 +463,23 @@ impl eframe::App for NativeApp<'_> {
     }
 
     fn raw_input_hook(&mut self, ctx: &UiContext, raw_input: &mut RawInput) {
+        // egui applies a new zoom factor only when the pass begins, after this hook.
+        self.window.observe(raw_input, ctx.zoom_factor());
         self.app.raw_input_hook(ctx, raw_input);
     }
 
     fn on_exit(&mut self) {
+        let layout = SavedLayout {
+            view: self.app.map.current_view(),
+            window: self.window.window(),
+            task_menu: panel::task_menu_state(&self.ctx),
+        };
+        if self.daemon.is_some()
+            && layout != SavedLayout::default()
+            && let Err(error) = save_view(&self.app.saved.app_data, layout)
+        {
+            eprintln!("menda: could not save the map view, window and task menu: {error:#}");
+        }
         // On macOS, Quit runs this callback and does not return from the event loop.
         // Queued session events still need an active record after the PTY closes.
         let paused = self
@@ -416,36 +492,6 @@ impl eframe::App for NativeApp<'_> {
         if let Err(error) = self.shut_down {
             eprintln!("menda: shutdown did not finish cleanly: {error:#}");
         }
-    }
-}
-
-// A private module keeps `run_window` public only through its re-export in `map`.
-mod window {
-    use anyhow::Result;
-    use eframe::egui;
-
-    use super::install_icon_font;
-
-    /// # Errors
-    ///
-    /// Returns an error if the application or native renderer cannot start.
-    pub fn run_window(create: eframe::AppCreator<'_>) -> Result<()> {
-        eframe::run_native(
-            "Menda",
-            eframe::NativeOptions {
-                viewport: egui::ViewportBuilder::default()
-                    .with_inner_size([1280.0, 825.0])
-                    .with_min_inner_size([700.0, 520.0]),
-                renderer: eframe::Renderer::Wgpu,
-                ..Default::default()
-            },
-            Box::new(move |cc| {
-                cc.egui_ctx.set_visuals(egui::Visuals::dark());
-                install_icon_font(&cc.egui_ctx);
-                create(cc)
-            }),
-        )
-        .map_err(|error| anyhow::anyhow!("opening the native map: {error}"))
     }
 }
 
@@ -499,24 +545,6 @@ fn hex_button(ui: &mut Ui, icon: &str, hover: &str, selected: bool) -> Response 
     response
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(hover)
-}
-
-const PANEL_GAP: f32 = 18.0;
-const PANEL_MARGIN: i8 = 14;
-const PANEL_STROKE: f32 = 1.0;
-
-fn panel_frame() -> Frame {
-    Frame::new()
-        .fill(Color32::BLACK)
-        .corner_radius(4)
-        .inner_margin(PANEL_MARGIN)
-        .stroke((PANEL_STROKE, Color32::from_gray(52)))
-        .shadow(egui::Shadow {
-            offset: [0, 5],
-            blur: 20,
-            spread: 2,
-            color: Color32::from_black_alpha(130),
-        })
 }
 
 // Generous because PTY and window tests share the CPU with the whole suite.
