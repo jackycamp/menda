@@ -244,13 +244,24 @@ fn purge_removes_every_task_record_and_artifact_but_keeps_source_and_other_tasks
     let source = root.path().join("repo");
     let git_before = git_state(&source);
     let artifacts = record_history(&store, &task);
+    let linked = created_task(&mut store, "save-linked", draft(root.path()));
     store
         .connection
         .execute(
-            "INSERT INTO task_links(from_task_id,to_task_id) VALUES(?1,?2),(?2,?1)",
-            [&task.id, &other.id],
+            "INSERT INTO task_links(from_task_id,to_task_id) VALUES(?1,?2),(?3,?1)",
+            [&task.id, &linked.id, &other.id],
         )
-        .expect("links in both directions");
+        .expect("links from and to the task");
+    store
+        .handle(&request(
+            "rename-linked",
+            Operation::RenameTodo {
+                id: linked.id.clone(),
+                expected_revision: linked.revision,
+                title: "Linked task".into(),
+            },
+        ))
+        .expect("rename the linked task");
     let covered: Vec<String> = task_rows(&store, &task.id)
         .into_iter()
         .map(|(table, _)| table)
@@ -277,6 +288,16 @@ fn purge_removes_every_task_record_and_artifact_but_keeps_source_and_other_tasks
         )
         .expect("count mentions");
     assert_eq!(mentions, 0, "no saved event keeps the task");
+    let linked_from: String = store
+        .connection
+        .query_row(
+            "SELECT json_extract(payload,'$.todo.linked_from') FROM events
+             WHERE workstream_id=?1 AND event_type='WorkstreamUpdated'",
+            [&linked.id],
+            |r| r.get(0),
+        )
+        .expect("the linked task's rename event");
+    assert_eq!(linked_from, "[]");
     assert_eq!(
         saved_requests(&store, &task.id),
         vec!["purge"],

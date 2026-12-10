@@ -621,6 +621,11 @@ const PURGED_ROWS: &[&str] = &[
     "DELETE FROM events WHERE workstream_id IS NULL
         AND json_extract(payload,'$.placement.target.kind')='task'
         AND json_extract(payload,'$.placement.target.id')=?1",
+    "UPDATE events SET payload=json_set(payload,'$.todo.linked_from',json((
+            SELECT json_group_array(value ORDER BY key) FROM json_each(payload,'$.todo.linked_from')
+            WHERE value<>?1)))
+        WHERE instr(payload,json_quote(?1))>0
+        AND EXISTS(SELECT 1 FROM json_each(payload,'$.todo.linked_from') WHERE value=?1)",
     "DELETE FROM map_positions WHERE kind='task' AND entity_id=?1",
     // Idempotency records keep task names and objectives in their saved responses.
     "DELETE FROM requests WHERE instr(operation,json_quote(?1))>0 OR instr(response,json_quote(?1))>0",
