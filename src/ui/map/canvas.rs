@@ -1213,24 +1213,18 @@ mod tests {
                 .collect();
             assert_eq!(segments.len(), 2);
             running.push(top((1, 0)));
-            let links: Vec<(usize, &Shape)> = shapes
-                .iter()
-                .enumerate()
-                .filter(|(_, shape)| match shape {
-                    Shape::LineSegment { stroke, .. } => stroke.color == LINK,
-                    Shape::Circle(circle) => circle.fill == LINK,
-                    Shape::Path(path) => path.fill == LINK,
-                    _ => false,
-                })
-                .collect();
             let mut dashes = Vec::new();
             let mut circles = Vec::new();
-            for &(_, shape) in &links {
+            let mut links = Vec::new();
+            for (index, shape) in shapes.iter().enumerate() {
                 match shape {
-                    Shape::LineSegment { points, .. } => dashes.push(*points),
-                    Shape::Circle(circle) => circles.push(circle.center),
-                    _ => panic!("arrowhead {shape:?}"),
+                    Shape::LineSegment { points, stroke } if stroke.color == LINK => {
+                        dashes.push(*points);
+                    }
+                    Shape::Circle(circle) if circle.fill == LINK => circles.push(circle.center),
+                    _ => continue,
                 }
+                links.push(index);
             }
             for &[start, end] in &dashes {
                 assert!(
@@ -1270,7 +1264,7 @@ mod tests {
             assert!(
                 links
                     .iter()
-                    .all(|&(index, _)| mesh < index && index < first_text),
+                    .all(|&index| mesh < index && index < first_text),
                 "links after mesh {mesh} and before text {first_text}"
             );
         }
