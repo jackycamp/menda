@@ -55,7 +55,7 @@ fn task_face<'output>(
             Shape::Path(path)
                 if path.points.len() == 6
                     && path.fill != Color32::TRANSPARENT
-                    && Rect::from_points(&path.points).center().distance(center) < 2.0 =>
+                    && Rect::from_points(&path.points).contains(center) =>
             {
                 Some(path)
             }

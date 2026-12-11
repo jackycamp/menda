@@ -484,7 +484,7 @@ impl Camera {
         let area = rect.expand(radius);
         let top = |cell| self.top_center(rect, cell, pulses.get(&cell).copied().unwrap_or(LIFT));
         let mut shapes = Vec::new();
-        let mut ends = BTreeSet::new();
+        let mut linked = BTreeSet::new();
         for &(from, to) in &world.links {
             let (start, end) = (top(from), top(to));
             if !area.intersects(Rect::from_two_pos(start, end)) {
@@ -499,10 +499,11 @@ impl Camera {
                 0.6 * dash,
                 &mut shapes,
             );
-            ends.extend([from, to]);
+            linked.extend([from, to]);
         }
         shapes.extend(
-            ends.into_iter()
+            linked
+                .into_iter()
                 .map(|cell| Shape::circle_filled(top(cell), radius, LINK)),
         );
         painter.extend(shapes);
