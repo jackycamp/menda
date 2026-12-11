@@ -11,7 +11,7 @@ use super::keys::Zoom;
 use super::marks::{Icon, MarkAtlas};
 use super::scene::{Status, World};
 use super::{CORNERS, ROOT_3, TILT, basis};
-use crate::core::geom::{HexCell, nearest_cell, neighbors};
+use crate::core::geom::{HexCell, neighbors};
 use crate::ui::task_feed::{Activity, RunAppearance};
 
 const LIFT: f32 = 0.23;
@@ -525,7 +525,16 @@ impl Camera {
         let point = (pointer - self.origin(rect)) / self.scale;
         let q = point.x / 1.5;
         let r = point.y / (ROOT_3 * TILT) - q * 0.5;
-        nearest_cell(f64::from(q), f64::from(r))
+        let third = -q - r;
+        let (a, b, c) = (q.round(), r.round(), third.round());
+        let (dq, dr, dc) = ((a - q).abs(), (b - r).abs(), (c - third).abs());
+        if dq > dr && dq > dc {
+            ((-b - c) as i32, b as i32)
+        } else if dr > dc {
+            (a as i32, (-a - c) as i32)
+        } else {
+            (a as i32, b as i32)
+        }
     }
 
     fn fit(&mut self, rect: Rect, world: &World) {

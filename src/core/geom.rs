@@ -185,24 +185,6 @@ pub(crate) fn next_task(
         .min_by_key(|&(q, r)| (distance((q, r), origin), -q, r))
 }
 
-pub(crate) fn nearest_cell(q: f64, r: f64) -> HexCell {
-    let s = -q - r;
-    let (round_q, round_r, round_s) = (q.round(), r.round(), s.round());
-    let (dq, dr, ds) = (
-        (round_q - q).abs(),
-        (round_r - r).abs(),
-        (round_s - s).abs(),
-    );
-    let (q, r) = if dq > dr && dq > ds {
-        (-round_r - round_s, round_r)
-    } else if dr > ds {
-        (round_q, -round_q - round_s)
-    } else {
-        (round_q, round_r)
-    };
-    (q as i32, r as i32)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
