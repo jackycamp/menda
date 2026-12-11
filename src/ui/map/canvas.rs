@@ -1,5 +1,6 @@
 //! Camera (pan, zoom) and painting.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use eframe::egui::{
@@ -324,7 +325,7 @@ impl Camera {
                 );
             }
         }
-        let mut animating = false;
+        let mut pulses = HashMap::new();
         for &cell in &visible {
             let Some(tile) = world.tiles.get(&cell) else {
                 continue;
@@ -332,7 +333,9 @@ impl Camera {
             let task = tile.task.map(|index| &world.tasks[index]);
             let activity = task.map(|task| &task.activity);
             let pulse = tile_lift(cell, activity);
-            animating |= pulse.is_some();
+            if let Some(lift) = pulse {
+                pulses.insert(cell, lift);
+            }
             let lift = pulse.unwrap_or(LIFT);
             let base = self.top(view.rect, cell, 0.0);
             let top = self.top(view.rect, cell, lift);
@@ -383,7 +386,7 @@ impl Camera {
             }
             painter.add(mesh);
         }
-        self.paint_links(&painter, view.rect, world);
+        self.paint_links(&painter, view.rect, world, &pulses);
         if self.scale >= TITLE_SCALE {
             for (center, title, mark) in overlays {
                 let caption: String = title.chars().take(17).collect();
@@ -399,7 +402,7 @@ impl Camera {
                 painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
             }
         }
-        if animating {
+        if !pulses.is_empty() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
         for (cell, highlight) in highlights.cells() {
@@ -466,12 +469,21 @@ impl Camera {
         painter.extend(dashes);
     }
 
-    fn paint_links(&self, painter: &Painter, rect: Rect, world: &World) {
+    fn paint_links(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        world: &World,
+        pulses: &HashMap<HexCell, f32>,
+    ) {
         let stroke = Stroke::new((self.scale * 0.025).clamp(0.75, 2.5), LINK);
         let dash = (self.scale * 0.12).clamp(1.5, 10.0);
         let radius = 1.6 * stroke.width;
         let area = rect.expand(radius);
-        let top = |cell| self.center_of(rect, cell) - vec2(0.0, LIFT * self.scale);
+        let top = |cell| {
+            let lift = pulses.get(&cell).copied().unwrap_or(LIFT);
+            self.center_of(rect, cell) - vec2(0.0, lift * self.scale)
+        };
         let mut shapes = Vec::new();
         for &(from, to) in &world.links {
             let ends = [top(from), top(to)];
@@ -1162,87 +1174,99 @@ mod tests {
             let share = (point - a).dot(b - a) / (b - a).length_sq();
             point.distance(a.lerp(b, share.clamp(0.0, 1.0))) < 0.01
         };
+        let ctx = egui::Context::default();
         let mut camera = camera_over(VIEW);
-        let shapes = frame(&egui::Context::default(), None, |ui| {
-            camera.show(ui, &world, None, None, None);
-        });
-        let tops: Vec<Pos2> = shapes
-            .iter()
-            .filter_map(|shape| match shape {
-                Shape::Path(path) if path.points.len() == 6 => Some(center(path)),
-                _ => None,
-            })
-            .collect();
-        let top = |cell| {
-            let ground = camera.center_of(VIEW, cell);
-            tops.iter()
-                .copied()
-                .min_by(|a, b| a.distance(ground).total_cmp(&b.distance(ground)))
-                .expect("tile tops")
-        };
-        let segments: Vec<[Pos2; 2]> = world
-            .links
-            .iter()
-            .map(|&(from, to)| [top(from), top(to)])
-            .collect();
-        assert_eq!(segments.len(), 2);
-        let links: Vec<(usize, &Shape)> = shapes
-            .iter()
-            .enumerate()
-            .filter(|(_, shape)| match shape {
-                Shape::LineSegment { stroke, .. } => stroke.color == LINK,
-                Shape::Circle(circle) => circle.fill == LINK,
-                Shape::Path(path) => path.fill == LINK,
-                _ => false,
-            })
-            .collect();
-        let mut dashes = Vec::new();
-        let mut circles = Vec::new();
-        for &(_, shape) in &links {
-            match shape {
-                Shape::LineSegment { points, .. } => dashes.push(*points),
-                Shape::Circle(circle) => circles.push(circle.center),
-                _ => panic!("arrowhead {shape:?}"),
+        let mut running = Vec::new();
+        for step in 0..12 {
+            let time = RUNNING_PULSE_PERIOD * f64::from(step) / 12.0;
+            let shapes = frame(&ctx, None, |ui| {
+                camera.show(ui, &world, None, None, Some(time));
+            });
+            let tops: Vec<Pos2> = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Path(path) if path.points.len() == 6 => Some(center(path)),
+                    _ => None,
+                })
+                .collect();
+            let top = |cell| {
+                let ground = camera.center_of(VIEW, cell);
+                tops.iter()
+                    .copied()
+                    .min_by(|a, b| a.distance(ground).total_cmp(&b.distance(ground)))
+                    .expect("tile tops")
+            };
+            let segments: Vec<[Pos2; 2]> = world
+                .links
+                .iter()
+                .map(|&(from, to)| [top(from), top(to)])
+                .collect();
+            assert_eq!(segments.len(), 2);
+            running.push(top((1, 0)));
+            let links: Vec<(usize, &Shape)> = shapes
+                .iter()
+                .enumerate()
+                .filter(|(_, shape)| match shape {
+                    Shape::LineSegment { stroke, .. } => stroke.color == LINK,
+                    Shape::Circle(circle) => circle.fill == LINK,
+                    Shape::Path(path) => path.fill == LINK,
+                    _ => false,
+                })
+                .collect();
+            let mut dashes = Vec::new();
+            let mut circles = Vec::new();
+            for &(_, shape) in &links {
+                match shape {
+                    Shape::LineSegment { points, .. } => dashes.push(*points),
+                    Shape::Circle(circle) => circles.push(circle.center),
+                    _ => panic!("arrowhead {shape:?}"),
+                }
             }
-        }
-        for &[start, end] in &dashes {
-            assert!(
-                segments
+            for &[start, end] in &dashes {
+                assert!(
+                    segments
+                        .iter()
+                        .any(|&segment| on(segment, start) && on(segment, end)),
+                    "at {time} the dash from {start:?} to {end:?} is off the links {segments:?}"
+                );
+            }
+            for &segment in &segments {
+                assert!(
+                    dashes
+                        .iter()
+                        .any(|&[start, end]| on(segment, start) && on(segment, end)),
+                    "at {time} no dashes are on {segment:?}"
+                );
+            }
+            let mut ends: Vec<Pos2> = segments.concat();
+            assert_eq!(circles.len(), ends.len(), "one circle at each end");
+            for circle in circles {
+                let index = ends
                     .iter()
-                    .any(|&segment| on(segment, start) && on(segment, end)),
-                "the dash from {start:?} to {end:?} is off the links {segments:?}"
-            );
-        }
-        for &segment in &segments {
-            assert!(
-                dashes
-                    .iter()
-                    .any(|&[start, end]| on(segment, start) && on(segment, end)),
-                "no dashes on {segment:?}"
-            );
-        }
-        let mut ends: Vec<Pos2> = segments.concat();
-        assert_eq!(circles.len(), ends.len(), "one circle at each end");
-        for circle in circles {
-            let index = ends
+                    .position(|&end| end.distance(circle) < 0.01)
+                    .unwrap_or_else(|| {
+                        panic!("at {time} the circle at {circle:?} is not at a link end")
+                    });
+                ends.swap_remove(index);
+            }
+            let mesh = shapes
                 .iter()
-                .position(|&end| end.distance(circle) < 0.01)
-                .unwrap_or_else(|| panic!("the circle at {circle:?} is not at a link end"));
-            ends.swap_remove(index);
+                .position(|shape| matches!(shape, Shape::Mesh(_)))
+                .expect("mark mesh");
+            let first_text = shapes
+                .iter()
+                .position(|shape| matches!(shape, Shape::Text(_)))
+                .expect("titles");
+            assert!(
+                links
+                    .iter()
+                    .all(|&(index, _)| mesh < index && index < first_text),
+                "links after mesh {mesh} and before text {first_text}"
+            );
         }
-        let mesh = shapes
-            .iter()
-            .position(|shape| matches!(shape, Shape::Mesh(_)))
-            .expect("mark mesh");
-        let first_text = shapes
-            .iter()
-            .position(|shape| matches!(shape, Shape::Text(_)))
-            .expect("titles");
         assert!(
-            links
-                .iter()
-                .all(|&(index, _)| mesh < index && index < first_text),
-            "links after mesh {mesh} and before text {first_text}"
+            running.iter().any(|top| top.distance(running[0]) > 3.0),
+            "the running tile does not pulse: {running:?}"
         );
     }
 
