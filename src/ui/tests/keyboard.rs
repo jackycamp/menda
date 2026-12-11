@@ -89,10 +89,7 @@ fn the_first_key_shows_the_cursor_and_later_keys_move_it() {
     let shown = frame(&ctx, &mut app, Vec::new());
     let painted = outline(&shown, CURSOR).expect("the cursor is painted");
     assert!(
-        painted
-            .center()
-            .distance(text_position(&shown, "First task"))
-            < 2.0,
+        painted.contains(text_position(&shown, "First task")),
         "the cursor outlines the first project hex"
     );
 

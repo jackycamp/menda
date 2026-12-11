@@ -272,6 +272,13 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
         Operation::CreateTodo { draft } => {
             mutation(scope, task::create(transaction, draft, None)?)?
         }
+        Operation::CreateTaskFromSession {
+            execution_id,
+            title,
+        } => {
+            let run = session::registered(transaction, execution_id)?;
+            mutation(scope, task::create_from_session(transaction, &run, title)?)?
+        }
         Operation::CreateTerritoryTask {
             project_id,
             title,
@@ -279,7 +286,13 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
             hex,
         } => mutation(
             scope,
-            task::create_in_territory(transaction, project_id, title, objective, *hex)?,
+            task::create_in_territory(
+                transaction,
+                project_id,
+                title,
+                objective,
+                hex.map_or(layout::Spot::NearAnchor, layout::Spot::At),
+            )?,
         )?,
         Operation::DeleteTodo {
             id,

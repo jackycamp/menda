@@ -25,6 +25,7 @@ pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
             objective: String::new(),
             status: map::Status::Idle,
             detail: None,
+            linked_from: Vec::new(),
         })
         .collect();
     let map = Map::new(vec![map::SceneTerritory {

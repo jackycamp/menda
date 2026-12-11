@@ -166,12 +166,11 @@ pub(crate) fn next_project<'a>(
 
 pub(crate) fn next_task(
     anchor: HexCell,
+    origin: HexCell,
     own_tasks: &HashSet<HexCell>,
     foreign: &HashSet<HexCell>,
 ) -> Option<HexCell> {
-    if !own_tasks.contains(&anchor) {
-        return Some(anchor);
-    }
+    let free_anchor = (!own_tasks.contains(&anchor)).then_some(anchor);
     own_tasks
         .iter()
         .copied()
@@ -182,7 +181,8 @@ pub(crate) fn next_task(
                 && !foreign.contains(cell)
                 && neighbors(*cell).all(|n| !foreign.contains(&n))
         })
-        .min_by_key(|&(q, r)| (distance((q, r), anchor), -q, r))
+        .chain(free_anchor)
+        .min_by_key(|&(q, r)| (distance((q, r), origin), -q, r))
 }
 
 #[cfg(test)]
@@ -195,7 +195,7 @@ mod tests {
         let foreign = HashSet::from([(2, 0), (2, 1), (1, 1)]);
         let mut tasks = HashSet::from([origin]);
         for _ in 0..40 {
-            let next = next_task(origin, &tasks, &foreign).expect("free frontier");
+            let next = next_task(origin, origin, &tasks, &foreign).expect("free frontier");
             assert!(neighbors(next).any(|cell| tasks.contains(&cell)));
             assert!(foreign.iter().all(|&cell| distance(cell, next) >= 2));
             assert!(tasks.insert(next));
@@ -204,9 +204,32 @@ mod tests {
     }
 
     #[test]
+    fn a_task_takes_the_allowed_free_hex_nearest_its_origin() {
+        let anchor = (0, 0);
+        let tasks = HashSet::from([anchor, (-1, 0), (-2, 0)]);
+        let none = HashSet::new();
+        assert_eq!(next_task(anchor, anchor, &tasks, &none), Some((1, -1)));
+        assert_eq!(next_task(anchor, (-2, 0), &tasks, &none), Some((-1, -1)));
+        let foreign = HashSet::from([(-1, -2)]);
+        assert_eq!(next_task(anchor, (-2, 0), &tasks, &foreign), Some((-2, 1)));
+        let without_anchor = HashSet::from([(-1, 0), (-2, 0)]);
+        assert_eq!(
+            next_task(anchor, anchor, &without_anchor, &none),
+            Some(anchor)
+        );
+        assert_eq!(
+            next_task(anchor, (-2, 0), &without_anchor, &none),
+            Some((-1, -1))
+        );
+    }
+
+    #[test]
     fn fully_surrounded_territory_cannot_displace_anything() {
         let anchor = (0, 0);
         let foreign = neighbors(anchor).collect();
-        assert_eq!(next_task(anchor, &HashSet::from([anchor]), &foreign), None);
+        assert_eq!(
+            next_task(anchor, anchor, &HashSet::from([anchor]), &foreign),
+            None
+        );
     }
 }

@@ -90,6 +90,7 @@ fn scene(workspace: &Path, seed: u64) -> Vec<SceneTerritory> {
                 objective: "Fictional task in the large map demo.".into(),
                 status: kind,
                 detail: status_detail(kind).map(str::to_owned),
+                linked_from: Vec::new(),
             });
             for next in neighbors(cell) {
                 // A radius of 8 contains 217 cells, enough for 200 tasks.

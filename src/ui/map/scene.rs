@@ -68,6 +68,7 @@ pub struct SceneTask {
     pub status: Status,
     /// An optional explanation of the status.
     pub detail: Option<String>,
+    pub linked_from: Vec<HexCell>,
 }
 
 pub(crate) struct World {
@@ -76,6 +77,8 @@ pub(crate) struct World {
     pub(crate) tasks: Vec<MapTask>,
     pub(crate) tiles: HashMap<HexCell, Tile>,
     pub(crate) reserves: HashMap<HexCell, usize>,
+    pub(crate) links: Vec<(HexCell, HexCell)>,
+    pub(crate) scene_links: Vec<(HexCell, HexCell)>,
 }
 
 pub(crate) struct Territory {
@@ -92,6 +95,7 @@ pub(crate) struct MapTask {
     pub(crate) objective: String,
     pub(crate) workspace: PathBuf,
     pub(crate) activity: Activity,
+    pub(crate) linked_from: Vec<String>,
 }
 
 impl MapTask {
@@ -104,6 +108,7 @@ impl MapTask {
             objective: task.objective,
             workspace,
             activity,
+            linked_from: task.linked_from,
         }
     }
 }
@@ -143,6 +148,9 @@ impl World {
                     "duplicate map hex: {:?}",
                     task.cell
                 );
+                world
+                    .scene_links
+                    .extend(task.linked_from.iter().map(|&from| (from, task.cell)));
                 world.add_task(
                     task.cell,
                     MapTask {
@@ -152,11 +160,20 @@ impl World {
                         objective: task.objective,
                         workspace: territory.workspace.clone(),
                         activity: Activity::new(task.status, task.detail),
+                        linked_from: Vec::new(),
                     },
                 );
             }
         }
+        for &(from, to) in &world.scene_links {
+            ensure!(from != to, "map task links to itself: {to:?}");
+            ensure!(
+                world.has_task(from),
+                "map link starts at a hex without a task: {from:?}"
+            );
+        }
         world.refresh_reserves();
+        world.refresh_links();
         Ok(world)
     }
 
@@ -186,11 +203,20 @@ impl World {
             }
         }
         world.refresh_reserves();
+        world.refresh_links();
         world
     }
 
     pub(crate) fn insert_saved(&mut self, project: Project, task: Option<Task>, cell: HexCell) {
         if let Some(task) = task {
+            // The status feed can add a created task before the form reads its reply.
+            if self
+                .tasks
+                .iter()
+                .any(|shown| shown.id.as_deref() == Some(task.id.as_str()))
+            {
+                return;
+            }
             let Some(index) = self
                 .projects
                 .iter()
@@ -206,9 +232,11 @@ impl World {
             self.add_project(Some(project.id), project.name, cell);
         }
         self.refresh_reserves();
+        self.refresh_links();
     }
 
-    // Also remaps the remaining tile indices and restores empty anchors.
+    // Also remaps the remaining tile indices, restores empty anchors, and
+    // refreshes the links, which `keep` can change.
     pub(crate) fn sync_tasks(&mut self, mut keep: impl FnMut(&mut MapTask) -> bool) {
         let mut indices = Vec::with_capacity(self.tasks.len());
         let mut next = 0;
@@ -230,6 +258,7 @@ impl World {
             });
             self.refresh_reserves();
         }
+        self.refresh_links();
     }
 
     pub(super) fn task_cell(&self, index: usize) -> Option<HexCell> {
@@ -251,12 +280,50 @@ impl World {
             .collect();
     }
 
+    fn has_task(&self, cell: HexCell) -> bool {
+        self.tiles
+            .get(&cell)
+            .is_some_and(|tile| tile.task.is_some())
+    }
+
+    fn refresh_links(&mut self) {
+        let mut cells = vec![None; self.tasks.len()];
+        for (&cell, tile) in &self.tiles {
+            if let Some(index) = tile.task {
+                cells[index] = Some(cell);
+            }
+        }
+        let by_id: HashMap<&str, HexCell> = self
+            .tasks
+            .iter()
+            .zip(&cells)
+            .filter_map(|(task, &cell)| Some((task.id.as_deref()?, cell?)))
+            .collect();
+        let mut links: Vec<_> = self
+            .scene_links
+            .iter()
+            .copied()
+            .filter(|&(from, to)| self.has_task(from) && self.has_task(to))
+            .collect();
+        for (task, to) in self.tasks.iter().zip(&cells) {
+            let Some(to) = *to else { continue };
+            links.extend(
+                task.linked_from
+                    .iter()
+                    .filter_map(|from| Some((*by_id.get(from.as_str())?, to))),
+            );
+        }
+        self.links = links;
+    }
+
     fn empty() -> Self {
         Self {
             projects: Vec::new(),
             tasks: Vec::new(),
             tiles: HashMap::new(),
             reserves: HashMap::new(),
+            links: Vec::new(),
+            scene_links: Vec::new(),
         }
     }
 
@@ -292,6 +359,8 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
     use crate::core::geom::Target;
 
@@ -360,6 +429,7 @@ mod tests {
         assert_eq!(ids(&world), ["c", "b", "a"], "the load order, not ID order");
 
         world.insert_saved(project("west"), Some(task("new", "west")), (1, 0));
+        world.insert_saved(project("west"), Some(task("new", "west")), (1, 0));
         assert_eq!(ids(&world), ["c", "b", "a", "new"]);
 
         world.sync_tasks(|task| task.id.as_deref() != Some("b"));
@@ -367,5 +437,53 @@ mod tests {
         let at = |cell| world.tiles[&cell].task.map(|index| ids(&world)[index]);
         assert_eq!(at((1, 0)), Some("new"), "tiles follow the remaining tasks");
         assert_eq!(at((9, 0)), Some("a"));
+    }
+
+    #[test]
+    fn links_join_tasks_in_any_arrival_order_and_leave_with_either_end() {
+        let linked = |id: &str, from: &str| {
+            let mut task = task(id, "p");
+            task.linked_from = vec![from.into()];
+            task
+        };
+        let placements = [
+            placed(Target::Project { id: "p".into() }, (0, 0)),
+            placed(Target::Task { id: "d".into() }, (2, 0)),
+            placed(Target::Task { id: "c".into() }, (1, 1)),
+        ];
+        let mut world = World::saved(
+            vec![project("p")],
+            vec![linked("d", "c"), linked("c", "b")],
+            &placements,
+        );
+        let links = |world: &World| {
+            let links: HashSet<_> = world.links.iter().copied().collect();
+            assert_eq!(world.links.len(), links.len(), "{:?}", world.links);
+            links
+        };
+        assert_eq!(links(&world), HashSet::from([((1, 1), (2, 0))]));
+
+        for (id, from, cell) in [
+            ("e", "d", (3, 0)),
+            ("b", "a", (1, 0)),
+            ("a", "not-shown", (0, 0)),
+        ] {
+            world.insert_saved(project("p"), Some(linked(id, from)), cell);
+        }
+        assert_eq!(
+            links(&world),
+            HashSet::from([
+                ((2, 0), (3, 0)),
+                ((1, 1), (2, 0)),
+                ((1, 0), (1, 1)),
+                ((0, 0), (1, 0)),
+            ])
+        );
+
+        world.sync_tasks(|task| task.id.as_deref() != Some("c"));
+        assert_eq!(
+            links(&world),
+            HashSet::from([((2, 0), (3, 0)), ((0, 0), (1, 0))])
+        );
     }
 }
