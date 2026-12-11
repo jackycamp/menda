@@ -1176,7 +1176,7 @@ mod tests {
             tasks: vec![
                 task((0, 0), Status::Waiting, Vec::new()),
                 task((1, 0), Status::Running, vec![(0, 0)]),
-                task((0, 2), Status::Idle, vec![(0, 0)]),
+                task((1, 2), Status::Idle, vec![(0, 0)]),
             ],
         }])
         .expect("linked world");
