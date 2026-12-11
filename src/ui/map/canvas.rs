@@ -1,18 +1,16 @@
 //! Camera (pan, zoom) and painting.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::epaint::CircleShape;
 use eframe::egui::{
-    self, Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
+    self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, vec2,
 };
 
 use super::keys::Zoom;
 use super::marks::{Icon, MarkAtlas};
 use super::scene::{Status, World};
 use super::{CORNERS, ROOT_3, TILT, basis};
-use crate::core::geom::{HexCell, hex_line, nearest_cell, neighbors};
+use crate::core::geom::{HexCell, nearest_cell, neighbors};
 use crate::ui::task_feed::{Activity, RunAppearance};
 
 const LIFT: f32 = 0.23;
@@ -41,8 +39,7 @@ const YELLOW_MARK: Color32 = Color32::from_rgb(144, 110, 32);
 const TITLE_SHADOW: Color32 = Color32::from_black_alpha(225);
 const UNSTARTED_HEX: Color32 = Color32::from_rgba_premultiplied(98, 98, 98, 192);
 const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 210);
-const LINK: Color32 = Color32::from_rgb(236, 236, 228);
-const LINK_EDGE: Color32 = Color32::from_black_alpha(150);
+const LINK: Color32 = Color32::from_gray(36);
 const RUNNING_PULSE_PERIOD: f64 = 2.6;
 const SELECTED_PULSE_PERIOD: f64 = 3.2;
 
@@ -54,13 +51,6 @@ pub(super) struct Camera {
     grid_texture: Option<egui::TextureHandle>,
     marks: Option<MarkAtlas>,
     view: Option<Rect>,
-}
-
-struct Title {
-    rect: Rect,
-    clear: Rect,
-    text: Arc<Galley>,
-    shadow: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -372,62 +362,20 @@ impl Camera {
             if let Some(task) = task {
                 let mark = status_mark(self.scale, task.activity.kind);
                 if mark.is_some() || self.scale >= TITLE_SCALE {
-                    let at = |level: f32| {
-                        self.center_of(view.rect, cell) - vec2(0.0, level * self.scale)
-                    };
-                    let peak = pulse.map_or(LIFT, |_| LIFT + pulse_height(self.scale));
-                    let travel = Rect::from_two_pos(at(LIFT), at(peak));
-                    overlays.push((at(lift), &task.title, mark, travel));
+                    let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
+                    overlays.push((center, &task.title, mark));
                 }
             }
         }
-        let titles: Vec<_> = if self.scale >= TITLE_SCALE {
-            overlays
-                .iter()
-                .map(|&(center, title, mark, travel)| {
-                    let caption: String = title.chars().take(17).collect();
-                    let text = painter.layout_no_wrap(
-                        caption,
-                        FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
-                        Color32::PLACEHOLDER,
-                    );
-                    Title {
-                        rect: Align2::CENTER_CENTER.anchor_size(center, text.size()),
-                        clear: travel.expand2(text.size() / 2.0),
-                        text,
-                        shadow: mark.is_some(),
-                    }
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let labels: Vec<_> = world
-            .projects
-            .iter()
-            .filter_map(|project| {
-                let at = self.center_of(view.rect, project.anchor) - vec2(0.0, self.scale * 0.92);
-                view.rect.expand(40.0).contains(at).then(|| {
-                    let text = painter.layout_no_wrap(
-                        project.name.to_uppercase(),
-                        FontId::proportional(14.0),
-                        Color32::WHITE,
-                    );
-                    (Align2::CENTER_CENTER.anchor_size(at, text.size()), text)
-                })
-            })
-            .collect();
-        let title_rects: Vec<_> = titles.iter().map(|title| title.clear).collect();
-        let label_rects: Vec<_> = labels.iter().map(|&(rect, _)| rect).collect();
         // Each texture switch is a draw call, so all marks share one mesh and titles follow it.
-        if overlays.iter().any(|(_, _, mark, _)| mark.is_some()) {
+        if overlays.iter().any(|(_, _, mark)| mark.is_some()) {
             let atlas = self
                 .marks
                 .get_or_insert_with(|| MarkAtlas::load(ui.ctx(), MARK_TEXELS));
             let mut mesh = egui::Mesh::with_texture(atlas.texture_id());
             let longer = MARK_SHARE * ROOT_3 * self.scale;
             let pixels_per_point = ui.ctx().pixels_per_point();
-            for &(center, _, mark, _) in &overlays {
+            for &(center, _, mark) in &overlays {
                 if let Some((icon, color)) = mark {
                     let (rect, uv) = atlas.quad(icon, center, longer, pixels_per_point);
                     mesh.add_rect_with_uv(rect, uv, color);
@@ -435,16 +383,21 @@ impl Camera {
             }
             painter.add(mesh);
         }
-        self.paint_links(&painter, view.rect, world, &title_rects, &label_rects);
-        for title in titles {
-            if title.shadow {
-                painter.galley(
-                    title.rect.min + vec2(0.0, 1.0),
-                    title.text.clone(),
-                    TITLE_SHADOW,
+        self.paint_links(&painter, view.rect, world);
+        if self.scale >= TITLE_SCALE {
+            for (center, title, mark) in overlays {
+                let caption: String = title.chars().take(17).collect();
+                let text = painter.layout_no_wrap(
+                    caption,
+                    FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
+                    Color32::PLACEHOLDER,
                 );
+                let origin = Align2::CENTER_CENTER.anchor_size(center, text.size()).min;
+                if mark.is_some() {
+                    painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
+                }
+                painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
             }
-            painter.galley(title.rect.min, title.text, Color32::from_rgb(244, 238, 217));
         }
         if animating {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -465,8 +418,17 @@ impl Camera {
                 );
             }
         }
-        for (rect, text) in labels {
-            painter.galley(rect.min, text, Color32::WHITE);
+        for project in &world.projects {
+            let at = self.center_of(view.rect, project.anchor) - vec2(0.0, self.scale * 0.92);
+            if view.rect.expand(40.0).contains(at) {
+                painter.text(
+                    at,
+                    Align2::CENTER_CENTER,
+                    project.name.to_uppercase(),
+                    FontId::proportional(14.0),
+                    Color32::WHITE,
+                );
+            }
         }
         clicked
     }
@@ -504,75 +466,20 @@ impl Camera {
         painter.extend(dashes);
     }
 
-    fn paint_links(
-        &self,
-        painter: &Painter,
-        rect: Rect,
-        world: &World,
-        titles: &[Rect],
-        labels: &[Rect],
-    ) {
-        let dot = (self.scale * 0.05).clamp(0.8, 4.5);
-        let spacing = (self.scale * 0.22).max(dot * 3.0);
-        let arrow = (self.scale * 0.3).clamp(2.5, 30.0);
-        let gap = self.scale * 0.24;
-        let edge = Stroke::new((dot * 0.3).max(0.5), LINK_EDGE);
-        let clearance = dot + edge.width;
-        let area = rect.expand(self.scale * 2.0);
-        let lifted = |cell| self.center_of(rect, cell) - vec2(0.0, LIFT * self.scale);
+    fn paint_links(&self, painter: &Painter, rect: Rect, world: &World) {
+        let stroke = Stroke::new((self.scale * 0.025).clamp(0.75, 2.5), LINK);
+        let dash = (self.scale * 0.12).clamp(1.5, 10.0);
+        let radius = 1.6 * stroke.width;
+        let area = rect.expand(radius);
+        let top = |cell| self.center_of(rect, cell) - vec2(0.0, LIFT * self.scale);
         let mut shapes = Vec::new();
         for &(from, to) in &world.links {
-            let bounds = Rect::from_two_pos(lifted(from), lifted(to)).expand(self.scale);
-            if !area.intersects(bounds) {
+            let ends = [top(from), top(to)];
+            if !area.intersects(Rect::from_two_pos(ends[0], ends[1])) {
                 continue;
             }
-            let points: Vec<Pos2> = hex_line(from, to).map(lifted).collect();
-            let [.., before, last] = points[..] else {
-                continue;
-            };
-            let near = |texts: &[Rect]| -> Vec<Rect> {
-                texts
-                    .iter()
-                    .copied()
-                    .filter(|text| text.intersects(bounds))
-                    .collect()
-            };
-            let (near_titles, near_labels) = (near(titles), near(labels));
-            let head = arrowhead(before, last, gap, arrow, &near_titles, &near_labels);
-            let length: f32 = points
-                .windows(2)
-                .map(|pair| pair[0].distance(pair[1]))
-                .sum();
-            let end = head.map_or(length - gap, |(_, base_distance)| {
-                length - base_distance - 0.5 * spacing
-            });
-            let run = end - gap;
-            if run >= 0.0 {
-                let steps = (run / spacing).round();
-                let distances =
-                    (0..=steps as usize).map(|step| gap + run * step as f32 / steps.max(1.0));
-                shapes.extend(
-                    along(&points, distances)
-                        .filter(|&center| {
-                            area.contains(center)
-                                && !near_titles
-                                    .iter()
-                                    .chain(&near_labels)
-                                    .any(|text| text.expand(clearance).contains(center))
-                        })
-                        .map(|center| {
-                            Shape::Circle(CircleShape {
-                                center,
-                                radius: dot,
-                                fill: LINK,
-                                stroke: edge,
-                            })
-                        }),
-                );
-            }
-            if let Some((head, _)) = head {
-                shapes.push(Shape::convex_polygon(head.to_vec(), LINK, edge));
-            }
+            Shape::dashed_line_many(&ends, stroke, dash, 0.6 * dash, &mut shapes);
+            shapes.extend(ends.map(|end| Shape::circle_filled(end, radius, LINK)));
         }
         painter.extend(shapes);
     }
@@ -697,81 +604,11 @@ fn grid_tile() -> egui::ColorImage {
     image
 }
 
-fn arrowhead(
-    before: Pos2,
-    last: Pos2,
-    gap: f32,
-    arrow: f32,
-    titles: &[Rect],
-    labels: &[Rect],
-) -> Option<([Pos2; 3], f32)> {
-    let direction = (last - before).normalized();
-    let edge_distance = last.distance(before) / 2.0;
-    let step = (arrow * 0.1).max(0.5);
-    let clear = |head: &[Pos2; 3], texts: &[Rect]| {
-        !texts.iter().any(|text| overlaps(head, text.expand(1.5)))
-    };
-    [labels, &[]].into_iter().find_map(|avoided_labels| {
-        [1.0, 0.8, 0.64, 0.51, 0.41].into_iter().find_map(|share| {
-            let length = arrow * share;
-            let limit = (edge_distance - length).max(gap);
-            (0..)
-                .map(|index| gap + step * index as f32)
-                .take_while(|&back| back <= limit)
-                .find_map(|back| {
-                    let tip = last - direction * back;
-                    let base = tip - direction * length;
-                    let side = direction.rot90() * (length * 0.35);
-                    let head = [tip, base + side, base - side];
-                    (clear(&head, titles) && clear(&head, avoided_labels))
-                        .then_some((head, back + length))
-                })
-        })
-    })
-}
-
-fn overlaps(triangle: &[Pos2; 3], rect: Rect) -> bool {
-    let corners = [
-        rect.left_top(),
-        rect.right_top(),
-        rect.right_bottom(),
-        rect.left_bottom(),
-    ];
-    Rect::from_points(triangle).intersects(rect)
-        && (0..3).all(|i| {
-            let [a, b, c] = [triangle[i], triangle[(i + 1) % 3], triangle[(i + 2) % 3]];
-            let normal = (b - a).rot90();
-            let inside = normal.dot(c - a);
-            corners
-                .iter()
-                .any(|&corner| normal.dot(corner - a) * inside > 0.0)
-        })
-}
-
-fn along(points: &[Pos2], distances: impl Iterator<Item = f32>) -> impl Iterator<Item = Pos2> {
-    let mut segments = points.windows(2).peekable();
-    let mut walked = 0.0;
-    distances.map_while(move |distance| {
-        loop {
-            let pair = segments.peek()?;
-            let length = pair[0].distance(pair[1]);
-            if distance <= walked + length {
-                return Some(pair[0].lerp(pair[1], (distance - walked) / length));
-            }
-            walked += length;
-            segments.next();
-        }
-    })
-}
-
 fn pulse_lift(scale: f32, time: f64, (q, r): HexCell, period: f64) -> f32 {
     let offset = (i64::from(q) * 37 + i64::from(r) * 53).rem_euclid(97) as f64 / 97.0;
     let angle = (time / period + offset) * std::f64::consts::TAU;
-    LIFT + pulse_height(scale) * (0.5 - 0.5 * angle.cos()) as f32
-}
-
-fn pulse_height(scale: f32) -> f32 {
-    (scale * 0.10).clamp(0.6, 8.0) / scale
+    let height = (scale * 0.10).clamp(0.6, 8.0) / scale;
+    LIFT + height * (0.5 - 0.5 * angle.cos()) as f32
 }
 
 fn tile_color(activity: Option<&Activity>, territory: Color32) -> Color32 {
@@ -1301,7 +1138,7 @@ mod tests {
     }
 
     #[test]
-    fn links_paint_between_the_marks_and_the_titles_and_keep_clear_of_text() {
+    fn links_are_dashed_lines_between_tile_tops_under_the_titles() {
         let task = |cell, status, linked_from| SceneTask {
             cell,
             title: "Linked task".into(),
@@ -1321,73 +1158,92 @@ mod tests {
             ],
         }])
         .expect("linked world");
-        let ctx = egui::Context::default();
+        let on = |[a, b]: [Pos2; 2], point: Pos2| {
+            let share = (point - a).dot(b - a) / (b - a).length_sq();
+            point.distance(a.lerp(b, share.clamp(0.0, 1.0))) < 0.01
+        };
         let mut camera = camera_over(VIEW);
-        let mut first = None;
-        for step in 0..12 {
-            let time = RUNNING_PULSE_PERIOD * f64::from(step) / 12.0;
-            let shapes = frame(&ctx, None, |ui| {
-                camera.show(ui, &world, None, None, Some(time));
-            });
-            let links: Vec<_> = shapes
-                .iter()
-                .enumerate()
-                .filter(|(_, shape)| match shape {
-                    Shape::Circle(dot) => dot.fill == LINK,
-                    Shape::Path(head) => head.fill == LINK,
-                    _ => false,
-                })
-                .collect();
-            let heads = links
-                .iter()
-                .filter(|(_, shape)| matches!(shape, Shape::Path(_)))
-                .count();
-            assert_eq!(heads, 2, "one arrowhead for each link");
-            let mesh = shapes
-                .iter()
-                .position(|shape| matches!(shape, Shape::Mesh(_)))
-                .expect("mark mesh");
-            let first_text = shapes
-                .iter()
-                .position(|shape| matches!(shape, Shape::Text(_)))
-                .expect("titles");
-            assert!(
-                links
-                    .iter()
-                    .all(|&(index, _)| mesh < index && index < first_text),
-                "links after mesh {mesh} and before text {first_text}"
-            );
-            let texts: Vec<Rect> = shapes
-                .iter()
-                .filter_map(|shape| match shape {
-                    Shape::Text(text) => Some(Rect::from_min_size(text.pos, text.galley.size())),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(
-                texts.len(),
-                5,
-                "three titles, a shadow, and the territory name"
-            );
-            for (_, shape) in &links {
-                for &text in &texts {
-                    let clear = match shape {
-                        Shape::Circle(dot) => !text.intersects(Rect::from_center_size(
-                            dot.center,
-                            Vec2::splat(2.0 * dot.radius),
-                        )),
-                        Shape::Path(head) => !head.points.iter().any(|&point| text.contains(point)),
-                        _ => true,
-                    };
-                    assert!(clear, "{shape:?} overlaps the text at {text:?}");
-                }
-            }
-            let links: Vec<_> = links.into_iter().map(|(_, shape)| shape.clone()).collect();
-            match &first {
-                Some(first) => assert_eq!(first, &links, "the links move at {time}"),
-                None => first = Some(links),
+        let shapes = frame(&egui::Context::default(), None, |ui| {
+            camera.show(ui, &world, None, None, None);
+        });
+        let tops: Vec<Pos2> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Path(path) if path.points.len() == 6 => Some(center(path)),
+                _ => None,
+            })
+            .collect();
+        let top = |cell| {
+            let ground = camera.center_of(VIEW, cell);
+            tops.iter()
+                .copied()
+                .min_by(|a, b| a.distance(ground).total_cmp(&b.distance(ground)))
+                .expect("tile tops")
+        };
+        let segments: Vec<[Pos2; 2]> = world
+            .links
+            .iter()
+            .map(|&(from, to)| [top(from), top(to)])
+            .collect();
+        assert_eq!(segments.len(), 2);
+        let links: Vec<(usize, &Shape)> = shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, shape)| match shape {
+                Shape::LineSegment { stroke, .. } => stroke.color == LINK,
+                Shape::Circle(circle) => circle.fill == LINK,
+                Shape::Path(path) => path.fill == LINK,
+                _ => false,
+            })
+            .collect();
+        let mut dashes = Vec::new();
+        let mut circles = Vec::new();
+        for &(_, shape) in &links {
+            match shape {
+                Shape::LineSegment { points, .. } => dashes.push(*points),
+                Shape::Circle(circle) => circles.push(circle.center),
+                _ => panic!("arrowhead {shape:?}"),
             }
         }
+        for &[start, end] in &dashes {
+            assert!(
+                segments
+                    .iter()
+                    .any(|&segment| on(segment, start) && on(segment, end)),
+                "the dash from {start:?} to {end:?} is off the links {segments:?}"
+            );
+        }
+        for &segment in &segments {
+            assert!(
+                dashes
+                    .iter()
+                    .any(|&[start, end]| on(segment, start) && on(segment, end)),
+                "no dashes on {segment:?}"
+            );
+        }
+        let mut ends: Vec<Pos2> = segments.concat();
+        assert_eq!(circles.len(), ends.len(), "one circle at each end");
+        for circle in circles {
+            let index = ends
+                .iter()
+                .position(|&end| end.distance(circle) < 0.01)
+                .unwrap_or_else(|| panic!("the circle at {circle:?} is not at a link end"));
+            ends.swap_remove(index);
+        }
+        let mesh = shapes
+            .iter()
+            .position(|shape| matches!(shape, Shape::Mesh(_)))
+            .expect("mark mesh");
+        let first_text = shapes
+            .iter()
+            .position(|shape| matches!(shape, Shape::Text(_)))
+            .expect("titles");
+        assert!(
+            links
+                .iter()
+                .all(|&(index, _)| mesh < index && index < first_text),
+            "links after mesh {mesh} and before text {first_text}"
+        );
     }
 
     #[test]
