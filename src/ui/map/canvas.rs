@@ -478,7 +478,7 @@ impl Camera {
     ) {
         let stroke = Stroke::new((self.scale * 0.025).clamp(0.75, 2.5), LINK);
         let dash = (self.scale * 0.12).clamp(1.5, 10.0);
-        let radius = 1.6 * stroke.width;
+        let radius = (self.scale * 0.1).clamp(1.5, 10.0);
         let area = rect.expand(radius);
         let top = |cell| {
             let lift = pulses.get(&cell).copied().unwrap_or(LIFT);
