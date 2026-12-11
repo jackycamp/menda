@@ -20,6 +20,7 @@ const GRID_SCALE: f32 = 12.0;
 const DEFAULT_SCALE: f32 = 60.0;
 const MAX_SCALE: f32 = 118.0;
 const TITLE_SCALE: f32 = 42.0;
+const TITLE_RAISE: f32 = 0.08;
 const MARK_SHARE: f32 = 0.7;
 const MARK_TEXELS: f32 = 2.0 * MARK_SHARE * ROOT_3 * MAX_SCALE;
 const ZOOM_STEP: f32 = 1.25;
@@ -395,7 +396,8 @@ impl Camera {
                     FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
                     Color32::PLACEHOLDER,
                 );
-                let origin = Align2::CENTER_CENTER.anchor_size(center, text.size()).min;
+                let raised = center - vec2(0.0, self.scale * TITLE_RAISE);
+                let origin = Align2::CENTER_CENTER.anchor_size(raised, text.size()).min;
                 if mark.is_some() {
                     painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
                 }
