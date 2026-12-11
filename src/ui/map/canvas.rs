@@ -1,6 +1,6 @@
 //! Camera (pan, zoom) and painting.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use eframe::egui::{
@@ -40,7 +40,7 @@ const YELLOW_MARK: Color32 = Color32::from_rgb(144, 110, 32);
 const TITLE_SHADOW: Color32 = Color32::from_black_alpha(225);
 const UNSTARTED_HEX: Color32 = Color32::from_rgba_premultiplied(98, 98, 98, 192);
 const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 210);
-const LINK: Color32 = Color32::from_gray(36);
+const LINK: Color32 = Color32::from_rgba_premultiplied(86, 86, 86, 150);
 const RUNNING_PULSE_PERIOD: f64 = 2.6;
 const SELECTED_PULSE_PERIOD: f64 = 3.2;
 
@@ -476,20 +476,33 @@ impl Camera {
         world: &World,
         pulses: &HashMap<HexCell, f32>,
     ) {
-        let stroke = Stroke::new((self.scale * 0.025).clamp(0.75, 2.5), LINK);
+        let stroke = Stroke::new((self.scale * 0.035).clamp(1.0, 3.5), LINK);
         let dash = (self.scale * 0.12).clamp(1.5, 10.0);
         let radius = (self.scale * 0.1).clamp(1.5, 10.0);
         let area = rect.expand(radius);
         let top = |cell| self.top_center(rect, cell, pulses.get(&cell).copied().unwrap_or(LIFT));
         let mut shapes = Vec::new();
+        let mut ends = BTreeSet::new();
         for &(from, to) in &world.links {
-            let ends = [top(from), top(to)];
-            if !area.intersects(Rect::from_two_pos(ends[0], ends[1])) {
+            let (start, end) = (top(from), top(to));
+            if !area.intersects(Rect::from_two_pos(start, end)) {
                 continue;
             }
-            Shape::dashed_line_many(&ends, stroke, dash, 0.6 * dash, &mut shapes);
-            shapes.extend(ends.map(|end| Shape::circle_filled(end, radius, LINK)));
+            // The link color is translucent, so a dash under a circle would show through it.
+            let rim = (end - start).normalized() * radius;
+            Shape::dashed_line_many(
+                &[start + rim, end - rim],
+                stroke,
+                dash,
+                0.6 * dash,
+                &mut shapes,
+            );
+            ends.extend([from, to]);
         }
+        shapes.extend(
+            ends.into_iter()
+                .map(|cell| Shape::circle_filled(top(cell), radius, LINK)),
+        );
         painter.extend(shapes);
     }
 
@@ -1242,8 +1255,8 @@ mod tests {
                     "at {time} no dashes are on {segment:?}"
                 );
             }
-            let mut ends: Vec<Pos2> = segments.concat();
-            assert_eq!(circles.len(), ends.len(), "one circle at each end");
+            let mut ends: Vec<Pos2> = [(0, 0), (1, 0), (1, 2)].into_iter().map(top).collect();
+            assert_eq!(circles.len(), ends.len(), "one circle on each linked task");
             for circle in circles {
                 let index = ends
                     .iter()
