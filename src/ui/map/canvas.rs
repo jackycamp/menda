@@ -365,7 +365,7 @@ impl Camera {
             if let Some(task) = task {
                 let mark = status_mark(self.scale, task.activity.kind);
                 if mark.is_some() || self.scale >= TITLE_SCALE {
-                    let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
+                    let center = self.top_center(view.rect, cell, lift);
                     overlays.push((center, &task.title, mark));
                 }
             }
@@ -480,10 +480,7 @@ impl Camera {
         let dash = (self.scale * 0.12).clamp(1.5, 10.0);
         let radius = (self.scale * 0.1).clamp(1.5, 10.0);
         let area = rect.expand(radius);
-        let top = |cell| {
-            let lift = pulses.get(&cell).copied().unwrap_or(LIFT);
-            self.center_of(rect, cell) - vec2(0.0, lift * self.scale)
-        };
+        let top = |cell| self.top_center(rect, cell, pulses.get(&cell).copied().unwrap_or(LIFT));
         let mut shapes = Vec::new();
         for &(from, to) in &world.links {
             let ends = [top(from), top(to)];
@@ -557,6 +554,10 @@ impl Camera {
     fn top(&self, rect: Rect, cell: HexCell, height: f32) -> [Pos2; 6] {
         let center = self.center_of(rect, cell);
         CORNERS.map(|(x, y)| center + self.scale * vec2(x, y * TILT - height))
+    }
+
+    fn top_center(&self, rect: Rect, cell: HexCell, height: f32) -> Pos2 {
+        self.center_of(rect, cell) - vec2(0.0, height * self.scale)
     }
 }
 
