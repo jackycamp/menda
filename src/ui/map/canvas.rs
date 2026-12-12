@@ -1,6 +1,6 @@
 //! Camera (pan, zoom) and painting.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use eframe::egui::{
@@ -20,7 +20,7 @@ const GRID_SCALE: f32 = 12.0;
 const DEFAULT_SCALE: f32 = 60.0;
 const MAX_SCALE: f32 = 118.0;
 const TITLE_SCALE: f32 = 42.0;
-const TITLE_RAISE: f32 = 0.08;
+const TITLE_RAISE: f32 = 0.25;
 const MARK_SHARE: f32 = 0.7;
 const MARK_TEXELS: f32 = 2.0 * MARK_SHARE * ROOT_3 * MAX_SCALE;
 const ZOOM_STEP: f32 = 1.25;
@@ -41,7 +41,7 @@ const YELLOW_MARK: Color32 = Color32::from_rgb(144, 110, 32);
 const TITLE_SHADOW: Color32 = Color32::from_black_alpha(225);
 const UNSTARTED_HEX: Color32 = Color32::from_rgba_premultiplied(98, 98, 98, 192);
 const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 210);
-const LINK: Color32 = Color32::from_rgba_premultiplied(86, 86, 86, 150);
+const LINK: Color32 = Color32::BLACK;
 const RUNNING_PULSE_PERIOD: f64 = 2.6;
 const SELECTED_PULSE_PERIOD: f64 = 3.2;
 
@@ -274,6 +274,7 @@ impl Camera {
             self.paint_far_grid(&painter, view.rect);
         }
         let mut overlays = Vec::new();
+        let linked: HashSet<HexCell> = world.links.iter().flat_map(|&(a, b)| [a, b]).collect();
         let animation_area = view.rect.expand(self.scale);
         let tile_lift = |cell, activity: Option<&Activity>| {
             let period = match activity?.run {
@@ -367,19 +368,25 @@ impl Camera {
                 let mark = status_mark(self.scale, task.activity.kind);
                 if mark.is_some() || self.scale >= TITLE_SCALE {
                     let center = self.top_center(view.rect, cell, lift);
-                    overlays.push((center, &task.title, mark));
+                    let raise = if linked.contains(&cell) {
+                        TITLE_RAISE
+                    } else {
+                        0.0
+                    };
+                    let title_center = center - vec2(0.0, self.scale * raise);
+                    overlays.push((center, title_center, &task.title, mark));
                 }
             }
         }
         // Each texture switch is a draw call, so all marks share one mesh and titles follow it.
-        if overlays.iter().any(|(_, _, mark)| mark.is_some()) {
+        if overlays.iter().any(|(_, _, _, mark)| mark.is_some()) {
             let atlas = self
                 .marks
                 .get_or_insert_with(|| MarkAtlas::load(ui.ctx(), MARK_TEXELS));
             let mut mesh = egui::Mesh::with_texture(atlas.texture_id());
             let longer = MARK_SHARE * ROOT_3 * self.scale;
             let pixels_per_point = ui.ctx().pixels_per_point();
-            for &(center, _, mark) in &overlays {
+            for &(center, _, _, mark) in &overlays {
                 if let Some((icon, color)) = mark {
                     let (rect, uv) = atlas.quad(icon, center, longer, pixels_per_point);
                     mesh.add_rect_with_uv(rect, uv, color);
@@ -389,15 +396,16 @@ impl Camera {
         }
         self.paint_links(&painter, view.rect, world, &pulses);
         if self.scale >= TITLE_SCALE {
-            for (center, title, mark) in overlays {
+            for (_, title_center, title, mark) in overlays {
                 let caption: String = title.chars().take(17).collect();
                 let text = painter.layout_no_wrap(
                     caption,
                     FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
                     Color32::PLACEHOLDER,
                 );
-                let raised = center - vec2(0.0, self.scale * TITLE_RAISE);
-                let origin = Align2::CENTER_CENTER.anchor_size(raised, text.size()).min;
+                let origin = Align2::CENTER_CENTER
+                    .anchor_size(title_center, text.size())
+                    .min;
                 if mark.is_some() {
                     painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
                 }
@@ -490,15 +498,7 @@ impl Camera {
             if !area.intersects(Rect::from_two_pos(start, end)) {
                 continue;
             }
-            // The link color is translucent, so a dash under a circle would show through it.
-            let rim = (end - start).normalized() * radius;
-            Shape::dashed_line_many(
-                &[start + rim, end - rim],
-                stroke,
-                dash,
-                0.6 * dash,
-                &mut shapes,
-            );
+            Shape::dashed_line_many(&[start, end], stroke, dash, 0.6 * dash, &mut shapes);
             linked.extend([from, to]);
         }
         shapes.extend(
