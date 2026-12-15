@@ -286,7 +286,13 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
             hex,
         } => mutation(
             scope,
-            task::create_in_territory(transaction, project_id, title, objective, *hex)?,
+            task::create_in_territory(
+                transaction,
+                project_id,
+                title,
+                objective,
+                hex.map_or(layout::Spot::NearAnchor, layout::Spot::At),
+            )?,
         )?,
         Operation::DeleteTodo {
             id,

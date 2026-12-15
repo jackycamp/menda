@@ -1,5 +1,6 @@
 //! Camera (pan, zoom) and painting.
 
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use eframe::egui::{
@@ -19,6 +20,7 @@ const GRID_SCALE: f32 = 12.0;
 const DEFAULT_SCALE: f32 = 60.0;
 const MAX_SCALE: f32 = 118.0;
 const TITLE_SCALE: f32 = 42.0;
+const TITLE_RAISE: f32 = 0.25;
 const MARK_SHARE: f32 = 0.7;
 const MARK_TEXELS: f32 = 2.0 * MARK_SHARE * ROOT_3 * MAX_SCALE;
 const ZOOM_STEP: f32 = 1.25;
@@ -39,6 +41,7 @@ const YELLOW_MARK: Color32 = Color32::from_rgb(144, 110, 32);
 const TITLE_SHADOW: Color32 = Color32::from_black_alpha(225);
 const UNSTARTED_HEX: Color32 = Color32::from_rgba_premultiplied(98, 98, 98, 192);
 const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 210);
+const LINK: Color32 = Color32::BLACK;
 const RUNNING_PULSE_PERIOD: f64 = 2.6;
 const SELECTED_PULSE_PERIOD: f64 = 3.2;
 
@@ -271,6 +274,7 @@ impl Camera {
             self.paint_far_grid(&painter, view.rect);
         }
         let mut overlays = Vec::new();
+        let linked: HashSet<HexCell> = world.links.iter().flat_map(|&(a, b)| [a, b]).collect();
         let animation_area = view.rect.expand(self.scale);
         let tile_lift = |cell, activity: Option<&Activity>| {
             let period = match activity?.run {
@@ -323,7 +327,7 @@ impl Camera {
                 );
             }
         }
-        let mut animating = false;
+        let mut pulses = HashMap::new();
         for &cell in &visible {
             let Some(tile) = world.tiles.get(&cell) else {
                 continue;
@@ -331,7 +335,9 @@ impl Camera {
             let task = tile.task.map(|index| &world.tasks[index]);
             let activity = task.map(|task| &task.activity);
             let pulse = tile_lift(cell, activity);
-            animating |= pulse.is_some();
+            if let Some(lift) = pulse {
+                pulses.insert(cell, lift);
+            }
             let lift = pulse.unwrap_or(LIFT);
             let base = self.top(view.rect, cell, 0.0);
             let top = self.top(view.rect, cell, lift);
@@ -361,20 +367,26 @@ impl Camera {
             if let Some(task) = task {
                 let mark = status_mark(self.scale, task.activity.kind);
                 if mark.is_some() || self.scale >= TITLE_SCALE {
-                    let center = self.center_of(view.rect, cell) - vec2(0.0, lift * self.scale);
-                    overlays.push((center, &task.title, mark));
+                    let center = self.top_center(view.rect, cell, lift);
+                    let raise = if linked.contains(&cell) {
+                        TITLE_RAISE
+                    } else {
+                        0.0
+                    };
+                    let title_center = center - vec2(0.0, self.scale * raise);
+                    overlays.push((center, title_center, &task.title, mark));
                 }
             }
         }
         // Each texture switch is a draw call, so all marks share one mesh and titles follow it.
-        if overlays.iter().any(|(_, _, mark)| mark.is_some()) {
+        if overlays.iter().any(|(_, _, _, mark)| mark.is_some()) {
             let atlas = self
                 .marks
                 .get_or_insert_with(|| MarkAtlas::load(ui.ctx(), MARK_TEXELS));
             let mut mesh = egui::Mesh::with_texture(atlas.texture_id());
             let longer = MARK_SHARE * ROOT_3 * self.scale;
             let pixels_per_point = ui.ctx().pixels_per_point();
-            for &(center, _, mark) in &overlays {
+            for &(center, _, _, mark) in &overlays {
                 if let Some((icon, color)) = mark {
                     let (rect, uv) = atlas.quad(icon, center, longer, pixels_per_point);
                     mesh.add_rect_with_uv(rect, uv, color);
@@ -382,22 +394,25 @@ impl Camera {
             }
             painter.add(mesh);
         }
+        self.paint_links(&painter, view.rect, world, &pulses);
         if self.scale >= TITLE_SCALE {
-            for (center, title, mark) in overlays {
+            for (_, title_center, title, mark) in overlays {
                 let caption: String = title.chars().take(17).collect();
                 let text = painter.layout_no_wrap(
                     caption,
                     FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
                     Color32::PLACEHOLDER,
                 );
-                let origin = Align2::CENTER_CENTER.anchor_size(center, text.size()).min;
+                let origin = Align2::CENTER_CENTER
+                    .anchor_size(title_center, text.size())
+                    .min;
                 if mark.is_some() {
                     painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
                 }
                 painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
             }
         }
-        if animating {
+        if !pulses.is_empty() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
         for (cell, highlight) in highlights.cells() {
@@ -464,6 +479,36 @@ impl Camera {
         painter.extend(dashes);
     }
 
+    fn paint_links(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        world: &World,
+        pulses: &HashMap<HexCell, f32>,
+    ) {
+        let stroke = Stroke::new((self.scale * 0.035).clamp(1.0, 3.5), LINK);
+        let dash = (self.scale * 0.12).clamp(1.5, 10.0);
+        let radius = (self.scale * 0.1).clamp(1.5, 10.0);
+        let area = rect.expand(radius);
+        let top = |cell| self.top_center(rect, cell, pulses.get(&cell).copied().unwrap_or(LIFT));
+        let mut shapes = Vec::new();
+        let mut linked = BTreeSet::new();
+        for &(from, to) in &world.links {
+            let (start, end) = (top(from), top(to));
+            if !area.intersects(Rect::from_two_pos(start, end)) {
+                continue;
+            }
+            Shape::dashed_line_many(&[start, end], stroke, dash, 0.6 * dash, &mut shapes);
+            linked.extend([from, to]);
+        }
+        shapes.extend(
+            linked
+                .into_iter()
+                .map(|cell| Shape::circle_filled(top(cell), radius, LINK)),
+        );
+        painter.extend(shapes);
+    }
+
     fn paint_far_grid(&mut self, painter: &Painter, rect: Rect) {
         let origin = self.origin(rect);
         let period = self.scale * vec2(3.0, ROOT_3 * TILT);
@@ -525,6 +570,10 @@ impl Camera {
     fn top(&self, rect: Rect, cell: HexCell, height: f32) -> [Pos2; 6] {
         let center = self.center_of(rect, cell);
         CORNERS.map(|(x, y)| center + self.scale * vec2(x, y * TILT - height))
+    }
+
+    fn top_center(&self, rect: Rect, cell: HexCell, height: f32) -> Pos2 {
+        self.center_of(rect, cell) - vec2(0.0, height * self.scale)
     }
 }
 
@@ -702,6 +751,7 @@ mod tests {
                     objective: String::new(),
                     status,
                     detail: None,
+                    linked_from: Vec::new(),
                 })
                 .collect(),
         }])
@@ -1126,6 +1176,121 @@ mod tests {
     }
 
     #[test]
+    fn links_are_dashed_lines_between_tile_tops_under_the_titles() {
+        let task = |cell, status, linked_from| SceneTask {
+            cell,
+            title: "Linked task".into(),
+            objective: String::new(),
+            status,
+            detail: None,
+            linked_from,
+        };
+        let world = World::from_territories(vec![SceneTerritory {
+            name: "Fixture".into(),
+            anchor: (0, 0),
+            workspace: "/fixture".into(),
+            tasks: vec![
+                task((0, 0), Status::Waiting, Vec::new()),
+                task((1, 0), Status::Running, vec![(0, 0)]),
+                task((1, 2), Status::Idle, vec![(0, 0)]),
+            ],
+        }])
+        .expect("linked world");
+        let on = |[a, b]: [Pos2; 2], point: Pos2| {
+            let share = (point - a).dot(b - a) / (b - a).length_sq();
+            point.distance(a.lerp(b, share.clamp(0.0, 1.0))) < 0.01
+        };
+        let ctx = egui::Context::default();
+        let mut camera = camera_over(VIEW);
+        let mut running = Vec::new();
+        for step in 0..12 {
+            let time = RUNNING_PULSE_PERIOD * f64::from(step) / 12.0;
+            let shapes = frame(&ctx, None, |ui| {
+                camera.show(ui, &world, None, None, Some(time));
+            });
+            let tops: Vec<Pos2> = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Path(path) if path.points.len() == 6 => Some(center(path)),
+                    _ => None,
+                })
+                .collect();
+            let top = |cell| {
+                let ground = camera.center_of(VIEW, cell);
+                tops.iter()
+                    .copied()
+                    .min_by(|a, b| a.distance(ground).total_cmp(&b.distance(ground)))
+                    .expect("tile tops")
+            };
+            let segments: Vec<[Pos2; 2]> = world
+                .links
+                .iter()
+                .map(|&(from, to)| [top(from), top(to)])
+                .collect();
+            assert_eq!(segments.len(), 2);
+            running.push(top((1, 0)));
+            let mut dashes = Vec::new();
+            let mut circles = Vec::new();
+            let mut links = Vec::new();
+            for (index, shape) in shapes.iter().enumerate() {
+                match shape {
+                    Shape::LineSegment { points, stroke } if stroke.color == LINK => {
+                        dashes.push(*points);
+                    }
+                    Shape::Circle(circle) if circle.fill == LINK => circles.push(circle.center),
+                    _ => continue,
+                }
+                links.push(index);
+            }
+            for &[start, end] in &dashes {
+                assert!(
+                    segments
+                        .iter()
+                        .any(|&segment| on(segment, start) && on(segment, end)),
+                    "at {time} the dash from {start:?} to {end:?} is off the links {segments:?}"
+                );
+            }
+            for &segment in &segments {
+                assert!(
+                    dashes
+                        .iter()
+                        .any(|&[start, end]| on(segment, start) && on(segment, end)),
+                    "at {time} no dashes are on {segment:?}"
+                );
+            }
+            let mut ends: Vec<Pos2> = [(0, 0), (1, 0), (1, 2)].into_iter().map(top).collect();
+            assert_eq!(circles.len(), ends.len(), "one circle on each linked task");
+            for circle in circles {
+                let index = ends
+                    .iter()
+                    .position(|&end| end.distance(circle) < 0.01)
+                    .unwrap_or_else(|| {
+                        panic!("at {time} the circle at {circle:?} is not at a link end")
+                    });
+                ends.swap_remove(index);
+            }
+            let mesh = shapes
+                .iter()
+                .position(|shape| matches!(shape, Shape::Mesh(_)))
+                .expect("mark mesh");
+            let first_text = shapes
+                .iter()
+                .position(|shape| matches!(shape, Shape::Text(_)))
+                .expect("titles");
+            assert!(
+                links
+                    .iter()
+                    .all(|&index| mesh < index && index < first_text),
+                "links after mesh {mesh} and before text {first_text}"
+            );
+        }
+        assert!(
+            running.iter().any(|top| top.distance(running[0]) > 3.0),
+            "the running tile does not pulse: {running:?}"
+        );
+    }
+
+    #[test]
     fn reserve_frontier_excludes_edges_against_claims_and_reserves() {
         let anchor = (0, 0);
         let mut world = World {
@@ -1140,6 +1305,8 @@ mod tests {
             )]
             .into(),
             reserves: neighbors(anchor).map(|cell| (cell, 0)).collect(),
+            links: Vec::new(),
+            scene_links: Vec::new(),
         };
         assert_eq!(
             reserve_frontier(&world, (0, 1)).collect::<Vec<_>>(),

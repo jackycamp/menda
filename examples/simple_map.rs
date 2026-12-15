@@ -70,6 +70,7 @@ fn scene(workspace: &Path) -> Vec<SceneTerritory> {
                 objective: objective.into(),
                 status: Status::Idle,
                 detail: None,
+                linked_from: Vec::new(),
             })
             .collect(),
     })

@@ -16,6 +16,10 @@ test = true
 name = "large_map"
 test = true
 
+[[example]]
+name = "map_with_links"
+test = true
+
 [dependencies]
 ab_glyph = "0.2"
 alacritty_terminal = { version = "0.25", default-features = false }

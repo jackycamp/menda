@@ -169,6 +169,7 @@ impl Feed {
                 if let Some(status) = statuses.by_task.get(id) {
                     task.title.clone_from(&status.task.title);
                     task.activity = Activity::saved(&status.task);
+                    task.linked_from.clone_from(&status.task.linked_from);
                     true
                 } else {
                     self.pending_creates.contains_key(id)

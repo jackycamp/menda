@@ -1,4 +1,4 @@
-//! Shared window setup for the two examples.
+//! Shared window setup for the map examples.
 
 use std::path::Path;
 

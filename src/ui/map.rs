@@ -57,7 +57,8 @@ impl fmt::Debug for Map {
 impl Map {
     /// # Errors
     ///
-    /// Returns an error if any hex is out of bounds or used twice.
+    /// Returns an error if any hex is out of bounds or used twice, or if a
+    /// link starts at a hex without a task or at its own task.
     /// A task can use the anchor hex of its own territory.
     pub fn new(territories: Vec<SceneTerritory>) -> Result<Self> {
         Ok(Self::from_world(World::from_territories(territories)?))

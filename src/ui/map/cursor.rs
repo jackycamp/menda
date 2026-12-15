@@ -72,6 +72,7 @@ mod tests {
                             objective: String::new(),
                             status: Status::Idle,
                             detail: None,
+                            linked_from: Vec::new(),
                         })
                         .collect(),
                 })
