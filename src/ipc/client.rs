@@ -10,7 +10,9 @@ use tokio::net::UnixStream;
 use tokio::time::{Instant, timeout};
 
 use super::framing::{IO_TIMEOUT, read_frame};
-use super::{MAX_REQUEST, MAX_RESPONSE, Operation, Request, Response, ResponseBody, VERSION};
+use super::{
+    Change, MAX_REQUEST, MAX_RESPONSE, Operation, Request, Response, ResponseBody, VERSION,
+};
 use crate::app_data::AppData;
 
 // A subscription keeps reading until the service disconnects.
@@ -178,8 +180,8 @@ async fn send(stream: &mut UnixStream, request: &Request) -> Result<()> {
     Ok(())
 }
 
-// Menda can acknowledge a provider event without changing state.
-pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<()> {
+// None means that Menda acknowledged a provider event without changing state.
+pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<Option<Change>> {
     let request = new_request(operation);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -190,7 +192,7 @@ pub(crate) fn send_from_session(socket: &Path, operation: Operation) -> Result<(
 fn report_connection_error(error: io::Error) -> anyhow::Error {
     match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => anyhow::anyhow!(
-            "Menda desktop is unavailable. Open Menda to send reports. Nothing was saved."
+            "Menda desktop is unavailable. Open Menda and try again. Nothing was saved."
         ),
         io::ErrorKind::PermissionDenied => {
             anyhow::anyhow!("Permission denied connecting to the Menda socket. Nothing was saved.")
@@ -199,7 +201,7 @@ fn report_connection_error(error: io::Error) -> anyhow::Error {
     }
 }
 
-async fn send_report(socket: &Path, request: &Request) -> Result<()> {
+async fn send_report(socket: &Path, request: &Request) -> Result<Option<Change>> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let stream = UnixStream::connect(socket)
@@ -213,7 +215,8 @@ async fn send_report(socket: &Path, request: &Request) -> Result<()> {
                 continue;
             }
             ResponseBody::Error { message, .. } => bail!("{message}"),
-            ResponseBody::Mutation { .. } | ResponseBody::SessionEventIgnored => return Ok(()),
+            ResponseBody::Mutation { change, .. } => return Ok(Some(*change)),
+            ResponseBody::SessionEventIgnored => return Ok(None),
             _ => bail!("unexpected report response"),
         }
     }
@@ -232,7 +235,7 @@ mod tests {
         );
         for kind in [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused] {
             let offline = report_connection_error(kind.into()).to_string();
-            assert!(offline.contains("Open Menda to send reports"), "{offline}");
+            assert!(offline.contains("Open Menda and try again"), "{offline}");
         }
     }
 }

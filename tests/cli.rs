@@ -21,6 +21,7 @@ fn offline_task_reports_fail_without_output_or_application_data() {
         ("blocked", "-h"),
         ("update", "--"),
         ("blocked", "--literal value"),
+        ("create", "--literal value"),
     ] {
         let result = command()
             .args(["task", kind, message])
