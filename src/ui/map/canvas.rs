@@ -31,8 +31,11 @@ const PROJECT_COLORS: [Color32; 4] = [
     Color32::from_rgb(83, 67, 88),
 ];
 const GRID_OUTLINE: Color32 = Color32::from_gray(58);
-pub(crate) const GOLD: Color32 = Color32::from_rgb(240, 187, 107);
 pub(crate) const CURSOR: Color32 = Color32::from_rgb(118, 196, 255);
+const CURSOR_STROKE: Stroke = Stroke {
+    width: 4.0,
+    color: CURSOR,
+};
 const GREEN_HEX: Color32 = Color32::from_rgb(46, 132, 75);
 const RED_HEX: Color32 = Color32::from_rgb(165, 61, 70);
 const RED_MARK: Color32 = Color32::from_rgb(145, 54, 62);
@@ -314,16 +317,15 @@ impl Camera {
         self.paint_reserves(&painter, view.rect, world, &highlights);
         for (cell, highlight) in highlights.cells() {
             if !world.tiles.contains_key(&cell) && !world.reserves.contains_key(&cell) {
-                let color = match highlight {
-                    HexHighlight::Selected => GOLD,
-                    HexHighlight::Cursor => CURSOR,
-                    HexHighlight::Hover => GRID_OUTLINE,
+                let stroke = match highlight {
+                    HexHighlight::Selected | HexHighlight::Cursor => CURSOR_STROKE,
+                    HexHighlight::Hover => Stroke::new(1.6, GRID_OUTLINE),
                 };
                 polygon(
                     &painter,
                     &self.top(view.rect, cell, 0.0),
                     Color32::TRANSPARENT,
-                    Stroke::new(1.6, color),
+                    stroke,
                 );
             }
         }
@@ -350,20 +352,13 @@ impl Camera {
                     Stroke::NONE,
                 );
             }
-            let highlight = highlights.of(cell);
-            let edge = match highlight {
-                Some(HexHighlight::Selected) => GOLD,
-                Some(HexHighlight::Cursor) => CURSOR,
-                Some(HexHighlight::Hover) => Color32::WHITE,
-                None if color == UNSTARTED_HEX => UNSTARTED_EDGE,
-                None => color.gamma_multiply(1.5),
+            let edge = match highlights.of(cell) {
+                Some(HexHighlight::Selected | HexHighlight::Cursor) => CURSOR_STROKE,
+                Some(HexHighlight::Hover) => Stroke::new(2.5, Color32::WHITE),
+                None if color == UNSTARTED_HEX => Stroke::new(1.1, UNSTARTED_EDGE),
+                None => Stroke::new(1.1, color.gamma_multiply(1.5)),
             };
-            polygon(
-                &painter,
-                &top,
-                color,
-                Stroke::new(if highlight.is_some() { 2.5 } else { 1.1 }, edge),
-            );
+            polygon(&painter, &top, color, edge);
             if let Some(task) = task {
                 let mark = status_mark(self.scale, task.activity.kind);
                 if mark.is_some() || self.scale >= TITLE_SCALE {
@@ -419,15 +414,15 @@ impl Camera {
             if let Some(&owner) = world.reserves.get(&cell) {
                 let color = PROJECT_COLORS[world.projects[owner].color];
                 let (fill, border) = match highlight {
-                    HexHighlight::Selected => (0.84, color.gamma_multiply(1.55)),
-                    HexHighlight::Cursor => (0.68, CURSOR),
-                    HexHighlight::Hover => (0.68, color.gamma_multiply(1.35)),
+                    HexHighlight::Selected => (0.84, CURSOR_STROKE),
+                    HexHighlight::Cursor => (0.68, CURSOR_STROKE),
+                    HexHighlight::Hover => (0.68, Stroke::new(1.6, color.gamma_multiply(1.35))),
                 };
                 polygon(
                     &painter,
                     &self.top(view.rect, cell, 0.0),
                     color.gamma_multiply(fill),
-                    Stroke::new(1.6, border),
+                    border,
                 );
             }
         }
@@ -1002,7 +997,7 @@ mod tests {
         };
         let lifted = camera.center_of(VIEW, (0, 0)) - vec2(0.0, LIFT * 60.0);
         assert_near(center(face), lifted);
-        assert_eq!(face.stroke.width, 2.5, "as wide as the hover edge");
+        assert_eq!(face.stroke.width, CURSOR_STROKE.width);
 
         for cell in [(0, 1), (3, 0)] {
             let paths = painted(None, Some(cell), None);
@@ -1014,11 +1009,22 @@ mod tests {
     }
 
     #[test]
-    fn the_selection_outranks_the_cursor_and_the_cursor_outranks_hover() {
-        let paths = painted(Some((0, 0)), Some((0, 0)), None);
-        assert!(stroked(&paths, CURSOR).is_empty());
-        assert_eq!(stroked(&paths, GOLD).len(), 1);
+    fn an_open_hex_has_the_cursor_outline() {
+        for cursor in [Some((0, 0)), None] {
+            let paths = painted(Some((0, 0)), cursor, None);
+            let [face] = stroked(&paths, CURSOR)[..] else {
+                panic!("one cursor outline on the open task");
+            };
+            assert_eq!(face.stroke.width, CURSOR_STROKE.width);
+        }
+        for cell in [(0, 1), (3, 0)] {
+            let paths = painted(Some(cell), None, None);
+            assert_eq!(stroked(&paths, CURSOR).len(), 1, "{cell:?} is open");
+        }
+    }
 
+    #[test]
+    fn the_cursor_outranks_hover() {
         let paths = painted(None, None, Some((3, 0)));
         assert_eq!(
             stroked(&paths, GRID_OUTLINE).len(),
