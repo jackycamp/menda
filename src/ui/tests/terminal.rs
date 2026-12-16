@@ -78,10 +78,20 @@ impl Fixture {
     }
 
     fn task_at(&self, project_id: String, title: &str, hex: (i32, i32)) -> crate::ipc::Task {
+        self.task_with(project_id, title, "", hex)
+    }
+
+    fn task_with(
+        &self,
+        project_id: String,
+        title: &str,
+        objective: &str,
+        hex: (i32, i32),
+    ) -> crate::ipc::Task {
         let ResponseBody::Mutation { change, .. } = self.request(Operation::CreateTerritoryTask {
             project_id,
             title: title.into(),
-            objective: String::new(),
+            objective: objective.into(),
             hex: Some(hex),
         }) else {
             panic!("expected saved fixture task");
@@ -624,15 +634,7 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
 #[test]
 fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
     let fixture = Fixture::new();
-    let ResponseBody::Mutation { change, .. } = fixture.request(Operation::CreateTerritoryTask {
-        project_id: fixture.project(),
-        title: "Resume check".into(),
-        objective: "Fix the bug.".into(),
-        hex: Some((0, 0)),
-    }) else {
-        panic!("expected saved fixture task");
-    };
-    let task = change.todo;
+    let task = fixture.task_with(fixture.project(), "Resume check", "Fix the bug.", (0, 0));
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Resume check");
