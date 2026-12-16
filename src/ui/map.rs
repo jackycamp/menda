@@ -15,7 +15,7 @@ use eframe::egui::{self, Color32, Context, Frame, Rect, RichText, Ui, Vec2, vec2
 use crate::core::geom::MapView;
 pub use crate::core::geom::{HexCell, neighbors};
 #[cfg(test)]
-pub(super) use canvas::{CURSOR, GOLD};
+pub(super) use canvas::CURSOR;
 use canvas::{Camera, status_color};
 use cursor::Cursor;
 use keys::MapAction;

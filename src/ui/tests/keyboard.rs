@@ -9,7 +9,7 @@ use super::support::{
     terminal_panel_rect, text_position,
 };
 use crate::ui::map::forms::Draft;
-use crate::ui::map::{CURSOR, GOLD, HexCell, basis};
+use crate::ui::map::{CURSOR, HexCell, basis};
 use crate::ui::{App, install_icon_font, task_menu};
 
 // The default zoom draws a hex with a 60 point radius, and the camera keeps
@@ -52,7 +52,7 @@ fn folder(app: &App) -> &str {
 
 fn selection_clear_of_the_menu(ctx: &UiContext, output: &FullOutput) -> Pos2 {
     let menu = task_menu_rect(ctx);
-    let hex = outline(output, GOLD).expect("the selection is outlined");
+    let hex = outline(output, CURSOR).expect("the selection is outlined");
     assert!(
         !hex.intersects(menu) && menu.distance_to_pos(hex.center()) >= MARGIN - 0.5,
         "the selection {hex:?} is under or next to the task menu {menu:?}"
@@ -347,7 +347,7 @@ fn the_camera_keeps_the_cursor_clear_of_the_edges_and_the_task_menu() {
     let pinned = last.expect("the selection was drawn");
     let output = frame(&ctx, &mut app, Vec::new());
     assert_eq!(
-        outline(&output, GOLD).map(|hex| hex.center()),
+        outline(&output, CURSOR).map(|hex| hex.center()),
         Some(pinned),
         "the camera stops when the keys stop"
     );
@@ -501,7 +501,7 @@ fn the_reveal_after_enter_lapses_when_the_map_misses_the_next_frame() {
         ],
     );
     assert_eq!(app.map.selected, Some((1, -1)));
-    let before = outline(&frame(&ctx, &mut app, Vec::new()), GOLD).expect("the selection");
+    let before = outline(&frame(&ctx, &mut app, Vec::new()), CURSOR).expect("the selection");
     assert!(ctx.wants_keyboard_input(), "Tab focused the task menu");
     assert!(
         before.intersects(task_menu_rect(&ctx)),
@@ -513,7 +513,7 @@ fn the_reveal_after_enter_lapses_when_the_map_misses_the_next_frame() {
     drag(&ctx, &mut app, start, start + shift);
     assert!(!ctx.wants_keyboard_input(), "the drag gave the keys back");
     assert_eq!(app.map.selected, Some((1, -1)));
-    let after = outline(&frame(&ctx, &mut app, Vec::new()), GOLD).expect("the selection");
+    let after = outline(&frame(&ctx, &mut app, Vec::new()), CURSOR).expect("the selection");
     assert!(
         (after.center() - (before.center() + shift)).length() < 0.5,
         "only the drag moved the selection: {before:?} to {after:?}"
