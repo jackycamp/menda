@@ -407,6 +407,9 @@ fn only_the_first_started_session_gets_the_task_instructions() {
     let (failed, prompt) = launch(&mut store, "first", &task.id, None);
     assert_eq!(prompt.as_deref(), Some("Write fixture"));
     exit(&mut store, "failed", &failed, false);
+    let (resumed, prompt) = launch(&mut store, "resume-failed", &task.id, Some(&failed));
+    assert_eq!(prompt, None, "a resume of a launch without a process");
+    exit(&mut store, "resume-failed-exited", &resumed, false);
 
     let (first, prompt) = launch(&mut store, "retry", &task.id, None);
     assert_eq!(
