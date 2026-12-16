@@ -2,15 +2,15 @@ use std::fs;
 use std::time::Duration;
 
 use eframe::egui::{
-    Context as UiContext, Event, FullOutput, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
-    Rect, Shape, TextStyle, WidgetType, vec2,
+    Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, Rect, Shape,
+    TextStyle, WidgetType, vec2,
 };
 
 use super::support::{
     MONITORING, OUTPUTS, OVERVIEW, PANEL_CORNER, SETTINGS, card_fixture, card_text, click,
     click_tab, drag, drag_menu, escape, find_text, find_text_in, fixture_daemon,
     fixture_repository, frame, frame_at, frame_on, key_down, key_up, map_fixture, new_app,
-    open_task_menu, press, scroll_menu, settle, task_menu_rect, text_position, wait_for,
+    open_task_menu, press, scroll_at, scroll_menu, settle, task_menu_rect, text_position, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -125,19 +125,7 @@ fn long_instructions_scroll_in_a_short_area_above_the_tabs() {
     );
     assert!(text.height() > 5.0 * area.height(), "{text:?}");
 
-    frame(&ctx, &mut app, vec![Event::PointerMoved(area.center())]);
-    frame(
-        &ctx,
-        &mut app,
-        vec![Event::MouseWheel {
-            unit: MouseWheelUnit::Point,
-            delta: vec2(0.0, -200.0),
-            modifiers: Modifiers::NONE,
-        }],
-    );
-    for _ in 0..30 {
-        frame(&ctx, &mut app, Vec::new());
-    }
+    scroll_at(&ctx, &mut app, area.center(), -200.0);
     let output = frame(&ctx, &mut app, Vec::new());
     let (scrolled, _) = text_and_clip(&output, &objective).expect("the instructions stay shown");
     assert!(
