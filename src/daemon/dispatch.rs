@@ -186,6 +186,7 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
                 session_id: launch.session_id,
                 directory: launch.directory,
                 command: launch.command,
+                prompt: launch.prompt,
             }
         }
         Operation::SessionEvent {
@@ -275,9 +276,13 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
         Operation::CreateTaskFromSession {
             execution_id,
             title,
+            objective,
         } => {
             let run = session::registered(transaction, execution_id)?;
-            mutation(scope, task::create_from_session(transaction, &run, title)?)?
+            mutation(
+                scope,
+                task::create_from_session(transaction, &run, title, objective)?,
+            )?
         }
         Operation::CreateTerritoryTask {
             project_id,

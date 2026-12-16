@@ -138,6 +138,8 @@ pub(crate) enum Operation {
     CreateTaskFromSession {
         execution_id: String,
         title: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        objective: String,
     },
     CreateTerritoryTask {
         project_id: String,
@@ -258,6 +260,8 @@ pub(crate) enum ResponseBody {
         session_id: Option<String>,
         directory: std::path::PathBuf,
         command: std::path::PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
     },
     Placements {
         placements: Vec<crate::core::geom::Placement>,

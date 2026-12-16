@@ -350,3 +350,97 @@ fn only_a_confirmed_stopped_legacy_session_offers_resume() {
         "busy"
     );
 }
+
+fn launch(
+    store: &mut Store,
+    request_id: &str,
+    task_id: &str,
+    parent: Option<&str>,
+) -> (String, Option<String>) {
+    let ResponseBody::InteractiveLaunch {
+        execution_id,
+        prompt,
+        ..
+    } = store
+        .handle(&request(
+            request_id,
+            Operation::StartInteractive {
+                parent_execution_id: parent.map(str::to_owned),
+                owner_pid: std::process::id(),
+                id: task_id.to_owned(),
+                provider: crate::core::agent::Provider::Claude,
+            },
+        ))
+        .expect(request_id)
+    else {
+        panic!("expected an interactive launch");
+    };
+    (execution_id, prompt)
+}
+
+fn exit(store: &mut Store, request_id: &str, execution_id: &str, started: bool) {
+    if started {
+        store
+            .handle(&request(
+                &format!("{request_id}-started"),
+                Operation::InteractiveStarted {
+                    execution_id: execution_id.to_owned(),
+                    pid: std::process::id(),
+                },
+            ))
+            .expect("register the process");
+    }
+    store
+        .handle(&request(
+            request_id,
+            Operation::InteractiveExited {
+                execution_id: execution_id.to_owned(),
+                exit_code: started.then_some(0),
+            },
+        ))
+        .expect(request_id);
+}
+
+#[test]
+fn only_the_first_started_session_gets_the_task_instructions() {
+    let (_root, mut store, task) = fixture();
+    let (failed, prompt) = launch(&mut store, "first", &task.id, None);
+    assert_eq!(prompt.as_deref(), Some("Write fixture"));
+    exit(&mut store, "failed", &failed, false);
+    let (resumed, prompt) = launch(&mut store, "resume-failed", &task.id, Some(&failed));
+    assert_eq!(prompt, None, "a resume of a launch without a process");
+    exit(&mut store, "resume-failed-exited", &resumed, false);
+
+    let (first, prompt) = launch(&mut store, "retry", &task.id, None);
+    assert_eq!(
+        prompt.as_deref(),
+        Some("Write fixture"),
+        "a launch without a process keeps the instructions"
+    );
+    exit(&mut store, "first-exited", &first, true);
+
+    let (second, prompt) = launch(&mut store, "second", &task.id, None);
+    assert_eq!(prompt, None, "a later new session");
+    exit(&mut store, "second-exited", &second, true);
+    let (_, prompt) = launch(&mut store, "resume", &task.id, Some(&first));
+    assert_eq!(prompt, None, "a resumed session");
+
+    for (title, objective) in [("Empty", ""), ("Old", "Old \u{1b}[1m objective")] {
+        let ResponseBody::Mutation { change, .. } = store
+            .handle(&request(
+                title,
+                Operation::CreateTerritoryTask {
+                    project_id: task.project_id.clone(),
+                    title: title.into(),
+                    objective: objective.into(),
+                    hex: None,
+                },
+            ))
+            .expect(title)
+        else {
+            panic!("expected a new task");
+        };
+        let (_, prompt) = launch(&mut store, &format!("{title}-start"), &change.todo.id, None);
+        assert_eq!(prompt, None, "{title}");
+    }
+}

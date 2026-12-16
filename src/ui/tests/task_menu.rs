@@ -3,18 +3,18 @@ use std::time::Duration;
 
 use eframe::egui::{
     Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, Rect, Shape,
-    WidgetType, vec2,
+    TextStyle, WidgetType, vec2,
 };
 
 use super::support::{
     MONITORING, OUTPUTS, OVERVIEW, PANEL_CORNER, SETTINGS, card_fixture, card_text, click,
     click_tab, drag, drag_menu, escape, find_text, find_text_in, fixture_daemon,
     fixture_repository, frame, frame_at, frame_on, key_down, key_up, map_fixture, new_app,
-    open_task_menu, press, scroll_menu, settle, task_menu_rect, text_position, wait_for,
+    open_task_menu, press, scroll_at, scroll_menu, settle, task_menu_rect, text_position, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::ui::map::Map;
+use crate::ui::map::{Map, OBJECTIVE_LINES};
 use crate::ui::task_menu::keys::MenuKeys;
 use crate::ui::{App, SELECTED_FILL, SavedMap, install_icon_font, load, runtime};
 
@@ -63,7 +63,7 @@ fn task_menu_opens_at_its_default_size_and_scrolls_long_content() {
         "a short card shows in a menu of the default size: {menu:?}"
     );
 
-    app.map.world.tasks[0].objective = "Line\n".repeat(40);
+    app.map.world.tasks[0].activity.detail = Some("Line\n".repeat(40));
     assert_eq!(
         settle(&ctx, &mut app),
         menu,
@@ -72,7 +72,7 @@ fn task_menu_opens_at_its_default_size_and_scrolls_long_content() {
     let output = frame(&ctx, &mut app, Vec::new());
     assert!(
         find_text_in(&output, menu, OVERVIEW).is_none(),
-        "the long objective pushes the tabs out of the menu"
+        "the long status detail pushes the tabs out of the menu"
     );
 
     scroll_menu(&ctx, &mut app, -600.0);
@@ -82,6 +82,71 @@ fn task_menu_opens_at_its_default_size_and_scrolls_long_content() {
         "the wheel scrolls the tabs into the menu"
     );
     assert_eq!(task_menu_rect(&ctx), menu, "scrolling keeps the menu size");
+}
+
+fn text_and_clip(output: &FullOutput, label: &str) -> Option<(Rect, Rect)> {
+    fn find(shape: &Shape, label: &str) -> Option<Rect> {
+        match shape {
+            Shape::Text(text) if text.galley.text() == label => {
+                Some(text.galley.rect.translate(text.pos.to_vec2()))
+            }
+            Shape::Vec(children) => children.iter().find_map(|shape| find(shape, label)),
+            _ => None,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| find(&clipped.shape, label).map(|text| (text, clipped.clip_rect)))
+}
+
+#[test]
+fn long_instructions_scroll_in_a_short_area_above_the_tabs() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    let objective = (1..=40)
+        .map(|line| format!("Step {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.map.world.tasks[0].objective = objective.clone();
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    let menu = open_task_menu(&ctx, &mut app);
+    let output = frame(&ctx, &mut app, Vec::new());
+    let tabs = find_text_in(&output, menu, OVERVIEW).expect("the tabs stay in the menu");
+    let (text, area) = text_and_clip(&output, &objective).expect("the card shows the instructions");
+    let style = ctx.style();
+    let body = TextStyle::Body.resolve(&style);
+    let line = ctx.fonts(|fonts| fonts.row_height(&body));
+    let visible = area.height() - 2.0 * style.visuals.clip_rect_margin;
+    assert!(
+        menu.contains_rect(area) && visible <= line * OBJECTIVE_LINES + 0.5,
+        "the instructions show in at most {OBJECTIVE_LINES} lines: {area:?} in {menu:?}"
+    );
+    assert!(text.height() > 5.0 * area.height(), "{text:?}");
+
+    scroll_at(&ctx, &mut app, area.center(), -200.0);
+    let output = frame(&ctx, &mut app, Vec::new());
+    let (scrolled, _) = text_and_clip(&output, &objective).expect("the instructions stay shown");
+    assert!(
+        scrolled.top() < text.top() - 100.0,
+        "the wheel scrolls the instructions: {text:?} to {scrolled:?}"
+    );
+    assert_eq!(
+        find_text_in(&output, menu, OVERVIEW),
+        Some(tabs),
+        "the tabs stay in place"
+    );
+
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(app.map.selected, None, "Escape closes the menu");
+    assert_eq!(open_task_menu(&ctx, &mut app), menu);
+    let output = frame(&ctx, &mut app, Vec::new());
+    let (reopened, _) = text_and_clip(&output, &objective).expect("the instructions show again");
+    assert!(
+        (reopened.top() - text.top()).abs() < 0.5,
+        "the instructions start at their top again: {text:?} to {reopened:?}"
+    );
 }
 
 fn menu_shows(ctx: &UiContext, app: &mut App, label: &str) -> bool {
@@ -94,7 +159,7 @@ fn every_opening_of_a_card_starts_at_its_top() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = card_fixture(&directory);
     for task in &mut app.map.world.tasks {
-        task.objective = "Line\n".repeat(40);
+        task.activity.detail = Some("Line\n".repeat(40));
     }
     let ctx = UiContext::default();
     open_task_menu(&ctx, &mut app);
@@ -399,7 +464,7 @@ fn task_menu_resizes_from_its_left_and_top_edges() {
 fn dragging_the_task_menu_background_moves_only_the_menu() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = map_fixture(&directory);
-    app.map.world.tasks[0].objective = "Step\n".repeat(80);
+    app.map.world.tasks[0].activity.detail = Some("Step\n".repeat(80));
     let ctx = UiContext::default();
     let start = open_task_menu(&ctx, &mut app);
     let neighbor = text_position(&frame(&ctx, &mut app, Vec::new()), "Neighbor task");
@@ -427,7 +492,7 @@ fn dragging_the_task_menu_background_moves_only_the_menu() {
 fn task_menu_stays_on_a_smaller_screen() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = map_fixture(&directory);
-    app.map.world.tasks[0].objective = "Step\n".repeat(80);
+    app.map.world.tasks[0].activity.detail = Some("Step\n".repeat(80));
     let ctx = UiContext::default();
     open_task_menu(&ctx, &mut app);
     let small = Rect::from_min_size(Pos2::ZERO, vec2(700.0, 520.0));

@@ -23,6 +23,7 @@ use eframe::egui::{
 use self::map::forms::{Draft, Form, Saved, name_text};
 use self::map::{Map, Selection, Territory, World};
 use self::task_feed::Feed;
+use self::task_menu::Opened;
 use self::task_menu::keys::{MenuKeyAction, MenuKeys};
 use self::terminal::Sessions;
 use self::window::{WindowTracker, run_saved_window};
@@ -250,16 +251,16 @@ impl App {
         }
     }
 
-    fn selection_card(&mut self, ui: &mut Ui, cell: HexCell) -> Option<Draft> {
+    fn selection_card(&mut self, ui: &mut Ui, cell: HexCell, opened: Opened) -> Option<Draft> {
         let selection = self.map.selection(cell);
         match selection {
             Selection::Empty(cell) => {
-                selection.show(ui);
+                selection.show(ui, opened);
                 (in_bounds(cell) && ui.button("New project").clicked())
                     .then(|| Draft::project(cell))
             }
             Selection::Territory { project, .. } => {
-                selection.show(ui);
+                selection.show(ui, opened);
                 if project.id.is_some() && ui.button("Add task").clicked() {
                     new_task_draft(project, cell)
                 } else {
@@ -274,7 +275,7 @@ impl App {
                     .and_then(|id| self.saved.feed.run_state(id));
                 let mut rename = None;
                 let mut cancel = false;
-                selection.show_with_task_name(ui, |ui, name| {
+                selection.show_with_task_name(ui, opened, |ui, name| {
                     if let Some(form) = &mut self.saved.form {
                         cancel = form.show(ui, &self.saved.app_data);
                     } else if let Some(id) = &task.id
@@ -389,14 +390,14 @@ impl App {
         let Some(cell) = self.map.selected else {
             return;
         };
-        task_menu::show_panel(ctx, cell, |ui| {
+        task_menu::show_panel(ctx, cell, |ui, opened| {
             if let Some(form) = &mut self.saved.form
                 && form.rename_id().is_none()
             {
                 if form.show(ui, &self.saved.app_data) {
                     self.saved.form = None;
                 }
-            } else if let Some(draft) = self.selection_card(ui, cell) {
+            } else if let Some(draft) = self.selection_card(ui, cell, opened) {
                 self.saved.form = Some(Form::new(draft));
             }
         });
@@ -429,7 +430,9 @@ impl Map {
     /// Show the current selection in the standard map details panel.
     pub fn show_details(&self, ctx: &UiContext) {
         if let Some(cell) = self.selected {
-            task_menu::show_panel(ctx, cell, |ui| self.selection(cell).show(ui));
+            task_menu::show_panel(ctx, cell, |ui, opened| {
+                self.selection(cell).show(ui, opened)
+            });
         }
     }
 }

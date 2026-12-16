@@ -273,11 +273,11 @@ pub(super) fn drag_menu(ctx: &UiContext, app: &mut App, offset: Vec2) -> Rect {
 }
 
 pub(super) fn scroll_menu(ctx: &UiContext, app: &mut App, delta: f32) {
-    frame(
-        ctx,
-        app,
-        vec![Event::PointerMoved(task_menu_rect(ctx).center())],
-    );
+    scroll_at(ctx, app, task_menu_rect(ctx).center(), delta);
+}
+
+pub(super) fn scroll_at(ctx: &UiContext, app: &mut App, pos: Pos2, delta: f32) {
+    frame(ctx, app, vec![Event::PointerMoved(pos)]);
     let wheel = Event::MouseWheel {
         unit: MouseWheelUnit::Point,
         delta: vec2(0.0, delta),
