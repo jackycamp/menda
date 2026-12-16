@@ -1,6 +1,5 @@
 use rusqlite::Connection;
 
-use crate::core::task::ExecutionMode;
 use crate::db::Store;
 
 #[test]
@@ -98,18 +97,19 @@ fn failed_foreign_key_check_rolls_back_the_step() {
 }
 
 #[test]
-fn retired_fixture_execution_data_is_rejected() {
+fn retired_fixture_execution_data_is_rejected_before_migration() {
     let directory = tempfile::tempdir().expect("temporary data");
     let path = directory.path().join("db");
     let store = Store::open(&path, |_, _| Ok(())).expect("database");
-    let fixture = serde_json::to_string(&ExecutionMode::FixtureExecution).expect("fixture mode");
     store
         .connection
-        .execute(
-            "UPDATE metadata SET value=?1 WHERE key='execution_mode'",
-            [&fixture],
+        .execute_batch(
+            "DROP TABLE task_menu_state;
+             DROP TABLE task_links;
+             UPDATE metadata SET value='\"fixture_execution\"' WHERE key='execution_mode';
+             PRAGMA user_version=23;",
         )
-        .expect("retired fixture mode");
+        .expect("schema twenty-three from the retired fixture mode");
     drop(store);
     assert_eq!(
         Store::open(&path, |_, _| Ok(()))
@@ -118,7 +118,9 @@ fn retired_fixture_execution_data_is_rejected() {
             .to_string(),
         "this data directory was created by the retired --fixture-execution mode; use a separate directory"
     );
-    let connection = Connection::open(path).expect("inspect metadata");
+    let connection = Connection::open(path).expect("inspect schema");
+    assert_eq!(user_version(&connection), 23);
+    assert!(!table_exists(&connection, "task_menu_state"));
     let saved: String = connection
         .query_row(
             "SELECT value FROM metadata WHERE key='execution_mode'",
@@ -126,7 +128,7 @@ fn retired_fixture_execution_data_is_rejected() {
             |row| row.get(0),
         )
         .expect("saved mode");
-    assert_eq!(saved, fixture);
+    assert_eq!(saved, "\"fixture_execution\"");
 }
 
 fn user_version(connection: &Connection) -> u32 {
