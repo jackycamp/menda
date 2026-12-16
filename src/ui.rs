@@ -23,8 +23,8 @@ use eframe::egui::{
 use self::map::forms::{Draft, Form, Saved, name_text};
 use self::map::{Map, Selection, Territory, World};
 use self::task_feed::Feed;
-use self::task_menu::Opened;
 use self::task_menu::keys::{MenuKeyAction, MenuKeys};
+use self::task_menu::{Opened, TaskCard};
 use self::terminal::Sessions;
 use self::window::{WindowTracker, run_saved_window};
 use crate::app_data::AppData;
@@ -255,12 +255,12 @@ impl App {
         let selection = self.map.selection(cell);
         match selection {
             Selection::Empty(cell) => {
-                selection.show(ui, opened);
+                selection.show(ui);
                 (in_bounds(cell) && ui.button("New project").clicked())
                     .then(|| Draft::project(cell))
             }
             Selection::Territory { project, .. } => {
-                selection.show(ui, opened);
+                selection.show(ui);
                 if project.id.is_some() && ui.button("Add task").clicked() {
                     new_task_draft(project, cell)
                 } else {
@@ -275,7 +275,7 @@ impl App {
                     .and_then(|id| self.saved.feed.run_state(id));
                 let mut rename = None;
                 let mut cancel = false;
-                selection.show_with_task_name(ui, opened, |ui, name| {
+                selection.show_with_task_name(ui, |ui, name| {
                     if let Some(form) = &mut self.saved.form {
                         cancel = form.show(ui, &self.saved.app_data);
                     } else if let Some(id) = &task.id
@@ -297,9 +297,15 @@ impl App {
                 }
                 if let Some(id) = &task.id {
                     ui.add_enabled_ui(!editing && rename.is_none(), |ui| {
+                        let card = TaskCard {
+                            id,
+                            title: &task.title,
+                            objective: &task.objective,
+                        };
                         self.task_menu.show(
                             ui,
-                            (id, &task.title),
+                            card,
+                            opened,
                             state,
                             &self.saved.app_data,
                             &mut self.terminals,
@@ -430,9 +436,7 @@ impl Map {
     /// Show the current selection in the standard map details panel.
     pub fn show_details(&self, ctx: &UiContext) {
         if let Some(cell) = self.selected {
-            task_menu::show_panel(ctx, cell, |ui, opened| {
-                self.selection(cell).show(ui, opened)
-            });
+            task_menu::show_panel(ctx, cell, |ui, _| self.selection(cell).show(ui));
         }
     }
 }

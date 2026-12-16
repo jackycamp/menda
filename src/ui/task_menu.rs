@@ -43,6 +43,14 @@ impl State {
     }
 }
 
+pub(super) struct TaskCard<'a> {
+    pub(super) id: &'a str,
+    pub(super) title: &'a str,
+    pub(super) objective: &'a str,
+}
+
+pub(super) const OBJECTIVE_LINES: f32 = 6.0;
+
 struct Command {
     task_id: String,
     reply: mpsc::Receiver<Result<()>>,
@@ -226,12 +234,17 @@ impl Menu {
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
-        task: (&str, &str),
+        card: TaskCard<'_>,
+        opened: Opened,
         state: Option<State>,
         app_data: &AppData,
         terminals: &mut Sessions,
     ) {
-        let (id, _) = task;
+        let TaskCard {
+            id,
+            title,
+            objective,
+        } = card;
         let connection = connection_status(state.as_ref());
         let connected = connection == TaskConnectionStatus::Connected;
         self.refresh_state(id, state);
@@ -281,12 +294,13 @@ impl Menu {
                 if let Some(state) = self.state_for_agent_controls(id) {
                     terminals.show_agent_controls(
                         ui,
-                        task,
+                        (id, title),
                         state.sessions.first(),
                         connection,
                         app_data,
                     );
                 }
+                instructions(ui, id, objective, opened);
                 None
             }
             Tab::Monitoring => {
@@ -315,6 +329,25 @@ impl Menu {
             }
         }
     }
+}
+
+fn instructions(ui: &mut Ui, id: &str, objective: &str, opened: Opened) {
+    if objective.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new("Instructions")
+        .id_salt(("task-instructions", id))
+        .default_open(true)
+        .show(ui, |ui| {
+            let area = egui::ScrollArea::vertical()
+                .id_salt(("task-objective", id))
+                .max_height(ui.text_style_height(&egui::TextStyle::Body) * OBJECTIVE_LINES)
+                .auto_shrink([false, true])
+                .drag_to_scroll(false);
+            opened.start_at_top(area).show(ui, |ui| {
+                ui.label(objective);
+            });
+        });
 }
 
 fn connection_status(feed_state: Option<&State>) -> TaskConnectionStatus {
