@@ -28,6 +28,7 @@ pub use scene::{SceneTask, SceneTerritory, Status};
 pub(super) use scene::{Territory, World};
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
+pub(super) const OBJECTIVE_LINES: f32 = 6.0;
 
 /// A native map, its camera, and its selection.
 pub struct Map {
@@ -283,7 +284,14 @@ impl Selection<'_> {
                     ui.label(detail);
                 }
                 if !task.objective.is_empty() {
-                    ui.label(&task.objective);
+                    egui::ScrollArea::vertical()
+                        .id_salt(("task-objective", task.id.as_deref()))
+                        .max_height(ui.text_style_height(&egui::TextStyle::Body) * OBJECTIVE_LINES)
+                        .auto_shrink([false, true])
+                        .drag_to_scroll(false)
+                        .show(ui, |ui| {
+                            ui.label(&task.objective);
+                        });
                 }
                 if let Some(name) = task.workspace.file_name() {
                     ui.label(
