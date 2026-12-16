@@ -330,6 +330,67 @@ fn task_output_rejects_invalid_references_without_creating_app_data() {
 }
 
 #[test]
+fn task_instructions_are_checked_before_the_session_and_delivery() {
+    let directory = tempfile::tempdir().expect("isolated HOME");
+    let create = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_menda"))
+            .current_dir(directory.path())
+            .env("HOME", directory.path())
+            .env("MENDA_SOCKET", directory.path().join("missing.sock"))
+            .env("MENDA_EXECUTION_ID", "01900000-0000-7000-8000-000000000002")
+            .args(["task", "create"])
+            .args(args)
+            .output()
+            .expect("run task create")
+    };
+    for args in [
+        ["Fix bug", "--instructions", "- Read src/a.rs\n\tFix it.\n"],
+        ["--instructions", "-x", "Fix bug"],
+    ] {
+        let result = create(&args);
+        assert!(!result.status.success(), "{args:?}");
+        assert!(result.stdout.is_empty(), "{args:?}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("Menda desktop is unavailable"), "{error}");
+    }
+    let oversized = "a".repeat(4097);
+    for (instructions, expected) in [
+        ("Fix \u{1b}[31mit", "control characters"),
+        ("Fix\r\nit", "control characters"),
+        (" \n ", "must not be blank"),
+        (oversized.as_str(), "at most 4096 bytes"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_menda"))
+            .current_dir(directory.path())
+            .env("HOME", directory.path())
+            .env_remove("MENDA_EXECUTION_ID")
+            .env_remove("MENDA_SOCKET")
+            .args(["task", "create", "Fix bug", "--instructions", instructions])
+            .output()
+            .expect("run task create outside a session");
+        assert!(!result.status.success(), "{expected}");
+        assert!(result.stdout.is_empty(), "{expected}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains(expected), "{error}");
+    }
+    let missing = create(&["Fix bug", "--instructions"]);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("a value is required"),
+        "{:?}",
+        missing.stderr
+    );
+    assert_eq!(
+        directory
+            .path()
+            .read_dir()
+            .expect("inspect test directory")
+            .count(),
+        0
+    );
+}
+
+#[test]
 fn task_set_workflow_reads_one_bounded_strict_document() {
     let directory = tempfile::tempdir().expect("isolated HOME");
     let run = "01900000-0000-7000-8000-000000000002";

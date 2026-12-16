@@ -10,7 +10,7 @@ use crate::core::geom::Placement;
 use crate::core::task::output::{Output, SavedOutput};
 use crate::core::task::plan::{Graph, Plan, SavedPlan};
 use crate::core::task::report::{Report, SavedStatus, Status, StepReport, WorkflowReport};
-use crate::core::task::{Task, TaskDraft, TaskStatus, title};
+use crate::core::task::{Task, TaskDraft, TaskStatus, instructions, title};
 
 use super::Error;
 use super::events::TaskChange;
@@ -108,14 +108,20 @@ pub(crate) fn create_from_session(
     transaction: &Transaction<'_>,
     run: &Execution,
     title: &str,
+    objective: &str,
 ) -> Result<TaskChange, Error> {
     let title = title::checked(title).map_err(Error::Validation)?;
+    let objective = if objective.is_empty() {
+        objective
+    } else {
+        instructions::checked(objective).map_err(Error::Validation)?
+    };
     let creator = todo(transaction, &run.task_id)?;
     let mut change = create_in_territory(
         transaction,
         &creator.project_id,
         title,
-        "",
+        objective,
         Spot::NearTask(&creator.id),
     )?;
     transaction.execute(

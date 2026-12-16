@@ -194,6 +194,9 @@ enum TaskCommand {
     Create {
         #[arg(allow_hyphen_values = true)]
         title: String,
+        /// Instructions that Menda sends as the first prompt when the user starts the task.
+        #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+        instructions: Option<String>,
     },
     /// Report an update for the current task.
     #[command(disable_help_flag = true)]
@@ -247,7 +250,10 @@ enum OutputCommand {
 
 fn task_command(command: TaskCommand) -> Result<()> {
     let report = match command {
-        TaskCommand::Create { title } => return create_task(title),
+        TaskCommand::Create {
+            title,
+            instructions,
+        } => return create_task(title, instructions),
         TaskCommand::Step { id, state } => Report::Step(StepReport::Step { id, state }),
         TaskCommand::Update { message } => Report::Status(Status::Update(message)),
         TaskCommand::Blocked { message } => Report::Status(Status::Blocked(message)),
@@ -269,11 +275,19 @@ fn task_command(command: TaskCommand) -> Result<()> {
     client::send_from_session(&session.socket, operation).map(drop)
 }
 
-fn create_task(title: String) -> Result<()> {
+fn create_task(title: String, instructions: Option<String>) -> Result<()> {
+    let objective = instructions
+        .as_deref()
+        .map(crate::core::task::instructions::checked)
+        .transpose()
+        .map_err(anyhow::Error::msg)?
+        .unwrap_or_default()
+        .to_owned();
     let session = AgentSession::from_env()?;
     let operation = Operation::CreateTaskFromSession {
         execution_id: session.execution_id,
         title,
+        objective,
     };
     let change = client::send_from_session(&session.socket, operation)?
         .context("Menda did not return the new task")?;

@@ -1,5 +1,6 @@
 //! Task, TaskDraft, TaskStatus, ExecutionMode.
 
+pub(crate) mod instructions;
 pub(crate) mod output;
 pub(crate) mod plan;
 pub(crate) mod report;

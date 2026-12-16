@@ -138,6 +138,8 @@ pub(crate) enum Operation {
     CreateTaskFromSession {
         execution_id: String,
         title: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        objective: String,
     },
     CreateTerritoryTask {
         project_id: String,

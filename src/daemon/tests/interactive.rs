@@ -375,7 +375,18 @@ fn an_agent_creates_an_unstarted_task_in_its_own_project() {
     );
     assert_eq!(initial["kind"], "snapshot", "{initial}");
 
-    let output = report_in(&daemon, &session, &["create", "Fix bug"], "", None);
+    let output = report_in(
+        &daemon,
+        &session,
+        &[
+            "create",
+            "Fix bug",
+            "--instructions",
+            "- Read src/a.rs\n\tFix it.\n",
+        ],
+        "",
+        None,
+    );
     assert!(
         output.status.success(),
         "{}",
@@ -398,6 +409,7 @@ fn an_agent_creates_an_unstarted_task_in_its_own_project() {
     );
     assert_eq!(created["project_id"], caller["project_id"]);
     assert_eq!(created["title"], "Fix bug");
+    assert_eq!(created["objective"], "- Read src/a.rs\n\tFix it.");
     assert_eq!(created["status"], "todo");
     assert_eq!(created["linked_from"], json!([caller["id"]]));
     assert_eq!(
@@ -426,6 +438,11 @@ fn an_agent_creates_an_unstarted_task_in_its_own_project() {
             &format!("the title {title:?}"),
         );
     }
+    let oversized = daemon.client().call(&json!({
+        "version":PROTOCOL_VERSION,"request_id":"oversized","kind":"create_task_from_session",
+        "execution_id":session,"title":"Oversized","objective":"a".repeat(4097),
+    }));
+    assert_eq!(oversized["code"], "validation", "{oversized}");
     close_session(&daemon, &session, "create");
     rejected(
         &report_in(&daemon, &session, &["create", "Too late"], "", None),
