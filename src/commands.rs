@@ -253,7 +253,7 @@ fn task_command(command: TaskCommand) -> Result<()> {
         TaskCommand::Create {
             title,
             instructions,
-        } => return create_task(title, instructions),
+        } => return create_task(title, instructions.as_deref()),
         TaskCommand::Step { id, state } => Report::Step(StepReport::Step { id, state }),
         TaskCommand::Update { message } => Report::Status(Status::Update(message)),
         TaskCommand::Blocked { message } => Report::Status(Status::Blocked(message)),
@@ -275,9 +275,8 @@ fn task_command(command: TaskCommand) -> Result<()> {
     client::send_from_session(&session.socket, operation).map(drop)
 }
 
-fn create_task(title: String, instructions: Option<String>) -> Result<()> {
+fn create_task(title: String, instructions: Option<&str>) -> Result<()> {
     let objective = instructions
-        .as_deref()
         .map(crate::core::task::instructions::checked)
         .transpose()
         .map_err(anyhow::Error::msg)?
