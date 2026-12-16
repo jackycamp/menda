@@ -204,6 +204,19 @@ fn fresh_sessions_ignore_retired_ownership_and_use_the_registered_worktree() {
 }
 
 #[test]
+fn a_session_task_request_without_instructions_keeps_its_receipt_json() {
+    let operation = Operation::CreateTaskFromSession {
+        execution_id: "run".into(),
+        title: "Fix bug".into(),
+        objective: String::new(),
+    };
+    assert_eq!(
+        serde_json::to_string(&operation).expect("request JSON"),
+        r#"{"kind":"create_task_from_session","execution_id":"run","title":"Fix bug"}"#
+    );
+}
+
+#[test]
 fn reopen_replays_original_mutation_without_duplicate_events() {
     let directory = tempfile::tempdir().expect("temporary data");
     let path = directory.path().join("db");
