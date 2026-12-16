@@ -8,7 +8,7 @@ use crate::core::agent::Provider;
 use crate::core::exec::{
     Execution, Kind, Phase, ProcessIdentity, ProviderSession, Spec, WorkspaceIdentity,
 };
-use crate::core::task::TaskStatus;
+use crate::core::task::{TaskStatus, instructions};
 
 use super::events::TaskChange;
 use super::project::read_project;
@@ -232,6 +232,7 @@ pub(crate) struct Launch {
     pub(crate) session_id: Option<String>,
     pub(crate) directory: PathBuf,
     pub(crate) command: PathBuf,
+    pub(crate) prompt: Option<String>,
 }
 
 pub(crate) fn start(
@@ -301,12 +302,20 @@ pub(crate) fn start(
     };
     tx.execute("INSERT INTO executions(id,workstream_id,record,active,kind,parent_execution_id,owner_pid,attention) VALUES(?1,?2,?3,1,'interactive',?4,?5,'idle')",params![id,task_id,serde_json::to_string(&execution)?,parent,owner_pid])?;
     let change = persist(tx, &execution, task.status, "InteractiveOpening")?;
+    let prompt = if parent.is_none() && !task.has_started_run {
+        instructions::checked(&task.objective)
+            .ok()
+            .map(str::to_owned)
+    } else {
+        None
+    };
     let launch = Launch {
         provider,
         execution_id: id,
         session_id,
         directory: workspace.path,
         command,
+        prompt,
     };
     Ok((launch, change))
 }

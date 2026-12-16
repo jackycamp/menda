@@ -186,6 +186,7 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
                 session_id: launch.session_id,
                 directory: launch.directory,
                 command: launch.command,
+                prompt: launch.prompt,
             }
         }
         Operation::SessionEvent {

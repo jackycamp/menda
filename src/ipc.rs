@@ -260,6 +260,8 @@ pub(crate) enum ResponseBody {
         session_id: Option<String>,
         directory: std::path::PathBuf,
         command: std::path::PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
     },
     Placements {
         placements: Vec<crate::core::geom::Placement>,

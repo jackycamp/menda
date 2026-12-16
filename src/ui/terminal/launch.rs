@@ -55,6 +55,7 @@ impl InteractiveSession {
             session_id,
             directory,
             command,
+            prompt,
         } = body
         else {
             bail!("Expected the interactive launch context.")
@@ -64,6 +65,7 @@ impl InteractiveSession {
             reports,
             app_data,
             id: execution_id,
+            prompted: prompt.is_some(),
             exit_code: None,
         };
         let program = find_executable(&command).with_context(|| {
@@ -72,29 +74,9 @@ impl InteractiveSession {
                 command.display()
             )
         })?;
-        let instructions = report_instructions();
-        let mut args = match provider {
-            Provider::Codex => {
-                let mut args = session_id
-                    .map(codex_resume_arguments)
-                    .unwrap_or_else(|| vec!["--no-daemon".into()]);
-                args.extend([
-                    "-c".into(),
-                    format!(
-                        "developer_instructions={}",
-                        serde_json::Value::String(instructions)
-                    ),
-                ]);
-                args
-            }
-            Provider::Claude => vec![
-                if resume { "--resume" } else { "--session-id" }.into(),
-                session_id.context("Claude session ID missing.")?,
-                "--append-system-prompt".into(),
-                instructions,
-            ],
-        };
-        session.settings = configure(provider, &mut args, &session.app_data)?;
+        let (args, settings) =
+            launch_arguments(provider, session_id, resume, prompt, &session.app_data)?;
+        session.settings = settings;
         let command = ProcessCommand {
             program: program
                 .to_str()
@@ -141,6 +123,7 @@ pub(super) struct InteractiveSession {
     app_data: AppData,
     id: String,
     reports: Reporter,
+    prompted: bool,
     pub(super) exit_code: Option<i32>,
 }
 impl InteractiveSession {
@@ -174,6 +157,10 @@ impl InteractiveSession {
             execution_id: self.id.clone(),
             pid,
         });
+        // Codex has no hook for a submitted prompt, so Menda reports work on the launch prompt.
+        if self.prompted {
+            self.submitted(crate::core::exec::attention_time());
+        }
     }
 }
 impl Drop for InteractiveSession {
@@ -183,6 +170,42 @@ impl Drop for InteractiveSession {
             exit_code: self.exit_code,
         });
     }
+}
+
+fn launch_arguments(
+    provider: Provider,
+    session_id: Option<String>,
+    resume: bool,
+    prompt: Option<String>,
+    app_data: &AppData,
+) -> Result<(Vec<String>, Option<tempfile::NamedTempFile>)> {
+    let instructions = report_instructions();
+    let mut args = match provider {
+        Provider::Codex => {
+            let mut args = session_id
+                .map(codex_resume_arguments)
+                .unwrap_or_else(|| vec!["--no-daemon".into()]);
+            args.extend([
+                "-c".into(),
+                format!(
+                    "developer_instructions={}",
+                    serde_json::Value::String(instructions)
+                ),
+            ]);
+            args
+        }
+        Provider::Claude => vec![
+            if resume { "--resume" } else { "--session-id" }.into(),
+            session_id.context("Claude session ID missing.")?,
+            "--append-system-prompt".into(),
+            instructions,
+        ],
+    };
+    let settings = configure(provider, &mut args, app_data)?;
+    if let Some(prompt) = prompt {
+        args.extend(["--".into(), prompt]);
+    }
+    Ok((args, settings))
 }
 
 fn configure(
@@ -344,6 +367,7 @@ mod tests {
             app_data,
             id: "fixture".into(),
             reports,
+            prompted: false,
             exit_code: None,
         };
         let term = Terminal::start_tracked(
@@ -406,6 +430,44 @@ mod tests {
                     .unwrap()
                     .ends_with(&format!("session event {state}"))
             );
+        }
+    }
+
+    #[test]
+    fn the_launch_prompt_is_the_last_argument_after_one_separator() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = AppData::prepare(&dir.path().join("data")).unwrap();
+        let arguments = |provider, session_id: Option<&str>, resume, prompt: Option<&str>| {
+            launch_arguments(
+                provider,
+                session_id.map(str::to_owned),
+                resume,
+                prompt.map(str::to_owned),
+                &app_data,
+            )
+            .unwrap()
+            .0
+        };
+        for prompt in ["Fix the bug.\nRun the tests.", "review", "-x"] {
+            let codex = arguments(Provider::Codex, None, false, Some(prompt));
+            assert_eq!(codex[0], "--no-daemon");
+            let claude = arguments(Provider::Claude, Some("session"), false, Some(prompt));
+            assert_eq!(claude[..2], ["--session-id", "session"]);
+            for args in [codex, claude] {
+                assert!(
+                    args.ends_with(&["--".to_owned(), prompt.to_owned()]),
+                    "{args:?}"
+                );
+                assert_eq!(args.iter().filter(|arg| *arg == "--").count(), 1);
+            }
+        }
+        for args in [
+            arguments(Provider::Codex, None, false, None),
+            arguments(Provider::Codex, Some("session"), true, None),
+            arguments(Provider::Claude, Some("session"), false, None),
+            arguments(Provider::Claude, Some("session"), true, None),
+        ] {
+            assert!(!args.iter().any(|arg| arg == "--"), "{args:?}");
         }
     }
 

@@ -194,6 +194,7 @@ if [ -z "$session" ]; then
     stty -echo
     printf '%s\n' "$$" >> "$agent-manual.pid"
     printf '%s\n' "$PWD" > "$agent-manual.cwd"
+    printf '%s\n' "$@" > "$agent-manual.args"
     printf 'manual %s READY\n' "$agent"
     while IFS= read -r line; do printf 'manual %s REPLY=%s\n' "$agent" "$line"; done
     exit
@@ -623,7 +624,15 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
 #[test]
 fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
     let fixture = Fixture::new();
-    let task = fixture.task(fixture.project(), "Resume check");
+    let ResponseBody::Mutation { change, .. } = fixture.request(Operation::CreateTerritoryTask {
+        project_id: fixture.project(),
+        title: "Resume check".into(),
+        objective: "Fix the bug.".into(),
+        hex: Some((0, 0)),
+    }) else {
+        panic!("expected saved fixture task");
+    };
+    let task = change.todo;
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Resume check");
@@ -631,6 +640,16 @@ fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
     wait_for(&ctx, &mut app, "manual Claude ready", |app| {
         agent_contains(app, &task.id, "manual claude READY")
     });
+    let args = fs::read_to_string(fixture.repo.join("claude-manual.args"))
+        .expect("first provider arguments");
+    assert!(args.ends_with("\n--\nFix the bug.\n"), "{args}");
+    wait_newest(
+        &ctx,
+        &mut app,
+        &task.id,
+        "the launch prompt shows work",
+        |newest| newest.attention == Attention::Working,
+    );
     let first = fixture.saved(&task.id).sessions[0].clone();
     assert!(first.active, "the first session is active");
     assert!(first.resumable, "Menda chose the Claude session ID");
@@ -671,6 +690,7 @@ fn a_closed_claude_session_resumes_from_overview_with_the_same_session_id() {
     assert_eq!(&args[..2], ["--resume", session_id.as_str()]);
     assert!(args.contains(&"--append-system-prompt"));
     assert!(!args.contains(&"--session-id"));
+    assert!(!args.contains(&"--"), "a resume sends no prompt");
     assert_eq!(fixture.program_cwd(&session_id), fixture.repo);
     let resumed = fixture.pid(&session_id);
     assert_eq!(
