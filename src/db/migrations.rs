@@ -143,7 +143,6 @@ fn run(connection: &mut Connection, migration: &Migration, target: u32) -> Resul
     if migration.foreign_keys_off {
         check_foreign_keys(&transaction)?;
     }
-    // The SQL files also set user_version, because the upgrade test fixtures run them directly.
     transaction.pragma_update(None, "user_version", target)?;
     transaction.commit()?;
     Ok(())
@@ -187,4 +186,23 @@ fn check_foreign_keys(transaction: &Transaction<'_>) -> Result<()> {
         bail!("database foreign key validation failed after migration");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MIGRATIONS;
+
+    #[test]
+    fn each_sql_file_ends_by_setting_its_list_position_as_the_schema_version() {
+        for (migration, version) in MIGRATIONS.iter().zip(1..) {
+            assert!(
+                migration
+                    .sql
+                    .replace(' ', "")
+                    .trim_end()
+                    .ends_with(&format!("PRAGMAuser_version={version};")),
+                "migration {version}"
+            );
+        }
+    }
 }
