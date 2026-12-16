@@ -137,6 +137,16 @@ fn long_instructions_scroll_in_a_short_area_above_the_tabs() {
         Some(tabs),
         "the tabs stay in place"
     );
+
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(app.map.selected, None, "Escape closes the menu");
+    assert_eq!(open_task_menu(&ctx, &mut app), menu);
+    let output = frame(&ctx, &mut app, Vec::new());
+    let (reopened, _) = text_and_clip(&output, &objective).expect("the instructions show again");
+    assert!(
+        (reopened.top() - text.top()).abs() < 0.5,
+        "the instructions start at their top again: {text:?} to {reopened:?}"
+    );
 }
 
 fn menu_shows(ctx: &UiContext, app: &mut App, label: &str) -> bool {

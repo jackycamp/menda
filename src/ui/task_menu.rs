@@ -425,9 +425,24 @@ const TASK_MENU_SIZE: egui::Vec2 = egui::vec2(420.0, 312.0);
 const TASK_MENU_MIN_SIZE: egui::Vec2 = egui::vec2(300.0, 64.0);
 const TASK_MENU_MAX_WIDTH: f32 = 760.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Opened {
+    Now,
+    Earlier,
+}
+
+impl Opened {
+    pub(super) fn start_at_top(self, area: egui::ScrollArea) -> egui::ScrollArea {
+        match self {
+            Self::Now => area.vertical_scroll_offset(0.0),
+            Self::Earlier => area,
+        }
+    }
+}
+
 /// Shows `contents` for the hex `card`. Each opening of a card starts at its top:
 /// the first frame after another card or after a frame without the menu.
-pub(super) fn show_panel(ctx: &Context, card: HexCell, contents: impl FnOnce(&mut Ui)) {
+pub(super) fn show_panel(ctx: &Context, card: HexCell, contents: impl FnOnce(&mut Ui, Opened)) {
     let window = PanelWindow {
         id: task_menu_id(),
         title: "Task menu",
@@ -437,16 +452,20 @@ pub(super) fn show_panel(ctx: &Context, card: HexCell, contents: impl FnOnce(&mu
     };
     let shown_card = task_menu_id().with("shown-card");
     panel::show(ctx, window, |ui| {
-        let opens = !ctx.memory(|memory| memory.areas().visible_last_frame(&ui.layer_id()))
-            || ctx.data(|data| data.get_temp::<HexCell>(shown_card)) != Some(card);
+        let opened = if !ctx.memory(|memory| memory.areas().visible_last_frame(&ui.layer_id()))
+            || ctx.data(|data| data.get_temp::<HexCell>(shown_card)) != Some(card)
+        {
+            Opened::Now
+        } else {
+            Opened::Earlier
+        };
         ctx.data_mut(|data| data.insert_temp(shown_card, card));
-        let mut scroll = egui::ScrollArea::vertical()
+        let scroll = egui::ScrollArea::vertical()
             .auto_shrink(false)
             .drag_to_scroll(false);
-        if opens {
-            scroll = scroll.vertical_scroll_offset(0.0);
-        }
-        scroll.show(ui, contents);
+        opened
+            .start_at_top(scroll)
+            .show(ui, |ui| contents(ui, opened));
     });
 }
 

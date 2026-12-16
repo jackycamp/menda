@@ -23,6 +23,8 @@ use keys::MapAction;
 pub(super) use keys::bound_keys;
 use scene::MapTask;
 
+use super::task_menu::Opened;
+
 pub use super::window::run_window;
 pub use scene::{SceneTask, SceneTerritory, Status};
 pub(super) use scene::{Territory, World};
@@ -249,13 +251,18 @@ pub(super) enum Selection<'a> {
 }
 
 impl Selection<'_> {
-    pub(super) fn show(&self, ui: &mut Ui) {
-        self.show_with_task_name(ui, |ui, name| {
+    pub(super) fn show(&self, ui: &mut Ui, opened: Opened) {
+        self.show_with_task_name(ui, opened, |ui, name| {
             ui.heading(name);
         });
     }
 
-    pub(super) fn show_with_task_name(&self, ui: &mut Ui, show_name: impl FnOnce(&mut Ui, &str)) {
+    pub(super) fn show_with_task_name(
+        &self,
+        ui: &mut Ui,
+        opened: Opened,
+        show_name: impl FnOnce(&mut Ui, &str),
+    ) {
         match self {
             Self::Empty((q, r)) => {
                 ui.heading("Empty hex");
@@ -284,14 +291,14 @@ impl Selection<'_> {
                     ui.label(detail);
                 }
                 if !task.objective.is_empty() {
-                    egui::ScrollArea::vertical()
+                    let area = egui::ScrollArea::vertical()
                         .id_salt(("task-objective", task.id.as_deref()))
                         .max_height(ui.text_style_height(&egui::TextStyle::Body) * OBJECTIVE_LINES)
                         .auto_shrink([false, true])
-                        .drag_to_scroll(false)
-                        .show(ui, |ui| {
-                            ui.label(&task.objective);
-                        });
+                        .drag_to_scroll(false);
+                    opened.start_at_top(area).show(ui, |ui| {
+                        ui.label(&task.objective);
+                    });
                 }
                 if let Some(name) = task.workspace.file_name() {
                     ui.label(
