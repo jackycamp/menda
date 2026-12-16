@@ -268,6 +268,7 @@ fn report_instructions() -> String {
             || "menda".into(),
             |path| format!("'{}'", path.replace('\'', "'\\''")),
         );
+    let max_instructions = crate::core::task::instructions::MAX_BYTES;
     format!(
         "Report meaningful task outcomes with `{menda} task update MESSAGE`. \
          If you cannot proceed, use `{menda} task blocked MESSAGE` with the reason or question. \
@@ -282,7 +283,10 @@ fn report_instructions() -> String {
          Plans are optional. Mark each step with `{menda} task step ID started|done|failed|blocked`. \
          For a blocked step also report `{menda} task blocked MESSAGE`. \
          Only when the user asks for a new task, create it in this project with \
-         `{menda} task create TITLE`; it prints the new task's ID."
+         `{menda} task create TITLE`; it prints the new task's ID. \
+         Add `--instructions TEXT` (at most {max_instructions} bytes) to give the task instructions. \
+         Menda shows them in the task menu and sends them as the first prompt when the user starts \
+         the task. Write them so that a new agent can start the task without this conversation."
     )
 }
 
@@ -481,6 +485,7 @@ mod tests {
             "task set-workflow",
             "task step ID started|done|failed|blocked",
             "task create TITLE",
+            "--instructions TEXT",
             "Only when the user asks",
             "Plans are optional.",
         ] {
