@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use eframe::egui::{
     Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, Rect, Shape,
-    TextStyle, WidgetType, vec2,
+    WidgetType, vec2,
 };
 
 use super::support::{
@@ -15,7 +15,6 @@ use super::support::{
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::Map;
-use crate::ui::task_menu::OBJECTIVE_LINES;
 use crate::ui::task_menu::keys::MenuKeys;
 use crate::ui::{App, SELECTED_FILL, SavedMap, install_icon_font, load, runtime};
 
@@ -161,15 +160,19 @@ fn long_instructions_scroll_and_collapse_below_the_start_buttons_on_overview_onl
         "the tabs, the start buttons, the header, and the instructions show in this order: \
          {tabs:?}, {start:?}, {header:?}, {area:?}"
     );
-    let style = ctx.style();
-    let body = TextStyle::Body.resolve(&style);
-    let line = ctx.fonts(|fonts| fonts.row_height(&body));
-    let visible = area.height() - 2.0 * style.visuals.clip_rect_margin;
+    let (_, card) = text_and_clip(&output, "Open Codex").expect("the start buttons show");
     assert!(
-        menu.contains_rect(area) && visible <= line * OBJECTIVE_LINES + 0.5,
-        "the instructions show in at most {OBJECTIVE_LINES} lines: {area:?} in {menu:?}"
+        menu.contains_rect(area) && (area.bottom() - card.bottom()).abs() < 0.5,
+        "the instructions fill the menu to its bottom: {area:?} in {card:?}"
     );
-    assert!(text.height() > 5.0 * area.height(), "{text:?}");
+    assert!(text.height() > 2.0 * area.height(), "{text:?}");
+
+    scroll_at(&ctx, &mut app, start, -200.0);
+    assert_eq!(
+        find_text_in(&frame(&ctx, &mut app, Vec::new()), menu, OVERVIEW),
+        Some(tabs),
+        "the menu has nothing more to scroll"
+    );
 
     scroll_at(&ctx, &mut app, area.center(), -200.0);
     let output = frame(&ctx, &mut app, Vec::new());

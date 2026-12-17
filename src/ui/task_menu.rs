@@ -49,8 +49,6 @@ pub(super) struct TaskCard<'a> {
     pub(super) objective: &'a str,
 }
 
-pub(super) const OBJECTIVE_LINES: f32 = 6.0;
-
 struct Command {
     task_id: String,
     reply: mpsc::Receiver<Result<()>>,
@@ -341,7 +339,6 @@ fn instructions(ui: &mut Ui, id: &str, objective: &str, opened: Opened) {
         .show(ui, |ui| {
             let area = egui::ScrollArea::vertical()
                 .id_salt(("task-objective", id))
-                .max_height(ui.text_style_height(&egui::TextStyle::Body) * OBJECTIVE_LINES)
                 .auto_shrink([false, true])
                 .drag_to_scroll(false);
             opened.start_at_top(area).show(ui, |ui| {
