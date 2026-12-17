@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use eframe::egui::{
     Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, Rect, Shape,
-    TextStyle, WidgetType, vec2,
+    WidgetType, vec2,
 };
 
 use super::support::{
@@ -14,7 +14,7 @@ use super::support::{
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
-use crate::ui::map::{Map, OBJECTIVE_LINES};
+use crate::ui::map::Map;
 use crate::ui::task_menu::keys::MenuKeys;
 use crate::ui::{App, SELECTED_FILL, SavedMap, install_icon_font, load, runtime};
 
@@ -100,30 +100,79 @@ fn text_and_clip(output: &FullOutput, label: &str) -> Option<(Rect, Rect)> {
         .find_map(|clipped| find(&clipped.shape, label).map(|text| (text, clipped.clip_rect)))
 }
 
+fn toggle_instructions(ctx: &UiContext, app: &mut App) -> FullOutput {
+    click(ctx, app, "Instructions");
+    for _ in 0..10 {
+        frame(ctx, app, Vec::new());
+    }
+    frame(ctx, app, Vec::new())
+}
+
 #[test]
-fn long_instructions_scroll_in_a_short_area_above_the_tabs() {
-    let directory = tempfile::tempdir().expect("private map data");
-    let mut app = card_fixture(&directory);
+fn long_instructions_scroll_and_collapse_below_the_start_buttons_on_overview_only() {
+    let directory = tempfile::tempdir().expect("private task menu test directory");
+    let repo = directory.path().join("Observatory");
+    fixture_repository(&repo);
+    let app_data = AppData::prepare(&directory.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_daemon(app_data.clone());
+    let runtime = runtime().expect("client runtime");
+    let request = |operation| {
+        runtime
+            .block_on(client::request(&app_data, operation))
+            .expect("fixture daemon response")
+    };
+    let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
+        repo_path: repo.to_string_lossy().into_owned(),
+        name: None,
+        hex: Some((0, 0)),
+    }) else {
+        panic!("expected a saved project");
+    };
     let objective = (1..=40)
         .map(|line| format!("Step {line}"))
         .collect::<Vec<_>>()
         .join("\n");
-    app.map.world.tasks[0].objective = objective.clone();
+    let ResponseBody::Mutation { change, .. } = request(Operation::CreateTerritoryTask {
+        project_id: project.id,
+        title: "First task".into(),
+        objective: objective.clone(),
+        hex: Some((0, 0)),
+    }) else {
+        panic!("expected a saved task");
+    };
     let ctx = UiContext::default();
     install_icon_font(&ctx);
+    let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
+    let world = runtime.block_on(load(&app_data)).expect("load saved map");
+    let mut app = new_app(Map::from_world(world), saved);
     let menu = open_task_menu(&ctx, &mut app);
+    wait_for(&ctx, &mut app, "saved task data", |app| {
+        app.saved.feed.run_state(&change.todo.id).is_some()
+    });
+
     let output = frame(&ctx, &mut app, Vec::new());
-    let tabs = find_text_in(&output, menu, OVERVIEW).expect("the tabs stay in the menu");
-    let (text, area) = text_and_clip(&output, &objective).expect("the card shows the instructions");
-    let style = ctx.style();
-    let body = TextStyle::Body.resolve(&style);
-    let line = ctx.fonts(|fonts| fonts.row_height(&body));
-    let visible = area.height() - 2.0 * style.visuals.clip_rect_margin;
+    let tabs = find_text_in(&output, menu, OVERVIEW).expect("the tabs show in the menu");
+    let start = find_text_in(&output, menu, "Open Codex").expect("the start buttons show");
+    let header = find_text_in(&output, menu, "Instructions").expect("the header shows");
+    let (text, area) = text_and_clip(&output, &objective).expect("Overview shows the instructions");
     assert!(
-        menu.contains_rect(area) && visible <= line * OBJECTIVE_LINES + 0.5,
-        "the instructions show in at most {OBJECTIVE_LINES} lines: {area:?} in {menu:?}"
+        tabs.y < start.y && start.y < header.y && header.y < area.top(),
+        "the tabs, the start buttons, the header, and the instructions show in this order: \
+         {tabs:?}, {start:?}, {header:?}, {area:?}"
     );
-    assert!(text.height() > 5.0 * area.height(), "{text:?}");
+    let (_, card) = text_and_clip(&output, "Open Codex").expect("the start buttons show");
+    assert!(
+        menu.contains_rect(area) && (area.bottom() - card.bottom()).abs() < 0.5,
+        "the instructions fill the menu to its bottom: {area:?} in {card:?}"
+    );
+    assert!(text.height() > 2.0 * area.height(), "{text:?}");
+
+    scroll_at(&ctx, &mut app, start, -200.0);
+    assert_eq!(
+        find_text_in(&frame(&ctx, &mut app, Vec::new()), menu, OVERVIEW),
+        Some(tabs),
+        "the menu has nothing more to scroll"
+    );
 
     scroll_at(&ctx, &mut app, area.center(), -200.0);
     let output = frame(&ctx, &mut app, Vec::new());
@@ -131,6 +180,11 @@ fn long_instructions_scroll_in_a_short_area_above_the_tabs() {
     assert!(
         scrolled.top() < text.top() - 100.0,
         "the wheel scrolls the instructions: {text:?} to {scrolled:?}"
+    );
+    assert_eq!(
+        find_text_in(&output, menu, "Open Codex"),
+        Some(start),
+        "the start buttons stay in place"
     );
     assert_eq!(
         find_text_in(&output, menu, OVERVIEW),
@@ -147,6 +201,35 @@ fn long_instructions_scroll_in_a_short_area_above_the_tabs() {
         (reopened.top() - text.top()).abs() < 0.5,
         "the instructions start at their top again: {text:?} to {reopened:?}"
     );
+
+    let collapsed = toggle_instructions(&ctx, &mut app);
+    assert!(
+        text_and_clip(&collapsed, &objective).is_none(),
+        "the header hides the instructions"
+    );
+    assert_eq!(
+        find_text_in(&collapsed, menu, "Open Codex"),
+        Some(start),
+        "the start buttons stay in place"
+    );
+    let expanded = toggle_instructions(&ctx, &mut app);
+    assert!(
+        text_and_clip(&expanded, &objective).is_some(),
+        "the header shows the instructions again"
+    );
+
+    for tab in [MONITORING, OUTPUTS, SETTINGS] {
+        click_tab(&ctx, &mut app, tab);
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(
+            text_and_clip(&output, &objective).is_none()
+                && find_text(&output, "Instructions").is_none(),
+            "{tab:?} hides the instructions"
+        );
+    }
+
+    drop(app);
+    daemon.stop().expect("stop isolated local service");
 }
 
 fn menu_shows(ctx: &UiContext, app: &mut App, label: &str) -> bool {
