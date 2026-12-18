@@ -168,6 +168,12 @@ pub(crate) enum Operation {
         expected_revision: i64,
         title: String,
     },
+    MoveTask {
+        id: String,
+        // The hex that the client shows. Another saved hex means that a different change came first.
+        from: crate::core::geom::HexCell,
+        to: crate::core::geom::HexCell,
+    },
     ListProjects,
     ListTodos,
     GetTodo {
@@ -193,6 +199,7 @@ impl Operation {
                 | Self::CreateTerritoryTask { .. }
                 | Self::UpdateTodo { .. }
                 | Self::RenameTodo { .. }
+                | Self::MoveTask { .. }
                 | Self::DeleteTodo { .. }
                 | Self::PurgeTodo { .. }
                 | Self::RegisterProject { .. }
@@ -319,6 +326,10 @@ pub(crate) enum ResponseBody {
     },
     Mutation {
         change: Box<Change>,
+        cursor: Cursor,
+    },
+    Moved {
+        placement: crate::core::geom::Placement,
         cursor: Cursor,
     },
     #[serde(rename = "todo")]

@@ -217,6 +217,24 @@ fn a_session_task_request_without_instructions_keeps_its_receipt_json() {
 }
 
 #[test]
+fn a_move_request_keeps_its_receipt_json() {
+    let operation = Operation::MoveTask {
+        id: "task".into(),
+        from: (0, 1),
+        to: (-1, 0),
+    };
+    let json = serde_json::to_string(&operation).expect("request JSON");
+    assert_eq!(
+        json,
+        r#"{"kind":"move_task","id":"task","from":[0,1],"to":[-1,0]}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Operation>(&json).expect("decode the request"),
+        operation
+    );
+}
+
+#[test]
 fn reopen_replays_original_mutation_without_duplicate_events() {
     let directory = tempfile::tempdir().expect("temporary data");
     let path = directory.path().join("db");

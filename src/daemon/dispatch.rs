@@ -341,6 +341,25 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
             scope,
             task::rename(transaction, id, *expected_revision, title)?,
         )?,
+        Operation::MoveTask { id, from, to } => {
+            let layout::Moved {
+                placement,
+                timestamp,
+            } = layout::move_task(transaction, id, *from, *to)?;
+            record_event(
+                transaction,
+                None,
+                "MapPositionChanged",
+                &EventPayload::Layout {
+                    placement: placement.clone(),
+                },
+                timestamp,
+            )?;
+            ResponseBody::Moved {
+                placement,
+                cursor: cursor(scope)?,
+            }
+        }
         Operation::ListTodos => ResponseBody::Tasks {
             todos: todos(transaction)?,
         },

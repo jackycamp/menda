@@ -34,6 +34,32 @@ pub(crate) fn reserve_owner<T: Copy + Eq>(
     adjacent.all(|owner| owner == first).then_some(first)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Occupant<T> {
+    pub(crate) territory: T,
+    pub(crate) has_task: bool,
+}
+
+// `at` must leave out the task that takes the hex, because a hex that touches
+// only the old hex of that task is not in the territory.
+pub(crate) fn task_may_take<T: Copy + Eq>(
+    cell: HexCell,
+    territory: T,
+    anchor: HexCell,
+    at: impl Fn(HexCell) -> Option<Occupant<T>>,
+) -> bool {
+    if cell == anchor {
+        let free_anchor = Occupant {
+            territory,
+            has_task: false,
+        };
+        return in_bounds(cell) && at(cell) == Some(free_anchor);
+    }
+    reserve_owner(cell, |neighbor| {
+        at(neighbor).map(|occupant| occupant.territory)
+    }) == Some(territory)
+}
+
 const MAX_COORDINATE: i32 = 1_000_000;
 // In-bounds hex centers lie within 1.7 * MAX_COORDINATE basis units of the origin on each axis.
 const MAX_CENTER: f32 = 2.0 * MAX_COORDINATE as f32;
