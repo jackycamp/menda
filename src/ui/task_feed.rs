@@ -35,14 +35,16 @@ impl Activity {
     pub(super) fn saved(task: &Task) -> Self {
         let mut activity = match task.manual_status {
             Some(status) => Self::new(manual_kind(status), None),
-            None => Self::saved_status(task),
+            None => Self::automatic(task),
         };
         if task.has_started_run && activity.run == RunAppearance::Unstarted {
             activity.run = RunAppearance::Started;
         }
-        if task.manual_status.is_some() {
-            return activity;
-        }
+        activity
+    }
+
+    fn automatic(task: &Task) -> Self {
+        let mut activity = Self::saved_status(task);
         if let Some(session) = task.sessions.first().filter(|s| s.active) {
             use exec::Attention;
             activity.kind = match session.attention {
