@@ -762,6 +762,19 @@ fn enter_on_the_task_or_a_click_elsewhere_ends_the_move() {
 }
 
 #[test]
+fn a_click_on_the_moving_task_puts_the_target_back_on_it() {
+    let (_directory, ctx, mut app) = card();
+    start_move(&ctx, &mut app, "Neighbor task");
+    press(&ctx, &mut app, Key::J, Modifiers::NONE);
+    click(&ctx, &mut app, "Neighbor task");
+    assert!(app.map.is_moving());
+    assert_eq!(app.map.shown_cursor(), Some((1, -1)));
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert!(app.task_move.is_none(), "Enter on the task sends nothing");
+    assert!(!app.map.is_moving());
+}
+
+#[test]
 fn a_failed_move_shows_the_error_and_the_task_stays() {
     let (_directory, ctx, mut app) = card();
     start_move(&ctx, &mut app, "Neighbor task");

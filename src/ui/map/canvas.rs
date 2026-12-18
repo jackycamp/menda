@@ -71,19 +71,26 @@ enum HexHighlight {
     Hover,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Outlines {
+    pub(super) selected: Option<HexCell>,
+    pub(super) cursor: Option<HexCell>,
+    pub(super) cursor_blocked: bool,
+}
+
 // Highest rank first: a hex with two highlights shows the first one.
 struct HexHighlights([(Option<HexCell>, HexHighlight); 4]);
 
 impl HexHighlights {
-    fn new(
-        selected: Option<HexCell>,
-        blocked: Option<HexCell>,
-        cursor: Option<HexCell>,
-        hover: Option<HexCell>,
-    ) -> Self {
+    fn new(outlines: Outlines, hover: Option<HexCell>) -> Self {
+        let Outlines {
+            selected,
+            cursor,
+            cursor_blocked,
+        } = outlines;
         Self([
             (selected, HexHighlight::Selected),
-            (blocked, HexHighlight::Blocked),
+            (cursor.filter(|_| cursor_blocked), HexHighlight::Blocked),
             (cursor, HexHighlight::Cursor),
             (hover, HexHighlight::Hover),
         ])
@@ -241,9 +248,7 @@ impl Camera {
         &mut self,
         ui: &mut Ui,
         world: &World,
-        selected: Option<HexCell>,
-        blocked: Option<HexCell>,
-        cursor: Option<HexCell>,
+        outlines: Outlines,
         animation_time: Option<f64>,
     ) -> Option<HexCell> {
         let (view, painter) = ui.allocate_painter(
@@ -295,7 +300,7 @@ impl Camera {
         let tile_lift = |cell, activity: Option<&Activity>| {
             let period = match activity?.run {
                 RunAppearance::Running => RUNNING_PULSE_PERIOD,
-                _ if selected == Some(cell) => SELECTED_PULSE_PERIOD,
+                _ if outlines.selected == Some(cell) => SELECTED_PULSE_PERIOD,
                 _ => return None,
             };
             let time = animation_time?;
@@ -326,7 +331,7 @@ impl Camera {
         } else {
             None
         };
-        let highlights = HexHighlights::new(selected, blocked, cursor, hover);
+        let highlights = HexHighlights::new(outlines, hover);
         self.paint_reserves(&painter, view.rect, world, &highlights);
         for (cell, highlight) in highlights.cells() {
             if !world.tiles.contains_key(&cell) && !world.reserves.contains_key(&cell) {
@@ -799,16 +804,15 @@ mod tests {
         hover: Option<HexCell>,
     ) -> Vec<PathShape> {
         let world = task_world(&[((0, 0), Status::Idle)]);
-        painted_in(&world, selected, None, cursor, hover)
+        let outlines = Outlines {
+            selected,
+            cursor,
+            cursor_blocked: false,
+        };
+        painted_in(&world, outlines, hover)
     }
 
-    fn painted_in(
-        world: &World,
-        selected: Option<HexCell>,
-        blocked: Option<HexCell>,
-        cursor: Option<HexCell>,
-        hover: Option<HexCell>,
-    ) -> Vec<PathShape> {
+    fn painted_in(world: &World, outlines: Outlines, hover: Option<HexCell>) -> Vec<PathShape> {
         let ctx = egui::Context::default();
         let mut camera = Camera::new(world);
         let mut shapes = Vec::new();
@@ -817,7 +821,7 @@ mod tests {
             hover.map(|cell| camera_over(VIEW).center_of(VIEW, cell)),
         ] {
             shapes = frame(&ctx, pointer, |ui| {
-                camera.show(ui, world, selected, blocked, cursor, None);
+                camera.show(ui, world, outlines, None);
             });
         }
         shapes
@@ -833,7 +837,7 @@ mod tests {
         let world = task_world(&[((0, 0), status)]);
         let mut camera = camera_over(VIEW);
         let shapes = frame(ctx, None, |ui| {
-            camera.show(ui, &world, None, None, None, None);
+            camera.show(ui, &world, Outlines::default(), None);
         });
         (shapes, camera)
     }
@@ -1072,7 +1076,12 @@ mod tests {
         let camera = camera_over(VIEW);
         let task = Some((1, -1));
         for (target, lift) in [((3, 0), 0.0), ((0, 1), 0.0), ((0, 0), LIFT)] {
-            let paths = painted_in(&world, task, Some(target), Some(target), None);
+            let blocked = Outlines {
+                selected: task,
+                cursor: Some(target),
+                cursor_blocked: true,
+            };
+            let paths = painted_in(&world, blocked, None);
             let [outline] = stroked(&paths, BLOCKED)[..] else {
                 panic!("one red outline at {target:?}");
             };
@@ -1086,7 +1095,12 @@ mod tests {
             assert_near(center(selected), lifted);
         }
 
-        let paths = painted_in(&world, task, None, Some((0, 1)), None);
+        let free = Outlines {
+            selected: task,
+            cursor: Some((0, 1)),
+            cursor_blocked: false,
+        };
+        let paths = painted_in(&world, free, None);
         assert!(stroked(&paths, BLOCKED).is_empty(), "a free hex is not red");
         assert_eq!(
             stroked(&paths, CURSOR).len(),
@@ -1186,7 +1200,7 @@ mod tests {
             ..camera_over(VIEW)
         };
         let shapes = frame(&egui::Context::default(), None, |ui| {
-            camera.show(ui, &world, None, None, None, None);
+            camera.show(ui, &world, Outlines::default(), None);
         });
         let meshes = shapes
             .iter()
@@ -1212,7 +1226,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut camera = camera_over(VIEW);
         let shapes = frame(&ctx, None, |ui| {
-            camera.show(ui, &world, None, None, None, None);
+            camera.show(ui, &world, Outlines::default(), None);
         });
         let meshes: Vec<_> = shapes
             .iter()
@@ -1267,7 +1281,7 @@ mod tests {
         for step in 0..12 {
             let time = RUNNING_PULSE_PERIOD * f64::from(step) / 12.0;
             let shapes = frame(&ctx, None, |ui| {
-                camera.show(ui, &world, None, None, None, Some(time));
+                camera.show(ui, &world, Outlines::default(), Some(time));
             });
             let tops: Vec<Pos2> = shapes
                 .iter()
@@ -1371,7 +1385,7 @@ mod tests {
         assert!(world.move_task((1, 0), (-1, 1)));
         let mut camera = camera_over(VIEW);
         let shapes = frame(&egui::Context::default(), None, |ui| {
-            camera.show(ui, &world, None, None, None, None);
+            camera.show(ui, &world, Outlines::default(), None);
         });
         let circles: Vec<Pos2> = shapes
             .iter()

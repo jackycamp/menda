@@ -241,7 +241,7 @@ impl App {
             },
             Some(MenuKeyAction::MoveTask) => {
                 if self.map.selected_task().is_some() && !self.move_in_flight() {
-                    self.map.start_move(cell);
+                    self.map.start_move();
                 }
                 None
             }
@@ -256,10 +256,7 @@ impl App {
         self.task_move.as_ref().is_some_and(PendingMove::in_flight)
     }
 
-    fn send_task_move(&mut self, ctx: &UiContext) {
-        let Some(step) = self.map.take_drop() else {
-            return;
-        };
+    fn send_task_move(&mut self, ctx: &UiContext, step: TaskMove) {
         if self.move_in_flight() {
             return;
         }
@@ -349,7 +346,7 @@ impl App {
                 }
                 if self.map.is_moving() {
                     ui.label(MOVE_HELP);
-                    if self.map.blocked_target().is_some() {
+                    if self.map.move_blocked() {
                         ui.colored_label(Color32::LIGHT_RED, MOVE_BLOCKED);
                     }
                 }
@@ -438,9 +435,10 @@ impl App {
             }
             self.saved.form = None;
         }
-        if self.keyboard_owner(ctx) == KeyboardOwner::Map {
-            self.map.handle_keys(ctx);
-            self.send_task_move(ctx);
+        if self.keyboard_owner(ctx) == KeyboardOwner::Map
+            && let Some(step) = self.map.apply_keys(ctx, next_task_menu_rect(ctx))
+        {
+            self.send_task_move(ctx, step);
         }
 
         let animation_time = confirmed.then(|| ctx.input(|input| input.time));
@@ -502,7 +500,7 @@ impl Map {
 
     /// Apply this frame's map key presses and remove them from the input.
     pub fn handle_keys(&mut self, ctx: &UiContext) {
-        self.apply_keys(ctx, panel::next_rect(ctx, task_menu::task_menu_id()));
+        self.apply_keys(ctx, next_task_menu_rect(ctx));
     }
 
     /// Show the current selection in the standard map details panel.
@@ -513,6 +511,10 @@ impl Map {
             });
         }
     }
+}
+
+fn next_task_menu_rect(ctx: &UiContext) -> Option<egui::Rect> {
+    panel::next_rect(ctx, task_menu::task_menu_id())
 }
 
 fn draw_map_and_minimap(
