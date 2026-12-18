@@ -333,6 +333,50 @@ fn a_manual_status_is_saved_replayed_refused_when_stale_and_cleared() {
 }
 
 #[test]
+fn every_manual_status_is_saved_and_read_back() {
+    let directory = tempfile::tempdir().expect("temporary data");
+    let mut store = Store::open(&directory.path().join("db")).expect("open database");
+    let mut task = created_task(&mut store, "create", draft(directory.path()));
+    for status in [
+        ManualStatus::Idle,
+        ManualStatus::Running,
+        ManualStatus::Waiting,
+        ManualStatus::Blocked,
+        ManualStatus::Failed,
+        ManualStatus::Completed,
+        ManualStatus::Stopped,
+    ] {
+        let ResponseBody::Mutation { change, .. } = store
+            .handle(&request(
+                &format!("set-{status:?}"),
+                Operation::SetTaskStatus {
+                    id: task.id.clone(),
+                    expected_revision: task.revision,
+                    status: Some(status),
+                },
+            ))
+            .expect("set the status")
+        else {
+            panic!("expected a mutation");
+        };
+        let ResponseBody::Task { todo } = store
+            .handle(&request(
+                &format!("get-{status:?}"),
+                Operation::GetTodo {
+                    id: task.id.clone(),
+                },
+            ))
+            .expect("read the task")
+        else {
+            panic!("expected a task");
+        };
+        assert_eq!(todo.manual_status, Some(status));
+        assert_eq!(*todo, change.todo);
+        task = *todo;
+    }
+}
+
+#[test]
 fn reopen_replays_original_mutation_without_duplicate_events() {
     let directory = tempfile::tempdir().expect("temporary data");
     let path = directory.path().join("db");
