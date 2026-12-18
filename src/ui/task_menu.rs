@@ -171,6 +171,11 @@ impl Menu {
         self.command.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn error(&self, id: &str) -> Option<&str> {
+        self.errors.get(id).map(String::as_str)
+    }
+
     pub(super) fn take_status_list_open(&mut self) -> bool {
         std::mem::take(&mut self.status_list_open)
     }

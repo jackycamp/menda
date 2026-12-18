@@ -1,5 +1,3 @@
-use std::time::{Duration, Instant};
-
 use eframe::egui::{Color32, Context as UiContext, FullOutput, Key, Modifiers};
 
 use super::support::{
@@ -152,14 +150,9 @@ fn a_stale_status_choice_shows_an_error_and_works_after_the_feed_catches_up() {
     };
     choose(&mut app, "Blocked");
     let error = "The task changed. Choose its status again.";
-    let until = Instant::now() + crate::ui::TEST_DEADLINE;
-    while !card_text(&ctx, &mut app, error) {
-        assert!(
-            Instant::now() < until,
-            "timed out waiting for the stale error"
-        );
-        std::thread::sleep(Duration::from_millis(15));
-    }
+    wait_for(&ctx, &mut app, "the stale error", |app| {
+        app.task_menu.error(&id) == Some(error)
+    });
     let output = frame(&ctx, &mut app, Vec::new());
     assert_eq!(
         text_color(&output, error),
