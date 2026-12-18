@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, ensure};
 
-use crate::core::geom::{HexCell, Placement, in_bounds, neighbors, reserve_owner};
+use crate::core::geom::{HexCell, Placement, in_bounds, neighbors, reserve_owner, task_may_take};
 use crate::ipc::{Project, Task};
 
 use crate::ui::task_feed::Activity;
@@ -261,8 +261,7 @@ impl World {
         self.refresh_links();
     }
 
-    // Mirrors `db::layout::place_at`, which leaves the moving task out.
-    pub(crate) fn can_move_task(&self, from: HexCell, to: HexCell) -> bool {
+    pub(super) fn can_move_task(&self, from: HexCell, to: HexCell) -> bool {
         let Some(&Tile {
             project,
             task: Some(_),
@@ -270,19 +269,16 @@ impl World {
         else {
             return false;
         };
-        if to == from {
-            return false;
-        }
         let anchor = self.projects[project].anchor;
-        if to == anchor {
-            return self.tiles.get(&to).is_some_and(|tile| tile.task.is_none());
-        }
-        reserve_owner(to, |cell| {
-            self.tiles
-                .get(&cell)
-                .filter(|_| cell != from || cell == anchor)
-                .map(|tile| tile.project)
-        }) == Some(project)
+        let at = |cell| {
+            let tile = self.tiles.get(&cell)?;
+            if cell == from {
+                (cell == anchor).then_some((tile.project, false))
+            } else {
+                Some((tile.project, tile.task.is_some()))
+            }
+        };
+        to != from && task_may_take(to, project, anchor, at)
     }
 
     pub(crate) fn move_task(&mut self, from: HexCell, to: HexCell) -> bool {
@@ -604,6 +600,10 @@ mod tests {
         );
 
         assert!(world.move_task(from, (0, 0)));
+        assert!(
+            !world.can_move_task((0, 1), (0, 0)),
+            "a task holds the anchor"
+        );
         assert!(!world.move_task((0, 0), (2, -1)), "the other anchor stays");
         assert_eq!(world.tiles[&(2, -1)].task, None);
         assert!(world.can_move_task((0, 0), (-1, 0)), "the anchor stays");

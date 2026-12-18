@@ -34,6 +34,19 @@ pub(crate) fn reserve_owner<T: Copy + Eq>(
     adjacent.all(|owner| owner == first).then_some(first)
 }
 
+// `at` gives the territory of a hex and whether a task is on it.
+pub(crate) fn task_may_take<T: Copy + Eq>(
+    cell: HexCell,
+    territory: T,
+    anchor: HexCell,
+    at: impl Fn(HexCell) -> Option<(T, bool)>,
+) -> bool {
+    if cell == anchor {
+        return in_bounds(cell) && at(cell) == Some((territory, false));
+    }
+    reserve_owner(cell, |neighbor| at(neighbor).map(|(owner, _)| owner)) == Some(territory)
+}
+
 const MAX_COORDINATE: i32 = 1_000_000;
 // In-bounds hex centers lie within 1.7 * MAX_COORDINATE basis units of the origin on each axis.
 const MAX_CENTER: f32 = 2.0 * MAX_COORDINATE as f32;

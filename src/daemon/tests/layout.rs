@@ -642,7 +642,7 @@ fn a_task_moves_only_to_a_free_hex_of_its_own_territory() {
         (2, -1),
     );
     let task = task_at(&mut store, "task", &own, (-1, 0));
-    task_at(&mut store, "beside", &own, (0, 1));
+    let beside = task_at(&mut store, "beside", &own, (0, 1));
     task_at(&mut store, "foreign", &other, (3, -1));
     let removed = task_at(&mut store, "removed", &own, (-1, -1));
     store
@@ -661,6 +661,11 @@ fn a_task_moves_only_to_a_free_hex_of_its_own_territory() {
         assert_eq!(placement.hex, Some(to));
         assert_eq!(hex_of(&store, &task.id), Some(to));
         at = to;
+        if at == (0, 0) {
+            let taken = move_task("taken-anchor", &beside.id, (0, 1), (0, 0));
+            let refused = store.handle(&taken).expect_err("a task holds the anchor");
+            assert_eq!(refused.code, "hex_not_available");
+        }
     }
     let anchor = layout::list(&store.connection)
         .expect("saved hexes")
