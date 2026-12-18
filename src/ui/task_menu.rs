@@ -20,8 +20,8 @@ use crate::ipc::{Operation, ResponseBody, Task, client};
 
 use self::keys::TabStep;
 use super::hex_button;
+use super::map::Status;
 use super::panel::{self, PanelWindow};
-use super::task_feed::manual_kind;
 use super::terminal::{Sessions, TaskConnectionStatus};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -410,7 +410,7 @@ impl Menu {
 }
 
 fn status_label(status: Option<ManualStatus>) -> &'static str {
-    status.map_or("Automatic", |status| manual_kind(status).label())
+    status.map_or("Automatic", |status| Status::from(status).label())
 }
 
 struct StatusList {

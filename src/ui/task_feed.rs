@@ -34,7 +34,7 @@ pub(super) enum RunAppearance {
 impl Activity {
     pub(super) fn saved(task: &Task) -> Self {
         let mut activity = match task.manual_status {
-            Some(status) => Self::new(manual_kind(status), None),
+            Some(status) => Self::new(status.into(), None),
             None => Self::automatic(task),
         };
         if task.has_started_run && activity.run == RunAppearance::Unstarted {
@@ -96,15 +96,17 @@ impl Activity {
     }
 }
 
-pub(super) fn manual_kind(status: ManualStatus) -> Status {
-    match status {
-        ManualStatus::Idle => Status::Idle,
-        ManualStatus::Running => Status::Running,
-        ManualStatus::Waiting => Status::Waiting,
-        ManualStatus::Blocked => Status::Blocked,
-        ManualStatus::Failed => Status::Failed,
-        ManualStatus::Completed => Status::Completed,
-        ManualStatus::Stopped => Status::Stopped,
+impl From<ManualStatus> for Status {
+    fn from(status: ManualStatus) -> Self {
+        match status {
+            ManualStatus::Idle => Status::Idle,
+            ManualStatus::Running => Status::Running,
+            ManualStatus::Waiting => Status::Waiting,
+            ManualStatus::Blocked => Status::Blocked,
+            ManualStatus::Failed => Status::Failed,
+            ManualStatus::Completed => Status::Completed,
+            ManualStatus::Stopped => Status::Stopped,
+        }
     }
 }
 
