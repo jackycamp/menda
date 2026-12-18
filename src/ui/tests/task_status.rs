@@ -279,6 +279,7 @@ fn the_status_list_closes_for_the_rename_form_and_another_tab() {
     assert!(app.saved.form.is_some(), "the rename form is open");
     assert!(!list_shown(&mut app), "the rename form closes the list");
     click_at(&ctx, &mut app, blocked);
+    assert!(!app.task_menu.command_pending(), "the click sends nothing");
     assert!(!list_shown(&mut app), "the list stays closed");
     escape(&ctx, &mut app, Modifiers::NONE);
     assert!(app.saved.form.is_none(), "Escape closes the rename form");
