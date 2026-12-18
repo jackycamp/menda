@@ -166,6 +166,11 @@ impl Menu {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn command_pending(&self) -> bool {
+        self.command.is_some()
+    }
+
     pub(super) fn take_status_list_open(&mut self) -> bool {
         std::mem::take(&mut self.status_list_open)
     }

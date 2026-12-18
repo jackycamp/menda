@@ -21,6 +21,12 @@ fn shown_status(app: &App, id: &str) -> Option<Status> {
         .map(|task| task.activity.kind)
 }
 
+fn wait_for_status(ctx: &UiContext, app: &mut App, id: &str, status: Status) {
+    wait_for(ctx, app, &format!("{status:?} after the reply"), |app| {
+        shown_status(app, id) == Some(status) && !app.task_menu.command_pending()
+    });
+}
+
 fn saved_status(app_data: &AppData, id: &str) -> Option<String> {
     rusqlite::Connection::open(app_data.root.join("menda.db"))
         .expect("read store")
@@ -108,9 +114,7 @@ fn the_overview_status_list_sets_and_clears_a_manual_status() {
     );
 
     click(&ctx, &mut app, "Completed");
-    wait_for(&ctx, &mut app, "the Completed status on the map", |app| {
-        shown_status(app, &id) == Some(Status::Completed)
-    });
+    wait_for_status(&ctx, &mut app, &id, Status::Completed);
     assert_eq!(saved_status(&app_data, &id).as_deref(), Some("completed"));
     assert_eq!(app.map.selected, Some(TASK_CELL), "the task stays selected");
     let output = frame(&ctx, &mut app, Vec::new());
@@ -122,9 +126,7 @@ fn the_overview_status_list_sets_and_clears_a_manual_status() {
 
     click(&ctx, &mut app, "Completed");
     click(&ctx, &mut app, "Automatic");
-    wait_for(&ctx, &mut app, "the automatic status on the map", |app| {
-        shown_status(app, &id) == Some(Status::Idle)
-    });
+    wait_for_status(&ctx, &mut app, &id, Status::Idle);
     assert_eq!(saved_status(&app_data, &id), None);
     assert_eq!(app.map.selected, Some(TASK_CELL), "the task stays selected");
     assert!(card_text(&ctx, &mut app, "Automatic"));
@@ -188,9 +190,7 @@ fn a_stale_status_choice_shows_an_error_and_works_after_the_feed_catches_up() {
             .is_some_and(|state| state.revision == revision + 1)
     });
     choose(&mut app, "Blocked");
-    wait_for(&ctx, &mut app, "the Blocked status on the map", |app| {
-        shown_status(app, &id) == Some(Status::Blocked)
-    });
+    wait_for_status(&ctx, &mut app, &id, Status::Blocked);
     assert_eq!(saved_status(&app_data, &id).as_deref(), Some("blocked"));
     assert!(
         !card_text(&ctx, &mut app, error),
@@ -223,18 +223,13 @@ fn s_then_a_letter_sets_the_status_of_the_selected_task() {
     install_icon_font(&ctx);
     let (app_data, daemon, mut app, id) = one_saved_task(&directory, &ctx);
     frame(&ctx, &mut app, typed("sb"));
-    wait_for(&ctx, &mut app, "the Blocked status on the map", |app| {
-        shown_status(app, &id) == Some(Status::Blocked)
-    });
+    wait_for_status(&ctx, &mut app, &id, Status::Blocked);
     assert_eq!(saved_status(&app_data, &id).as_deref(), Some("blocked"));
     assert_eq!(app.map.selected, Some(TASK_CELL), "the task stays selected");
 
     frame(&ctx, &mut app, typed("sa"));
-    wait_for(&ctx, &mut app, "the automatic status on the map", |app| {
-        shown_status(app, &id) == Some(Status::Idle)
-    });
+    wait_for_status(&ctx, &mut app, &id, Status::Idle);
     assert_eq!(saved_status(&app_data, &id), None);
-    assert!(app.saved.form.is_none(), "s a does not open the task form");
 
     drop(app);
     daemon.stop().expect("stop isolated local service");

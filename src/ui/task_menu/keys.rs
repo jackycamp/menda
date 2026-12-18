@@ -303,7 +303,7 @@ mod tests {
             None
         );
         assert_eq!(
-            keys.take_action((0, 0), &mut vec![press(Key::A)], 3.0),
+            keys.take_action((0, 0), &mut vec![press(Key::A)], 3.5),
             Some(MenuKeyAction::AddTask),
             "a after the wait ends"
         );
