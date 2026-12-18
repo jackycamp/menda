@@ -165,6 +165,41 @@ pub(super) fn revise_task(tx: &Transaction<'_>, id: &str) -> Result<Placement, E
     )?)
 }
 
+#[must_use = "record the placement event"]
+pub(crate) struct Moved {
+    pub(crate) placement: Placement,
+    pub(crate) timestamp: i64,
+}
+
+pub(crate) fn move_task(
+    tx: &Transaction<'_>,
+    id: &str,
+    from: HexCell,
+    to: HexCell,
+) -> Result<Moved, Error> {
+    let (owner, saved) = tx
+        .query_row(
+            "SELECT t.project_id,p.q,p.r FROM tasks t
+             LEFT JOIN map_positions p ON p.kind='task' AND p.entity_id=t.id
+             WHERE t.id=?1 AND t.deleted_at IS NULL",
+            [id],
+            |row| Ok((row.get::<_, String>(0)?, read_hex(row, 1)?)),
+        )
+        .optional()?
+        .ok_or(Error::NotFound("The task no longer exists."))?;
+    if saved != Some(from) {
+        return Err(Error::StaleRevision("The task is no longer at that hex."));
+    }
+    if to == from {
+        return Err(Error::Validation("The task is already at that hex.".into()));
+    }
+    task(tx, id, &owner, Spot::At(to))?;
+    Ok(Moved {
+        placement: revise_task(tx, id)?,
+        timestamp: super::rows::timestamp()?,
+    })
+}
+
 // The hex backfill runs before migration 14 renames the task table.
 pub(super) fn backfill_v12(tx: &Transaction<'_>) -> Result<(), Error> {
     let mut projects = tx.prepare("SELECT id FROM projects ORDER BY rowid")?;
