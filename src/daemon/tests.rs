@@ -8,4 +8,5 @@ mod sessions;
 mod spatial;
 mod store;
 mod support;
+mod task_status;
 mod transport;
