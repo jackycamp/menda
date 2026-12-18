@@ -661,6 +661,12 @@ fn m_moves_only_a_task_while_the_map_has_the_keys() {
 fn move_keys_choose_a_target_and_escape_keeps_the_card() {
     let (_directory, ctx, mut app) = card();
     start_move(&ctx, &mut app, "Neighbor task");
+    let output = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        outlines(&output, BLOCKED).is_empty(),
+        "the task hex is not red"
+    );
+    assert!(find_text(&output, "Choose a free hex in this territory.").is_none());
     press(&ctx, &mut app, Key::J, Modifiers::NONE);
     assert_eq!(app.map.shown_cursor(), Some((1, 0)));
     assert_eq!(app.map.selected, Some((1, -1)), "the task stays selected");
@@ -860,4 +866,39 @@ fn the_move_ends_when_the_feed_removes_the_task() {
         .sync_tasks(|task| task.id.as_deref() != Some("fixture-task-1"));
     frame(&ctx, &mut app, Vec::new());
     assert!(!app.map.is_moving());
+}
+
+#[test]
+fn a_retry_of_a_failed_move_keeps_its_request_id() {
+    fn failed_move(ctx: &UiContext, app: &mut App) -> String {
+        press(ctx, app, Key::Enter, Modifiers::NONE);
+        wait_for(ctx, app, "the failed move", |app| {
+            app.task_move.as_ref().is_some_and(|sent| !sent.in_flight())
+        });
+        let sent = app.task_move.as_ref().expect("the failed move");
+        assert!(sent.error().is_some());
+        sent.request_id().to_owned()
+    }
+    let (_directory, ctx, mut app) = card();
+    start_move(&ctx, &mut app, "Neighbor task");
+    press(&ctx, &mut app, Key::J, Modifiers::NONE);
+    let first = failed_move(&ctx, &mut app);
+    assert_eq!(failed_move(&ctx, &mut app), first, "Enter again");
+
+    escape(&ctx, &mut app, Modifiers::NONE);
+    frame(&ctx, &mut app, typed("m"));
+    press(&ctx, &mut app, Key::J, Modifiers::NONE);
+    assert_eq!(
+        failed_move(&ctx, &mut app),
+        first,
+        "a new move to the same hex"
+    );
+
+    escape(&ctx, &mut app, Modifiers::NONE);
+    frame(&ctx, &mut app, typed("m"));
+    for key in [Key::J, Key::J, Key::H] {
+        press(&ctx, &mut app, key, Modifiers::NONE);
+    }
+    assert_eq!(app.map.shown_cursor(), Some((0, 1)));
+    assert_ne!(failed_move(&ctx, &mut app), first, "a move to another hex");
 }

@@ -241,7 +241,7 @@ impl App {
             },
             Some(MenuKeyAction::MoveTask) => {
                 if self.map.selected_task().is_some() && !self.move_in_flight() {
-                    self.task_move = None;
+                    self.forget_move_error();
                     self.map.start_move();
                 }
                 None
@@ -262,7 +262,14 @@ impl App {
             self.map.cancel_move();
         } else if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
             self.map.cancel_move();
-            self.task_move.take_if(|pending| !pending.in_flight());
+            self.forget_move_error();
+        }
+    }
+
+    // The failed request stays, so that a retry of the same move keeps its request ID.
+    fn forget_move_error(&mut self) {
+        if let Some(pending) = &mut self.task_move {
+            pending.forget_error();
         }
     }
 
@@ -309,7 +316,7 @@ impl App {
             id,
             step: TaskMove { from, to },
             ..
-        }) = self.task_move.take_if(|pending| pending.poll())
+        }) = self.task_move.take_if(PendingMove::poll)
         else {
             return;
         };
