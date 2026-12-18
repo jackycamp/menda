@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use anyhow::{Result, ensure};
 
-use crate::core::geom::{HexCell, Placement, in_bounds, neighbors, reserve_owner, task_may_take};
+use crate::core::geom::{
+    HexCell, Occupant, Placement, in_bounds, neighbors, reserve_owner, task_may_take,
+};
 use crate::ipc::{Project, Task};
 
 use crate::ui::task_feed::Activity;
@@ -272,11 +274,13 @@ impl World {
         let anchor = self.projects[project].anchor;
         let at = |cell| {
             let tile = self.tiles.get(&cell)?;
-            if cell == from {
-                (cell == anchor).then_some((tile.project, false))
-            } else {
-                Some((tile.project, tile.task.is_some()))
+            if cell == from && cell != anchor {
+                return None;
             }
+            Some(Occupant {
+                territory: tile.project,
+                has_task: cell != from && tile.task.is_some(),
+            })
         };
         to != from && task_may_take(to, project, anchor, at)
     }

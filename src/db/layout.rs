@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::core::geom::{
-    HexCell, MapView, Placement, Target, TaskMenuState, WindowState, in_bounds, next_project,
-    next_task, reserve_owner, task_may_take,
+    HexCell, MapView, Occupant, Placement, Target, TaskMenuState, WindowState, in_bounds,
+    next_project, next_task, reserve_owner, task_may_take,
 };
 
 use super::Error;
@@ -329,9 +329,10 @@ fn place_at(
     occupied: &HashMap<HexCell, (String, bool)>,
 ) -> Result<(), Error> {
     let at = |cell| {
-        occupied
-            .get(&cell)
-            .map(|(project, task)| (project.as_str(), *task))
+        occupied.get(&cell).map(|(project, task)| Occupant {
+            territory: project.as_str(),
+            has_task: *task,
+        })
     };
     if !task_may_take(cell, owner, anchor, at) {
         return Err(Error::HexNotAvailable);
