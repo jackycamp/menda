@@ -261,6 +261,33 @@ pub(crate) fn todos(connection: &Connection) -> Result<Vec<Task>, Error> {
     })?)
 }
 
+fn next_revision(
+    transaction: &Transaction<'_>,
+    id: &str,
+    revision: i64,
+    stale: &'static str,
+    event_type: &'static str,
+) -> Result<TaskChange, Error> {
+    let mut task = todo(transaction, id)?;
+    if task.revision != revision {
+        return Err(Error::StaleRevision(stale));
+    }
+    let project = transaction.query_row(
+        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
+        [&task.project_id],
+        read_project,
+    )?;
+    let now = timestamp()?;
+    task.revision += 1;
+    task.updated_at = now;
+    Ok(TaskChange {
+        event_type,
+        project,
+        task,
+        timestamp: now,
+    })
+}
+
 pub(crate) fn rename(
     transaction: &Transaction<'_>,
     id: &str,
@@ -271,31 +298,20 @@ pub(crate) fn rename(
     if title.is_empty() {
         return Err(Error::Validation("A task title is required.".into()));
     }
-    let mut todo = todo(transaction, id)?;
-    if todo.revision != revision {
-        return Err(Error::StaleRevision(
-            "The task changed. Reopen Rename task and try again.",
-        ));
-    }
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&todo.project_id],
-        read_project,
+    let mut change = next_revision(
+        transaction,
+        id,
+        revision,
+        "The task changed. Reopen Rename task and try again.",
+        "WorkstreamUpdated",
     )?;
-    let now = timestamp()?;
-    todo.title = title.into();
-    todo.revision += 1;
-    todo.updated_at = now;
+    let task = &mut change.task;
+    task.title = title.into();
     transaction.execute(
         "UPDATE tasks SET title=?1,revision=?2,updated_at=?3 WHERE id=?4",
-        params![todo.title, todo.revision, now, todo.id],
+        params![task.title, task.revision, task.updated_at, task.id],
     )?;
-    Ok(TaskChange {
-        event_type: "WorkstreamUpdated",
-        project,
-        task: todo,
-        timestamp: now,
-    })
+    Ok(change)
 }
 
 pub(crate) fn set_manual_status(
@@ -304,36 +320,25 @@ pub(crate) fn set_manual_status(
     revision: i64,
     status: Option<ManualStatus>,
 ) -> Result<TaskChange, Error> {
-    let mut task = todo(transaction, id)?;
-    if task.revision != revision {
-        return Err(Error::StaleRevision(
-            "The task changed. Choose its status again.",
-        ));
-    }
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&task.project_id],
-        read_project,
+    let mut change = next_revision(
+        transaction,
+        id,
+        revision,
+        "The task changed. Choose its status again.",
+        "TaskStatusSet",
     )?;
-    let now = timestamp()?;
+    let task = &mut change.task;
     task.manual_status = status;
-    task.revision += 1;
-    task.updated_at = now;
     transaction.execute(
         "UPDATE tasks SET manual_status=?1,revision=?2,updated_at=?3 WHERE id=?4",
         params![
             serde_json::to_value(status)?.as_str(),
             task.revision,
-            now,
+            task.updated_at,
             task.id
         ],
     )?;
-    Ok(TaskChange {
-        event_type: "TaskStatusSet",
-        project,
-        task,
-        timestamp: now,
-    })
+    Ok(change)
 }
 
 const OUTPUT_PAGE_SIZE: u16 = 8;
