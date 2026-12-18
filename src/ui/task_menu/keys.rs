@@ -13,6 +13,7 @@ pub(in crate::ui) enum MenuKeyAction {
     OpenAgent(Provider),
     RenameTask,
     AddTask,
+    MoveTask,
 }
 
 struct SingleKey {
@@ -20,10 +21,16 @@ struct SingleKey {
     action: MenuKeyAction,
 }
 
-const SINGLE_KEYS: [SingleKey; 1] = [SingleKey {
-    key: Key::A,
-    action: MenuKeyAction::AddTask,
-}];
+const SINGLE_KEYS: [SingleKey; 2] = [
+    SingleKey {
+        key: Key::A,
+        action: MenuKeyAction::AddTask,
+    },
+    SingleKey {
+        key: Key::M,
+        action: MenuKeyAction::MoveTask,
+    },
+];
 
 struct KeySequence {
     prefix: Key,

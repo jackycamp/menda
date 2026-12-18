@@ -261,6 +261,53 @@ impl World {
         self.refresh_links();
     }
 
+    // Mirrors `db::layout::place_at`, which leaves the moving task out.
+    pub(crate) fn can_move_task(&self, from: HexCell, to: HexCell) -> bool {
+        let Some(&Tile {
+            project,
+            task: Some(_),
+        }) = self.tiles.get(&from)
+        else {
+            return false;
+        };
+        if to == from {
+            return false;
+        }
+        let anchor = self.projects[project].anchor;
+        if to == anchor {
+            return self.tiles.get(&to).is_some_and(|tile| tile.task.is_none());
+        }
+        reserve_owner(to, |cell| {
+            self.tiles
+                .get(&cell)
+                .filter(|_| cell != from || cell == anchor)
+                .map(|tile| tile.project)
+        }) == Some(project)
+    }
+
+    pub(crate) fn move_task(&mut self, from: HexCell, to: HexCell) -> bool {
+        let Some(&tile) = self.tiles.get(&from) else {
+            return false;
+        };
+        if tile.task.is_none() || self.has_task(to) {
+            return false;
+        }
+        if self.projects[tile.project].anchor == from {
+            self.tiles.insert(from, Tile { task: None, ..tile });
+        } else {
+            self.tiles.remove(&from);
+        }
+        self.tiles.insert(to, tile);
+        for end in self.scene_links.iter_mut().flat_map(|(a, b)| [a, b]) {
+            if *end == from {
+                *end = to;
+            }
+        }
+        self.refresh_reserves();
+        self.refresh_links();
+        true
+    }
+
     pub(super) fn task_cell(&self, index: usize) -> Option<HexCell> {
         self.tiles
             .iter()
@@ -280,7 +327,7 @@ impl World {
             .collect();
     }
 
-    fn has_task(&self, cell: HexCell) -> bool {
+    pub(super) fn has_task(&self, cell: HexCell) -> bool {
         self.tiles
             .get(&cell)
             .is_some_and(|tile| tile.task.is_some())
@@ -485,5 +532,154 @@ mod tests {
             links(&world),
             HashSet::from([((2, 0), (3, 0)), ((0, 0), (1, 0))])
         );
+    }
+
+    fn scene_task(cell: HexCell, linked_from: Vec<HexCell>) -> SceneTask {
+        SceneTask {
+            cell,
+            title: format!("{cell:?}"),
+            objective: String::new(),
+            status: Status::Idle,
+            detail: None,
+            linked_from,
+        }
+    }
+
+    fn territory(anchor: HexCell, tasks: Vec<SceneTask>) -> SceneTerritory {
+        SceneTerritory {
+            name: format!("{anchor:?}"),
+            anchor,
+            workspace: "/fixture".into(),
+            tasks,
+        }
+    }
+
+    fn title_at(world: &World, cell: HexCell) -> Option<&str> {
+        let index = world.tiles.get(&cell)?.task?;
+        Some(&world.tasks[index].title)
+    }
+
+    #[test]
+    fn a_task_can_move_only_to_a_free_hex_of_its_own_territory() {
+        let mut world = World::from_territories(vec![
+            territory(
+                (0, 0),
+                vec![
+                    scene_task((-1, 0), Vec::new()),
+                    scene_task((0, 1), Vec::new()),
+                ],
+            ),
+            territory((2, -1), vec![scene_task((3, -1), Vec::new())]),
+        ])
+        .expect("two territories");
+        let from = (-1, 0);
+        for (to, allowed) in [
+            ((-1, 1), true),
+            ((0, 0), true),
+            ((0, -1), true),
+            ((1, -1), false),
+            ((1, 0), false),
+            ((2, -2), false),
+            ((2, -1), false),
+            ((3, -1), false),
+            ((0, 1), false),
+            ((-2, 0), false),
+            ((1_000_001, 0), false),
+            (from, false),
+        ] {
+            assert_eq!(world.can_move_task(from, to), allowed, "{from:?} to {to:?}");
+        }
+        assert!(
+            !world.can_move_task((0, 0), (-1, 1)),
+            "the anchor holds no task"
+        );
+        assert!(
+            !world.can_move_task((-1, 1), (0, -1)),
+            "a reserve holds no task"
+        );
+
+        assert!(world.move_task(from, (0, 0)));
+        assert!(world.can_move_task((0, 0), (-1, 0)), "the anchor stays");
+        assert!(world.can_move_task((0, 0), (1, 1)));
+        assert!(!world.can_move_task((0, 0), (1, -1)));
+    }
+
+    #[test]
+    fn a_moved_saved_task_keeps_its_links_and_frees_its_old_hex() {
+        let linked = |id: &str, from: &[&str]| {
+            let mut task = task(id, "p");
+            task.linked_from = from.iter().map(|&from| from.to_owned()).collect();
+            task
+        };
+        let placements = [
+            placed(Target::Project { id: "p".into() }, (0, 0)),
+            placed(Target::Task { id: "a".into() }, (1, 0)),
+            placed(Target::Task { id: "b".into() }, (0, 1)),
+            placed(Target::Task { id: "z".into() }, (0, 0)),
+        ];
+        let mut world = World::saved(
+            vec![project("p")],
+            vec![linked("a", &["z"]), linked("b", &["a"]), linked("z", &[])],
+            &placements,
+        );
+        let links = |world: &World| world.links.iter().copied().collect::<HashSet<_>>();
+        assert_eq!(
+            links(&world),
+            HashSet::from([((0, 0), (1, 0)), ((1, 0), (0, 1))])
+        );
+        assert!(world.reserves.contains_key(&(2, 0)));
+
+        assert!(world.move_task((1, 0), (-1, 1)));
+        assert_eq!(title_at(&world, (-1, 1)), Some("a"));
+        assert!(!world.tiles.contains_key(&(1, 0)), "the old hex is free");
+        assert_eq!(
+            links(&world),
+            HashSet::from([((0, 0), (-1, 1)), ((-1, 1), (0, 1))])
+        );
+        assert!(
+            !world.reserves.contains_key(&(2, 0)),
+            "the old edge is open"
+        );
+        assert!(world.reserves.contains_key(&(1, 0)));
+        assert!(world.reserves.contains_key(&(-2, 1)));
+        assert_eq!(ids(&world), ["a", "b", "z"], "the order stays");
+
+        assert!(world.move_task((0, 0), (1, -1)));
+        let anchor = world.tiles[&(0, 0)];
+        assert_eq!((anchor.project, anchor.task), (0, None), "a plain anchor");
+        assert_eq!(title_at(&world, (1, -1)), Some("z"));
+        assert_eq!(
+            links(&world),
+            HashSet::from([((1, -1), (-1, 1)), ((-1, 1), (0, 1))])
+        );
+
+        let before = links(&world);
+        assert!(!world.move_task((-1, 1), (0, 1)), "a task holds the hex");
+        assert!(!world.move_task((0, 0), (2, 2)), "the anchor holds no task");
+        assert_eq!(title_at(&world, (-1, 1)), Some("a"));
+        assert_eq!(title_at(&world, (0, 1)), Some("b"));
+        assert_eq!(links(&world), before);
+    }
+
+    #[test]
+    fn a_moved_scene_task_takes_its_cell_links_along() {
+        let mut world = World::from_territories(vec![territory(
+            (0, 0),
+            vec![
+                scene_task((0, 0), Vec::new()),
+                scene_task((1, 0), vec![(0, 0)]),
+                scene_task((0, 1), vec![(1, 0)]),
+            ],
+        )])
+        .expect("linked scene");
+        assert!(world.move_task((1, 0), (-1, 1)));
+        assert!(world.move_task((0, 0), (1, -1)));
+        let links: HashSet<_> = world.links.iter().copied().collect();
+        assert_eq!(
+            links,
+            HashSet::from([((1, -1), (-1, 1)), ((-1, 1), (0, 1))])
+        );
+        assert_eq!(title_at(&world, (-1, 1)), Some("(1, 0)"));
+        assert_eq!(world.tiles[&(0, 0)].task, None);
     }
 }

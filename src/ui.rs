@@ -16,12 +16,13 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use eframe::egui::{
-    self, Align2, Color32, Context as UiContext, CursorIcon, FontId, RawInput, Response, Sense,
-    Stroke, Ui, WidgetInfo, WidgetType, vec2,
+    self, Align2, Color32, Context as UiContext, CursorIcon, FontId, Key, Modifiers, RawInput,
+    Response, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2,
 };
 
 use self::map::forms::{Draft, Form, Saved, name_text};
-use self::map::{Map, Selection, Territory, World};
+use self::map::moves::PendingMove;
+use self::map::{Map, Selection, TaskMove, Territory, World};
 use self::task_feed::Feed;
 use self::task_menu::Opened;
 use self::task_menu::keys::{MenuKeyAction, MenuKeys};
@@ -159,6 +160,10 @@ impl SavedMap {
     }
 }
 
+const MOVE_HELP: &str =
+    "Move: h j k l or the arrows choose a hex. Enter moves the task. Esc cancels.";
+const MOVE_BLOCKED: &str = "Choose a free hex in this territory.";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KeyboardOwner {
     Terminal,
@@ -173,6 +178,7 @@ struct App {
     terminals: Sessions,
     task_menu: task_menu::Menu,
     menu_keys: MenuKeys,
+    task_move: Option<PendingMove>,
 }
 
 impl App {
@@ -183,6 +189,7 @@ impl App {
             terminals: Sessions::default(),
             task_menu: task_menu::Menu::default(),
             menu_keys: MenuKeys::new(key_sequence_timeout),
+            task_move: None,
         }
     }
 
@@ -201,7 +208,7 @@ impl App {
         let selected = self
             .map
             .selected
-            .filter(|_| self.keyboard_owner(ctx) == KeyboardOwner::Map);
+            .filter(|_| self.keyboard_owner(ctx) == KeyboardOwner::Map && !self.map.is_moving());
         let Some(cell) = selected else {
             self.menu_keys.cancel_wait();
             return;
@@ -232,11 +239,56 @@ impl App {
                 Selection::Territory { project, .. } => new_task_draft(project, cell),
                 Selection::Empty(_) | Selection::Task(..) => None,
             },
+            Some(MenuKeyAction::MoveTask) => {
+                if self.map.selected_task().is_some() && !self.move_in_flight() {
+                    self.map.start_move(cell);
+                }
+                None
+            }
             None => None,
         };
         if let Some(draft) = draft {
             self.saved.form = Some(Form::new(draft));
         }
+    }
+
+    fn move_in_flight(&self) -> bool {
+        self.task_move.as_ref().is_some_and(PendingMove::in_flight)
+    }
+
+    fn send_task_move(&mut self, ctx: &UiContext) {
+        let Some(step) = self.map.take_drop() else {
+            return;
+        };
+        if self.move_in_flight() {
+            return;
+        }
+        let Some((id, _)) = self.map.task_at(step.from) else {
+            return;
+        };
+        let id = id.to_owned();
+        let last = self.task_move.take();
+        self.task_move = Some(PendingMove::send(last, id, step, &self.saved.app_data, ctx));
+    }
+
+    fn finish_task_move(&mut self, ctx: &UiContext) {
+        if !self.task_move.as_mut().is_some_and(PendingMove::poll) {
+            return;
+        }
+        let Some(PendingMove {
+            id,
+            step: TaskMove { from, to },
+            ..
+        }) = self.task_move.take()
+        else {
+            return;
+        };
+        // The status feed can remove the task while the request is out.
+        let shown = self.map.task_at(from).is_some_and(|(task, _)| task == id);
+        if shown && self.map.world.move_task(from, to) && self.map.selected == Some(from) {
+            self.map.select(ctx, Some(to));
+        }
+        self.map.cancel_move();
     }
 
     fn keyboard_owner(&self, ctx: &UiContext) -> KeyboardOwner {
@@ -295,6 +347,22 @@ impl App {
                 if cancel {
                     self.saved.form = None;
                 }
+                if self.map.is_moving() {
+                    ui.label(MOVE_HELP);
+                    if self.map.blocked_target().is_some() {
+                        ui.colored_label(Color32::LIGHT_RED, MOVE_BLOCKED);
+                    }
+                }
+                if let (Some(id), Some(pending)) = (&task.id, &self.task_move)
+                    && pending.id == *id
+                {
+                    if pending.in_flight() {
+                        ui.spinner();
+                    }
+                    if let Some(error) = pending.error() {
+                        ui.colored_label(Color32::LIGHT_RED, error);
+                    }
+                }
                 if let Some(id) = &task.id {
                     ui.add_enabled_ui(!editing && rename.is_none(), |ui| {
                         self.task_menu.show(
@@ -327,6 +395,7 @@ impl App {
             self.saved.form = None;
         }
         let confirmed = self.saved.feed.sync(&mut self.map.world);
+        self.finish_task_move(ctx);
         // The feed can remove the deleted task before its reply arrives.
         if let Some(deleted) = self.task_menu.sync()
             && self
@@ -345,9 +414,17 @@ impl App {
         {
             self.saved.form = None;
         }
+        if self.keyboard_owner(ctx) != KeyboardOwner::Map || self.map.selected_task_id().is_none() {
+            self.map.cancel_move();
+        }
         self.apply_menu_keys(ctx);
         let form_open = self.saved.form.is_some();
         let saving = self.saved.form.as_ref().is_some_and(Form::is_saving);
+        if self.map.is_moving()
+            && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.map.cancel_move();
+        }
         if self.terminals.escape(ctx)
             && !saving
             && !self
@@ -363,6 +440,7 @@ impl App {
         }
         if self.keyboard_owner(ctx) == KeyboardOwner::Map {
             self.map.handle_keys(ctx);
+            self.send_task_move(ctx);
         }
 
         let animation_time = confirmed.then(|| ctx.input(|input| input.time));

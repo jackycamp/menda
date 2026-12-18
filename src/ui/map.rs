@@ -5,6 +5,7 @@ mod cursor;
 pub(super) mod forms;
 mod keys;
 mod marks;
+pub(super) mod moves;
 mod scene;
 
 use std::fmt;
@@ -15,7 +16,7 @@ use eframe::egui::{self, Color32, Context, Frame, Rect, RichText, Ui, Vec2, vec2
 use crate::core::geom::MapView;
 pub use crate::core::geom::{HexCell, neighbors};
 #[cfg(test)]
-pub(super) use canvas::CURSOR;
+pub(super) use canvas::{BLOCKED, CURSOR};
 use canvas::{Camera, status_color};
 use cursor::Cursor;
 use keys::MapAction;
@@ -39,6 +40,14 @@ pub struct Map {
     cursor: Cursor,
     reveal_after_open: Option<PendingReveal>,
     camera: Camera,
+    moving: Option<TaskMove>,
+    dropped: Option<TaskMove>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TaskMove {
+    pub(super) from: HexCell,
+    pub(super) to: HexCell,
 }
 
 struct PendingReveal {
@@ -53,6 +62,7 @@ impl fmt::Debug for Map {
             .field("tasks", &self.world.tasks.len())
             .field("selected", &self.selected)
             .field("cursor", &self.cursor)
+            .field("moving", &self.moving)
             .finish_non_exhaustive()
     }
 }
@@ -81,6 +91,8 @@ impl Map {
                 shown: false,
             },
             reveal_after_open: None,
+            moving: None,
+            dropped: None,
         }
     }
 
@@ -93,8 +105,15 @@ impl Map {
             .frame(Frame::NONE)
             .show(ctx, |ui| {
                 let cursor = self.cursor.shown_cell();
-                self.camera
-                    .show(ui, &self.world, self.selected, cursor, animation_time)
+                let blocked = self.blocked_target();
+                self.camera.show(
+                    ui,
+                    &self.world,
+                    self.selected,
+                    blocked,
+                    cursor,
+                    animation_time,
+                )
             })
             .inner
     }
@@ -136,6 +155,11 @@ impl Map {
         if let Some(cell) = cell {
             self.cursor.cell = cell;
         }
+        match &mut self.moving {
+            Some(step) if Some(step.from) == cell => step.to = step.from,
+            Some(_) => self.moving = None,
+            None => {}
+        }
         if self.selected != cell {
             self.selected = cell;
             ctx.request_repaint();
@@ -158,7 +182,72 @@ impl Map {
         }
     }
 
+    pub(super) fn start_move(&mut self, cell: HexCell) {
+        if self.selected != Some(cell) || !self.world.has_task(cell) {
+            return;
+        }
+        self.moving = Some(TaskMove {
+            from: cell,
+            to: cell,
+        });
+        self.dropped = None;
+        self.cursor = Cursor { cell, shown: true };
+    }
+
+    pub(super) fn cancel_move(&mut self) {
+        if let Some(step) = self.moving.take() {
+            self.cursor.cell = step.from;
+        }
+    }
+
+    pub(super) fn is_moving(&self) -> bool {
+        self.moving.is_some()
+    }
+
+    pub(super) fn take_drop(&mut self) -> Option<TaskMove> {
+        self.dropped.take()
+    }
+
+    pub(super) fn blocked_target(&self) -> Option<HexCell> {
+        self.moving
+            .filter(|step| step.to != step.from && !self.world.can_move_task(step.from, step.to))
+            .map(|step| step.to)
+    }
+
+    fn apply_move(&mut self, action: MapAction, panel: Option<Rect>) {
+        let Some(step) = &mut self.moving else {
+            return;
+        };
+        match action {
+            MapAction::Move(direction) => {
+                step.to = cursor::step(step.to, direction);
+                let target = step.to;
+                self.cursor = Cursor {
+                    cell: target,
+                    shown: true,
+                };
+                self.reveal(target, panel);
+            }
+            MapAction::Open if step.to == step.from => self.moving = None,
+            MapAction::Open => {
+                let step = *step;
+                if self.world.can_move_task(step.from, step.to) {
+                    self.dropped = Some(step);
+                }
+            }
+            MapAction::Zoom(zoom) => {
+                let focus = Some(step.to).filter(|&cell| self.camera.shows(cell));
+                self.camera.zoom_step(zoom, focus);
+            }
+            MapAction::Step(_) => {}
+        }
+    }
+
     fn apply(&mut self, ctx: &Context, action: MapAction, panel: Option<Rect>) {
+        if self.moving.is_some() {
+            self.apply_move(action, panel);
+            return;
+        }
         let on_screen = self.camera.shows(self.cursor.cell);
         let wake = self.selected.is_none() && !(self.cursor.shown && on_screen);
         match action {
@@ -234,7 +323,11 @@ impl Map {
     }
 
     pub(super) fn selected_task(&self) -> Option<(&str, &str)> {
-        let Selection::Task(_, task) = self.selection(self.selected?) else {
+        self.task_at(self.selected?)
+    }
+
+    pub(super) fn task_at(&self, cell: HexCell) -> Option<(&str, &str)> {
+        let Selection::Task(_, task) = self.selection(cell) else {
             return None;
         };
         Some((task.id.as_deref()?, &task.title))
