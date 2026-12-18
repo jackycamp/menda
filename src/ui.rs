@@ -224,6 +224,18 @@ impl App {
                 }
                 None
             }
+            Some(MenuKeyAction::SetStatus(status)) => {
+                if let Some((id, _)) = self.map.selected_task() {
+                    self.task_menu.choose_status(
+                        ctx,
+                        id,
+                        self.saved.feed.run_state(id),
+                        status,
+                        &self.saved.app_data,
+                    );
+                }
+                None
+            }
             Some(MenuKeyAction::RenameTask) => self
                 .map
                 .selected_task()

@@ -248,6 +248,21 @@ impl Menu {
         }
     }
 
+    pub(super) fn choose_status(
+        &mut self,
+        ctx: &Context,
+        id: &str,
+        state: Option<State>,
+        status: Option<ManualStatus>,
+        app_data: &AppData,
+    ) {
+        let connected = state.is_some();
+        self.refresh_state(id, state);
+        if let Some(operation) = self.status_operation(id, connected, status) {
+            self.run(ctx, id, operation, app_data);
+        }
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,

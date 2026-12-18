@@ -977,3 +977,40 @@ fn the_status_list_waits_for_saved_task_data() {
         "the status list does not open"
     );
 }
+
+#[test]
+fn s_then_a_letter_sets_the_status_of_the_selected_task() {
+    let directory = tempfile::tempdir().expect("private task status test directory");
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    let (app_data, daemon, mut app, id) = one_saved_task(&directory, &ctx);
+    let events = || -> i64 {
+        rusqlite::Connection::open(app_data.root.join("menda.db"))
+            .expect("read store")
+            .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
+            .expect("count events")
+    };
+
+    frame(&ctx, &mut app, typed("sb"));
+    wait_for(&ctx, &mut app, "the Blocked status on the map", |app| {
+        shown_status(app, &id) == Some(Status::Blocked)
+    });
+    assert_eq!(saved_status(&app_data, &id).as_deref(), Some("blocked"));
+    assert_eq!(app.map.selected, Some(TASK_CELL), "the task stays selected");
+
+    let saved = events();
+    frame(&ctx, &mut app, typed("sb"));
+    std::thread::sleep(Duration::from_millis(300));
+    settle(&ctx, &mut app);
+    assert_eq!(events(), saved, "the same status sends nothing");
+
+    frame(&ctx, &mut app, typed("sa"));
+    wait_for(&ctx, &mut app, "the automatic status on the map", |app| {
+        shown_status(app, &id) == Some(Status::Idle)
+    });
+    assert_eq!(saved_status(&app_data, &id), None);
+    assert!(app.saved.form.is_none(), "s a does not open the task form");
+
+    drop(app);
+    daemon.stop().expect("stop isolated local service");
+}
