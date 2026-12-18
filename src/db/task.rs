@@ -261,16 +261,16 @@ pub(crate) fn todos(connection: &Connection) -> Result<Vec<Task>, Error> {
     })?)
 }
 
-fn next_revision(
+fn revised_change(
     transaction: &Transaction<'_>,
     id: &str,
     revision: i64,
-    stale: &'static str,
+    stale: Error,
     event_type: &'static str,
 ) -> Result<TaskChange, Error> {
     let mut task = todo(transaction, id)?;
     if task.revision != revision {
-        return Err(Error::StaleRevision(stale));
+        return Err(stale);
     }
     let project = transaction.query_row(
         "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
@@ -298,11 +298,11 @@ pub(crate) fn rename(
     if title.is_empty() {
         return Err(Error::Validation("A task title is required.".into()));
     }
-    let mut change = next_revision(
+    let mut change = revised_change(
         transaction,
         id,
         revision,
-        "The task changed. Reopen Rename task and try again.",
+        Error::StaleRevision("The task changed. Reopen Rename task and try again."),
         "WorkstreamUpdated",
     )?;
     let task = &mut change.task;
@@ -320,11 +320,11 @@ pub(crate) fn set_manual_status(
     revision: i64,
     status: Option<ManualStatus>,
 ) -> Result<TaskChange, Error> {
-    let mut change = next_revision(
+    let mut change = revised_change(
         transaction,
         id,
         revision,
-        "The task changed. Choose its status again.",
+        Error::StaleRevision("The task changed. Choose its status again."),
         "TaskStatusSet",
     )?;
     let task = &mut change.task;
