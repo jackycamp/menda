@@ -347,7 +347,7 @@ impl Menu {
                     );
                 }
                 instructions(ui, id, objective, opened);
-                choice.and_then(|status| self.status_operation(id, connected, status))
+                self.status_operation(id, connected, choice)
             }
             Tab::Monitoring => {
                 if !self.plan.show(ui, id) {
@@ -406,7 +406,7 @@ fn status_choice(
     ui: &mut Ui,
     id: &str,
     current: Option<ManualStatus>,
-) -> (Option<Option<ManualStatus>>, bool) {
+) -> (Option<ManualStatus>, bool) {
     let mut chosen = current;
     let list = ui.horizontal(|ui| {
         ui.label("Status");
@@ -419,7 +419,7 @@ fn status_choice(
             })
             .inner
     });
-    ((chosen != current).then_some(chosen), list.inner.is_some())
+    (chosen, list.inner.is_some())
 }
 
 fn instructions(ui: &mut Ui, id: &str, objective: &str, opened: Opened) {
