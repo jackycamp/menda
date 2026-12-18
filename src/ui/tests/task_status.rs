@@ -1,10 +1,11 @@
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Color32, Context as UiContext, FullOutput, Modifiers};
+use eframe::egui::{Color32, Context as UiContext, FullOutput, Key, Modifiers};
 
 use super::support::{
-    TASK_CELL, card_fixture, card_text, click, escape, find_text, find_text_in, frame,
-    one_saved_task, open_task_menu, settle, task_menu_rect, text_shapes, typed, wait_for,
+    TASK_CELL, card_fixture, card_text, click, click_at, escape, find_text, find_text_in, frame,
+    one_saved_task, open_task_menu, press, settle, task_menu_rect, text_position, text_shapes,
+    typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -277,6 +278,39 @@ fn escape_closes_an_open_status_list_before_the_menu() {
     app.map.select(&ctx, Some(TASK_CELL));
     settle(&ctx, &mut app);
     assert!(!list_shown(&mut app), "another card closes the list");
+
+    drop(app);
+    daemon.stop().expect("stop isolated local service");
+}
+
+#[test]
+fn the_status_list_closes_for_the_rename_form_and_another_tab() {
+    let directory = tempfile::tempdir().expect("private task status test directory");
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    let (app_data, daemon, mut app, id) = one_saved_task(&directory, &ctx);
+    let list_shown = |app: &mut App| card_text(&ctx, app, "Blocked");
+
+    click(&ctx, &mut app, "Automatic");
+    let blocked = text_position(&frame(&ctx, &mut app, Vec::new()), "Blocked");
+    frame(&ctx, &mut app, typed("rn"));
+    assert!(app.saved.form.is_some(), "the rename form is open");
+    assert!(!list_shown(&mut app), "the rename form closes the list");
+    click_at(&ctx, &mut app, blocked);
+    assert!(!list_shown(&mut app), "the list stays closed");
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert!(app.saved.form.is_none(), "Escape closes the rename form");
+    assert_eq!(saved_status(&app_data, &id), None, "nothing is saved");
+
+    click(&ctx, &mut app, "Automatic");
+    assert!(list_shown(&mut app), "the list opens");
+    press(&ctx, &mut app, Key::Tab, Modifiers::CTRL);
+    press(&ctx, &mut app, Key::Tab, Modifiers::CTRL | Modifiers::SHIFT);
+    assert!(
+        card_text(&ctx, &mut app, "Automatic"),
+        "Overview shows again"
+    );
+    assert!(!list_shown(&mut app), "another tab closes the list");
 
     drop(app);
     daemon.stop().expect("stop isolated local service");

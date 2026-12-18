@@ -129,6 +129,7 @@ pub(super) struct Menu {
     confirm_delete: Option<String>,
     // Keyed by task ID, so another task starts on Overview.
     tab: Option<(String, Tab)>,
+    status_list: Option<egui::Id>,
     status_list_open: bool,
 }
 
@@ -285,10 +286,6 @@ impl Menu {
         let connection = connection_status(state.as_ref());
         let connected = connection == TaskConnectionStatus::Connected;
         self.refresh_state(id, state);
-        if opened == Opened::Now {
-            // egui keeps a popup open while its widget is hidden, so a list from an earlier card would reopen.
-            ui.memory_mut(|memory| memory.close_popup());
-        }
         let chosen = self.tab_bar(ui, id);
         ui.separator();
 
@@ -299,6 +296,9 @@ impl Menu {
             .map(|(_, state)| state);
         let pending = self.command.is_some();
         let ready = connected && !pending;
+        if opened == Opened::Now || chosen != Tab::Overview || !(ready && ui.is_enabled()) {
+            self.close_status_list(ui.ctx());
+        }
         if !connected {
             ui.label("Waiting for saved task data.");
         }
@@ -333,10 +333,11 @@ impl Menu {
         let operation = match chosen {
             Tab::Overview => {
                 let current = state.and_then(|state| state.manual_status);
-                let (choice, list_open) = ui
-                    .add_enabled_ui(ready, |ui| status_choice(ui, id, current))
+                let list = ui
+                    .add_enabled_ui(ready, |ui| status_list(ui, id, current))
                     .inner;
-                self.status_list_open = list_open;
+                self.status_list = Some(list.button);
+                self.status_list_open = egui::ComboBox::is_open(ui.ctx(), list.button);
                 if let Some(state) = self.state_for_agent_controls(id) {
                     terminals.show_agent_controls(
                         ui,
@@ -347,7 +348,7 @@ impl Menu {
                     );
                 }
                 instructions(ui, id, objective, opened);
-                self.status_operation(id, connected, choice)
+                self.status_operation(id, connected, list.chosen)
             }
             Tab::Monitoring => {
                 if !self.plan.show(ui, id) {
@@ -367,6 +368,16 @@ impl Menu {
         self.plan.show_expanded(ui.ctx(), id);
         if let Some(operation) = operation {
             self.run(ui.ctx(), id, operation, app_data);
+        }
+    }
+
+    // egui keeps a popup open while its widget is hidden or disabled, and still takes clicks on it.
+    fn close_status_list(&self, ctx: &Context) {
+        if self
+            .status_list
+            .is_some_and(|list| egui::ComboBox::is_open(ctx, list))
+        {
+            ctx.memory_mut(|memory| memory.close_popup());
         }
     }
 
@@ -402,24 +413,28 @@ fn status_label(status: Option<ManualStatus>) -> &'static str {
     status.map_or("Automatic", |status| manual_kind(status).label())
 }
 
-fn status_choice(
-    ui: &mut Ui,
-    id: &str,
-    current: Option<ManualStatus>,
-) -> (Option<ManualStatus>, bool) {
+struct StatusList {
+    chosen: Option<ManualStatus>,
+    button: egui::Id,
+}
+
+fn status_list(ui: &mut Ui, id: &str, current: Option<ManualStatus>) -> StatusList {
     let mut chosen = current;
-    let list = ui.horizontal(|ui| {
-        ui.label("Status");
-        egui::ComboBox::from_id_salt(("task-status", id))
-            .selected_text(status_label(current))
-            .show_ui(ui, |ui| {
-                for choice in STATUS_CHOICES {
-                    ui.selectable_value(&mut chosen, choice, status_label(choice));
-                }
-            })
-            .inner
-    });
-    (chosen, list.inner.is_some())
+    let button = ui
+        .horizontal(|ui| {
+            ui.label("Status");
+            egui::ComboBox::from_id_salt(("task-status", id))
+                .selected_text(status_label(current))
+                .show_ui(ui, |ui| {
+                    for choice in STATUS_CHOICES {
+                        ui.selectable_value(&mut chosen, choice, status_label(choice));
+                    }
+                })
+                .response
+                .id
+        })
+        .inner;
+    StatusList { chosen, button }
 }
 
 fn instructions(ui: &mut Ui, id: &str, objective: &str, opened: Opened) {
