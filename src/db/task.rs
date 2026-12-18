@@ -10,7 +10,7 @@ use crate::core::geom::Placement;
 use crate::core::task::output::{Output, SavedOutput};
 use crate::core::task::plan::{Graph, Plan, SavedPlan};
 use crate::core::task::report::{Report, SavedStatus, Status, StepReport, WorkflowReport};
-use crate::core::task::{Task, TaskDraft, TaskStatus, instructions, title};
+use crate::core::task::{ManualStatus, Task, TaskDraft, TaskStatus, instructions, title};
 
 use super::Error;
 use super::events::TaskChange;
@@ -294,6 +294,44 @@ pub(crate) fn rename(
         event_type: "WorkstreamUpdated",
         project,
         task: todo,
+        timestamp: now,
+    })
+}
+
+pub(crate) fn set_manual_status(
+    transaction: &Transaction<'_>,
+    id: &str,
+    revision: i64,
+    status: Option<ManualStatus>,
+) -> Result<TaskChange, Error> {
+    let mut task = todo(transaction, id)?;
+    if task.revision != revision {
+        return Err(Error::StaleRevision(
+            "The task changed. Choose its status again.",
+        ));
+    }
+    let project = transaction.query_row(
+        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
+        [&task.project_id],
+        read_project,
+    )?;
+    let now = timestamp()?;
+    task.manual_status = status;
+    task.revision += 1;
+    task.updated_at = now;
+    transaction.execute(
+        "UPDATE tasks SET manual_status=?1,revision=?2,updated_at=?3 WHERE id=?4",
+        params![
+            serde_json::to_value(status)?.as_str(),
+            task.revision,
+            now,
+            task.id
+        ],
+    )?;
+    Ok(TaskChange {
+        event_type: "TaskStatusSet",
+        project,
+        task,
         timestamp: now,
     })
 }

@@ -7,7 +7,7 @@ use super::store::{
     insert_execution, request,
 };
 use crate::core::exec::Phase;
-use crate::core::task::TaskStatus;
+use crate::core::task::{ManualStatus, TaskStatus};
 use crate::db::task::todo;
 use crate::ipc::{Operation, ResponseBody};
 
@@ -435,4 +435,72 @@ fn stale_or_unproven_tasks_cannot_be_deleted_and_write_failure_is_atomic() {
             .expect("retained task"),
         None
     );
+}
+
+#[test]
+fn a_manual_status_does_not_change_which_tasks_can_be_deleted() {
+    let (_root, mut store, task) = deletable_task();
+    let set_status = |store: &mut Store, request_id: &str, status| {
+        let task = todo(&store.connection, &task.id).expect("task");
+        store
+            .handle(&request(
+                request_id,
+                Operation::SetTaskStatus {
+                    id: task.id,
+                    expected_revision: task.revision,
+                    status: Some(status),
+                },
+            ))
+            .expect(request_id);
+    };
+    let ResponseBody::InteractiveLaunch { execution_id, .. } = store
+        .handle(&request(
+            "open",
+            Operation::StartInteractive {
+                parent_execution_id: None,
+                owner_pid: std::process::id(),
+                id: task.id.clone(),
+                provider: crate::core::agent::Provider::Claude,
+            },
+        ))
+        .expect("open a session")
+    else {
+        panic!("expected an interactive launch");
+    };
+    set_status(&mut store, "completed", ManualStatus::Completed);
+    let active = todo(&store.connection, &task.id).expect("task with a session");
+    assert_eq!(
+        store
+            .handle(&delete(&active))
+            .expect_err("an open session")
+            .code,
+        "delete_active"
+    );
+
+    for (request_id, operation) in [
+        (
+            "started",
+            Operation::InteractiveStarted {
+                execution_id: execution_id.clone(),
+                pid: std::process::id(),
+            },
+        ),
+        (
+            "exited",
+            Operation::InteractiveExited {
+                execution_id,
+                exit_code: Some(0),
+            },
+        ),
+    ] {
+        store
+            .handle(&request(request_id, operation))
+            .expect(request_id);
+    }
+    set_status(&mut store, "running", ManualStatus::Running);
+    let stopped = todo(&store.connection, &task.id).expect("stopped task");
+    assert!(matches!(
+        store.handle(&delete(&stopped)),
+        Ok(ResponseBody::Deleted { .. })
+    ));
 }

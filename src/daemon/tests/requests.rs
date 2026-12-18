@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::params;
 
-use super::store::{Store, counts, draft, request};
+use super::store::{Store, counts, created_task, draft, request};
+use crate::core::task::{ManualStatus, TaskStatus};
 use crate::ipc::{Cursor, EVENT_BATCH, Operation, ResponseBody, TaskDraft};
 
 #[test]
@@ -214,6 +215,121 @@ fn a_session_task_request_without_instructions_keeps_its_receipt_json() {
         serde_json::to_string(&operation).expect("request JSON"),
         r#"{"kind":"create_task_from_session","execution_id":"run","title":"Fix bug"}"#
     );
+}
+
+#[test]
+fn a_task_status_request_keeps_its_wire_json() {
+    for (status, json) in [
+        (
+            Some(ManualStatus::Completed),
+            r#"{"kind":"set_task_status","id":"task","expected_revision":3,"status":"completed"}"#,
+        ),
+        (
+            None,
+            r#"{"kind":"set_task_status","id":"task","expected_revision":3,"status":null}"#,
+        ),
+    ] {
+        let operation = Operation::SetTaskStatus {
+            id: "task".into(),
+            expected_revision: 3,
+            status,
+        };
+        assert_eq!(
+            serde_json::to_string(&operation).expect("request JSON"),
+            json
+        );
+        assert_eq!(
+            serde_json::from_str::<Operation>(json).expect("parse request JSON"),
+            operation
+        );
+    }
+}
+
+#[test]
+fn a_manual_status_is_saved_replayed_refused_when_stale_and_cleared() {
+    let directory = tempfile::tempdir().expect("temporary data");
+    let path = directory.path().join("db");
+    let mut store = Store::open(&path).expect("open database");
+    let task = created_task(&mut store, "create", draft(directory.path()));
+    let set = |id: &str, revision, status| {
+        request(
+            id,
+            Operation::SetTaskStatus {
+                id: task.id.clone(),
+                expected_revision: revision,
+                status,
+            },
+        )
+    };
+    let completed = set("complete", task.revision, Some(ManualStatus::Completed));
+    let reply = store.handle(&completed).expect("set the status");
+    let ResponseBody::Mutation { change, .. } = &reply else {
+        panic!("expected a mutation");
+    };
+    assert_eq!(change.todo.manual_status, Some(ManualStatus::Completed));
+    assert_eq!(change.todo.revision, task.revision + 1);
+    assert_eq!(change.todo.status, TaskStatus::Todo);
+    assert_eq!(counts(&store), (1, 1, 2, 2));
+    assert_eq!(store.handle(&completed).expect("replay"), reply);
+    assert_eq!(counts(&store), (1, 1, 2, 2), "a replay saves no event");
+
+    drop(store);
+    let mut store = Store::open(&path).expect("reopen database");
+    let ResponseBody::Snapshot { todos, .. } = store
+        .handle(&request("snapshot", Operation::Snapshot))
+        .expect("snapshot")
+    else {
+        panic!("expected a snapshot");
+    };
+    assert_eq!(todos[0].manual_status, Some(ManualStatus::Completed));
+    let read = |store: &mut Store| {
+        let ResponseBody::Task { todo } = store
+            .handle(&request(
+                "get",
+                Operation::GetTodo {
+                    id: task.id.clone(),
+                },
+            ))
+            .expect("read the task")
+        else {
+            panic!("expected a task");
+        };
+        *todo
+    };
+    let saved = read(&mut store);
+    assert_eq!(saved.manual_status, Some(ManualStatus::Completed));
+
+    let stale = store
+        .handle(&set("stale", task.revision, Some(ManualStatus::Blocked)))
+        .expect_err("stale revision");
+    assert_eq!(
+        (stale.code.as_str(), stale.message.as_str()),
+        (
+            "stale_revision",
+            "The task changed. Choose its status again."
+        )
+    );
+    assert_eq!(read(&mut store), saved, "a stale request changes nothing");
+    assert_eq!(counts(&store), (1, 1, 2, 2));
+
+    let ResponseBody::Mutation { change, .. } = store
+        .handle(&set("automatic", saved.revision, None))
+        .expect("clear the status")
+    else {
+        panic!("expected a mutation");
+    };
+    assert_eq!(change.todo.manual_status, None);
+    assert_eq!(change.todo.revision, saved.revision + 1);
+    assert_eq!(read(&mut store), change.todo);
+    let column: Option<String> = store
+        .connection
+        .query_row(
+            "SELECT manual_status FROM tasks WHERE id=?1",
+            [&task.id],
+            |row| row.get(0),
+        )
+        .expect("saved column");
+    assert_eq!(column, None);
 }
 
 #[test]
@@ -790,6 +906,16 @@ fn every_event_kind_keeps_its_saved_payload_json() {
         store = Store::open(&path).expect("restart fences the legacy run");
         log.collect(&store);
     }
+    let third = crate::db::task::todo(&store.connection, &third.id).expect("third task");
+    log.call(
+        &mut store,
+        "set-status",
+        Operation::SetTaskStatus {
+            id: third.id.clone(),
+            expected_revision: third.revision,
+            status: Some(ManualStatus::Completed),
+        },
+    );
 
     let root = directory.path();
     let names = [
@@ -848,6 +974,7 @@ fn every_event_kind_keeps_its_saved_payload_json() {
         r#"WorkstreamCreated <task-3> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":1,"created_at":<time>,"updated_at":<time>}}"#,
         r#"RunInterrupted <task-3> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"legacy-lead","kind":"autonomous","provider":"codex","attention":"failed","active":false}],"id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":2,"created_at":<time>,"updated_at":<time>}}"#,
         r#"ExecutionInterrupted <task-3> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"legacy-lead","kind":"autonomous","provider":"codex","attention":"failed","active":false}],"id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"blocked","revision":3,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"TaskStatusSet <task-3> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"legacy-lead","kind":"autonomous","provider":"codex","attention":"failed","active":false}],"manual_status":"completed","id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"blocked","revision":4,"created_at":<time>,"updated_at":<time>}}"#,
     ];
     assert_eq!(recorded.len(), expected.len(), "{recorded:#?}");
     for (index, (got, want)) in recorded.iter().zip(expected).enumerate() {
