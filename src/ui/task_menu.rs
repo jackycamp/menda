@@ -619,3 +619,55 @@ pub(super) fn show_panel(ctx: &Context, card: HexCell, contents: impl FnOnce(&mu
 pub(super) fn task_menu_id() -> egui::Id {
     egui::Id::new("task-menu")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_status_operation_needs_task_data_no_pending_command_and_another_status() {
+        let task: Task = serde_json::from_value(serde_json::json!({
+            "id": "task", "project_id": "project", "title": "Task", "objective": "",
+            "acceptance": "", "status": "todo", "revision": 4, "created_at": 0,
+            "updated_at": 0, "manual_status": "blocked"
+        }))
+        .expect("saved task");
+        let mut menu = Menu {
+            state: Some((task.id.clone(), State::saved(&task))),
+            ..Menu::default()
+        };
+        assert_eq!(
+            menu.status_operation("task", true, None),
+            Some(Operation::SetTaskStatus {
+                id: "task".into(),
+                expected_revision: task.revision,
+                status: None,
+            })
+        );
+        assert_eq!(
+            menu.status_operation("task", false, None),
+            None,
+            "no task data from the feed"
+        );
+        assert_eq!(
+            menu.status_operation("task", true, Some(ManualStatus::Blocked)),
+            None,
+            "the same status"
+        );
+        assert_eq!(
+            menu.status_operation("other", true, None),
+            None,
+            "data for another task"
+        );
+        menu.command = Some(Command {
+            task_id: "other".into(),
+            removes_task: false,
+            reply: mpsc::channel().1,
+        });
+        assert_eq!(
+            menu.status_operation("task", true, None),
+            None,
+            "a pending command"
+        );
+    }
+}
