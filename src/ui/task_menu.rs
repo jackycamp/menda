@@ -15,11 +15,13 @@ use egui_phosphor::regular;
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
 use crate::core::geom::HexCell;
+use crate::core::task::ManualStatus;
 use crate::ipc::{Operation, ResponseBody, Task, client};
 
 use self::keys::TabStep;
 use super::hex_button;
 use super::panel::{self, PanelWindow};
+use super::task_feed::manual_kind;
 use super::terminal::{Sessions, TaskConnectionStatus};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +31,7 @@ pub(super) struct State {
     latest_workflow_id: Option<i64>,
     pub(super) sessions: Vec<crate::core::exec::SessionStatus>,
     latest_output_id: Option<i64>,
+    manual_status: Option<ManualStatus>,
 }
 
 impl State {
@@ -39,6 +42,7 @@ impl State {
             latest_workflow_id: task.latest_workflow_id,
             sessions: task.sessions.clone(),
             latest_output_id: task.latest_output_id,
+            manual_status: task.manual_status,
         }
     }
 }
@@ -51,8 +55,20 @@ pub(super) struct TaskCard<'a> {
 
 struct Command {
     task_id: String,
+    removes_task: bool,
     reply: mpsc::Receiver<Result<()>>,
 }
+
+const STATUS_CHOICES: [Option<ManualStatus>; 8] = [
+    None,
+    Some(ManualStatus::Idle),
+    Some(ManualStatus::Running),
+    Some(ManualStatus::Waiting),
+    Some(ManualStatus::Blocked),
+    Some(ManualStatus::Failed),
+    Some(ManualStatus::Completed),
+    Some(ManualStatus::Stopped),
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tab {
@@ -122,13 +138,16 @@ impl Menu {
             Ok(reply) => reply,
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(anyhow::anyhow!("Task deletion worker stopped."))
+                Err(anyhow::anyhow!("Task menu command worker stopped."))
             }
         };
         let command = self.command.take()?;
         match reply {
             Ok(()) => {
                 self.errors.remove(&command.task_id);
+                if !command.removes_task {
+                    return None;
+                }
                 if self
                     .state
                     .as_ref()
@@ -289,6 +308,10 @@ impl Menu {
         };
         let operation = match chosen {
             Tab::Overview => {
+                let current = state.and_then(|state| state.manual_status);
+                let choice = ui
+                    .add_enabled_ui(ready, |ui| status_choice(ui, id, current))
+                    .inner;
                 if let Some(state) = self.state_for_agent_controls(id) {
                     terminals.show_agent_controls(
                         ui,
@@ -299,7 +322,7 @@ impl Menu {
                     );
                 }
                 instructions(ui, id, objective, opened);
-                None
+                choice.and_then(|status| self.status_operation(id, connected, status))
             }
             Tab::Monitoring => {
                 if !self.plan.show(ui, id) {
@@ -318,15 +341,59 @@ impl Menu {
         };
         self.plan.show_expanded(ui.ctx(), id);
         if let Some(operation) = operation {
-            self.errors.remove(id);
-            match start_command(ui.ctx().clone(), id.to_owned(), app_data.clone(), operation) {
-                Ok(command) => self.command = Some(command),
-                Err(error) => {
-                    self.errors.insert(id.to_owned(), error.to_string());
-                }
+            self.run(ui.ctx(), id, operation, app_data);
+        }
+    }
+
+    fn status_operation(
+        &self,
+        id: &str,
+        connected: bool,
+        status: Option<ManualStatus>,
+    ) -> Option<Operation> {
+        if !connected || self.command.is_some() {
+            return None;
+        }
+        let (_, state) = self.state.as_ref().filter(|(selected, _)| selected == id)?;
+        (state.manual_status != status).then(|| Operation::SetTaskStatus {
+            id: id.to_owned(),
+            expected_revision: state.revision,
+            status,
+        })
+    }
+
+    fn run(&mut self, ctx: &Context, id: &str, operation: Operation, app_data: &AppData) {
+        self.errors.remove(id);
+        match start_command(ctx.clone(), id.to_owned(), app_data.clone(), operation) {
+            Ok(command) => self.command = Some(command),
+            Err(error) => {
+                self.errors.insert(id.to_owned(), error.to_string());
             }
         }
     }
+}
+
+fn status_label(status: Option<ManualStatus>) -> &'static str {
+    status.map_or("Automatic", |status| manual_kind(status).label())
+}
+
+fn status_choice(
+    ui: &mut Ui,
+    id: &str,
+    current: Option<ManualStatus>,
+) -> Option<Option<ManualStatus>> {
+    let mut chosen = current;
+    ui.horizontal(|ui| {
+        ui.label("Status");
+        egui::ComboBox::from_id_salt(("task-status", id))
+            .selected_text(status_label(current))
+            .show_ui(ui, |ui| {
+                for choice in STATUS_CHOICES {
+                    ui.selectable_value(&mut chosen, choice, status_label(choice));
+                }
+            });
+    });
+    (chosen != current).then_some(chosen)
 }
 
 fn instructions(ui: &mut Ui, id: &str, objective: &str, opened: Opened) {
@@ -433,22 +500,31 @@ fn start_command(
     app_data: AppData,
     operation: Operation,
 ) -> Result<Command> {
+    let removes_task = matches!(
+        operation,
+        Operation::DeleteTodo { .. } | Operation::PurgeTodo { .. }
+    );
     let (send, reply) = mpsc::channel();
     std::thread::Builder::new()
-        .name("menda-task-delete".into())
+        .name("menda-task-command".into())
         .spawn(move || {
             let result = super::runtime().and_then(|runtime| {
                 runtime.block_on(async {
-                    match client::request(&app_data, operation).await? {
-                        ResponseBody::Deleted { .. } => Ok(()),
-                        _ => bail!("Expected a task deletion reply."),
+                    match (removes_task, client::request(&app_data, operation).await?) {
+                        (true, ResponseBody::Deleted { .. })
+                        | (false, ResponseBody::Mutation { .. }) => Ok(()),
+                        _ => bail!("Unexpected reply to a task menu command."),
                     }
                 })
             });
             let _ = send.send(result);
             ctx.request_repaint();
         })?;
-    Ok(Command { task_id, reply })
+    Ok(Command {
+        task_id,
+        removes_task,
+        reply,
+    })
 }
 
 const TASK_MENU_SIZE: egui::Vec2 = egui::vec2(420.0, 312.0);
