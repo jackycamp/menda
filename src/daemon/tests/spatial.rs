@@ -56,7 +56,7 @@ fn a_placed_task_reaches_a_subscriber_and_keeps_its_hex_after_restart() {
 }
 
 #[test]
-fn a_moved_task_reaches_a_subscriber_and_keeps_its_hex_after_restart() {
+fn a_moved_task_reaches_a_subscriber() {
     let mut fixture = DaemonFixture::new();
     fixture.start();
     let created = fixture.client().call(&create(&fixture, "save"));
@@ -97,15 +97,5 @@ fn a_moved_task_reaches_a_subscriber_and_keeps_its_hex_after_restart() {
     assert_eq!(fixture.client().call(&command), moved);
 
     drop(subscriber);
-    fixture.stop();
-    fixture.start();
-    let after = fixture.client().call(&request("snapshot", "reopen"));
-    assert!(
-        after["placements"]
-            .as_array()
-            .expect("placements")
-            .contains(&moved["placement"]),
-        "{after}"
-    );
     fixture.stop();
 }

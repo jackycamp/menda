@@ -903,12 +903,18 @@ fn keys_move_a_task_and_its_link_follows_it() {
         );
     }
     frame(&ctx, &mut app, typed("rn"));
-    assert!(
-        matches!(
-            app.saved.form.as_ref().map(|form| &form.draft),
-            Some(Draft::RenameTask { title, .. }) if title == "Moved"
-        ),
-        "rn renames the moved task with its saved revision"
+    let Some(Draft::RenameTask {
+        id,
+        expected_revision,
+        title,
+    }) = app.saved.form.as_ref().map(|form| &form.draft)
+    else {
+        panic!("rn opens the rename form");
+    };
+    assert_eq!(
+        (id, *expected_revision, title.as_str()),
+        (&moved.id, moved.revision, "Moved"),
+        "a move keeps the task revision"
     );
 
     let persisted = runtime.block_on(load(&app_data)).expect("reload saved map");

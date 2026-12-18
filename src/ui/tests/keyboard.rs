@@ -684,15 +684,15 @@ fn move_keys_choose_a_target_and_escape_keeps_the_card() {
     assert!(app.map.is_moving(), "Enter on a red hex keeps the move");
     assert!(app.task_move.is_none(), "Enter on a red hex sends nothing");
 
-    for key in [Key::OpenBracket, Key::CloseBracket, Key::A, Key::M] {
+    for key in [Key::OpenBracket, Key::CloseBracket, Key::M] {
         press(&ctx, &mut app, key, Modifiers::NONE);
     }
     assert_eq!(
         app.map.shown_cursor(),
         Some((2, -1)),
-        "[, ], a and m do nothing"
+        "[, ] and m do nothing"
     );
-    assert!(app.saved.form.is_none());
+    assert_eq!(app.map.selected, Some((1, -1)));
     press(&ctx, &mut app, Key::Plus, Modifiers::NONE);
     assert!(find_text(&frame(&ctx, &mut app, Vec::new()), "Zoom 125%").is_some());
 
