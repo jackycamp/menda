@@ -366,7 +366,9 @@ impl App {
         self.apply_menu_keys(ctx);
         let form_open = self.saved.form.is_some();
         let saving = self.saved.form.as_ref().is_some_and(Form::is_saving);
-        if self.terminals.escape(ctx)
+        let status_list_open = self.task_menu.take_status_list_open();
+        if !status_list_open
+            && self.terminals.escape(ctx)
             && !saving
             && !self
                 .saved

@@ -129,6 +129,7 @@ pub(super) struct Menu {
     confirm_delete: Option<String>,
     // Keyed by task ID, so another task starts on Overview.
     tab: Option<(String, Tab)>,
+    status_list_open: bool,
 }
 
 impl Menu {
@@ -162,6 +163,10 @@ impl Menu {
                 None
             }
         }
+    }
+
+    pub(super) fn take_status_list_open(&mut self) -> bool {
+        std::mem::take(&mut self.status_list_open)
     }
 
     pub(super) fn deselect(&mut self) {
@@ -280,6 +285,10 @@ impl Menu {
         let connection = connection_status(state.as_ref());
         let connected = connection == TaskConnectionStatus::Connected;
         self.refresh_state(id, state);
+        if opened == Opened::Now {
+            // egui keeps a popup open while its widget is hidden, so a list from an earlier card would reopen.
+            ui.memory_mut(|memory| memory.close_popup());
+        }
         let chosen = self.tab_bar(ui, id);
         ui.separator();
 
@@ -324,9 +333,10 @@ impl Menu {
         let operation = match chosen {
             Tab::Overview => {
                 let current = state.and_then(|state| state.manual_status);
-                let choice = ui
+                let (choice, list_open) = ui
                     .add_enabled_ui(ready, |ui| status_choice(ui, id, current))
                     .inner;
+                self.status_list_open = list_open;
                 if let Some(state) = self.state_for_agent_controls(id) {
                     terminals.show_agent_controls(
                         ui,
@@ -396,9 +406,9 @@ fn status_choice(
     ui: &mut Ui,
     id: &str,
     current: Option<ManualStatus>,
-) -> Option<Option<ManualStatus>> {
+) -> (Option<Option<ManualStatus>>, bool) {
     let mut chosen = current;
-    ui.horizontal(|ui| {
+    let list = ui.horizontal(|ui| {
         ui.label("Status");
         egui::ComboBox::from_id_salt(("task-status", id))
             .selected_text(status_label(current))
@@ -406,9 +416,10 @@ fn status_choice(
                 for choice in STATUS_CHOICES {
                     ui.selectable_value(&mut chosen, choice, status_label(choice));
                 }
-            });
+            })
+            .inner
     });
-    (chosen != current).then_some(chosen)
+    ((chosen != current).then_some(chosen), list.inner.is_some())
 }
 
 fn instructions(ui: &mut Ui, id: &str, objective: &str, opened: Opened) {

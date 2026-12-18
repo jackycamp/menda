@@ -1014,3 +1014,33 @@ fn s_then_a_letter_sets_the_status_of_the_selected_task() {
     drop(app);
     daemon.stop().expect("stop isolated local service");
 }
+
+#[test]
+fn escape_closes_an_open_status_list_before_the_menu() {
+    let directory = tempfile::tempdir().expect("private task status test directory");
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    let (_app_data, daemon, mut app, _id) = one_saved_task(&directory, &ctx);
+    let list_shown = |app: &mut App| card_text(&ctx, app, "Blocked");
+
+    click(&ctx, &mut app, "Automatic");
+    assert!(list_shown(&mut app), "the list opens");
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert!(!list_shown(&mut app), "Escape closes the list");
+    assert_eq!(app.map.selected, Some(TASK_CELL), "the menu stays open");
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(app.map.selected, None, "the next Escape closes the menu");
+
+    app.map.select(&ctx, Some(TASK_CELL));
+    settle(&ctx, &mut app);
+    click(&ctx, &mut app, "Automatic");
+    assert!(list_shown(&mut app), "the list opens again");
+    app.map.select(&ctx, Some((5, -2)));
+    settle(&ctx, &mut app);
+    app.map.select(&ctx, Some(TASK_CELL));
+    settle(&ctx, &mut app);
+    assert!(!list_shown(&mut app), "another card closes the list");
+
+    drop(app);
+    daemon.stop().expect("stop isolated local service");
+}
