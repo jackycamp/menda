@@ -799,4 +799,65 @@ fn a_failed_move_shows_the_error_and_the_task_stays() {
     assert_eq!(at((1, -1)).as_deref(), Some("fixture-task-1"));
     assert_eq!(at((1, 0)), None);
     assert!(app.map.is_moving(), "Enter can send the move again");
+
+    let error = |ctx: &UiContext, app: &mut App| {
+        let output = frame(ctx, app, Vec::new());
+        find_text_matching(&output, |text| text.starts_with("Menda is not listening")).is_some()
+    };
+    for key in [Key::K, Key::Enter] {
+        press(&ctx, &mut app, key, Modifiers::NONE);
+    }
+    assert!(!app.map.is_moving());
+    assert!(error(&ctx, &mut app), "the error stays until the next move");
+    frame(&ctx, &mut app, typed("m"));
+    assert!(app.map.is_moving());
+    assert!(!error(&ctx, &mut app), "a new move clears the error");
+
+    for key in [Key::J, Key::Enter] {
+        press(&ctx, &mut app, key, Modifiers::NONE);
+    }
+    wait_for(&ctx, &mut app, "the second failed move", |app| {
+        app.task_move.as_ref().is_some_and(|sent| !sent.in_flight())
+    });
+    assert!(error(&ctx, &mut app));
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert!(!error(&ctx, &mut app), "Escape clears the error");
+    assert_eq!(app.map.selected, Some((1, -1)));
+}
+
+#[test]
+fn a_move_in_flight_blocks_a_second_move() {
+    let (_directory, ctx, mut app) = card();
+    let _silent = std::os::unix::net::UnixListener::bind(app.saved.app_data.socket())
+        .expect("a service that never answers");
+    start_move(&ctx, &mut app, "Neighbor task");
+    press(&ctx, &mut app, Key::J, Modifiers::NONE);
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    let sent = |app: &App| {
+        app.task_move
+            .as_ref()
+            .map(|pending| (pending.step.to, pending.in_flight()))
+    };
+    assert_eq!(sent(&app), Some(((1, 0), true)));
+    for key in [Key::J, Key::H, Key::Enter] {
+        press(&ctx, &mut app, key, Modifiers::NONE);
+    }
+    assert_eq!(app.map.shown_cursor(), Some((0, 1)), "a free target");
+    assert_eq!(sent(&app), Some(((1, 0), true)), "one move at a time");
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(sent(&app), Some(((1, 0), true)), "Escape keeps the request");
+    frame(&ctx, &mut app, typed("m"));
+    assert!(!app.map.is_moving(), "no new move while one is out");
+}
+
+#[test]
+fn the_move_ends_when_the_feed_removes_the_task() {
+    let (_directory, ctx, mut app) = card();
+    start_move(&ctx, &mut app, "Neighbor task");
+    press(&ctx, &mut app, Key::J, Modifiers::NONE);
+    app.map
+        .world
+        .sync_tasks(|task| task.id.as_deref() != Some("fixture-task-1"));
+    frame(&ctx, &mut app, Vec::new());
+    assert!(!app.map.is_moving());
 }

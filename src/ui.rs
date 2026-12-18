@@ -241,6 +241,7 @@ impl App {
             },
             Some(MenuKeyAction::MoveTask) => {
                 if self.map.selected_task().is_some() && !self.move_in_flight() {
+                    self.task_move = None;
                     self.map.start_move();
                 }
                 None
@@ -249,6 +250,41 @@ impl App {
         };
         if let Some(draft) = draft {
             self.saved.form = Some(Form::new(draft));
+        }
+    }
+
+    // Call it before `Sessions::escape`, which otherwise closes the panel with the same Esc.
+    fn end_move_when_due(&mut self, ctx: &UiContext) {
+        if !self.map.is_moving() {
+            return;
+        }
+        if self.keyboard_owner(ctx) != KeyboardOwner::Map || self.map.selected_task_id().is_none() {
+            self.map.cancel_move();
+        } else if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.map.cancel_move();
+            self.task_move.take_if(|pending| !pending.in_flight());
+        }
+    }
+
+    fn show_move_status(&self, ui: &mut Ui, id: Option<&str>) {
+        if self.map.is_moving() {
+            ui.label(MOVE_HELP);
+            if self.map.move_blocked() {
+                ui.colored_label(Color32::LIGHT_RED, MOVE_BLOCKED);
+            }
+        }
+        let Some(pending) = self
+            .task_move
+            .as_ref()
+            .filter(|pending| Some(pending.id.as_str()) == id)
+        else {
+            return;
+        };
+        if pending.in_flight() {
+            ui.spinner();
+        }
+        if let Some(error) = pending.error() {
+            ui.colored_label(Color32::LIGHT_RED, error);
         }
     }
 
@@ -341,22 +377,7 @@ impl App {
                 if cancel {
                     self.saved.form = None;
                 }
-                if self.map.is_moving() {
-                    ui.label(MOVE_HELP);
-                    if self.map.move_blocked() {
-                        ui.colored_label(Color32::LIGHT_RED, MOVE_BLOCKED);
-                    }
-                }
-                if let (Some(id), Some(pending)) = (&task.id, &self.task_move)
-                    && pending.id == *id
-                {
-                    if pending.in_flight() {
-                        ui.spinner();
-                    }
-                    if let Some(error) = pending.error() {
-                        ui.colored_label(Color32::LIGHT_RED, error);
-                    }
-                }
+                self.show_move_status(ui, task.id.as_deref());
                 if let Some(id) = &task.id {
                     ui.add_enabled_ui(!editing && rename.is_none(), |ui| {
                         self.task_menu.show(
@@ -408,17 +429,10 @@ impl App {
         {
             self.saved.form = None;
         }
-        if self.keyboard_owner(ctx) != KeyboardOwner::Map || self.map.selected_task_id().is_none() {
-            self.map.cancel_move();
-        }
         self.apply_menu_keys(ctx);
         let form_open = self.saved.form.is_some();
         let saving = self.saved.form.as_ref().is_some_and(Form::is_saving);
-        if self.map.is_moving()
-            && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
-        {
-            self.map.cancel_move();
-        }
+        self.end_move_when_due(ctx);
         if self.terminals.escape(ctx)
             && !saving
             && !self
