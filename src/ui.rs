@@ -269,14 +269,11 @@ impl App {
     }
 
     fn finish_task_move(&mut self, ctx: &UiContext) {
-        if !self.task_move.as_mut().is_some_and(PendingMove::poll) {
-            return;
-        }
         let Some(PendingMove {
             id,
             step: TaskMove { from, to },
             ..
-        }) = self.task_move.take()
+        }) = self.task_move.take_if(|pending| pending.poll())
         else {
             return;
         };

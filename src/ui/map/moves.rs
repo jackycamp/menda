@@ -1,4 +1,4 @@
-//! The move_task request for a task that the map moves to another hex.
+//! The `move_task` request for a task that the map moves to another hex.
 
 use std::sync::mpsc;
 
@@ -20,8 +20,6 @@ pub(crate) struct PendingMove {
 }
 
 impl PendingMove {
-    // A retry of a failed move keeps its request ID, because the service can save
-    // the move although its reply does not arrive.
     pub(crate) fn send(
         last: Option<Self>,
         id: String,
@@ -29,18 +27,16 @@ impl PendingMove {
         app_data: &AppData,
         ctx: &UiContext,
     ) -> Self {
-        let request = last
-            .filter(|last| last.id == id && last.step == step)
-            .map_or_else(
-                || {
-                    client::new_request(Operation::MoveTask {
-                        id: id.clone(),
-                        from: step.from,
-                        to: step.to,
-                    })
-                },
-                |last| last.request,
-            );
+        debug_assert!(
+            last.as_ref().is_none_or(|last| !last.in_flight()),
+            "one move request at a time"
+        );
+        let operation = Operation::MoveTask {
+            id: id.clone(),
+            from: step.from,
+            to: step.to,
+        };
+        let request = retry_or_new(last.map(|last| last.request), operation);
         let mut pending = Self {
             id,
             step,
@@ -83,7 +79,7 @@ impl PendingMove {
         self.error.as_deref()
     }
 
-    // True once the service has moved the task. A failed move keeps its request and error.
+    // True once the service has moved the task.
     pub(crate) fn poll(&mut self) -> bool {
         let Some(reply) = &self.reply else {
             return false;
@@ -102,6 +98,13 @@ impl PendingMove {
             }
         }
     }
+}
+
+// A retry of a failed move keeps its request ID, because the service can save
+// the move although its reply does not arrive.
+fn retry_or_new(last: Option<Request>, operation: Operation) -> Request {
+    last.filter(|request| request.operation == operation)
+        .unwrap_or_else(|| client::new_request(operation))
 }
 
 async fn exchange(
@@ -126,23 +129,22 @@ mod tests {
 
     #[test]
     fn only_a_retry_of_the_same_move_keeps_its_request_id() {
-        let temp = tempfile::tempdir().expect("private data directory");
-        let app_data = AppData::prepare(&temp.path().join("data")).expect("prepare data");
-        let ctx = UiContext::default();
-        let step = TaskMove {
+        let operation = |id: &str, to| Operation::MoveTask {
+            id: id.into(),
             from: (0, 0),
-            to: (0, 1),
+            to,
         };
-        let elsewhere = TaskMove { to: (1, 0), ..step };
-        for (id, retry, kept) in [
-            ("task", step, true),
-            ("task", elsewhere, false),
-            ("other", step, false),
+        let last = client::new_request(operation("task", (0, 1)));
+        for (next, kept) in [
+            (operation("task", (0, 1)), true),
+            (operation("task", (1, 0)), false),
+            (operation("other", (0, 1)), false),
         ] {
-            let last = PendingMove::send(None, "task".into(), step, &app_data, &ctx);
-            let last_id = last.request.request_id.clone();
-            let next = PendingMove::send(Some(last), id.into(), retry, &app_data, &ctx);
-            assert_eq!(next.request.request_id == last_id, kept, "{id} {retry:?}");
+            let request = retry_or_new(Some(last.clone()), next.clone());
+            assert_eq!(request.operation, next);
+            assert_eq!(request.request_id == last.request_id, kept, "{next:?}");
         }
+        let first = retry_or_new(None, operation("task", (0, 1)));
+        assert_ne!(first.request_id, last.request_id);
     }
 }
