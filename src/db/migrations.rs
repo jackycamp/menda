@@ -8,7 +8,7 @@ use crate::core::task::ExecutionMode;
 
 use super::layout;
 
-pub(crate) const SCHEMA_VERSION: u32 = 25;
+pub(crate) const SCHEMA_VERSION: u32 = 26;
 
 pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -208,6 +208,11 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     if version < 25 {
         let transaction = connection.transaction()?;
         transaction.execute_batch(include_str!("migrations/025_task_links.sql"))?;
+        transaction.commit()?;
+    }
+    if version < 26 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(include_str!("migrations/026_task_manual_status.sql"))?;
         transaction.commit()?;
     }
     connection.execute(

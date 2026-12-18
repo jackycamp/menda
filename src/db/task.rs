@@ -45,6 +45,7 @@ pub(crate) fn create(
         sessions: Vec::new(),
         has_started_run: false,
         task_report: None,
+        manual_status: None,
         latest_output_id: None,
         latest_step_event_id: None,
         latest_workflow_id: None,
@@ -199,7 +200,8 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     (SELECT max(id) FROM task_step_events WHERE task_id=tasks.id),
     CASE WHEN json_valid(managed) THEN managed END,
     CASE WHEN json_valid(checkout) THEN checkout END,
-    (SELECT json_group_array(from_task_id ORDER BY rowid) FROM task_links WHERE to_task_id=tasks.id)";
+    (SELECT json_group_array(from_task_id ORDER BY rowid) FROM task_links WHERE to_task_id=tasks.id),
+    json_quote(manual_status)";
 
 pub(crate) fn todo(connection: &Connection, id: &str) -> Result<Task, Error> {
     connection
@@ -218,6 +220,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Task> {
         sessions: read_json(row, 15)?.unwrap_or_default(),
         has_started_run: row.get(14)?,
         task_report: read_json(row, 11)?,
+        manual_status: read_json(row, 20)?,
         latest_output_id: row.get(12)?,
         latest_step_event_id: row.get(16)?,
         latest_workflow_id: row.get(13)?,
