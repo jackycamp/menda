@@ -289,10 +289,15 @@ impl World {
         let Some(&tile) = self.tiles.get(&from) else {
             return false;
         };
-        if tile.task.is_none() || self.has_task(to) {
+        let anchor = self.projects[tile.project].anchor;
+        let free = self
+            .tiles
+            .get(&to)
+            .is_none_or(|other| to == anchor && other.task.is_none());
+        if tile.task.is_none() || !free {
             return false;
         }
-        if self.projects[tile.project].anchor == from {
+        if anchor == from {
             self.tiles.insert(from, Tile { task: None, ..tile });
         } else {
             self.tiles.remove(&from);
@@ -599,6 +604,8 @@ mod tests {
         );
 
         assert!(world.move_task(from, (0, 0)));
+        assert!(!world.move_task((0, 0), (2, -1)), "the other anchor stays");
+        assert_eq!(world.tiles[&(2, -1)].task, None);
         assert!(world.can_move_task((0, 0), (-1, 0)), "the anchor stays");
         assert!(world.can_move_task((0, 0), (1, 1)));
         assert!(!world.can_move_task((0, 0), (1, -1)));
