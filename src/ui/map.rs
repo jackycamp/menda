@@ -141,8 +141,7 @@ impl Map {
         }
     }
 
-    /// Like [`Map::select`], but also make the hex's task the most recently
-    /// opened task, which `[` and `]` reach last.
+    /// Like [`Map::select`], but also make the hex's task the most recently opened task.
     pub fn open(&mut self, ctx: &Context, cell: HexCell) {
         self.select(ctx, Some(cell));
         if let Some(index) = self.world.tiles.get(&cell).and_then(|tile| tile.task) {

@@ -322,7 +322,7 @@ fn brackets_step_through_tasks_in_recently_opened_order() {
     assert_eq!(
         app.map.selected,
         Some((1, -1)),
-        "the selection follows, and moves do not count as opens"
+        "Enter counts as an open, and moves do not"
     );
     press(&ctx, &mut app, Key::OpenBracket, Modifiers::NONE);
     assert_eq!(app.map.selected, Some((0, 0)));

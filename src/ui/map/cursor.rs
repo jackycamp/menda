@@ -38,9 +38,10 @@ pub(super) fn task_step(
     step: TaskStep,
 ) -> Option<HexCell> {
     let mut tasks: Vec<usize> = (0..world.tasks.len()).collect();
-    if order == TaskOrder::Opened {
+    match order {
         // `None` sorts first, so tasks never opened keep creation order before the opened ones.
-        tasks.sort_by_key(|&index| world.tasks[index].last_opened);
+        TaskOrder::Opened => tasks.sort_by_key(|&index| world.tasks[index].last_opened),
+        TaskOrder::Created => {}
     }
     let last = tasks.len().checked_sub(1)?;
     let at = world
