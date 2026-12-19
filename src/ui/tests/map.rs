@@ -1,9 +1,10 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
+use eframe::egui::epaint::RectShape;
 use eframe::egui::{
-    Color32, Context as UiContext, Event, FullOutput, Key, Modifiers, PointerButton, Pos2,
-    RawInput, Rect, Shape, vec2,
+    Color32, Context as UiContext, CornerRadius, Event, FullOutput, Key, Modifiers, PointerButton,
+    Pos2, RawInput, Rect, Shape, vec2,
 };
 
 use super::support::{
@@ -82,32 +83,32 @@ fn status_counts_rect(ctx: &UiContext) -> Rect {
         .expect("the status counts are shown")
 }
 
-fn status_pills(output: &FullOutput, area: Rect) -> Vec<(Rect, Color32)> {
-    fn collect(shape: &Shape, area: Rect, pills: &mut Vec<(Rect, Color32)>) {
+fn status_box(output: &FullOutput, area: Rect) -> (RectShape, Vec<RectShape>) {
+    fn collect(shape: &Shape, area: Rect, rects: &mut Vec<RectShape>) {
         match shape {
-            Shape::Rect(shape)
-                if area.contains_rect(shape.rect) && shape.fill != Color32::BLACK =>
-            {
-                pills.push((shape.rect, shape.fill));
-            }
+            Shape::Rect(shape) if area.contains_rect(shape.rect) => rects.push(shape.clone()),
             Shape::Vec(children) => {
                 for shape in children {
-                    collect(shape, area, pills);
+                    collect(shape, area, rects);
                 }
             }
             _ => {}
         }
     }
 
-    let mut pills = Vec::new();
+    let mut rects = Vec::new();
     for shape in &output.shapes {
-        collect(&shape.shape, area, &mut pills);
+        collect(&shape.shape, area, &mut rects);
     }
-    pills.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
-    pills
+    let (frames, mut pills): (Vec<_>, Vec<_>) = rects
+        .into_iter()
+        .partition(|rect| rect.fill == Color32::BLACK);
+    let [frame_shape] = <[RectShape; 1]>::try_from(frames).expect("one black box");
+    pills.sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
+    (frame_shape, pills)
 }
 
-fn assert_pill_numbers(output: &FullOutput, pills: &[(Rect, Color32)], numbers: [&str; 4]) {
+fn assert_pill_numbers(output: &FullOutput, pills: &[RectShape], numbers: [&str; 4]) {
     let glyphs = [
         egui_phosphor::regular::PLAY,
         egui_phosphor::regular::HAND_PALM,
@@ -115,13 +116,14 @@ fn assert_pill_numbers(output: &FullOutput, pills: &[(Rect, Color32)], numbers: 
         egui_phosphor::regular::MOON,
     ];
     assert_eq!(pills.len(), 4, "one pill for each status: {pills:?}");
-    for ((rect, _), (glyph, number)) in pills.iter().zip(glyphs.into_iter().zip(numbers)) {
+    for (pill, (glyph, number)) in pills.iter().zip(glyphs.into_iter().zip(numbers)) {
+        let rect = pill.rect;
         assert!(
-            find_text_in(output, *rect, glyph).is_some(),
+            find_text_in(output, rect, glyph).is_some(),
             "the pill at {rect:?} shows {glyph:?}"
         );
         assert!(
-            find_text_in(output, *rect, number).is_some(),
+            find_text_in(output, rect, number).is_some(),
             "the pill at {rect:?} shows {number:?}"
         );
     }
@@ -260,10 +262,8 @@ fn status_counts_show_in_the_top_left_corner_in_the_tile_colors() {
     let mut app = map_fixture(&directory);
     let ctx = UiContext::default();
     install_icon_font(&ctx);
-    // A new area fades in, so its pill colors are final only after several frames.
-    for _ in 0..10 {
-        frame(&ctx, &mut app, Vec::new());
-    }
+    ctx.style_mut(|style| style.animation_time = 0.0);
+    frame(&ctx, &mut app, Vec::new());
     let idle = frame(&ctx, &mut app, Vec::new());
     let area = status_counts_rect(&ctx);
     assert_eq!(
@@ -271,27 +271,46 @@ fn status_counts_show_in_the_top_left_corner_in_the_tile_colors() {
         Pos2::ZERO,
         "the box touches the left and top window edges"
     );
-    assert!(
-        area.width() < 250.0,
-        "the box is only as wide as its pills: {area:?}"
+    let (frame_shape, pills) = status_box(&idle, area);
+    assert_eq!(
+        frame_shape.corner_radius,
+        CornerRadius::ZERO,
+        "the box has square corners"
     );
-    let pills = status_pills(&idle, area);
     assert_pill_numbers(&idle, &pills, ["0", "0", "0", "2"]);
-    for (rect, _) in &pills {
+    let (first, last) = (pills[0].rect, pills[3].rect);
+    for (edge, inset) in [
+        ("left", first.left() - area.left()),
+        ("top", first.top() - area.top()),
+        ("right", area.right() - last.right()),
+        ("bottom", area.bottom() - first.bottom()),
+    ] {
         assert!(
-            (rect.height() - 18.0).abs() < 0.1,
-            "a pill is 18 points tall: {rect:?}"
+            (inset - 6.0).abs() < 0.1,
+            "the pills are 6 points inside the {edge} edge of the box: {inset}"
+        );
+    }
+    for pill in &pills {
+        assert!(
+            (pill.rect.height() - 18.0).abs() < 0.1,
+            "a pill is 18 points tall: {:?}",
+            pill.rect
+        );
+        assert_eq!(
+            pill.corner_radius,
+            CornerRadius::ZERO,
+            "a pill has square corners"
         );
     }
     for pair in pills.windows(2) {
-        let gap = pair[1].0.left() - pair[0].0.right();
+        let gap = pair[1].rect.left() - pair[0].rect.right();
         assert!(
             (gap - 3.0).abs() < 0.1,
             "the pills are 3 points apart: {gap}"
         );
     }
     assert_eq!(
-        pills[3].1,
+        pills[3].fill,
         task_face(&idle, "First task").fill,
         "the idle pill has the color of an unstarted tile"
     );
@@ -299,15 +318,15 @@ fn status_counts_show_in_the_top_left_corner_in_the_tile_colors() {
     set_status(&mut app, "First task", map::Status::Running);
     set_status(&mut app, "Neighbor task", map::Status::Waiting);
     let busy = frame(&ctx, &mut app, Vec::new());
-    let pills = status_pills(&busy, area);
+    let (_, pills) = status_box(&busy, area);
     assert_pill_numbers(&busy, &pills, ["1", "1", "0", "0"]);
     assert_eq!(
-        pills[0].1,
+        pills[0].fill,
         task_face(&busy, "First task").fill,
         "the running pill has the color of a running tile"
     );
     assert_eq!(
-        pills[1].1,
+        pills[1].fill,
         task_face(&busy, "Neighbor task").fill,
         "the waiting pill has the color of a waiting tile"
     );
@@ -315,10 +334,10 @@ fn status_counts_show_in_the_top_left_corner_in_the_tile_colors() {
     set_status(&mut app, "First task", map::Status::Failed);
     set_status(&mut app, "Neighbor task", map::Status::Completed);
     let failed = frame(&ctx, &mut app, Vec::new());
-    let pills = status_pills(&failed, area);
+    let (_, pills) = status_box(&failed, area);
     assert_pill_numbers(&failed, &pills, ["0", "0", "1", "0"]);
     assert_eq!(
-        pills[2].1,
+        pills[2].fill,
         task_face(&failed, "First task").fill,
         "the blocked pill has the color of a failed tile"
     );
