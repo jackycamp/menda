@@ -82,7 +82,7 @@ impl Section {
         if self.loading.is_none() && (self.requested != Some(state.revision) || due) {
             self.load(ui.ctx(), state.revision, now, app_data);
         }
-        if active {
+        if active && self.loading.is_none() {
             let wait = (self.started + REFRESH_SECONDS - now).max(0.0);
             ui.ctx()
                 .request_repaint_after(Duration::from_secs_f64(wait));
@@ -192,7 +192,7 @@ impl Request {
                     missing: tally.missing_transcripts(),
                     codex: sessions.codex,
                 }),
-                Err(error) => Shown::Failed(error.to_string()),
+                Err(error) => Shown::Failed(format!("{error:#}")),
             },
         };
         Reply {
@@ -260,14 +260,9 @@ impl Summary {
             "Estimated at API list prices from Claude Code transcripts.".to_owned(),
             "Claude Code's internal calls, such as compaction, are not counted.".to_owned(),
         ];
-        if !self.usage.unpriced_models.is_empty() {
-            let models: Vec<_> = self
-                .usage
-                .unpriced_models
-                .iter()
-                .map(String::as_str)
-                .collect();
-            lines.push(format!("No price for {}.", models.join(", ")));
+        if !self.usage.unpriced.is_empty() {
+            let unpriced: Vec<_> = self.usage.unpriced.iter().map(String::as_str).collect();
+            lines.push(format!("No price for {}.", unpriced.join(", ")));
         }
         match self.missing {
             0 => {}
@@ -298,7 +293,7 @@ fn tokens(count: u64) -> String {
 }
 
 fn cost(usage: &Usage) -> String {
-    if usage.unpriced_models.is_empty() {
+    if usage.unpriced.is_empty() {
         let amount = format!("${:.2}", usage.cost);
         if usage.cost > 0.0 && amount == "$0.00" {
             "< $0.01".to_owned()
@@ -356,7 +351,7 @@ mod tests {
             tokens: Tokens::default(),
             cost,
             priced_replies,
-            unpriced_models: unpriced.iter().map(|model| (*model).to_owned()).collect(),
+            unpriced: unpriced.iter().map(|model| (*model).to_owned()).collect(),
         }
     }
 
@@ -399,7 +394,7 @@ mod tests {
                 },
                 cost: 36.79,
                 priced_replies: 10,
-                unpriced_models: BTreeSet::new(),
+                unpriced: BTreeSet::new(),
             },
             missing: 0,
             codex: false,
@@ -415,7 +410,7 @@ mod tests {
         ];
         assert_eq!(summary.hover(), basic.join("\n"));
 
-        summary.usage.unpriced_models =
+        summary.usage.unpriced =
             BTreeSet::from(["claude-future-9".to_owned(), "claude-next".to_owned()]);
         summary.missing = 2;
         summary.codex = true;

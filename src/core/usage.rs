@@ -37,7 +37,7 @@ pub(crate) struct Usage {
     pub(crate) tokens: Tokens,
     pub(crate) cost: f64,
     pub(crate) priced_replies: u64,
-    pub(crate) unpriced_models: BTreeSet<String>,
+    pub(crate) unpriced: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

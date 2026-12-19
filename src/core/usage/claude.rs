@@ -3,7 +3,8 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use anyhow::Result;
+use serde::{Deserialize, Deserializer};
 
 use super::{Session, Tokens, Usage};
 
@@ -47,7 +48,7 @@ impl Tally {
         self.missing
     }
 
-    pub(crate) fn update(&mut self, home: Option<&Path>, sessions: &[Session]) -> io::Result<()> {
+    pub(crate) fn update(&mut self, home: Option<&Path>, sessions: &[Session]) -> Result<()> {
         let Some(home) = home else {
             self.missing = sessions.len();
             return Ok(());
@@ -73,7 +74,7 @@ impl Tally {
         files.iter().try_for_each(|file| self.count.read(file))
     }
 
-    fn locate(&mut self, home: &Path, session: &Session) -> io::Result<Option<PathBuf>> {
+    fn locate(&mut self, home: &Path, session: &Session) -> Result<Option<PathBuf>> {
         let plain_name = !session.id.is_empty()
             && session
                 .id
@@ -93,13 +94,11 @@ impl Tally {
         {
             return Ok(Some(located.clone()));
         }
-        let folders = match fs::read_dir(&projects) {
-            Ok(folders) => folders,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(folders) = folder_entries(&projects)? else {
+            return Ok(None);
         };
         for folder in folders {
-            let candidate = folder?.path().join(&name);
+            let candidate = folder.join(&name);
             if candidate.is_file() {
                 self.located.insert(session.id.clone(), candidate.clone());
                 return Ok(Some(candidate));
@@ -109,15 +108,10 @@ impl Tally {
     }
 }
 
-fn subagents(main: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(main.with_file_name(id).join("subagents")) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
+fn subagents(main: &Path, id: &str) -> Result<Vec<PathBuf>> {
+    let entries = folder_entries(&main.with_file_name(id).join("subagents"))?;
     let mut files = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
+    for path in entries.into_iter().flatten() {
         if path
             .extension()
             .is_some_and(|extension| extension == "jsonl")
@@ -130,12 +124,29 @@ fn subagents(main: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn length(file: &Path) -> io::Result<u64> {
+fn folder_entries(folder: &Path) -> Result<Option<Vec<PathBuf>>> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(unreadable(error, folder)),
+    };
+    entries
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<_>>()
+        .map(Some)
+        .map_err(|error| unreadable(error, folder))
+}
+
+fn length(file: &Path) -> Result<u64> {
     match fs::metadata(file) {
         Ok(metadata) => Ok(metadata.len()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
-        Err(error) => Err(error),
+        Err(error) => Err(unreadable(error, file)),
     }
+}
+
+fn unreadable(error: io::Error, path: &Path) -> anyhow::Error {
+    anyhow::Error::new(error).context(format!("could not read {}", path.display()))
 }
 
 #[derive(Debug, Default)]
@@ -152,18 +163,25 @@ impl Count {
         self.offsets.get(file).copied().unwrap_or(0)
     }
 
-    fn read(&mut self, file: &Path) -> io::Result<()> {
+    fn read(&mut self, file: &Path) -> Result<()> {
         let start = self.offset(file);
         let mut opened = match File::open(file) {
             Ok(opened) => opened,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
+            Err(error) => return Err(unreadable(error, file)),
         };
-        opened.seek(SeekFrom::Start(start))?;
+        opened
+            .seek(SeekFrom::Start(start))
+            .map_err(|error| unreadable(error, file))?;
         let mut reader = BufReader::new(opened);
         let mut end = start;
         let mut line = Vec::new();
-        while reader.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
+        while reader
+            .read_until(b'\n', &mut line)
+            .map_err(|error| unreadable(error, file))?
+            > 0
+            && line.ends_with(b"\n")
+        {
             end += line.len() as u64;
             self.add(&line);
             line.clear();
@@ -187,12 +205,12 @@ impl Count {
             output: usage.output_tokens,
         };
         match cost(&message.model, &usage) {
-            Some(cost) => {
+            Ok(cost) => {
                 self.usage.cost += cost;
                 self.usage.priced_replies += 1;
             }
-            None => {
-                self.usage.unpriced_models.insert(message.model);
+            Err(unpriced) => {
+                self.usage.unpriced.insert(unpriced);
             }
         }
     }
@@ -212,13 +230,13 @@ struct Reply {
 
 #[derive(Deserialize)]
 struct ReplyUsage {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count")]
     input_tokens: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count")]
     cache_creation_input_tokens: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count")]
     cache_read_input_tokens: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count")]
     output_tokens: u64,
     cache_creation: Option<CacheCreation>,
     speed: Option<String>,
@@ -228,31 +246,35 @@ struct ReplyUsage {
 
 #[derive(Deserialize)]
 struct CacheCreation {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count")]
     ephemeral_5m_input_tokens: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count")]
     ephemeral_1h_input_tokens: u64,
 }
 
 #[derive(Deserialize)]
 struct ServerToolUse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count")]
     web_search_requests: u64,
+}
+
+fn count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    Ok(Option::<u64>::deserialize(deserializer)?.unwrap_or(0))
 }
 
 const WEB_SEARCH: f64 = 0.01;
 
-fn cost(model: &str, usage: &ReplyUsage) -> Option<f64> {
-    let geography = match usage.inference_geo.as_deref() {
-        None | Some("global") => 1.0,
-        Some("us") => 1.1,
-        Some(_) => return None,
-    };
+fn cost(model: &str, usage: &ReplyUsage) -> Result<f64, String> {
     let prompt = usage
         .input_tokens
         .saturating_add(usage.cache_creation_input_tokens)
         .saturating_add(usage.cache_read_input_tokens);
     let rates = rates_for(model, usage.speed.as_deref(), prompt)?;
+    let geography = match usage.inference_geo.as_deref() {
+        None | Some("global") => 1.0,
+        Some("us") => 1.1,
+        Some(region) => return Err(format!("{model} in {region}")),
+    };
     let (write_5m, write_1h) =
         usage
             .cache_creation
@@ -274,25 +296,29 @@ fn cost(model: &str, usage: &ReplyUsage) -> Option<f64> {
         .server_tool_use
         .as_ref()
         .map_or(0, |tools| tools.web_search_requests);
-    Some(geography * rates.cost(billed) + searches as f64 * WEB_SEARCH)
+    Ok(geography * rates.cost(billed) + searches as f64 * WEB_SEARCH)
 }
 
-fn rates_for(model: &str, speed: Option<&str>, prompt: u64) -> Option<Rates> {
-    let model = match model.rsplit_once('-') {
+fn rates_for(model: &str, speed: Option<&str>, prompt: u64) -> Result<Rates, String> {
+    let undated = match model.rsplit_once('-') {
         Some((base, date)) if date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit()) => {
             base
         }
         _ => model,
     };
-    let price = PRICES.iter().find(|price| price.model == model)?;
-    match speed {
+    let price = PRICES
+        .iter()
+        .find(|price| price.model == undated)
+        .ok_or_else(|| model.to_owned())?;
+    let rates = match speed {
         None | Some("standard") => Some(match price.long_prompt {
             Some(long) if prompt > long.above => long.rates,
             _ => price.standard,
         }),
         Some("fast") => price.fast,
         Some(_) => None,
-    }
+    };
+    rates.ok_or_else(|| format!("{model} at speed {}", speed.unwrap_or_default()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -363,8 +389,14 @@ const PRICES: &[Price] = &[
         fast: Some(rates(16.0, 20.0, 32.0, 0.40, 80.0)),
         ..price("claude-fable-5-2", rates(8.0, 10.0, 16.0, 0.20, 40.0))
     },
+    Price {
+        fast: Some(rates(16.0, 20.0, 32.0, 0.40, 80.0)),
+        ..price("claude-mythos-5-2", rates(8.0, 10.0, 16.0, 0.20, 40.0))
+    },
     price("claude-fable-5-1", rates(10.0, 12.5, 20.0, 0.25, 50.0)),
+    price("claude-mythos-5-1", rates(10.0, 12.5, 20.0, 0.25, 50.0)),
     price("claude-fable-5", rates(10.0, 12.5, 20.0, 1.0, 50.0)),
+    price("claude-mythos-5", rates(10.0, 12.5, 20.0, 1.0, 50.0)),
     Price {
         fast: Some(rates(8.0, 10.0, 16.0, 0.40, 40.0)),
         ..price("claude-opus-5-5", rates(4.0, 5.0, 8.0, 0.20, 20.0))
@@ -512,7 +544,7 @@ mod tests {
 
     fn priced(model: &str, usage: Value) -> Option<f64> {
         let usage: ReplyUsage = serde_json::from_value(usage).expect("fixture usage");
-        cost(model, &usage)
+        cost(model, &usage).ok()
     }
 
     fn assert_cost(found: Option<f64>, expected: f64) {
@@ -629,7 +661,7 @@ mod tests {
         let tally = home.tally();
         assert_eq!(tally.usage().tokens.output, 3);
         assert_eq!(tally.usage().priced_replies, 1);
-        assert!(tally.usage().unpriced_models.is_empty());
+        assert!(tally.usage().unpriced.is_empty());
     }
 
     #[test]
@@ -657,14 +689,41 @@ mod tests {
         assert_eq!(usage.priced_replies, 1);
         assert_cost(Some(usage.cost), 20.0);
         assert_eq!(
-            usage.unpriced_models.into_iter().collect::<Vec<_>>(),
+            usage.unpriced.into_iter().collect::<Vec<_>>(),
             [
                 "claude-future-9",
-                "claude-haiku-4-5",
-                OPUS,
-                "claude-sonnet-5-5"
+                "claude-haiku-4-5 in moon",
+                "claude-opus-5-5 at speed turbo",
+                "claude-sonnet-5-5 at speed fast",
             ]
         );
+    }
+
+    #[test]
+    fn null_token_counts_count_as_zero() {
+        let home = Home::new();
+        let usage = json!({
+            "input_tokens": 1_000_000,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": null,
+            "output_tokens": 1_000_000,
+            "cache_creation": null,
+            "server_tool_use": { "web_search_requests": null },
+            "speed": null,
+            "inference_geo": null,
+        });
+        home.write(&home.main(), &reply("a", OPUS, usage));
+        let usage = home.tally().usage().clone();
+        assert_eq!(
+            usage.tokens,
+            Tokens {
+                input: 1_000_000,
+                cache_write: 0,
+                cache_read: 0,
+                output: 1_000_000,
+            }
+        );
+        assert_cost(Some(usage.cost), 24.0);
     }
 
     #[test]
@@ -695,6 +754,7 @@ mod tests {
         let usage = json!({ "output_tokens": 1_000_000 });
         assert_cost(priced("claude-sonnet-4-5-20250929", usage.clone()), 15.0);
         assert_cost(priced("claude-opus-4-20250514", usage.clone()), 75.0);
+        assert_cost(priced("claude-mythos-5-1", usage.clone()), 50.0);
         assert_eq!(priced("claude-opus-4-1-preview", usage.clone()), None);
         assert_eq!(priced("claude-opus-5-5-2026", usage), None);
     }
