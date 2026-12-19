@@ -644,20 +644,46 @@ fn pulse_lift(scale: f32, time: f64, (q, r): HexCell, period: f64) -> f32 {
     LIFT + height * (0.5 - 0.5 * angle.cos()) as f32
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Running,
+    Waiting,
+    Blocked,
+    Idle,
+}
+
+impl Tone {
+    fn of(activity: &Activity) -> Option<Self> {
+        match activity.kind {
+            Status::Running => Some(Self::Running),
+            Status::Waiting => Some(Self::Waiting),
+            Status::Blocked | Status::Failed => Some(Self::Blocked),
+            Status::Idle | Status::Queued if activity.run == RunAppearance::Running => {
+                Some(Self::Running)
+            }
+            Status::Idle | Status::Queued => Some(Self::Idle),
+            Status::Updated | Status::Completed | Status::Cancelling | Status::Stopped => None,
+        }
+    }
+
+    fn color(self) -> Color32 {
+        match self {
+            Self::Running => GREEN_HEX,
+            Self::Waiting => YELLOW_HEX,
+            Self::Blocked => RED_HEX,
+            Self::Idle => UNSTARTED_HEX,
+        }
+    }
+}
+
 fn tile_color(activity: Option<&Activity>, territory: Color32) -> Color32 {
     let Some(activity) = activity else {
         return territory;
     };
-    match activity.kind {
-        Status::Running => GREEN_HEX,
-        Status::Blocked | Status::Failed => RED_HEX,
-        Status::Waiting => YELLOW_HEX,
-        Status::Idle | Status::Queued => match activity.run {
-            RunAppearance::Unstarted => UNSTARTED_HEX,
-            RunAppearance::Running => GREEN_HEX,
-            RunAppearance::Started => territory,
-        },
-        _ => territory,
+    match Tone::of(activity) {
+        Some(Tone::Idle) if activity.run == RunAppearance::Started => territory,
+        Some(tone) => tone.color(),
+        None => territory,
     }
 }
 
@@ -1038,6 +1064,43 @@ mod tests {
         let paths = painted(None, Some((0, 0)), Some((0, 0)));
         assert!(stroked(&paths, Color32::WHITE).is_empty());
         assert_eq!(stroked(&paths, CURSOR).len(), 1);
+    }
+
+    #[test]
+    fn each_status_and_run_has_its_tile_color() {
+        const OWN: Color32 = PROJECT_COLORS[1];
+        let rows = [
+            (Status::Idle, [UNSTARTED_HEX, GREEN_HEX, OWN]),
+            (Status::Queued, [UNSTARTED_HEX, GREEN_HEX, OWN]),
+            (Status::Running, [GREEN_HEX; 3]),
+            (Status::Updated, [OWN; 3]),
+            (Status::Waiting, [YELLOW_HEX; 3]),
+            (Status::Blocked, [RED_HEX; 3]),
+            (Status::Failed, [RED_HEX; 3]),
+            (Status::Completed, [OWN; 3]),
+            (Status::Cancelling, [OWN; 3]),
+            (Status::Stopped, [OWN; 3]),
+        ];
+        let runs = [
+            RunAppearance::Unstarted,
+            RunAppearance::Running,
+            RunAppearance::Started,
+        ];
+        for (kind, colors) in rows {
+            for (run, expected) in runs.into_iter().zip(colors) {
+                let activity = Activity {
+                    kind,
+                    detail: None,
+                    run,
+                };
+                assert_eq!(
+                    tile_color(Some(&activity), OWN),
+                    expected,
+                    "{kind:?} with a {run:?} run"
+                );
+            }
+        }
+        assert_eq!(tile_color(None, OWN), OWN, "a hex without a task");
     }
 
     #[test]
