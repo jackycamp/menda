@@ -7,15 +7,15 @@ use eframe::egui::{
 };
 
 use super::support::{
-    click, click_at, escape, find_text, fixture_daemon, fixture_repository, frame, frame_at,
-    key_down, map_fixture, new_app, press, text_position, typed, wait_for,
+    click, click_at, escape, find_text, find_text_in, fixture_daemon, fixture_repository, frame,
+    frame_at, key_down, map_fixture, new_app, press, text_position, typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::forms::Draft;
 use crate::ui::map::{HexCell, Map};
 use crate::ui::task_feed::Activity;
-use crate::ui::{App, SavedMap, install_icon_font, load, map, runtime};
+use crate::ui::{App, SavedMap, install_icon_font, load, map, runtime, status_counts};
 
 fn minimap_surface(output: &FullOutput) -> Rect {
     fn find(shape: &Shape) -> Option<Rect> {
@@ -74,6 +74,67 @@ fn new_task_title(app: &App) -> String {
 fn title_at(app: &App, cell: HexCell) -> Option<&str> {
     let index = app.map.world.tiles.get(&cell)?.task?;
     Some(&app.map.world.tasks[index].title)
+}
+
+fn status_counts_rect(ctx: &UiContext) -> Rect {
+    ctx.memory(|memory| memory.area_rect(status_counts::area_id()))
+        .expect("the status counts are shown")
+}
+
+fn status_pills(output: &FullOutput, area: Rect) -> Vec<(Rect, Color32)> {
+    fn collect(shape: &Shape, area: Rect, pills: &mut Vec<(Rect, Color32)>) {
+        match shape {
+            Shape::Rect(shape)
+                if area.contains_rect(shape.rect) && shape.fill != Color32::BLACK =>
+            {
+                pills.push((shape.rect, shape.fill));
+            }
+            Shape::Vec(children) => {
+                for shape in children {
+                    collect(shape, area, pills);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut pills = Vec::new();
+    for shape in &output.shapes {
+        collect(&shape.shape, area, &mut pills);
+    }
+    pills.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
+    pills
+}
+
+fn assert_pill_numbers(output: &FullOutput, pills: &[(Rect, Color32)], numbers: [&str; 4]) {
+    let glyphs = [
+        egui_phosphor::regular::PLAY,
+        egui_phosphor::regular::HAND_PALM,
+        egui_phosphor::regular::PROHIBIT,
+        egui_phosphor::regular::MOON,
+    ];
+    assert_eq!(pills.len(), 4, "one pill for each status: {pills:?}");
+    for ((rect, _), (glyph, number)) in pills.iter().zip(glyphs.into_iter().zip(numbers)) {
+        assert!(
+            find_text_in(output, *rect, glyph).is_some(),
+            "the pill at {rect:?} shows {glyph:?}"
+        );
+        assert!(
+            find_text_in(output, *rect, number).is_some(),
+            "the pill at {rect:?} shows {number:?}"
+        );
+    }
+}
+
+fn set_status(app: &mut App, title: &str, kind: map::Status) {
+    let task = app
+        .map
+        .world
+        .tasks
+        .iter_mut()
+        .find(|task| task.title == title)
+        .expect("a fixture task");
+    task.activity = Activity::new(kind, None);
 }
 
 #[test]
@@ -189,6 +250,100 @@ fn minimap_shows_two_distant_territories() {
     assert!(
         small_map.bottom() < 520.0,
         "the minimap fits the minimum window"
+    );
+}
+
+#[test]
+fn status_counts_show_in_the_top_left_corner_in_the_tile_colors() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    // A new area fades in, so its pill colors are final only after several frames.
+    for _ in 0..10 {
+        frame(&ctx, &mut app, Vec::new());
+    }
+    let idle = frame(&ctx, &mut app, Vec::new());
+    let area = status_counts_rect(&ctx);
+    assert_eq!(
+        area.min,
+        Pos2::ZERO,
+        "the box touches the left and top window edges"
+    );
+    assert!(
+        area.width() < 250.0,
+        "the box is only as wide as its pills: {area:?}"
+    );
+    let pills = status_pills(&idle, area);
+    assert_pill_numbers(&idle, &pills, ["0", "0", "0", "2"]);
+    for (rect, _) in &pills {
+        assert!(
+            (rect.height() - 18.0).abs() < 0.1,
+            "a pill is 18 points tall: {rect:?}"
+        );
+    }
+    for pair in pills.windows(2) {
+        let gap = pair[1].0.left() - pair[0].0.right();
+        assert!(
+            (gap - 3.0).abs() < 0.1,
+            "the pills are 3 points apart: {gap}"
+        );
+    }
+    assert_eq!(
+        pills[3].1,
+        task_face(&idle, "First task").fill,
+        "the idle pill has the color of an unstarted tile"
+    );
+
+    set_status(&mut app, "First task", map::Status::Running);
+    set_status(&mut app, "Neighbor task", map::Status::Waiting);
+    let busy = frame(&ctx, &mut app, Vec::new());
+    let pills = status_pills(&busy, area);
+    assert_pill_numbers(&busy, &pills, ["1", "1", "0", "0"]);
+    assert_eq!(
+        pills[0].1,
+        task_face(&busy, "First task").fill,
+        "the running pill has the color of a running tile"
+    );
+    assert_eq!(
+        pills[1].1,
+        task_face(&busy, "Neighbor task").fill,
+        "the waiting pill has the color of a waiting tile"
+    );
+
+    set_status(&mut app, "First task", map::Status::Failed);
+    set_status(&mut app, "Neighbor task", map::Status::Completed);
+    let failed = frame(&ctx, &mut app, Vec::new());
+    let pills = status_pills(&failed, area);
+    assert_pill_numbers(&failed, &pills, ["0", "0", "1", "0"]);
+    assert_eq!(
+        pills[2].1,
+        task_face(&failed, "First task").fill,
+        "the blocked pill has the color of a failed tile"
+    );
+}
+
+#[test]
+fn a_click_on_the_status_counts_does_not_reach_the_map() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    frame(&ctx, &mut app, Vec::new());
+    frame(&ctx, &mut app, Vec::new());
+    let area = status_counts_rect(&ctx);
+    click_at(&ctx, &mut app, area.center());
+    assert_eq!(app.map.selected, None, "the click does not select a hex");
+    press(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+    assert!(
+        !ctx.wants_keyboard_input(),
+        "neither the click nor Tab gives the box the keyboard focus"
+    );
+
+    click_at(&ctx, &mut app, area.center_bottom() + vec2(0.0, 20.0));
+    assert!(
+        app.map.selected.is_some(),
+        "a click on the map below the box selects a hex"
     );
 }
 

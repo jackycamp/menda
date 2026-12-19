@@ -5,6 +5,7 @@ mod keys;
 pub mod map;
 mod minimap;
 mod panel;
+mod status_counts;
 mod task_feed;
 mod task_menu;
 mod terminal;
@@ -421,7 +422,8 @@ fn rename_draft(feed: &Feed, id: &str) -> Option<Draft> {
 }
 
 impl Map {
-    /// Draw the canvas and minimap. Return the clicked canvas hex without selecting it.
+    /// Draw the canvas, the task status counts and the minimap. Return the clicked canvas hex
+    /// without selecting it.
     ///
     /// Pass the elapsed time in seconds to animate selected and running tasks.
     pub fn draw(&mut self, ctx: &UiContext, animation_time: Option<f64>) -> Option<HexCell> {
@@ -447,6 +449,7 @@ fn draw_map_and_minimap(
     animation_time: Option<f64>,
 ) -> Option<HexCell> {
     let clicked = map.draw_canvas(ctx, animation_time);
+    status_counts::show(ctx, &map.world);
     let (center, zoom_percent) = map.viewpoint();
     if let Some(center) = minimap::show(ctx, &map.world, center, zoom_percent) {
         map.recenter(center);

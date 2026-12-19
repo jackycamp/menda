@@ -5,10 +5,16 @@ use eframe::egui::{self, Align2, Color32, Frame, Rect, Sense, Stroke, vec2};
 use super::map::{CORNERS, TILT, World, basis};
 
 const MAP_SIZE: egui::Vec2 = vec2(230.0, 146.0);
-const BORDER: Color32 = Color32::from_gray(70);
+pub(super) const BORDER: Color32 = Color32::from_gray(70);
 const RESERVED_HEX: Color32 = Color32::from_gray(48);
 const OCCUPIED_HEX: Color32 = Color32::from_gray(92);
 const VIEW_BORDER: Color32 = Color32::from_gray(190);
+pub(super) const SHADOW: egui::Shadow = egui::Shadow {
+    offset: [0, 4],
+    blur: 14,
+    spread: 1,
+    color: Color32::from_black_alpha(120),
+};
 
 struct Projection {
     center: egui::Vec2,
@@ -58,12 +64,7 @@ pub(super) fn show(
                 .stroke(Stroke::new(1.0, BORDER))
                 .corner_radius(5)
                 .inner_margin(9)
-                .shadow(egui::Shadow {
-                    offset: [0, 4],
-                    blur: 14,
-                    spread: 1,
-                    color: Color32::from_black_alpha(120),
-                })
+                .shadow(SHADOW)
                 .show(ui, |ui| {
                     let destination = surface(ui, world, center);
                     ui.label(
