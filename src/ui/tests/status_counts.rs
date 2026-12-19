@@ -195,7 +195,8 @@ fn a_drag_or_a_scroll_at_the_edge_of_the_status_counts_does_not_move_the_map() {
     let ctx = UiContext::default();
     frame(&ctx, &mut app, Vec::new());
     frame(&ctx, &mut app, Vec::new());
-    let edge = status_counts_rect(&ctx).min + vec2(2.0, 2.0);
+    let area = status_counts_rect(&ctx);
+    let edge = area.min + vec2(2.0, 2.0);
     let before = app.map.viewpoint();
     drag(&ctx, &mut app, edge, edge + vec2(100.0, 100.0));
     assert_eq!(
@@ -209,7 +210,22 @@ fn a_drag_or_a_scroll_at_the_edge_of_the_status_counts_does_not_move_the_map() {
         before,
         "a scroll over the box does not zoom the map"
     );
-    assert_eq!(app.map.selected, None);
+    assert_eq!(
+        app.map.selected, None,
+        "neither the drag nor the scroll selects a hex"
+    );
+
+    scroll_at(
+        &ctx,
+        &mut app,
+        area.center_bottom() + vec2(0.0, 40.0),
+        120.0,
+    );
+    assert_ne!(
+        app.map.viewpoint(),
+        before,
+        "a scroll over the map below the box zooms the map"
+    );
 }
 
 #[test]
