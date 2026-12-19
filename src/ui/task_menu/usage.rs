@@ -1,3 +1,4 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -163,7 +164,10 @@ fn spawn(ctx: egui::Context, request: Request) -> Result<mpsc::Receiver<Reply>> 
     std::thread::Builder::new()
         .name("menda-task-usage".into())
         .spawn(move || {
-            let _ = send.send(request.run());
+            if let Ok(reply) = catch_unwind(AssertUnwindSafe(|| request.run())) {
+                let _ = send.send(reply);
+            }
+            drop(send);
             ctx.request_repaint();
         })?;
     Ok(receive)
