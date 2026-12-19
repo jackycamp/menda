@@ -95,6 +95,7 @@ pub(crate) struct MapTask {
     pub(crate) workspace: PathBuf,
     pub(crate) activity: Activity,
     pub(crate) linked_from: Vec<String>,
+    pub(super) last_opened: Option<u64>,
 }
 
 impl MapTask {
@@ -108,6 +109,7 @@ impl MapTask {
             workspace,
             activity,
             linked_from: task.linked_from,
+            last_opened: None,
         }
     }
 }
@@ -160,6 +162,7 @@ impl World {
                         workspace: territory.workspace.clone(),
                         activity: Activity::new(task.status, task.detail),
                         linked_from: Vec::new(),
+                        last_opened: None,
                     },
                 );
             }

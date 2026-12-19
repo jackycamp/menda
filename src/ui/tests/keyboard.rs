@@ -242,19 +242,19 @@ fn zoom_keys_change_the_readout_and_keep_the_cursor_in_place() {
 }
 
 #[test]
-fn brackets_step_through_tasks_in_creation_order() {
+fn curly_brackets_step_through_tasks_in_creation_order() {
     let (_directory, ctx, mut app) = fixture();
     frame(&ctx, &mut app, Vec::new());
     let steps = [
-        (Key::CloseBracket, (1, -1)),
-        (Key::CloseBracket, (1, -1)),
-        (Key::OpenBracket, (0, 0)),
-        (Key::OpenBracket, (0, 0)),
-        (Key::J, (0, 1)),
-        (Key::OpenBracket, (1, -1)),
+        (Key::CloseCurlyBracket, Modifiers::SHIFT, (1, -1)),
+        (Key::CloseCurlyBracket, Modifiers::SHIFT, (1, -1)),
+        (Key::OpenCurlyBracket, Modifiers::SHIFT, (0, 0)),
+        (Key::OpenCurlyBracket, Modifiers::SHIFT, (0, 0)),
+        (Key::J, Modifiers::NONE, (0, 1)),
+        (Key::OpenCurlyBracket, Modifiers::SHIFT, (1, -1)),
     ];
-    for (key, cell) in steps {
-        press(&ctx, &mut app, key, Modifiers::NONE);
+    for (key, modifiers, cell) in steps {
+        press(&ctx, &mut app, key, modifiers);
         assert_eq!(app.map.shown_cursor(), Some(cell), "after {key:?}");
     }
     assert_eq!(app.map.selected, None, "a closed panel stays closed");
@@ -265,7 +265,7 @@ fn brackets_step_through_tasks_in_creation_order() {
         Pos2::new(1000.0, 300.0),
         Pos2::new(280.0, 300.0),
     );
-    press(&ctx, &mut app, Key::OpenBracket, Modifiers::NONE);
+    press(&ctx, &mut app, Key::OpenCurlyBracket, Modifiers::SHIFT);
     let output = frame(&ctx, &mut app, Vec::new());
     assert!(
         (text_position(&output, "First task").x - SCREEN.center().x).abs() < 0.5,
@@ -274,10 +274,64 @@ fn brackets_step_through_tasks_in_creation_order() {
 
     press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
     assert_eq!(app.map.selected, Some((0, 0)));
-    press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
-    assert_eq!(app.map.selected, Some((1, -1)), "the selection follows");
+    press(&ctx, &mut app, Key::CloseCurlyBracket, Modifiers::SHIFT);
+    assert_eq!(
+        app.map.selected,
+        Some((1, -1)),
+        "the selection follows, and the open does not change the order"
+    );
     let card = frame(&ctx, &mut app, Vec::new());
     assert!(find_text_in(&card, task_menu_rect(&ctx), "Neighbor task").is_some());
+}
+
+#[test]
+fn brackets_step_through_tasks_in_recently_opened_order() {
+    let (_directory, ctx, mut app) = fixture();
+    frame(&ctx, &mut app, Vec::new());
+    press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
+    assert_eq!(
+        app.map.shown_cursor(),
+        Some((1, -1)),
+        "with no opens, the order is the creation order"
+    );
+
+    click(&ctx, &mut app, "First task");
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(app.map.shown_cursor(), Some((0, 0)));
+    let steps = [
+        (Key::CloseBracket, (0, 0)),
+        (Key::OpenBracket, (1, -1)),
+        (Key::OpenBracket, (1, -1)),
+        (Key::J, (1, 0)),
+        (Key::OpenBracket, (0, 0)),
+        (Key::OpenBracket, (1, -1)),
+    ];
+    for (key, cell) in steps {
+        press(&ctx, &mut app, key, Modifiers::NONE);
+        assert_eq!(app.map.shown_cursor(), Some(cell), "after {key:?}");
+    }
+    assert_eq!(app.map.selected, None, "a closed panel stays closed");
+
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.map.selected, Some((1, -1)));
+    for key in [Key::H, Key::J] {
+        press(&ctx, &mut app, key, Modifiers::NONE);
+    }
+    assert_eq!(app.map.selected, Some((0, 0)));
+    press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
+    assert_eq!(
+        app.map.selected,
+        Some((1, -1)),
+        "Enter counts as an open, and moves do not"
+    );
+    press(&ctx, &mut app, Key::OpenBracket, Modifiers::NONE);
+    assert_eq!(app.map.selected, Some((0, 0)));
+    press(&ctx, &mut app, Key::OpenBracket, Modifiers::NONE);
+    assert_eq!(
+        app.map.selected,
+        Some((0, 0)),
+        "steps do not count as opens"
+    );
 }
 
 #[test]
@@ -445,7 +499,7 @@ fn enter_after_the_terminal_hides_moves_the_hex_clear_of_where_the_menu_opens() 
     let next_menu = Rect::from_min_size(Pos2::ZERO, menu_size);
     let start = Pos2::new(900.0, 300.0);
     drag(&ctx, &mut app, start, start - vec2(420.0, 205.0));
-    press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
+    press(&ctx, &mut app, Key::CloseCurlyBracket, Modifiers::SHIFT);
     let cursor = outline(&frame(&ctx, &mut app, Vec::new()), CURSOR).expect("the cursor");
     assert!(
         next_menu.contains(cursor.center()),

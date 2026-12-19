@@ -19,6 +19,12 @@ pub(super) enum Zoom {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TaskOrder {
+    Opened,
+    Created,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TaskStep {
     Older,
     Newer,
@@ -29,7 +35,7 @@ pub(super) enum MapAction {
     Move(Direction),
     Zoom(Zoom),
     Open,
-    Step(TaskStep),
+    Step(TaskOrder, TaskStep),
 }
 
 struct Binding {
@@ -55,7 +61,7 @@ const fn shift_or_alt(key: Key, action: MapAction) -> Binding {
 }
 
 // Escape is not bound: the host closes the panel or the terminal with it.
-const BINDINGS: [Binding; 14] = [
+const BINDINGS: [Binding; 16] = [
     no_modifiers(Key::H, MapAction::Move(Direction::Left)),
     no_modifiers(Key::J, MapAction::Move(Direction::Down)),
     no_modifiers(Key::K, MapAction::Move(Direction::Up)),
@@ -68,8 +74,22 @@ const BINDINGS: [Binding; 14] = [
     shift_or_alt(Key::Plus, MapAction::Zoom(Zoom::In)),
     shift_or_alt(Key::Equals, MapAction::Zoom(Zoom::In)),
     shift_or_alt(Key::Minus, MapAction::Zoom(Zoom::Out)),
-    shift_or_alt(Key::OpenBracket, MapAction::Step(TaskStep::Older)),
-    shift_or_alt(Key::CloseBracket, MapAction::Step(TaskStep::Newer)),
+    shift_or_alt(
+        Key::OpenBracket,
+        MapAction::Step(TaskOrder::Opened, TaskStep::Older),
+    ),
+    shift_or_alt(
+        Key::CloseBracket,
+        MapAction::Step(TaskOrder::Opened, TaskStep::Newer),
+    ),
+    shift_or_alt(
+        Key::OpenCurlyBracket,
+        MapAction::Step(TaskOrder::Created, TaskStep::Older),
+    ),
+    shift_or_alt(
+        Key::CloseCurlyBracket,
+        MapAction::Step(TaskOrder::Created, TaskStep::Newer),
+    ),
 ];
 
 fn action(key: Key, modifiers: Modifiers) -> Option<MapAction> {
@@ -153,8 +173,22 @@ mod tests {
             (Key::Plus, MapAction::Zoom(Zoom::In)),
             (Key::Equals, MapAction::Zoom(Zoom::In)),
             (Key::Minus, MapAction::Zoom(Zoom::Out)),
-            (Key::OpenBracket, MapAction::Step(TaskStep::Older)),
-            (Key::CloseBracket, MapAction::Step(TaskStep::Newer)),
+            (
+                Key::OpenBracket,
+                MapAction::Step(TaskOrder::Opened, TaskStep::Older),
+            ),
+            (
+                Key::CloseBracket,
+                MapAction::Step(TaskOrder::Opened, TaskStep::Newer),
+            ),
+            (
+                Key::OpenCurlyBracket,
+                MapAction::Step(TaskOrder::Created, TaskStep::Older),
+            ),
+            (
+                Key::CloseCurlyBracket,
+                MapAction::Step(TaskOrder::Created, TaskStep::Newer),
+            ),
         ];
         for (key, expected) in cases {
             for modifiers in [
