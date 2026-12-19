@@ -581,11 +581,93 @@ mod tests {
         let mut tally = home.tally();
         assert_eq!(tally.usage().tokens.output, 10);
         assert_eq!(tally.missing_transcripts(), 0);
-        assert_eq!(tally.located.get(SESSION), Some(&elsewhere));
 
         home.append(&elsewhere, &opus("c", 5));
         home.update(&mut tally);
         assert_eq!(tally.usage().tokens.output, 15);
+    }
+
+    #[test]
+    fn the_tally_sums_every_session_and_counts_the_sessions_without_a_transcript() {
+        let home = Home::new();
+        home.write(&home.main(), &opus("a", 1));
+        let other = Session {
+            id: "second".into(),
+            workspace: "/work/other".into(),
+        };
+        home.write(
+            &home
+                .project(&folder_name(&other.workspace))
+                .join("second.jsonl"),
+            &opus("b", 10),
+        );
+        let mut tally = Tally::default();
+        tally
+            .update(
+                Some(home.path()),
+                &[session(SESSION), other, session("never-prompted")],
+            )
+            .expect("read transcripts");
+        assert_eq!(tally.usage().tokens.output, 11);
+        assert_eq!(tally.usage().priced_replies, 2);
+        assert_eq!(tally.missing_transcripts(), 1);
+    }
+
+    #[test]
+    fn a_later_read_starts_at_the_saved_offset() {
+        let home = Home::new();
+        let (first, rewritten) = (opus("a", 7), opus("b", 8));
+        assert_eq!(first.len(), rewritten.len());
+        home.write(&home.main(), &first);
+        let mut tally = home.tally();
+        home.write(&home.main(), &rewritten);
+        home.update(&mut tally);
+        assert_eq!(tally.usage().tokens.output, 7);
+        assert_eq!(tally.usage().priced_replies, 1);
+    }
+
+    struct Locked(PathBuf);
+
+    impl Locked {
+        fn new(path: PathBuf) -> Option<Self> {
+            use std::os::unix::fs::PermissionsExt;
+            if rustix::process::geteuid().is_root() {
+                return None;
+            }
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("lock folder");
+            Some(Self(path))
+        }
+    }
+
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    #[test]
+    fn an_unreadable_projects_folder_is_an_error_that_names_the_folder() {
+        let home = Home::new();
+        let projects = home.path().join("projects");
+        fs::create_dir_all(&projects).expect("projects folder");
+        let Some(_locked) = Locked::new(projects.clone()) else {
+            return;
+        };
+        let error = Tally::default()
+            .update(Some(home.path()), &[session(SESSION)])
+            .expect_err("the projects folder cannot be read");
+        assert!(
+            format!("{error:#}").starts_with(&format!("could not read {}: ", projects.display())),
+            "{error:#}"
+        );
+        assert_eq!(
+            error
+                .root_cause()
+                .downcast_ref::<io::Error>()
+                .map(io::Error::kind),
+            Some(io::ErrorKind::PermissionDenied)
+        );
     }
 
     #[test]

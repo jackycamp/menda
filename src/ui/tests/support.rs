@@ -313,22 +313,29 @@ pub(super) const OUTPUTS: &str = egui_phosphor::regular::PACKAGE;
 
 pub(super) const SETTINGS: &str = egui_phosphor::regular::GEAR_SIX;
 
-pub(super) fn find_text_in(output: &FullOutput, area: Rect, label: &str) -> Option<Pos2> {
-    fn find(shape: &Shape, area: Rect, label: &str) -> Option<Pos2> {
+pub(super) fn texts(output: &FullOutput) -> Vec<(String, Pos2)> {
+    fn collect(shape: &Shape, found: &mut Vec<(String, Pos2)>) {
         match shape {
-            Shape::Text(text) if text.galley.text() == label => {
-                let center = text.pos + text.galley.rect.center().to_vec2();
-                area.contains(center).then_some(center)
-            }
-            Shape::Vec(children) => children.iter().find_map(|shape| find(shape, area, label)),
-            _ => None,
+            Shape::Text(text) => found.push((
+                text.galley.text().to_owned(),
+                text.pos + text.galley.rect.center().to_vec2(),
+            )),
+            Shape::Vec(children) => children.iter().for_each(|shape| collect(shape, found)),
+            _ => {}
         }
     }
+    let mut found = Vec::new();
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut found);
+    }
+    found
+}
 
-    output
-        .shapes
-        .iter()
-        .find_map(|shape| find(&shape.shape, area, label))
+pub(super) fn find_text_in(output: &FullOutput, area: Rect, label: &str) -> Option<Pos2> {
+    texts(output)
+        .into_iter()
+        .find(|(text, center)| text == label && area.contains(*center))
+        .map(|(_, center)| center)
 }
 
 pub(super) fn click_tab(ctx: &UiContext, app: &mut App, icon: &str) {
