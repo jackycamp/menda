@@ -7,15 +7,16 @@ use eframe::egui::{
 };
 
 use super::support::{
-    click, click_at, escape, find_text, find_text_in, fixture_daemon, fixture_repository, frame,
-    frame_at, key_down, map_fixture, new_app, press, text_position, typed, wait_for,
+    click, click_at, drag, drag_menu, escape, find_text, find_text_in, fixture_daemon,
+    fixture_repository, frame, frame_at, key_down, map_fixture, new_app, open_task_menu, press,
+    scroll_at, text_position, typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::forms::Draft;
 use crate::ui::map::{HexCell, Map};
 use crate::ui::task_feed::Activity;
-use crate::ui::{App, SavedMap, install_icon_font, load, map, runtime, status_counts};
+use crate::ui::{App, SavedMap, install_icon_font, load, map, runtime, status_counts, task_menu};
 
 fn minimap_surface(output: &FullOutput) -> Rect {
     fn find(shape: &Shape) -> Option<Rect> {
@@ -334,6 +335,11 @@ fn a_click_on_the_status_counts_does_not_reach_the_map() {
     let area = status_counts_rect(&ctx);
     click_at(&ctx, &mut app, area.center());
     assert_eq!(app.map.selected, None, "the click does not select a hex");
+    click_at(&ctx, &mut app, area.center_bottom() - vec2(0.0, 2.0));
+    assert_eq!(
+        app.map.selected, None,
+        "a click near the edge of the box does not select a hex"
+    );
     press(&ctx, &mut app, Key::Tab, Modifiers::NONE);
     assert!(
         !ctx.wants_keyboard_input(),
@@ -344,6 +350,58 @@ fn a_click_on_the_status_counts_does_not_reach_the_map() {
     assert!(
         app.map.selected.is_some(),
         "a click on the map below the box selects a hex"
+    );
+}
+
+#[test]
+fn a_drag_or_a_scroll_at_the_edge_of_the_status_counts_does_not_move_the_map() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    frame(&ctx, &mut app, Vec::new());
+    frame(&ctx, &mut app, Vec::new());
+    let edge = status_counts_rect(&ctx).min + vec2(2.0, 2.0);
+    let before = app.map.viewpoint();
+    drag(&ctx, &mut app, edge, edge + vec2(100.0, 100.0));
+    assert_eq!(
+        app.map.viewpoint(),
+        before,
+        "a drag from the box does not pan the map"
+    );
+    scroll_at(&ctx, &mut app, edge, 120.0);
+    assert_eq!(
+        app.map.viewpoint(),
+        before,
+        "a scroll over the box does not zoom the map"
+    );
+    assert_eq!(app.map.selected, None);
+}
+
+#[test]
+fn the_task_menu_stays_above_the_status_counts_after_a_press_on_the_box() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = map_fixture(&directory);
+    let ctx = UiContext::default();
+    frame(&ctx, &mut app, Vec::new());
+    frame(&ctx, &mut app, Vec::new());
+    let area = status_counts_rect(&ctx);
+    let menu = open_task_menu(&ctx, &mut app);
+    let menu = drag_menu(&ctx, &mut app, Pos2::new(area.center().x, 0.0) - menu.min);
+    assert!(
+        menu.left() < area.right() && menu.top() < area.bottom(),
+        "the task menu covers part of the box: {menu:?}"
+    );
+
+    click_at(
+        &ctx,
+        &mut app,
+        Pos2::new(area.left() + 10.0, area.center().y),
+    );
+    let overlap = Pos2::new(menu.left() + 10.0, area.center().y);
+    assert_eq!(
+        ctx.layer_id_at(overlap).map(|layer| layer.id),
+        Some(task_menu::task_menu_id()),
+        "the task menu is on top where it covers the box"
     );
 }
 

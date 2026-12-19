@@ -18,8 +18,8 @@ pub(super) fn show(ctx: &egui::Context, world: &World) {
     let counts = counts(world.tasks.iter().map(|task| &task.activity));
     egui::Area::new(area_id())
         .anchor(Align2::LEFT_TOP, [0.0, 0.0])
-        .order(egui::Order::Foreground)
-        .sense(Sense::click() - Sense::FOCUSABLE)
+        .order(egui::Order::Middle)
+        .sense(Sense::click_and_drag() - Sense::FOCUSABLE)
         .show(ctx, |ui| {
             Frame::new()
                 .fill(Color32::BLACK)
