@@ -52,7 +52,16 @@ pub(super) fn card_fixture(directory: &tempfile::TempDir) -> App {
 }
 
 pub(super) fn new_app(map: Map, saved: SavedMap) -> App {
-    App::new(map, saved, Config::default().key_sequence_timeout)
+    App::new(map, saved, Config::default().key_sequence_timeout, None)
+}
+
+pub(super) fn app_with_claude_home(map: Map, saved: SavedMap, claude_home: &Path) -> App {
+    App::new(
+        map,
+        saved,
+        Config::default().key_sequence_timeout,
+        Some(claude_home.to_owned()),
+    )
 }
 
 pub(super) const SCREEN: Rect = Rect {

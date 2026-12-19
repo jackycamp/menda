@@ -4,8 +4,10 @@ pub(super) mod keys;
 mod outputs;
 mod plan;
 mod plan_graph;
+mod usage;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc;
 
 use anyhow::{Result, bail};
@@ -110,12 +112,25 @@ pub(super) struct Menu {
     command: Option<Command>,
     reported: Option<outputs::Results>,
     plan: plan::Section,
+    usage: usage::Section,
     confirm_delete: Option<String>,
     // Keyed by task ID, so another task starts on Overview.
     tab: Option<(String, Tab)>,
 }
 
 impl Menu {
+    pub(super) fn new(claude_home: Option<PathBuf>) -> Self {
+        Self {
+            usage: usage::Section::new(claude_home),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn usage_settled(&self, id: &str) -> bool {
+        self.usage.settled(id)
+    }
+
     pub(super) fn sync(&mut self) -> Option<String> {
         let command = self.command.as_ref()?;
         let reply = match command.reply.try_recv() {
@@ -297,6 +312,9 @@ impl Menu {
                         connection,
                         app_data,
                     );
+                }
+                if let Some(state) = state {
+                    self.usage.show(ui, id, state, app_data);
                 }
                 instructions(ui, id, objective, opened);
                 None

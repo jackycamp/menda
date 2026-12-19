@@ -37,6 +37,7 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
     let app_data = AppData::prepare(&root)?;
     let mut daemon = Some(Mendaemon::start(app_data.clone())?);
     let mut shut_down = Ok(());
+    let claude_home = crate::core::usage::claude::home();
 
     let window = runtime()
         .and_then(|rt| rt.block_on(load_map(&app_data)))
@@ -48,7 +49,7 @@ pub(crate) fn run(root: PathBuf) -> Result<()> {
                     panel::restore_task_menu(&cc.egui_ctx, layout.task_menu);
                     let saved = SavedMap::new(app_data, &cc.egui_ctx)?;
                     Ok(Box::new(NativeApp {
-                        app: App::new(map, saved, key_sequence_timeout),
+                        app: App::new(map, saved, key_sequence_timeout, claude_home),
                         window: WindowTracker::new(layout.window),
                         ctx: cc.egui_ctx.clone(),
                         daemon: &mut daemon,
@@ -176,12 +177,17 @@ struct App {
 }
 
 impl App {
-    fn new(map: Map, saved: SavedMap, key_sequence_timeout: Duration) -> Self {
+    fn new(
+        map: Map,
+        saved: SavedMap,
+        key_sequence_timeout: Duration,
+        claude_home: Option<PathBuf>,
+    ) -> Self {
         Self {
             map,
             saved,
             terminals: Sessions::default(),
-            task_menu: task_menu::Menu::default(),
+            task_menu: task_menu::Menu::new(claude_home),
             menu_keys: MenuKeys::new(key_sequence_timeout),
         }
     }
