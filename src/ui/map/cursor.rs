@@ -1,6 +1,6 @@
 //! The keyboard cursor and how it moves.
 
-use super::keys::{Direction, TaskStep};
+use super::keys::{Direction, TaskOrder, TaskStep};
 use super::scene::World;
 use crate::core::geom::HexCell;
 
@@ -31,22 +31,39 @@ pub(super) fn step((q, r): HexCell, direction: Direction) -> HexCell {
     (q.saturating_add(dq), r.saturating_add(dr))
 }
 
-pub(super) fn task_step(world: &World, from: HexCell, step: TaskStep) -> Option<HexCell> {
-    let newest = world.tasks.len().checked_sub(1)?;
-    let index = match (world.tiles.get(&from).and_then(|tile| tile.task), step) {
-        (Some(index), TaskStep::Older) => index.saturating_sub(1),
-        (Some(index), TaskStep::Newer) => (index + 1).min(newest),
-        (None, _) => newest,
+pub(super) fn task_step(
+    world: &World,
+    order: TaskOrder,
+    from: HexCell,
+    step: TaskStep,
+) -> Option<HexCell> {
+    let mut tasks: Vec<usize> = (0..world.tasks.len()).collect();
+    if order == TaskOrder::Opened {
+        // `None` sorts first, so tasks never opened keep creation order before the opened ones.
+        tasks.sort_by_key(|&index| world.tasks[index].last_opened);
+    }
+    let last = tasks.len().checked_sub(1)?;
+    let at = world
+        .tiles
+        .get(&from)
+        .and_then(|tile| tile.task)
+        .and_then(|task| tasks.iter().position(|&index| index == task));
+    let position = match (at, step) {
+        (Some(at), TaskStep::Older) => at.saturating_sub(1),
+        (Some(at), TaskStep::Newer) => (at + 1).min(last),
+        (None, _) => last,
     };
-    world.task_cell(index)
+    world.task_cell(tasks[position])
 }
 
 #[cfg(test)]
 mod tests {
+    use eframe::egui::Context;
+
     use super::*;
     use crate::core::geom::neighbors;
     use crate::ui::map::scene::{SceneTask, SceneTerritory, Status};
-    use crate::ui::map::{ROOT_3, TILT, basis};
+    use crate::ui::map::{Map, ROOT_3, TILT, basis};
 
     const DIRECTIONS: [Direction; 4] = [
         Direction::Up,
@@ -145,10 +162,10 @@ mod tests {
     }
 
     #[test]
-    fn brackets_follow_declaration_order_and_stop_at_each_end() {
+    fn creation_order_follows_declaration_order_and_stops_at_each_end() {
         let world = scene(&[((6, 0), &[(6, 0)]), ((0, 0), &[(1, 0), (0, 0)])]);
-        let older = |from| task_step(&world, from, TaskStep::Older);
-        let newer = |from| task_step(&world, from, TaskStep::Newer);
+        let older = |from| task_step(&world, TaskOrder::Created, from, TaskStep::Older);
+        let newer = |from| task_step(&world, TaskOrder::Created, from, TaskStep::Newer);
         assert_eq!(newer((6, 0)), Some((1, 0)));
         assert_eq!(newer((1, 0)), Some((0, 0)));
         assert_eq!(newer((0, 0)), Some((0, 0)), "no wrap to the oldest");
@@ -158,23 +175,90 @@ mod tests {
     }
 
     #[test]
-    fn brackets_off_a_task_go_to_the_newest_task() {
+    fn creation_order_off_a_task_goes_to_the_newest_task() {
         let world = scene(&[((6, 0), &[(6, 0)]), ((0, 0), &[(1, 0)])]);
         for from in [(0, 0), (0, 1), (20, -3)] {
-            assert_eq!(task_step(&world, from, TaskStep::Older), Some((1, 0)));
-            assert_eq!(task_step(&world, from, TaskStep::Newer), Some((1, 0)));
+            for step in [TaskStep::Older, TaskStep::Newer] {
+                assert_eq!(
+                    task_step(&world, TaskOrder::Created, from, step),
+                    Some((1, 0))
+                );
+            }
         }
         let empty = scene(&[((0, 0), &[])]);
-        assert_eq!(task_step(&empty, (0, 0), TaskStep::Older), None);
-        assert_eq!(task_step(&empty, (0, 0), TaskStep::Newer), None);
+        for order in [TaskOrder::Created, TaskOrder::Opened] {
+            for step in [TaskStep::Older, TaskStep::Newer] {
+                assert_eq!(task_step(&empty, order, (0, 0), step), None);
+            }
+        }
     }
 
     #[test]
-    fn brackets_skip_a_removed_task() {
+    fn creation_order_skips_a_removed_task() {
         let mut world = scene(&[((0, 0), &[(0, 0), (1, 0), (0, 1)])]);
         world.sync_tasks(|task| task.title != "(1, 0)");
-        assert_eq!(task_step(&world, (0, 0), TaskStep::Newer), Some((0, 1)));
-        assert_eq!(task_step(&world, (0, 1), TaskStep::Older), Some((0, 0)));
+        let step = |from, step| task_step(&world, TaskOrder::Created, from, step);
+        assert_eq!(step((0, 0), TaskStep::Newer), Some((0, 1)));
+        assert_eq!(step((0, 1), TaskStep::Older), Some((0, 0)));
+    }
+
+    const FOUR_TASKS: [HexCell; 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
+
+    fn opened(cells: &[HexCell]) -> Map {
+        let ctx = Context::default();
+        let mut map = Map::from_world(scene(&[((0, 0), &FOUR_TASKS)]));
+        for &cell in cells {
+            map.open(&ctx, cell);
+        }
+        map
+    }
+
+    #[test]
+    fn opened_order_equals_creation_order_before_any_open() {
+        let world = opened(&[]).world;
+        for from in FOUR_TASKS.into_iter().chain([(0, -1), (9, 9)]) {
+            for step in [TaskStep::Older, TaskStep::Newer] {
+                assert_eq!(
+                    task_step(&world, TaskOrder::Opened, from, step),
+                    task_step(&world, TaskOrder::Created, from, step),
+                    "{step:?} from {from:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn opened_order_puts_unopened_tasks_first_and_the_latest_open_last() {
+        let [t0, t1, t2, t3] = FOUR_TASKS;
+        let world = opened(&[t2, t0, t2]).world;
+        let older = |from| task_step(&world, TaskOrder::Opened, from, TaskStep::Older);
+        let newer = |from| task_step(&world, TaskOrder::Opened, from, TaskStep::Newer);
+        assert_eq!(older((0, -1)), Some(t2), "off a task to the latest open");
+        assert_eq!(newer((0, -1)), Some(t2));
+        assert_eq!(older(t2), Some(t0));
+        assert_eq!(older(t0), Some(t3));
+        assert_eq!(older(t3), Some(t1));
+        assert_eq!(older(t1), Some(t1), "no wrap to the latest open");
+        assert_eq!(newer(t1), Some(t3));
+        assert_eq!(newer(t3), Some(t0));
+        assert_eq!(newer(t0), Some(t2));
+        assert_eq!(newer(t2), Some(t2), "no wrap to the oldest");
+    }
+
+    #[test]
+    fn opened_order_keeps_its_marks_when_the_latest_open_is_removed() {
+        let [t0, t1, t2, t3] = FOUR_TASKS;
+        let mut world = opened(&[t1, t0]).world;
+        world.sync_tasks(|task| task.title != format!("{t0:?}"));
+        let older = |from| task_step(&world, TaskOrder::Opened, from, TaskStep::Older);
+        assert_eq!(
+            older(t0),
+            Some(t1),
+            "off a task to the previous latest open"
+        );
+        assert_eq!(older(t1), Some(t3));
+        assert_eq!(older(t3), Some(t2));
+        assert_eq!(older(t2), Some(t2));
     }
 
     #[test]
