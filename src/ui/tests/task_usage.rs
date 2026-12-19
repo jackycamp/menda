@@ -230,6 +230,16 @@ fn select_at(ctx: &UiContext, app: &mut App, time: f64, cell: (i32, i32), id: &s
     }
 }
 
+fn hover(ctx: &UiContext, app: &mut App, target: Pos2, mut time: f64) -> FullOutput {
+    for step in [30.0, 20.0, 10.0, 0.0] {
+        time += 0.02;
+        let pointer = Event::PointerMoved(target - vec2(step, 0.0));
+        frame_at(ctx, app, vec![pointer], Some(time));
+    }
+    frame_at(ctx, app, Vec::new(), Some(time + 1.0));
+    frame_at(ctx, app, Vec::new(), Some(time + 1.1))
+}
+
 const RESUME: &str = "Resume agent session";
 
 #[test]
@@ -282,13 +292,7 @@ fn overview_shows_the_claude_token_use_and_cost_between_the_session_control_and_
         "124.4K",
     )
     .expect("the token count shows");
-    for step in [30.0, 20.0, 10.0, 0.0] {
-        later += 0.02;
-        let pointer = Event::PointerMoved(value - vec2(step, 0.0));
-        frame_at(&ctx, &mut app, vec![pointer], Some(later));
-    }
-    frame_at(&ctx, &mut app, Vec::new(), Some(later + 1.0));
-    let hovered = frame_at(&ctx, &mut app, Vec::new(), Some(later + 1.1));
+    let hovered = hover(&ctx, &mut app, value, later);
     let hover = texts(&hovered)
         .into_iter()
         .map(|(text, _)| text)
@@ -299,7 +303,7 @@ fn overview_shows_the_claude_token_use_and_cost_between_the_session_control_and_
         lines.contains(&"Input: 1,186") && lines.contains(&"Cache read: 4,947,601"),
         "{hover}"
     );
-    later += 1.1;
+    later += 1.2;
     frame_at(
         &ctx,
         &mut app,
@@ -414,4 +418,34 @@ fn a_task_switch_during_a_load_shows_the_totals_of_the_new_task() {
     select_at(&ctx, &mut app, now, (1, 0), &second.id);
     let output = frame(&ctx, &mut app, Vec::new());
     assert_eq!(rows(&ctx, &output), shown("2.0M", "$40.00"));
+}
+
+#[test]
+fn a_claude_home_that_cannot_be_read_shows_that_token_usage_is_not_available() {
+    let fixture = Fixture::new();
+    let task = fixture.task("Unreadable task", (0, 0));
+    fixture.ended_claude_session(&task);
+    fs::write(fixture.claude_home(), "").expect("a file in place of the Claude home");
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    let time = 100.0;
+    select_at(&ctx, &mut app, time, (0, 0), &task.id);
+
+    let output = frame_at(&ctx, &mut app, Vec::new(), Some(time));
+    let notice = find_text_in(
+        &output,
+        task_menu_rect(&ctx),
+        "Token usage is not available.",
+    )
+    .expect("the notice shows");
+    assert!(find_text(&output, "Tokens used").is_none());
+    let projects = fixture.claude_home().join("projects");
+    let reason = format!("could not read {}: ", projects.display());
+    let hovered = hover(&ctx, &mut app, notice, time + 1.0);
+    assert!(
+        texts(&hovered)
+            .iter()
+            .any(|(text, _)| text.starts_with(&reason)),
+        "the hover names {reason:?}"
+    );
 }

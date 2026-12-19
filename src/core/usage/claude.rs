@@ -455,34 +455,11 @@ mod tests {
         assert_eq!(tally.usage().priced_replies, 1);
     }
 
-    struct Locked(PathBuf);
-
-    impl Locked {
-        fn new(path: PathBuf) -> Option<Self> {
-            use std::os::unix::fs::PermissionsExt;
-            if rustix::process::geteuid().is_root() {
-                return None;
-            }
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("lock folder");
-            Some(Self(path))
-        }
-    }
-
-    impl Drop for Locked {
-        fn drop(&mut self) {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
-        }
-    }
-
     #[test]
-    fn an_unreadable_projects_folder_is_an_error_that_names_the_folder() {
+    fn a_projects_path_that_is_not_a_folder_is_an_error_that_names_it() {
         let home = Home::new();
         let projects = home.path().join("projects");
-        fs::create_dir_all(&projects).expect("projects folder");
-        let Some(_locked) = Locked::new(projects.clone()) else {
-            return;
-        };
+        fs::write(&projects, "").expect("a file in place of the projects folder");
         let error = Tally::default()
             .update(Some(home.path()), &[session(SESSION)])
             .expect_err("the projects folder cannot be read");
@@ -495,7 +472,7 @@ mod tests {
                 .root_cause()
                 .downcast_ref::<io::Error>()
                 .map(io::Error::kind),
-            Some(io::ErrorKind::PermissionDenied)
+            Some(io::ErrorKind::NotADirectory)
         );
     }
 
