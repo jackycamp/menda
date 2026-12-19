@@ -1,5 +1,3 @@
-//! Token use and estimated cost of the agent sessions of a task.
-
 pub(crate) mod claude;
 
 use std::collections::BTreeSet;
@@ -31,35 +29,6 @@ impl AddAssign for Tokens {
         self.cache_write = self.cache_write.saturating_add(other.cache_write);
         self.cache_read = self.cache_read.saturating_add(other.cache_read);
         self.output = self.output.saturating_add(other.output);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Rates {
-    pub(crate) input: f64,
-    pub(crate) write_5m: f64,
-    pub(crate) write_1h: f64,
-    pub(crate) read: f64,
-    pub(crate) output: f64,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Billed {
-    pub(crate) input: u64,
-    pub(crate) write_5m: u64,
-    pub(crate) write_1h: u64,
-    pub(crate) read: u64,
-    pub(crate) output: u64,
-}
-
-impl Rates {
-    pub(crate) fn cost(&self, billed: Billed) -> f64 {
-        (billed.input as f64 * self.input
-            + billed.write_5m as f64 * self.write_5m
-            + billed.write_1h as f64 * self.write_1h
-            + billed.read as f64 * self.read
-            + billed.output as f64 * self.output)
-            / 1_000_000.0
     }
 }
 

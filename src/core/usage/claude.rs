@@ -1,5 +1,3 @@
-//! Claude Code transcripts: where they are, what they used, what they cost.
-
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
@@ -7,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::{Billed, Rates, Session, Tokens, Usage};
+use super::{Session, Tokens, Usage};
 
 pub(crate) fn home() -> Option<PathBuf> {
     let configured = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
@@ -294,6 +292,35 @@ fn rates_for(model: &str, speed: Option<&str>, prompt: u64) -> Option<Rates> {
         }),
         Some("fast") => price.fast,
         Some(_) => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rates {
+    input: f64,
+    write_5m: f64,
+    write_1h: f64,
+    read: f64,
+    output: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Billed {
+    input: u64,
+    write_5m: u64,
+    write_1h: u64,
+    read: u64,
+    output: u64,
+}
+
+impl Rates {
+    fn cost(&self, billed: Billed) -> f64 {
+        (billed.input as f64 * self.input
+            + billed.write_5m as f64 * self.write_5m
+            + billed.write_1h as f64 * self.write_1h
+            + billed.read as f64 * self.read
+            + billed.output as f64 * self.output)
+            / 1_000_000.0
     }
 }
 

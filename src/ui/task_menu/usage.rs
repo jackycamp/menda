@@ -1,5 +1,3 @@
-//! Token use and estimated cost on the Overview tab.
-
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -56,7 +54,6 @@ pub(super) struct Section {
     loading: Option<(String, mpsc::Receiver<Reply>)>,
     shown: Option<Shown>,
     requested: Option<i64>,
-    stale: bool,
     started: f64,
     last_pass: Option<u64>,
 }
@@ -73,7 +70,7 @@ impl Section {
         self.receive();
         let pass = ui.ctx().cumulative_pass_nr();
         if self.last_pass.is_none_or(|last| last + 1 < pass) {
-            self.stale = true;
+            self.requested = None;
         }
         self.last_pass = Some(pass);
         if self.task != id {
@@ -82,7 +79,7 @@ impl Section {
         let now = ui.input(|input| input.time);
         let active = state.sessions.iter().any(|session| session.active);
         let due = active && now - self.started >= REFRESH_SECONDS;
-        if self.loading.is_none() && (self.stale || self.requested != Some(state.revision) || due) {
+        if self.loading.is_none() && (self.requested != Some(state.revision) || due) {
             self.load(ui.ctx(), state.revision, now, app_data);
         }
         if active {
@@ -110,7 +107,6 @@ impl Section {
             claude_home: self.claude_home.take(),
             task: id.to_owned(),
             loading: self.loading.take(),
-            stale: true,
             last_pass: self.last_pass,
             ..Self::default()
         };
@@ -143,7 +139,6 @@ impl Section {
     fn load(&mut self, ctx: &egui::Context, revision: i64, now: f64, app_data: &AppData) {
         self.requested = Some(revision);
         self.started = now;
-        self.stale = false;
         let request = Request {
             task: self.task.clone(),
             revision,
@@ -210,7 +205,7 @@ impl Request {
 }
 
 fn executions(task: &str, app_data: &AppData) -> Result<Vec<Execution>> {
-    super::super::runtime()?.block_on(async {
+    crate::ui::runtime()?.block_on(async {
         let mut executions = Vec::new();
         let mut after = None;
         loop {
