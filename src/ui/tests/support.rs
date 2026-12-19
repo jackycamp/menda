@@ -3,8 +3,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Context as UiContext, Event, FullOutput, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
-    RawInput, Rect, Shape, Vec2, ViewportId, ViewportInfo, vec2,
+    Color32, Context as UiContext, Event, FullOutput, Key, Modifiers, MouseWheelUnit,
+    PointerButton, Pos2, RawInput, Rect, Shape, Vec2, ViewportId, ViewportInfo, vec2,
 };
 
 use crate::app_data::AppData;
@@ -174,6 +174,27 @@ pub(super) fn card_text_matching(
 pub(super) fn text_position(output: &FullOutput, label: &str) -> Pos2 {
     find_text(output, label)
         .unwrap_or_else(|| panic!("could not find {label:?} in the displayed frame"))
+}
+
+pub(super) fn task_face<'output>(
+    output: &'output FullOutput,
+    title: &str,
+) -> &'output eframe::egui::epaint::PathShape {
+    let center = text_position(output, title);
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            Shape::Path(path)
+                if path.points.len() == 6
+                    && path.fill != Color32::TRANSPARENT
+                    && Rect::from_points(&path.points).contains(center) =>
+            {
+                Some(path)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("could not find the task face for {title:?}"))
 }
 
 pub(super) fn click(ctx: &UiContext, app: &mut App, label: &str) {
