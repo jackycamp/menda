@@ -117,6 +117,7 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
          DROP TABLE window_state;
          DROP TABLE task_menu_state;
          DROP TABLE task_links;
+         ALTER TABLE tasks DROP COLUMN manual_status;
          ALTER TABLE tasks RENAME TO todos;
          ALTER TABLE todos DROP COLUMN task_report;
          ALTER TABLE map_positions DROP COLUMN r;
@@ -668,7 +669,8 @@ fn schema_twenty_one_gets_an_empty_map_view_that_refuses_invalid_rows() {
         .connection
         .execute_batch(
             "DROP TABLE map_view; DROP TABLE window_state; DROP TABLE task_menu_state;
-             DROP TABLE task_links; PRAGMA user_version=21;",
+             DROP TABLE task_links; ALTER TABLE tasks DROP COLUMN manual_status;
+             PRAGMA user_version=21;",
         )
         .expect("schema twenty-one");
     drop(store);
@@ -744,7 +746,7 @@ fn schema_twenty_two_gets_an_empty_window_state_that_refuses_invalid_rows() {
         .connection
         .execute_batch(
             "DROP TABLE window_state; DROP TABLE task_menu_state; DROP TABLE task_links;
-             PRAGMA user_version=22;",
+             ALTER TABLE tasks DROP COLUMN manual_status; PRAGMA user_version=22;",
         )
         .expect("schema twenty-two");
     drop(store);
@@ -844,7 +846,10 @@ fn schema_twenty_three_gets_an_empty_task_menu_state_that_refuses_invalid_rows()
         .expect("save the map view and the window");
     store
         .connection
-        .execute_batch("DROP TABLE task_menu_state; DROP TABLE task_links; PRAGMA user_version=23;")
+        .execute_batch(
+            "DROP TABLE task_menu_state; DROP TABLE task_links;
+             ALTER TABLE tasks DROP COLUMN manual_status; PRAGMA user_version=23;",
+        )
         .expect("schema twenty-three");
     drop(store);
 
@@ -888,4 +893,45 @@ fn schema_twenty_three_gets_an_empty_task_menu_state_that_refuses_invalid_rows()
             "the database accepted ({values})"
         );
     }
+}
+
+#[test]
+fn schema_twenty_five_gives_every_task_the_automatic_status() {
+    let directory = tempfile::tempdir().expect("private app");
+    let path = directory.path().join("db");
+    let mut store = Store::open(&path).expect("create current schema");
+    let task = created_task(&mut store, "create", draft(directory.path()));
+    store
+        .connection
+        .execute_batch("ALTER TABLE tasks DROP COLUMN manual_status; PRAGMA user_version=25;")
+        .expect("schema twenty-five");
+    drop(store);
+
+    let store = Store::open(&path).expect("upgrade schema twenty-five");
+    assert_eq!(
+        store
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .expect("schema version"),
+        SCHEMA_VERSION
+    );
+    let upgraded = todo(&store.connection, &task.id).expect("preserved task");
+    assert_eq!(upgraded, task);
+    assert_eq!(upgraded.manual_status, None);
+    let set = |value: &str| {
+        store.connection.execute(
+            "UPDATE tasks SET manual_status=?1 WHERE id=?2",
+            [value, &task.id],
+        )
+    };
+    for value in ["queued", "Completed", ""] {
+        assert!(set(value).is_err(), "the database accepted {value:?}");
+    }
+    set("completed").expect("a valid status");
+    assert_eq!(
+        todo(&store.connection, &task.id)
+            .expect("task with a manual status")
+            .manual_status,
+        Some(crate::core::task::ManualStatus::Completed)
+    );
 }

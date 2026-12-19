@@ -4,8 +4,9 @@ use std::process::Command;
 use rusqlite::params;
 
 use super::store::{Store, created_task, draft, request};
-use crate::core::exec::Phase;
-use crate::core::task::TaskStatus;
+use crate::core::exec::{Attention, Phase};
+use crate::core::task::report::{Report, Status};
+use crate::core::task::{ManualStatus, TaskStatus};
 use crate::db::session;
 use crate::db::task::todo;
 use crate::ipc::{Operation, ResponseBody, Task, TaskDraft};
@@ -443,4 +444,101 @@ fn only_the_first_started_session_gets_the_task_instructions() {
         let (_, prompt) = launch(&mut store, &format!("{title}-start"), &change.todo.id, None);
         assert_eq!(prompt, None, "{title}");
     }
+}
+
+#[test]
+fn session_changes_reports_and_restarts_keep_a_manual_status() {
+    let (root, mut store, task) = fixture();
+    store
+        .handle(&request(
+            "complete",
+            Operation::SetTaskStatus {
+                id: task.id.clone(),
+                expected_revision: task.revision,
+                status: Some(ManualStatus::Completed),
+            },
+        ))
+        .expect("set the status");
+    let (run, _) = launch(&mut store, "open", &task.id, None);
+    for (request_id, operation) in [
+        (
+            "started",
+            Operation::InteractiveStarted {
+                execution_id: run.clone(),
+                pid: std::process::id(),
+            },
+        ),
+        (
+            "working",
+            Operation::SessionEvent {
+                provider_session_id: None,
+                observed_at: None,
+                execution_id: run.clone(),
+                state: Some(Attention::Working),
+            },
+        ),
+        (
+            "blocked",
+            Operation::ReportTask {
+                execution_id: run.clone(),
+                report: Report::Status(Status::Blocked("Need a key".into())),
+            },
+        ),
+        (
+            "exited",
+            Operation::InteractiveExited {
+                execution_id: run.clone(),
+                exit_code: Some(0),
+            },
+        ),
+    ] {
+        let ResponseBody::Mutation { change, .. } = store
+            .handle(&request(request_id, operation))
+            .expect(request_id)
+        else {
+            panic!("expected a mutation for {request_id}");
+        };
+        assert_eq!(
+            change.todo.manual_status,
+            Some(ManualStatus::Completed),
+            "{request_id}"
+        );
+    }
+    let ResponseBody::InteractiveLaunch {
+        execution_id: orphan,
+        ..
+    } = store
+        .handle(&request(
+            "orphan",
+            Operation::StartInteractive {
+                parent_execution_id: None,
+                owner_pid: u32::MAX,
+                id: task.id.clone(),
+                provider: crate::core::agent::Provider::Codex,
+            },
+        ))
+        .expect("start a session without a live owner")
+    else {
+        panic!("expected an interactive launch");
+    };
+    assert!(
+        store
+            .reconcile_interactive()
+            .expect("interrupt the session")
+    );
+    drop(store);
+
+    let store = Store::open(&root.path().join("menda.db")).expect("reopen the database");
+    let saved = todo(&store.connection, &task.id).expect("saved task");
+    assert_eq!(saved.manual_status, Some(ManualStatus::Completed));
+    assert_eq!(saved.status, TaskStatus::Todo);
+    assert_eq!(
+        saved.task_report.map(|report| report.status),
+        Some(Status::Blocked("Need a key".into()))
+    );
+    let session = saved.sessions.first().expect("saved session");
+    assert_eq!(
+        (session.id.as_str(), session.attention, session.active),
+        (orphan.as_str(), Attention::Failed, false)
+    );
 }

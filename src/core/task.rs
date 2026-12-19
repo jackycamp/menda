@@ -1,4 +1,4 @@
-//! Task, TaskDraft, TaskStatus, ExecutionMode.
+//! Task, TaskDraft, TaskStatus, ManualStatus, ExecutionMode.
 
 pub(crate) mod instructions;
 pub(crate) mod output;
@@ -46,6 +46,8 @@ pub(crate) struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) task_report: Option<report::SavedStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) manual_status: Option<ManualStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) latest_output_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) latest_step_event_id: Option<i64>,
@@ -91,6 +93,18 @@ pub(crate) enum TaskStatus {
     Completed,
     Cancelling,
     Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ManualStatus {
+    Idle,
+    Running,
+    Waiting,
+    Blocked,
+    Failed,
+    Completed,
+    Stopped,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

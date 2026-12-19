@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use eframe::egui::epaint::TextShape;
 use eframe::egui::{
     Context as UiContext, Event, FullOutput, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
     RawInput, Rect, Shape, Vec2, ViewportId, ViewportInfo, vec2,
@@ -9,12 +10,13 @@ use eframe::egui::{
 
 use crate::app_data::AppData;
 use crate::config::Config;
-use crate::core::geom::WindowState;
+use crate::core::geom::{HexCell, WindowState};
 use crate::daemon::Mendaemon;
+use crate::ipc::{Operation, ResponseBody, client};
 use crate::ui::map::Map;
 use crate::ui::map::forms::Form;
 use crate::ui::task_feed::Feed;
-use crate::ui::{App, SavedMap, map, task_menu, terminal};
+use crate::ui::{App, SavedMap, load, map, runtime, task_menu, terminal};
 
 pub(super) fn map_fixture(directory: &tempfile::TempDir) -> App {
     let tasks = [((0, 0), "First task"), ((1, -1), "Neighbor task")]
@@ -169,6 +171,25 @@ pub(super) fn card_text_matching(
     matches: impl Fn(&str) -> bool,
 ) -> bool {
     find_text_matching(&frame(ctx, app, Vec::new()), matches).is_some()
+}
+
+pub(super) fn text_shapes(output: &FullOutput) -> Vec<&TextShape> {
+    fn collect<'a>(shape: &'a Shape, texts: &mut Vec<&'a TextShape>) {
+        match shape {
+            Shape::Text(text) => texts.push(text),
+            Shape::Vec(children) => {
+                for shape in children {
+                    collect(shape, texts);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut texts);
+    }
+    texts
 }
 
 pub(super) fn text_position(output: &FullOutput, label: &str) -> Pos2 {
@@ -412,6 +433,48 @@ pub(super) fn fixture_repository(repo: &Path) {
 
 pub(super) fn fixture_daemon(app_data: AppData) -> Mendaemon {
     Mendaemon::start(app_data).expect("start isolated local service")
+}
+
+pub(super) const TASK_CELL: HexCell = (0, 1);
+
+pub(super) fn one_saved_task(
+    directory: &tempfile::TempDir,
+    ctx: &UiContext,
+) -> (AppData, Mendaemon, App, String) {
+    let repo = directory.path().join("Observatory");
+    fixture_repository(&repo);
+    let app_data = AppData::prepare(&directory.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_daemon(app_data.clone());
+    let runtime = runtime().expect("client runtime");
+    let request = |operation| {
+        runtime
+            .block_on(client::request(&app_data, operation))
+            .expect("fixture daemon response")
+    };
+    let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
+        repo_path: repo.to_string_lossy().into_owned(),
+        name: None,
+        hex: Some((0, 0)),
+    }) else {
+        panic!("expected a saved project");
+    };
+    let ResponseBody::Mutation { change, .. } = request(Operation::CreateTerritoryTask {
+        project_id: project.id,
+        title: "First task".into(),
+        objective: String::new(),
+        hex: Some(TASK_CELL),
+    }) else {
+        panic!("expected a saved task");
+    };
+    let saved = SavedMap::new(app_data.clone(), ctx).expect("start the status feed");
+    let world = runtime.block_on(load(&app_data)).expect("load saved map");
+    let mut app = new_app(Map::from_world(world), saved);
+    app.map.select(ctx, Some(TASK_CELL));
+    let id = change.todo.id;
+    wait_for(ctx, &mut app, "saved task data", |app| {
+        app.saved.feed.run_state(&id).is_some()
+    });
+    (app_data, daemon, app, id)
 }
 
 pub(super) fn wait_for(ctx: &UiContext, app: &mut App, label: &str, done: impl Fn(&App) -> bool) {
