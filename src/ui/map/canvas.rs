@@ -661,10 +661,10 @@ impl Tone {
             Status::Running => Some(Self::Running),
             Status::Waiting => Some(Self::Waiting),
             Status::Blocked | Status::Failed => Some(Self::Blocked),
-            Status::Idle | Status::Queued if activity.run == RunAppearance::Running => {
-                Some(Self::Running)
-            }
-            Status::Idle | Status::Queued => Some(Self::Idle),
+            Status::Idle | Status::Queued => match activity.run {
+                RunAppearance::Running => Some(Self::Running),
+                RunAppearance::Unstarted | RunAppearance::Started => Some(Self::Idle),
+            },
             Status::Updated | Status::Completed | Status::Cancelling | Status::Stopped => None,
         }
     }

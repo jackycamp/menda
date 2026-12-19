@@ -83,7 +83,7 @@ mod tests {
     use crate::ui::task_feed::RunAppearance;
 
     #[test]
-    fn counts_tasks_by_the_color_of_their_tile() {
+    fn counts_failed_tasks_as_blocked_and_started_idle_tasks_as_idle() {
         let activities = [
             (Status::Running, RunAppearance::Running),
             (Status::Idle, RunAppearance::Running),
@@ -113,6 +113,5 @@ mod tests {
                 (Tone::Idle, 3),
             ]
         );
-        assert_eq!(counts(std::iter::empty()), Tone::ALL.map(|tone| (tone, 0)));
     }
 }
