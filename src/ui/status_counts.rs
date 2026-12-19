@@ -1,8 +1,8 @@
-use eframe::egui::{self, Align2, Color32, FontId, Frame, Pos2, Sense, Stroke, Ui, vec2};
+use eframe::egui::{self, Align2, FontId, Pos2, Sense, Ui, vec2};
 use egui_phosphor::regular as icon;
 
 use super::map::{TITLE_TEXT, Tone, World};
-use super::minimap::{BORDER, SHADOW};
+use super::minimap::overlay_frame;
 use super::task_feed::Activity;
 
 const PILL_HEIGHT: f32 = 18.0;
@@ -21,19 +21,14 @@ pub(super) fn show(ctx: &egui::Context, world: &World) {
         .order(egui::Order::Middle)
         .sense(Sense::click_and_drag() - Sense::FOCUSABLE)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(Color32::BLACK)
-                .stroke(Stroke::new(1.0, BORDER))
-                .inner_margin(5)
-                .shadow(SHADOW)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = PILL_GAP;
-                        for (tone, count) in counts {
-                            pill(ui, tone, count);
-                        }
-                    });
+            overlay_frame().inner_margin(5).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = PILL_GAP;
+                    for (tone, count) in counts {
+                        pill(ui, tone, count);
+                    }
                 });
+            });
         });
 }
 

@@ -373,7 +373,7 @@ impl App {
         }
 
         let animation_time = confirmed.then(|| ctx.input(|input| input.time));
-        if let Some(cell) = draw_map_and_minimap(&mut self.map, ctx, animation_time)
+        if let Some(cell) = draw_map_view(&mut self.map, ctx, animation_time)
             && !form_open
         {
             self.map.select(ctx, Some(cell));
@@ -427,7 +427,7 @@ impl Map {
     ///
     /// Pass the elapsed time in seconds to animate selected and running tasks.
     pub fn draw(&mut self, ctx: &UiContext, animation_time: Option<f64>) -> Option<HexCell> {
-        draw_map_and_minimap(self, ctx, animation_time)
+        draw_map_view(self, ctx, animation_time)
     }
 
     /// Apply this frame's map key presses and remove them from the input.
@@ -443,11 +443,7 @@ impl Map {
     }
 }
 
-fn draw_map_and_minimap(
-    map: &mut Map,
-    ctx: &UiContext,
-    animation_time: Option<f64>,
-) -> Option<HexCell> {
+fn draw_map_view(map: &mut Map, ctx: &UiContext, animation_time: Option<f64>) -> Option<HexCell> {
     let clicked = map.draw_canvas(ctx, animation_time);
     status_counts::show(ctx, &map.world);
     let (center, zoom_percent) = map.viewpoint();

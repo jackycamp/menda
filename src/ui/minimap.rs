@@ -5,16 +5,10 @@ use eframe::egui::{self, Align2, Color32, Frame, Rect, Sense, Stroke, vec2};
 use super::map::{CORNERS, TILT, World, basis};
 
 const MAP_SIZE: egui::Vec2 = vec2(230.0, 146.0);
-pub(super) const BORDER: Color32 = Color32::from_gray(70);
+const BORDER: Color32 = Color32::from_gray(70);
 const RESERVED_HEX: Color32 = Color32::from_gray(48);
 const OCCUPIED_HEX: Color32 = Color32::from_gray(92);
 const VIEW_BORDER: Color32 = Color32::from_gray(190);
-pub(super) const SHADOW: egui::Shadow = egui::Shadow {
-    offset: [0, 4],
-    blur: 14,
-    spread: 1,
-    color: Color32::from_black_alpha(120),
-};
 
 struct Projection {
     center: egui::Vec2,
@@ -48,6 +42,18 @@ impl Projection {
     }
 }
 
+pub(super) fn overlay_frame() -> Frame {
+    Frame::new()
+        .fill(Color32::BLACK)
+        .stroke(Stroke::new(1.0, BORDER))
+        .shadow(egui::Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 1,
+            color: Color32::from_black_alpha(120),
+        })
+}
+
 pub(super) fn show(
     ctx: &egui::Context,
     world: &World,
@@ -59,12 +65,9 @@ pub(super) fn show(
         .order(egui::Order::Foreground)
         .sense(Sense::click() - Sense::FOCUSABLE)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(Color32::BLACK)
-                .stroke(Stroke::new(1.0, BORDER))
+            overlay_frame()
                 .corner_radius(5)
                 .inner_margin(9)
-                .shadow(SHADOW)
                 .show(ui, |ui| {
                     let destination = surface(ui, world, center);
                     ui.label(
