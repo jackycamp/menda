@@ -184,13 +184,13 @@ struct Reply {
 
 #[derive(Deserialize)]
 struct ReplyUsage {
-    #[serde(default, deserialize_with = "null_as_zero")]
+    #[serde(default)]
     input_tokens: u64,
     #[serde(default, deserialize_with = "null_as_zero")]
     cache_creation_input_tokens: u64,
     #[serde(default, deserialize_with = "null_as_zero")]
     cache_read_input_tokens: u64,
-    #[serde(default, deserialize_with = "null_as_zero")]
+    #[serde(default)]
     output_tokens: u64,
     cache_creation: Option<CacheCreation>,
     speed: Option<String>,
@@ -200,15 +200,15 @@ struct ReplyUsage {
 
 #[derive(Deserialize)]
 struct CacheCreation {
-    #[serde(default, deserialize_with = "null_as_zero")]
+    #[serde(default)]
     ephemeral_5m_input_tokens: u64,
-    #[serde(default, deserialize_with = "null_as_zero")]
+    #[serde(default)]
     ephemeral_1h_input_tokens: u64,
 }
 
 #[derive(Deserialize)]
 struct ServerToolUse {
-    #[serde(default, deserialize_with = "null_as_zero")]
+    #[serde(default)]
     web_search_requests: u64,
 }
 

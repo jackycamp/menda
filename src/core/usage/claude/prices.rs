@@ -23,30 +23,22 @@ pub(super) fn cost(model: &str, usage: &ReplyUsage) -> Result<f64, String> {
                     split.ephemeral_1h_input_tokens,
                 )
             });
-    let billed = Billed {
-        input: usage.input_tokens,
-        write_5m,
-        write_1h,
-        read: usage.cache_read_input_tokens,
-        output: usage.output_tokens,
-    };
+    let tokens = usage.input_tokens as f64 * rates.input
+        + write_5m as f64 * rates.write_5m
+        + write_1h as f64 * rates.write_1h
+        + usage.cache_read_input_tokens as f64 * rates.read
+        + usage.output_tokens as f64 * rates.output;
     let searches = usage
         .server_tool_use
         .as_ref()
         .map_or(0, |tools| tools.web_search_requests);
-    Ok(geography * rates.cost(billed) + searches as f64 * WEB_SEARCH)
+    Ok(geography * tokens / 1_000_000.0 + searches as f64 * WEB_SEARCH)
 }
 
 fn rates_for(model: &str, speed: Option<&str>, prompt: u64) -> Result<Rates, String> {
-    let undated = match model.rsplit_once('-') {
-        Some((base, date)) if date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit()) => {
-            base
-        }
-        _ => model,
-    };
     let price = PRICES
         .iter()
-        .find(|price| price.model == undated)
+        .find(|price| price.model == model)
         .ok_or_else(|| model.to_owned())?;
     let rates = match speed {
         None | Some("standard") => Some(match price.long_prompt {
@@ -59,33 +51,13 @@ fn rates_for(model: &str, speed: Option<&str>, prompt: u64) -> Result<Rates, Str
     rates.ok_or_else(|| format!("{model} at speed {}", speed.unwrap_or_default()))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy)]
 struct Rates {
     input: f64,
     write_5m: f64,
     write_1h: f64,
     read: f64,
     output: f64,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Billed {
-    input: u64,
-    write_5m: u64,
-    write_1h: u64,
-    read: u64,
-    output: u64,
-}
-
-impl Rates {
-    fn cost(&self, billed: Billed) -> f64 {
-        (billed.input as f64 * self.input
-            + billed.write_5m as f64 * self.write_5m
-            + billed.write_1h as f64 * self.write_1h
-            + billed.read as f64 * self.read
-            + billed.output as f64 * self.output)
-            / 1_000_000.0
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -179,14 +151,6 @@ mod tests {
             "inference_geo": "global",
         });
         assert_cost(priced(OPUS, usage), 2.2493522);
-    }
-
-    #[test]
-    fn a_dated_model_id_matches_its_undated_price() {
-        let usage = json!({ "output_tokens": 1_000_000 });
-        assert_cost(priced("claude-sonnet-5-5-20261015", usage.clone()), 10.0);
-        assert_eq!(priced("claude-sonnet-5-5-preview", usage.clone()), None);
-        assert_eq!(priced("claude-opus-5-5-2026", usage), None);
     }
 
     #[test]
