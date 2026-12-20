@@ -313,8 +313,8 @@ impl Menu {
                         app_data,
                     );
                 }
-                if let Some(state) = state {
-                    self.usage.show(ui, id, state, app_data);
+                if state.is_some() {
+                    self.usage.show(ui, id, app_data);
                 }
                 instructions(ui, id, objective, opened);
                 None

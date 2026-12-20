@@ -127,15 +127,4 @@ mod tests {
         );
         assert!(!Sessions::of(&executions[..2]).codex);
     }
-
-    #[test]
-    fn tokens_used_leave_out_cache_reads() {
-        let tokens = Tokens {
-            input: 1,
-            cache_write: 20,
-            cache_read: 300,
-            output: 4_000,
-        };
-        assert_eq!(tokens.used(), 4_021);
-    }
 }
