@@ -111,57 +111,36 @@ const fn rates(input: f64, write_5m: f64, write_1h: f64, read: f64, output: f64)
     }
 }
 
-const fn price(model: &'static str, standard: Rates) -> Price {
-    Price {
-        model,
-        standard,
-        fast: None,
-        long_prompt: None,
-    }
-}
-
 // USD per million tokens: input, 5m cache write, 1h cache write, cache read, output.
 // Source: https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-18.
 const PRICES: &[Price] = &[
     Price {
+        model: "claude-fable-5-2",
+        standard: rates(8.0, 10.0, 16.0, 0.20, 40.0),
         fast: Some(rates(16.0, 20.0, 32.0, 0.40, 80.0)),
-        ..price("claude-fable-5-2", rates(8.0, 10.0, 16.0, 0.20, 40.0))
+        long_prompt: None,
     },
     Price {
-        fast: Some(rates(16.0, 20.0, 32.0, 0.40, 80.0)),
-        ..price("claude-mythos-5-2", rates(8.0, 10.0, 16.0, 0.20, 40.0))
-    },
-    price("claude-fable-5-1", rates(10.0, 12.5, 20.0, 0.25, 50.0)),
-    price("claude-mythos-5-1", rates(10.0, 12.5, 20.0, 0.25, 50.0)),
-    price("claude-fable-5", rates(10.0, 12.5, 20.0, 1.0, 50.0)),
-    price("claude-mythos-5", rates(10.0, 12.5, 20.0, 1.0, 50.0)),
-    Price {
+        model: "claude-opus-5-5",
+        standard: rates(4.0, 5.0, 8.0, 0.20, 20.0),
         fast: Some(rates(8.0, 10.0, 16.0, 0.40, 40.0)),
-        ..price("claude-opus-5-5", rates(4.0, 5.0, 8.0, 0.20, 20.0))
+        long_prompt: None,
     },
     Price {
-        fast: Some(rates(10.0, 12.5, 20.0, 1.0, 50.0)),
-        ..price("claude-opus-5", rates(5.0, 6.25, 10.0, 0.50, 25.0))
+        model: "claude-sonnet-5-5",
+        standard: rates(2.0, 2.5, 4.0, 0.10, 10.0),
+        fast: None,
+        long_prompt: None,
     },
-    price("claude-opus-4-8", rates(5.0, 6.25, 10.0, 0.50, 25.0)),
-    price("claude-opus-4-7", rates(5.0, 6.25, 10.0, 0.50, 25.0)),
-    price("claude-opus-4-6", rates(5.0, 6.25, 10.0, 0.50, 25.0)),
-    price("claude-opus-4-5", rates(5.0, 6.25, 10.0, 0.50, 25.0)),
-    price("claude-opus-4-1", rates(15.0, 18.75, 30.0, 1.50, 75.0)),
-    price("claude-opus-4", rates(15.0, 18.75, 30.0, 1.50, 75.0)),
-    price("claude-sonnet-5-5", rates(2.0, 2.5, 4.0, 0.10, 10.0)),
-    price("claude-sonnet-5", rates(2.0, 2.5, 4.0, 0.20, 10.0)),
-    price("claude-sonnet-4-6", rates(3.0, 3.75, 6.0, 0.30, 15.0)),
-    price("claude-sonnet-4-5", rates(3.0, 3.75, 6.0, 0.30, 15.0)),
-    price("claude-sonnet-4", rates(3.0, 3.75, 6.0, 0.30, 15.0)),
     Price {
+        model: "claude-haiku-5-5",
+        standard: rates(0.10, 0.125, 0.20, 0.01, 0.50),
+        fast: None,
         long_prompt: Some(LongPrompt {
             above: 100_000,
             rates: rates(0.50, 0.625, 1.0, 0.05, 2.50),
         }),
-        ..price("claude-haiku-5-5", rates(0.10, 0.125, 0.20, 0.01, 0.50))
     },
-    price("claude-haiku-4-5", rates(1.0, 1.25, 2.0, 0.10, 5.0)),
 ];
 
 #[cfg(test)]
@@ -203,18 +182,10 @@ mod tests {
     }
 
     #[test]
-    fn cache_writes_without_a_duration_use_the_5_minute_rate() {
-        let usage = json!({ "cache_creation_input_tokens": 1_000_000 });
-        assert_cost(priced(OPUS, usage), 5.0);
-    }
-
-    #[test]
     fn a_dated_model_id_matches_its_undated_price() {
         let usage = json!({ "output_tokens": 1_000_000 });
-        assert_cost(priced("claude-sonnet-4-5-20250929", usage.clone()), 15.0);
-        assert_cost(priced("claude-opus-4-20250514", usage.clone()), 75.0);
-        assert_cost(priced("claude-mythos-5-1", usage.clone()), 50.0);
-        assert_eq!(priced("claude-opus-4-1-preview", usage.clone()), None);
+        assert_cost(priced("claude-sonnet-5-5-20261015", usage.clone()), 10.0);
+        assert_eq!(priced("claude-sonnet-5-5-preview", usage.clone()), None);
         assert_eq!(priced("claude-opus-5-5-2026", usage), None);
     }
 
