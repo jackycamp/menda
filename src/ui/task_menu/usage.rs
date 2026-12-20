@@ -45,7 +45,6 @@ pub(super) struct Section {
     loading: Option<(String, mpsc::Receiver<Reply>)>,
     shown: Option<Shown>,
     due: bool,
-    last_pass: Option<u64>,
 }
 
 impl Section {
@@ -56,13 +55,12 @@ impl Section {
         }
     }
 
+    pub(super) fn reopened(&mut self) {
+        self.due = true;
+    }
+
     pub(super) fn show(&mut self, ui: &mut Ui, id: &str, app_data: &AppData) {
         self.receive();
-        let pass = ui.ctx().cumulative_pass_nr();
-        if self.last_pass.is_none_or(|last| last + 1 < pass) {
-            self.due = true;
-        }
-        self.last_pass = Some(pass);
         if self.task != id {
             self.task = id.to_owned();
             self.shown = None;

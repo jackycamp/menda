@@ -302,6 +302,9 @@ impl Menu {
             state,
             app_data,
         };
+        if opened == Opened::Now {
+            self.usage.reopened();
+        }
         let operation = match chosen {
             Tab::Overview => {
                 if let Some(state) = self.state_for_agent_controls(id) {
