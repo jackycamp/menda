@@ -8,7 +8,7 @@ use eframe::egui::{
 
 use super::support::{
     click, click_at, escape, find_text, fixture_daemon, fixture_repository, frame, frame_at,
-    key_down, map_fixture, new_app, press, text_position, typed, wait_for,
+    key_down, map_fixture, new_app, press, task_face, text_position, typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -41,27 +41,6 @@ fn minimap_surface(output: &FullOutput) -> Rect {
         .iter()
         .find_map(|shape| find(&shape.shape))
         .expect("the minimap has a map surface")
-}
-
-fn task_face<'output>(
-    output: &'output FullOutput,
-    title: &str,
-) -> &'output eframe::egui::epaint::PathShape {
-    let center = text_position(output, title);
-    output
-        .shapes
-        .iter()
-        .find_map(|shape| match &shape.shape {
-            Shape::Path(path)
-                if path.points.len() == 6
-                    && path.fill != Color32::TRANSPARENT
-                    && Rect::from_points(&path.points).contains(center) =>
-            {
-                Some(path)
-            }
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("could not find the task face for {title:?}"))
 }
 
 fn new_task_title(app: &App) -> String {
