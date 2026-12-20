@@ -422,9 +422,6 @@ fn rename_draft(feed: &Feed, id: &str) -> Option<Draft> {
 }
 
 impl Map {
-    /// Draw the canvas, the task status counts and the minimap. Return the clicked canvas hex
-    /// without selecting it.
-    ///
     /// Pass the elapsed time in seconds to animate selected and running tasks.
     pub fn draw(&mut self, ctx: &UiContext, animation_time: Option<f64>) -> Option<HexCell> {
         draw_map_view(self, ctx, animation_time)
