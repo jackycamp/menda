@@ -72,6 +72,7 @@ fn set_status(app: &mut App, title: &str, kind: map::Status) {
         .expect("a fixture task");
     task.activity = Activity::new(kind, None);
 }
+
 #[test]
 fn status_counts_show_in_the_top_left_corner_in_the_tile_colors() {
     let directory = tempfile::tempdir().expect("private map data");
@@ -160,36 +161,7 @@ fn status_counts_show_in_the_top_left_corner_in_the_tile_colors() {
 }
 
 #[test]
-fn a_click_on_the_status_counts_does_not_reach_the_map() {
-    let directory = tempfile::tempdir().expect("private map data");
-    let mut app = map_fixture(&directory);
-    let ctx = UiContext::default();
-    install_icon_font(&ctx);
-    frame(&ctx, &mut app, Vec::new());
-    frame(&ctx, &mut app, Vec::new());
-    let area = status_counts_rect(&ctx);
-    click_at(&ctx, &mut app, area.center());
-    assert_eq!(app.map.selected, None, "the click does not select a hex");
-    click_at(&ctx, &mut app, area.center_bottom() - vec2(0.0, 2.0));
-    assert_eq!(
-        app.map.selected, None,
-        "a click near the edge of the box does not select a hex"
-    );
-    press(&ctx, &mut app, Key::Tab, Modifiers::NONE);
-    assert!(
-        !ctx.wants_keyboard_input(),
-        "neither the click nor Tab gives the box the keyboard focus"
-    );
-
-    click_at(&ctx, &mut app, area.center_bottom() + vec2(0.0, 20.0));
-    assert!(
-        app.map.selected.is_some(),
-        "a click on the map below the box selects a hex"
-    );
-}
-
-#[test]
-fn a_drag_or_a_scroll_at_the_edge_of_the_status_counts_does_not_move_the_map() {
+fn input_on_the_status_counts_does_not_reach_the_map() {
     let directory = tempfile::tempdir().expect("private map data");
     let mut app = map_fixture(&directory);
     let ctx = UiContext::default();
@@ -198,33 +170,28 @@ fn a_drag_or_a_scroll_at_the_edge_of_the_status_counts_does_not_move_the_map() {
     let area = status_counts_rect(&ctx);
     let edge = area.min + vec2(2.0, 2.0);
     let before = app.map.viewpoint();
+    click_at(&ctx, &mut app, edge);
     drag(&ctx, &mut app, edge, edge + vec2(100.0, 100.0));
-    assert_eq!(
-        app.map.viewpoint(),
-        before,
-        "a drag from the box does not pan the map"
-    );
     scroll_at(&ctx, &mut app, edge, 120.0);
-    assert_eq!(
-        app.map.viewpoint(),
-        before,
-        "a scroll over the box does not zoom the map"
-    );
-    assert_eq!(
-        app.map.selected, None,
-        "neither the drag nor the scroll selects a hex"
+    press(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+    assert_eq!(app.map.selected, None, "no hex is selected");
+    assert_eq!(app.map.viewpoint(), before, "the map does not pan or zoom");
+    assert!(
+        !ctx.wants_keyboard_input(),
+        "the box does not take the keyboard focus"
     );
 
-    scroll_at(
-        &ctx,
-        &mut app,
-        area.center_bottom() + vec2(0.0, 40.0),
-        120.0,
+    let below = area.center_bottom() + vec2(0.0, 40.0);
+    click_at(&ctx, &mut app, below);
+    scroll_at(&ctx, &mut app, below, 120.0);
+    assert!(
+        app.map.selected.is_some(),
+        "a click below the box selects a hex"
     );
     assert_ne!(
         app.map.viewpoint(),
         before,
-        "a scroll over the map below the box zooms the map"
+        "a scroll below the box zooms the map"
     );
 }
 

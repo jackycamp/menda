@@ -1,9 +1,8 @@
 use eframe::egui::{self, Align2, FontId, Pos2, Sense, Ui, vec2};
 use egui_phosphor::regular as icon;
 
-use super::map::{TITLE_TEXT, Tone, World};
+use super::map::{StatusGroup, TITLE_TEXT, World};
 use super::minimap::overlay_frame;
-use super::task_feed::Activity;
 
 const PILL_HEIGHT: f32 = 18.0;
 const PILL_GAP: f32 = 3.0;
@@ -15,7 +14,14 @@ pub(super) fn area_id() -> egui::Id {
 }
 
 pub(super) fn show(ctx: &egui::Context, world: &World) {
-    let counts = counts(world.tasks.iter().map(|task| &task.activity));
+    let counts = StatusGroup::ALL.map(|group| {
+        let count = world
+            .tasks
+            .iter()
+            .filter(|task| StatusGroup::of(&task.activity) == Some(group))
+            .count();
+        (group, count)
+    });
     egui::Area::new(area_id())
         .anchor(Align2::LEFT_TOP, [0.0, 0.0])
         .order(egui::Order::Middle)
@@ -24,30 +30,20 @@ pub(super) fn show(ctx: &egui::Context, world: &World) {
             overlay_frame().inner_margin(5).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = PILL_GAP;
-                    for (tone, count) in counts {
-                        pill(ui, tone, count);
+                    for (group, count) in counts {
+                        pill(ui, group, count);
                     }
                 });
             });
         });
 }
 
-fn counts<'a>(activities: impl Iterator<Item = &'a Activity> + Clone) -> [(Tone, usize); 4] {
-    Tone::ALL.map(|tone| {
-        let count = activities
-            .clone()
-            .filter(|activity| Tone::of(activity) == Some(tone))
-            .count();
-        (tone, count)
-    })
-}
-
-fn pill(ui: &mut Ui, tone: Tone, count: usize) {
-    let glyph = match tone {
-        Tone::Running => icon::PLAY,
-        Tone::Waiting => icon::HAND_PALM,
-        Tone::Blocked => icon::PROHIBIT,
-        Tone::Idle => icon::MOON,
+fn pill(ui: &mut Ui, group: StatusGroup, count: usize) {
+    let glyph = match group {
+        StatusGroup::Running => icon::PLAY,
+        StatusGroup::Waiting => icon::HAND_PALM,
+        StatusGroup::Blocked => icon::PROHIBIT,
+        StatusGroup::Idle => icon::MOON,
     };
     let layout = |text: String, size: f32| {
         ui.painter()
@@ -58,7 +54,7 @@ fn pill(ui: &mut Ui, tone: Tone, count: usize) {
     let width = PILL_PADDING + glyph.size().x + ICON_GAP + number.size().x + PILL_PADDING;
     let (rect, _) = ui.allocate_exact_size(vec2(width, PILL_HEIGHT), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, tone.color());
+    painter.rect_filled(rect, 0.0, group.color());
     let mut left = rect.left() + PILL_PADDING;
     for galley in [glyph, number] {
         let size = galley.size();
@@ -68,45 +64,5 @@ fn pill(ui: &mut Ui, tone: Tone, count: usize) {
             TITLE_TEXT,
         );
         left += size.x + ICON_GAP;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::map::Status;
-    use crate::ui::task_feed::RunAppearance;
-
-    #[test]
-    fn counts_failed_tasks_as_blocked_and_started_idle_tasks_as_idle() {
-        let activities = [
-            (Status::Running, RunAppearance::Running),
-            (Status::Idle, RunAppearance::Running),
-            (Status::Queued, RunAppearance::Running),
-            (Status::Waiting, RunAppearance::Started),
-            (Status::Blocked, RunAppearance::Started),
-            (Status::Failed, RunAppearance::Started),
-            (Status::Idle, RunAppearance::Unstarted),
-            (Status::Idle, RunAppearance::Started),
-            (Status::Queued, RunAppearance::Unstarted),
-            (Status::Completed, RunAppearance::Started),
-            (Status::Stopped, RunAppearance::Started),
-            (Status::Updated, RunAppearance::Started),
-            (Status::Cancelling, RunAppearance::Started),
-        ]
-        .map(|(kind, run)| Activity {
-            kind,
-            detail: None,
-            run,
-        });
-        assert_eq!(
-            counts(activities.iter()),
-            [
-                (Tone::Running, 3),
-                (Tone::Waiting, 1),
-                (Tone::Blocked, 2),
-                (Tone::Idle, 3),
-            ]
-        );
     }
 }

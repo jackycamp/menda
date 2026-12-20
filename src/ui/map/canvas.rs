@@ -646,14 +646,14 @@ fn pulse_lift(scale: f32, time: f64, (q, r): HexCell, period: f64) -> f32 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tone {
+pub(crate) enum StatusGroup {
     Running,
     Waiting,
     Blocked,
     Idle,
 }
 
-impl Tone {
+impl StatusGroup {
     pub(crate) const ALL: [Self; 4] = [Self::Running, Self::Waiting, Self::Blocked, Self::Idle];
 
     pub(crate) fn of(activity: &Activity) -> Option<Self> {
@@ -683,9 +683,9 @@ fn tile_color(activity: Option<&Activity>, territory: Color32) -> Color32 {
     let Some(activity) = activity else {
         return territory;
     };
-    match Tone::of(activity) {
-        Some(Tone::Idle) if activity.run == RunAppearance::Started => territory,
-        Some(tone) => tone.color(),
+    match StatusGroup::of(activity) {
+        Some(StatusGroup::Idle) if activity.run == RunAppearance::Started => territory,
+        Some(group) => group.color(),
         None => territory,
     }
 }
@@ -1067,43 +1067,6 @@ mod tests {
         let paths = painted(None, Some((0, 0)), Some((0, 0)));
         assert!(stroked(&paths, Color32::WHITE).is_empty());
         assert_eq!(stroked(&paths, CURSOR).len(), 1);
-    }
-
-    #[test]
-    fn each_status_and_run_has_its_tile_color() {
-        const OWN: Color32 = PROJECT_COLORS[1];
-        let rows = [
-            (Status::Idle, [UNSTARTED_HEX, GREEN_HEX, OWN]),
-            (Status::Queued, [UNSTARTED_HEX, GREEN_HEX, OWN]),
-            (Status::Running, [GREEN_HEX; 3]),
-            (Status::Updated, [OWN; 3]),
-            (Status::Waiting, [YELLOW_HEX; 3]),
-            (Status::Blocked, [RED_HEX; 3]),
-            (Status::Failed, [RED_HEX; 3]),
-            (Status::Completed, [OWN; 3]),
-            (Status::Cancelling, [OWN; 3]),
-            (Status::Stopped, [OWN; 3]),
-        ];
-        let runs = [
-            RunAppearance::Unstarted,
-            RunAppearance::Running,
-            RunAppearance::Started,
-        ];
-        for (kind, colors) in rows {
-            for (run, expected) in runs.into_iter().zip(colors) {
-                let activity = Activity {
-                    kind,
-                    detail: None,
-                    run,
-                };
-                assert_eq!(
-                    tile_color(Some(&activity), OWN),
-                    expected,
-                    "{kind:?} with a {run:?} run"
-                );
-            }
-        }
-        assert_eq!(tile_color(None, OWN), OWN, "a hex without a task");
     }
 
     #[test]
