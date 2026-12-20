@@ -46,34 +46,23 @@ pub(crate) struct Session {
     pub(crate) workspace: PathBuf,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Sessions {
-    pub(crate) claude: Vec<Session>,
-    pub(crate) codex: bool,
-}
-
-impl Sessions {
-    pub(crate) fn of(executions: &[Execution]) -> Self {
-        let mut sessions = Self::default();
-        for lead in executions
-            .iter()
-            .filter_map(|execution| execution.provider_session.as_ref())
+pub(crate) fn claude_sessions(executions: &[Execution]) -> Vec<Session> {
+    let mut sessions: Vec<Session> = Vec::new();
+    for lead in executions
+        .iter()
+        .filter_map(|execution| execution.provider_session.as_ref())
+        .filter(|lead| lead.provider == Provider::Claude)
+    {
+        if let Some(id) = &lead.session_id
+            && !sessions.iter().any(|known| &known.id == id)
         {
-            match (lead.provider, &lead.session_id) {
-                (Provider::Codex, _) => sessions.codex = true,
-                (Provider::Claude, Some(id))
-                    if !sessions.claude.iter().any(|known| &known.id == id) =>
-                {
-                    sessions.claude.push(Session {
-                        id: id.clone(),
-                        workspace: lead.workspace.path.clone(),
-                    });
-                }
-                (Provider::Claude, _) => {}
-            }
+            sessions.push(Session {
+                id: id.clone(),
+                workspace: lead.workspace.path.clone(),
+            });
         }
-        sessions
     }
+    sessions
 }
 
 #[cfg(test)]
@@ -101,30 +90,26 @@ mod tests {
     }
 
     #[test]
-    fn a_resumed_claude_session_counts_once_and_codex_sessions_only_show_that_they_exist() {
+    fn a_resumed_claude_session_counts_once_and_codex_sessions_are_skipped() {
         let executions = [
             execution("first", "claude", Some("first"), "/work/one"),
             execution("resumed", "claude", Some("first"), "/work/one"),
-            execution("codex", "codex", None, "/work/one"),
+            execution("codex", "codex", Some("thread"), "/work/one"),
             execution("unbound", "claude", None, "/work/one"),
             execution("second", "claude", Some("other"), "/work/two"),
         ];
         assert_eq!(
-            Sessions::of(&executions),
-            Sessions {
-                claude: vec![
-                    Session {
-                        id: "first".into(),
-                        workspace: "/work/one".into(),
-                    },
-                    Session {
-                        id: "other".into(),
-                        workspace: "/work/two".into(),
-                    },
-                ],
-                codex: true,
-            }
+            claude_sessions(&executions),
+            [
+                Session {
+                    id: "first".into(),
+                    workspace: "/work/one".into(),
+                },
+                Session {
+                    id: "other".into(),
+                    workspace: "/work/two".into(),
+                },
+            ]
         );
-        assert!(!Sessions::of(&executions[..2]).codex);
     }
 }

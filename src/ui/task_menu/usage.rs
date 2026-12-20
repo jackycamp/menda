@@ -9,14 +9,13 @@ use eframe::egui::{self, Ui};
 use crate::app_data::AppData;
 use crate::core::exec::Execution;
 use crate::core::usage::claude::Tally;
-use crate::core::usage::{Sessions, Usage};
+use crate::core::usage::{Usage, claude_sessions};
 use crate::ipc::{Operation, ResponseBody, client};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Summary {
     usage: Usage,
     missing: usize,
-    codex: bool,
 }
 
 #[derive(Debug)]
@@ -146,18 +145,18 @@ impl Request {
             claude_home,
             app_data,
         } = self;
-        let shown = match executions(&task, &app_data).map(|executions| Sessions::of(&executions)) {
-            Err(error) => Shown::Failed(format!("{error:#}")),
-            Ok(sessions) if sessions.claude.is_empty() => Shown::NoClaudeSession,
-            Ok(sessions) => match tally.update(claude_home.as_deref(), &sessions.claude) {
-                Ok(()) => Shown::Usage(Summary {
-                    usage: tally.usage().clone(),
-                    missing: tally.missing_transcripts(),
-                    codex: sessions.codex,
-                }),
+        let shown =
+            match executions(&task, &app_data).map(|executions| claude_sessions(&executions)) {
                 Err(error) => Shown::Failed(format!("{error:#}")),
-            },
-        };
+                Ok(sessions) if sessions.is_empty() => Shown::NoClaudeSession,
+                Ok(sessions) => match tally.update(claude_home.as_deref(), &sessions) {
+                    Ok(missing) => Shown::Usage(Summary {
+                        usage: tally.usage().clone(),
+                        missing,
+                    }),
+                    Err(error) => Shown::Failed(format!("{error:#}")),
+                },
+            };
         Reply { tally, shown }
     }
 }
@@ -226,9 +225,6 @@ impl Summary {
             0 => {}
             1 => lines.push("No transcript found for 1 session.".to_owned()),
             missing => lines.push(format!("No transcript found for {missing} sessions.")),
-        }
-        if self.codex {
-            lines.push("Codex sessions are not counted.".to_owned());
         }
         lines.join("\n")
     }

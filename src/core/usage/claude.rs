@@ -41,7 +41,6 @@ pub(crate) struct Tally {
     // last reply of its parent, so the IDs cover every transcript of the task.
     replies: HashSet<String>,
     usage: Usage,
-    missing: usize,
 }
 
 impl Tally {
@@ -49,14 +48,9 @@ impl Tally {
         &self.usage
     }
 
-    pub(crate) fn missing_transcripts(&self) -> usize {
-        self.missing
-    }
-
-    pub(crate) fn update(&mut self, home: Option<&Path>, sessions: &[Session]) -> Result<()> {
+    pub(crate) fn update(&mut self, home: Option<&Path>, sessions: &[Session]) -> Result<usize> {
         let Some(home) = home else {
-            self.missing = sessions.len();
-            return Ok(());
+            return Ok(sessions.len());
         };
         let mut files = Vec::new();
         let mut missing = 0;
@@ -69,10 +63,10 @@ impl Tally {
                 None => missing += 1,
             }
         }
-        self.missing = missing;
-        files
-            .iter()
-            .try_for_each(|file| self.read(file).map_err(|error| unreadable(error, file)))
+        for file in &files {
+            self.read(file).map_err(|error| unreadable(error, file))?;
+        }
+        Ok(missing)
     }
 
     fn read(&mut self, file: &Path) -> io::Result<()> {
@@ -319,10 +313,10 @@ mod tests {
                 .expect("append transcript");
         }
 
-        fn update(&self, tally: &mut Tally) {
+        fn update(&self, tally: &mut Tally) -> usize {
             tally
                 .update(Some(self.path()), &[session(SESSION)])
-                .expect("read transcripts");
+                .expect("read transcripts")
         }
 
         fn tally(&self) -> Tally {
@@ -350,9 +344,9 @@ mod tests {
         let folder = home.project("-moved-checkout");
         home.write(&folder.join(format!("{SESSION}.jsonl")), &opus("a", 10));
         home.write(&folder.join("other.jsonl"), &opus("b", 100));
-        let tally = home.tally();
+        let mut tally = Tally::default();
+        assert_eq!(home.update(&mut tally), 0);
         assert_eq!(tally.usage().tokens.output, 10);
-        assert_eq!(tally.missing_transcripts(), 0);
     }
 
     #[test]
@@ -371,7 +365,7 @@ mod tests {
         );
         home.write(&home.project("escape.jsonl"), &opus("c", 100));
         let mut tally = Tally::default();
-        tally
+        let missing = tally
             .update(
                 Some(home.path()),
                 &[
@@ -383,7 +377,7 @@ mod tests {
             )
             .expect("read transcripts");
         assert_eq!(tally.usage().tokens.output, 11);
-        assert_eq!(tally.missing_transcripts(), 2);
+        assert_eq!(missing, 2);
     }
 
     #[test]
