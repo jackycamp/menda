@@ -196,11 +196,22 @@ fn overview_shows_the_claude_token_use_and_cost_and_counts_again_when_the_task_o
         .collect();
     assert!(heights.is_sorted(), "{order:?} at {heights:?}");
 
+    let first = fs::read_to_string(&transcript).expect("read transcript");
+    let rewritten = first.replace("msg-1", "msg-9").replace("1186", "9186");
+    fs::write(&transcript, rewritten).expect("rewrite transcript");
     append_opus_reply(&transcript, "msg-2", 0, 0, 0, 1_000);
     app.map.select(&ctx, None);
     frame(&ctx, &mut app, Vec::new());
     app.map.select(&ctx, Some((0, 0)));
-    wait_until_shown(&ctx, &mut app, &["124.4K", "$2.27"]);
+    wait_for(&ctx, &mut app, "the second count", |app| {
+        app.task_menu.usage_settled(&counted.id)
+    });
+    let output = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        shows(&ctx, &output, &["124.4K", "$2.27"]),
+        "an open counts the new reply and reads only the lines after the saved offset, so the \
+         reply that was rewritten at the same length does not count again"
+    );
 
     app.map.select(&ctx, Some((1, 0)));
     wait_for(&ctx, &mut app, "the quiet task", |app| {

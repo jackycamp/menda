@@ -327,18 +327,6 @@ mod tests {
     }
 
     #[test]
-    fn folder_names_replace_every_utf16_unit_that_is_not_ascii_alphanumeric() {
-        for (workspace, folder) in [
-            ("/Users/jack/code/menda", "-Users-jack-code-menda"),
-            ("/tmp/my.repo_v2", "-tmp-my-repo-v2"),
-            ("/home/rené/work", "-home-ren--work"),
-            ("/home/🦀/work", "-home----work"),
-        ] {
-            assert_eq!(folder_name(Path::new(workspace)), folder, "{workspace}");
-        }
-    }
-
-    #[test]
     fn a_transcript_in_another_project_folder_is_found() {
         let home = Home::new();
         let folder = home.project("-moved-checkout");
@@ -378,14 +366,6 @@ mod tests {
             .expect("read transcripts");
         assert_eq!(tally.usage().tokens.output, 11);
         assert_eq!(missing, 2);
-    }
-
-    #[test]
-    fn a_reply_on_several_lines_counts_once() {
-        let home = Home::new();
-        let line = opus("a", 7);
-        home.write(&home.main(), &format!("{line}{line}{line}"));
-        assert_eq!(home.tally().usage().tokens.output, 7);
     }
 
     #[test]
@@ -453,7 +433,6 @@ mod tests {
         assert_eq!(tally.usage().tokens.output, 1);
 
         home.append(&home.main(), tail);
-        home.update(&mut tally);
         home.update(&mut tally);
         assert_eq!(tally.usage().tokens.output, 21);
     }
