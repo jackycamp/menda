@@ -11,7 +11,6 @@ use super::support::{
 };
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
-use crate::core::usage::claude::folder_name;
 use crate::daemon::Mendaemon;
 use crate::ipc::{Operation, ResponseBody, Task, client};
 use crate::ui::map::Map;
@@ -97,7 +96,7 @@ impl Fixture {
         let session_id = session_id.expect("Claude sessions have an ID from the start");
         self.claude_home()
             .join("projects")
-            .join(folder_name(&self.repo))
+            .join("-observatory")
             .join(format!("{session_id}.jsonl"))
     }
 

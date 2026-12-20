@@ -2,7 +2,6 @@ pub(crate) mod claude;
 
 use std::collections::BTreeSet;
 use std::ops::AddAssign;
-use std::path::PathBuf;
 
 use crate::core::agent::Provider;
 use crate::core::exec::Execution;
@@ -40,26 +39,16 @@ pub(crate) struct Usage {
     pub(crate) unpriced: BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Session {
-    pub(crate) id: String,
-    pub(crate) workspace: PathBuf,
-}
-
-pub(crate) fn claude_sessions(executions: &[Execution]) -> Vec<Session> {
-    let mut sessions: Vec<Session> = Vec::new();
-    for lead in executions
+pub(crate) fn claude_sessions(executions: &[Execution]) -> Vec<String> {
+    let mut sessions: Vec<String> = Vec::new();
+    for id in executions
         .iter()
         .filter_map(|execution| execution.provider_session.as_ref())
         .filter(|lead| lead.provider == Provider::Claude)
+        .filter_map(|lead| lead.session_id.as_ref())
     {
-        if let Some(id) = &lead.session_id
-            && !sessions.iter().any(|known| &known.id == id)
-        {
-            sessions.push(Session {
-                id: id.clone(),
-                workspace: lead.workspace.path.clone(),
-            });
+        if !sessions.contains(id) {
+            sessions.push(id.clone());
         }
     }
     sessions
@@ -71,18 +60,18 @@ mod tests {
 
     use super::*;
 
-    fn execution(id: &str, provider: &str, session_id: Option<&str>, path: &str) -> Execution {
+    fn execution(id: &str, provider: &str, session_id: Option<&str>) -> Execution {
         serde_json::from_value(json!({
             "id": id,
             "workstream_id": "task",
-            "spec": { "executable": "/bin/agent", "directory": path },
+            "spec": { "executable": "/bin/agent", "directory": "/work" },
             "phase": { "phase": "running" },
             "process": null,
             "intended_at": 0,
             "finished_at": null,
             "lead": {
                 "provider": provider,
-                "workspace": { "path": path, "device": 1, "inode": 2 },
+                "workspace": { "path": "/work", "device": 1, "inode": 2 },
                 "session_id": session_id,
             },
         }))
@@ -92,24 +81,12 @@ mod tests {
     #[test]
     fn a_resumed_claude_session_counts_once_and_codex_sessions_are_skipped() {
         let executions = [
-            execution("first", "claude", Some("first"), "/work/one"),
-            execution("resumed", "claude", Some("first"), "/work/one"),
-            execution("codex", "codex", Some("thread"), "/work/one"),
-            execution("unbound", "claude", None, "/work/one"),
-            execution("second", "claude", Some("other"), "/work/two"),
+            execution("first", "claude", Some("first")),
+            execution("resumed", "claude", Some("first")),
+            execution("codex", "codex", Some("thread")),
+            execution("unbound", "claude", None),
+            execution("second", "claude", Some("other")),
         ];
-        assert_eq!(
-            claude_sessions(&executions),
-            [
-                Session {
-                    id: "first".into(),
-                    workspace: "/work/one".into(),
-                },
-                Session {
-                    id: "other".into(),
-                    workspace: "/work/two".into(),
-                },
-            ]
-        );
+        assert_eq!(claude_sessions(&executions), ["first", "other"]);
     }
 }

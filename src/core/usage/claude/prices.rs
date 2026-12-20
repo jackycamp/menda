@@ -23,7 +23,7 @@ pub(super) fn cost(model: &str, usage: &ReplyUsage) -> Result<f64, String> {
                     split.ephemeral_1h_input_tokens,
                 )
             });
-    let tokens = usage.input_tokens as f64 * rates.input
+    let per_million = usage.input_tokens as f64 * rates.input
         + write_5m as f64 * rates.write_5m
         + write_1h as f64 * rates.write_1h
         + usage.cache_read_input_tokens as f64 * rates.read
@@ -32,7 +32,7 @@ pub(super) fn cost(model: &str, usage: &ReplyUsage) -> Result<f64, String> {
         .server_tool_use
         .as_ref()
         .map_or(0, |tools| tools.web_search_requests);
-    Ok(geography * tokens / 1_000_000.0 + searches as f64 * WEB_SEARCH)
+    Ok(geography * per_million / 1_000_000.0 + searches as f64 * WEB_SEARCH)
 }
 
 fn rates_for(model: &str, speed: Option<&str>, prompt: u64) -> Result<Rates, String> {

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Deserializer};
 
-use super::{Session, Tokens, Usage};
+use super::{Tokens, Usage};
 
 mod prices;
 
@@ -17,21 +17,6 @@ pub(crate) fn home() -> Option<PathBuf> {
             .filter(|home| !home.is_empty())
             .map(|home| PathBuf::from(home).join(".claude"))
     })
-}
-
-// Claude Code replaces each UTF-16 code unit that is not ASCII alphanumeric with '-'.
-pub(crate) fn folder_name(workspace: &Path) -> String {
-    workspace
-        .to_string_lossy()
-        .chars()
-        .flat_map(|character| {
-            if character.is_ascii_alphanumeric() {
-                std::iter::repeat_n(character, 1)
-            } else {
-                std::iter::repeat_n('-', character.len_utf16())
-            }
-        })
-        .collect()
 }
 
 #[derive(Debug, Default)]
@@ -48,16 +33,16 @@ impl Tally {
         &self.usage
     }
 
-    pub(crate) fn update(&mut self, home: Option<&Path>, sessions: &[Session]) -> Result<usize> {
+    pub(crate) fn update(&mut self, home: Option<&Path>, sessions: &[String]) -> Result<usize> {
         let Some(home) = home else {
             return Ok(sessions.len());
         };
         let mut files = Vec::new();
         let mut missing = 0;
-        for session in sessions {
-            match locate(home, session)? {
+        for id in sessions {
+            match locate(home, id)? {
                 Some(main) => {
-                    files.extend(subagents(&main, &session.id)?);
+                    files.extend(subagents(&main, id)?);
                     files.push(main);
                 }
                 None => missing += 1,
@@ -115,22 +100,16 @@ impl Tally {
     }
 }
 
-fn locate(home: &Path, session: &Session) -> Result<Option<PathBuf>> {
-    let plain_name = !session.id.is_empty()
-        && session
-            .id
+fn locate(home: &Path, id: &str) -> Result<Option<PathBuf>> {
+    let plain_name = !id.is_empty()
+        && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
     if !plain_name {
         return Ok(None);
     }
-    let name = format!("{}.jsonl", session.id);
-    let projects = home.join("projects");
-    let main = projects.join(folder_name(&session.workspace)).join(&name);
-    if main.is_file() {
-        return Ok(Some(main));
-    }
-    Ok(folder_entries(&projects)?
+    let name = format!("{id}.jsonl");
+    Ok(folder_entries(&home.join("projects"))?
         .into_iter()
         .map(|folder| folder.join(&name))
         .find(|candidate| candidate.is_file()))
@@ -218,16 +197,9 @@ mod tests {
 
     use super::*;
 
-    const WORKSPACE: &str = "/work/menda";
+    const PROJECT: &str = "-work-menda";
     const SESSION: &str = "0b9f6d3e-session";
     const OPUS: &str = "claude-opus-5-5";
-
-    fn session(id: &str) -> Session {
-        Session {
-            id: id.into(),
-            workspace: WORKSPACE.into(),
-        }
-    }
 
     fn tokens(input: u64, write_1h: u64, read: u64, output: u64) -> Value {
         json!({
@@ -282,8 +254,7 @@ mod tests {
         }
 
         fn main(&self) -> PathBuf {
-            self.project(&folder_name(Path::new(WORKSPACE)))
-                .join(format!("{SESSION}.jsonl"))
+            self.project(PROJECT).join(format!("{SESSION}.jsonl"))
         }
 
         fn project(&self, folder: &str) -> PathBuf {
@@ -291,7 +262,7 @@ mod tests {
         }
 
         fn subagent(&self, name: &str) -> PathBuf {
-            self.project(&folder_name(Path::new(WORKSPACE)))
+            self.project(PROJECT)
                 .join(SESSION)
                 .join("subagents")
                 .join(name)
@@ -315,7 +286,7 @@ mod tests {
 
         fn update(&self, tally: &mut Tally) -> usize {
             tally
-                .update(Some(self.path()), &[session(SESSION)])
+                .update(Some(self.path()), &[SESSION.into()])
                 .expect("read transcripts")
         }
 
@@ -327,28 +298,11 @@ mod tests {
     }
 
     #[test]
-    fn a_transcript_in_another_project_folder_is_found() {
-        let home = Home::new();
-        let folder = home.project("-moved-checkout");
-        home.write(&folder.join(format!("{SESSION}.jsonl")), &opus("a", 10));
-        home.write(&folder.join("other.jsonl"), &opus("b", 100));
-        let mut tally = Tally::default();
-        assert_eq!(home.update(&mut tally), 0);
-        assert_eq!(tally.usage().tokens.output, 10);
-    }
-
-    #[test]
     fn the_tally_sums_every_session_and_counts_the_sessions_without_a_transcript() {
         let home = Home::new();
         home.write(&home.main(), &opus("a", 1));
-        let other = Session {
-            id: "second".into(),
-            workspace: "/work/other".into(),
-        };
         home.write(
-            &home
-                .project(&folder_name(&other.workspace))
-                .join("second.jsonl"),
+            &home.project("-work-other").join("second.jsonl"),
             &opus("b", 10),
         );
         home.write(&home.project("escape.jsonl"), &opus("c", 100));
@@ -357,10 +311,10 @@ mod tests {
             .update(
                 Some(home.path()),
                 &[
-                    session(SESSION),
-                    other,
-                    session("never-prompted"),
-                    session("../escape"),
+                    SESSION.into(),
+                    "second".into(),
+                    "never-prompted".into(),
+                    "../escape".into(),
                 ],
             )
             .expect("read transcripts");
