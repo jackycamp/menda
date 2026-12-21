@@ -464,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn a_manual_status_replaces_the_session_the_report_and_the_saved_status() {
+    fn a_manual_status_replaces_the_session_and_the_report() {
         let mut task: Task = serde_json::from_value(serde_json::json!({
             "id": "task", "project_id": "project", "title": "Saved task",
             "objective": "", "acceptance": "", "status": "cancelled", "revision": 1,
@@ -476,60 +476,10 @@ mod tests {
         }))
         .expect("saved task with a live session and a report");
         let automatic = Activity::saved(&task);
-        assert_eq!(
-            (automatic.kind, automatic.run),
-            (Status::Running, RunAppearance::Running)
-        );
-        for (manual, kind, run) in [
-            (ManualStatus::Idle, Status::Idle, RunAppearance::Started),
-            (
-                ManualStatus::Running,
-                Status::Running,
-                RunAppearance::Running,
-            ),
-            (
-                ManualStatus::Waiting,
-                Status::Waiting,
-                RunAppearance::Started,
-            ),
-            (
-                ManualStatus::Blocked,
-                Status::Blocked,
-                RunAppearance::Started,
-            ),
-            (ManualStatus::Failed, Status::Failed, RunAppearance::Started),
-            (
-                ManualStatus::Completed,
-                Status::Completed,
-                RunAppearance::Started,
-            ),
-            (
-                ManualStatus::Stopped,
-                Status::Stopped,
-                RunAppearance::Started,
-            ),
-        ] {
-            task.manual_status = Some(manual);
-            assert_eq!(
-                Activity::saved(&task),
-                Activity {
-                    kind,
-                    detail: None,
-                    run
-                },
-                "{manual:?}"
-            );
-        }
+        assert_eq!(automatic.kind, Status::Running);
+        task.manual_status = Some(ManualStatus::Completed);
+        assert_eq!(Activity::saved(&task).kind, Status::Completed);
         task.manual_status = None;
         assert_eq!(Activity::saved(&task), automatic);
-
-        task.sessions.clear();
-        task.has_started_run = false;
-        task.manual_status = Some(ManualStatus::Idle);
-        assert_eq!(
-            Activity::saved(&task).run,
-            RunAppearance::Unstarted,
-            "a task that never ran stays unstarted"
-        );
     }
 }

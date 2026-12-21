@@ -2,7 +2,6 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use eframe::egui::epaint::TextShape;
 use eframe::egui::{
     Context as UiContext, Event, FullOutput, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
     RawInput, Rect, Shape, Vec2, ViewportId, ViewportInfo, vec2,
@@ -171,25 +170,6 @@ pub(super) fn card_text_matching(
     matches: impl Fn(&str) -> bool,
 ) -> bool {
     find_text_matching(&frame(ctx, app, Vec::new()), matches).is_some()
-}
-
-pub(super) fn text_shapes(output: &FullOutput) -> Vec<&TextShape> {
-    fn collect<'a>(shape: &'a Shape, texts: &mut Vec<&'a TextShape>) {
-        match shape {
-            Shape::Text(text) => texts.push(text),
-            Shape::Vec(children) => {
-                for shape in children {
-                    collect(shape, texts);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut texts = Vec::new();
-    for clipped in &output.shapes {
-        collect(&clipped.shape, &mut texts);
-    }
-    texts
 }
 
 pub(super) fn text_position(output: &FullOutput, label: &str) -> Pos2 {

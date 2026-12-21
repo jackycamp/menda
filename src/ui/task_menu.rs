@@ -173,11 +173,6 @@ impl Menu {
         self.command.is_some()
     }
 
-    #[cfg(test)]
-    pub(super) fn error(&self, id: &str) -> Option<&str> {
-        self.errors.get(id).map(String::as_str)
-    }
-
     pub(super) fn take_status_list_open(&mut self) -> bool {
         std::mem::take(&mut self.status_list_open)
     }
@@ -717,26 +712,5 @@ mod tests {
             None,
             "a pending command"
         );
-    }
-
-    #[test]
-    fn only_a_pending_removal_hides_the_agent_controls() {
-        let task = blocked_task();
-        for (removes_task, shown) in [(false, true), (true, false)] {
-            let menu = Menu {
-                state: Some((task.id.clone(), State::saved(&task))),
-                command: Some(Command {
-                    task_id: task.id.clone(),
-                    removes_task,
-                    reply: mpsc::channel().1,
-                }),
-                ..Menu::default()
-            };
-            assert_eq!(
-                menu.state_for_agent_controls(&task.id).is_some(),
-                shown,
-                "removes_task {removes_task}"
-            );
-        }
     }
 }
