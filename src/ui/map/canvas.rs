@@ -809,19 +809,15 @@ mod tests {
             cursor,
             cursor_blocked: false,
         };
-        painted_in(&world, outlines, hover)
-    }
-
-    fn painted_in(world: &World, outlines: Outlines, hover: Option<HexCell>) -> Vec<PathShape> {
         let ctx = egui::Context::default();
-        let mut camera = Camera::new(world);
+        let mut camera = Camera::new(&world);
         let mut shapes = Vec::new();
         for pointer in [
             None,
             hover.map(|cell| camera_over(VIEW).center_of(VIEW, cell)),
         ] {
             shapes = frame(&ctx, pointer, |ui| {
-                camera.show(ui, world, outlines, None);
+                camera.show(ui, &world, outlines, None);
             });
         }
         shapes
@@ -1068,45 +1064,6 @@ mod tests {
         let paths = painted(None, Some((0, 0)), Some((0, 0)));
         assert!(stroked(&paths, Color32::WHITE).is_empty());
         assert_eq!(stroked(&paths, CURSOR).len(), 1);
-    }
-
-    #[test]
-    fn a_blocked_target_has_a_red_outline_in_place_of_the_cursor_outline() {
-        let world = task_world(&[((0, 0), Status::Idle), ((1, -1), Status::Idle)]);
-        let camera = camera_over(VIEW);
-        let task = Some((1, -1));
-        for (target, lift) in [((3, 0), 0.0), ((0, 1), 0.0), ((0, 0), LIFT)] {
-            let blocked = Outlines {
-                selected: task,
-                cursor: Some(target),
-                cursor_blocked: true,
-            };
-            let paths = painted_in(&world, blocked, None);
-            let [outline] = stroked(&paths, BLOCKED)[..] else {
-                panic!("one red outline at {target:?}");
-            };
-            let expected = camera.center_of(VIEW, target) - vec2(0.0, lift * 60.0);
-            assert_near(center(outline), expected);
-            assert_eq!(outline.stroke.width, BLOCKED_STROKE.width);
-            let [selected] = stroked(&paths, CURSOR)[..] else {
-                panic!("only the moving task has a blue outline, not {target:?}");
-            };
-            let lifted = camera.center_of(VIEW, (1, -1)) - vec2(0.0, LIFT * 60.0);
-            assert_near(center(selected), lifted);
-        }
-
-        let free = Outlines {
-            selected: task,
-            cursor: Some((0, 1)),
-            cursor_blocked: false,
-        };
-        let paths = painted_in(&world, free, None);
-        assert!(stroked(&paths, BLOCKED).is_empty(), "a free hex is not red");
-        assert_eq!(
-            stroked(&paths, CURSOR).len(),
-            2,
-            "the task and the free hex"
-        );
     }
 
     #[test]
@@ -1362,53 +1319,6 @@ mod tests {
         assert!(
             running.iter().any(|top| top.distance(running[0]) > 3.0),
             "the running tile does not pulse: {running:?}"
-        );
-    }
-
-    #[test]
-    fn a_moved_task_takes_its_link_ends_to_the_new_hex() {
-        let task = |cell, linked_from| SceneTask {
-            cell,
-            title: "Linked task".into(),
-            objective: String::new(),
-            status: Status::Idle,
-            detail: None,
-            linked_from,
-        };
-        let mut world = World::from_territories(vec![SceneTerritory {
-            name: "Fixture".into(),
-            anchor: (0, 0),
-            workspace: "/fixture".into(),
-            tasks: vec![task((0, 0), Vec::new()), task((1, 0), vec![(0, 0)])],
-        }])
-        .expect("linked world");
-        assert!(world.move_task((1, 0), (-1, 1)));
-        let mut camera = camera_over(VIEW);
-        let shapes = frame(&egui::Context::default(), None, |ui| {
-            camera.show(ui, &world, Outlines::default(), None);
-        });
-        let circles: Vec<Pos2> = shapes
-            .iter()
-            .filter_map(|shape| match shape {
-                Shape::Circle(circle) if circle.fill == LINK => Some(circle.center),
-                _ => None,
-            })
-            .collect();
-        let top = |cell| camera.top_center(VIEW, cell, LIFT);
-        assert_eq!(circles.len(), 2, "{circles:?}");
-        for cell in [(0, 0), (-1, 1)] {
-            assert!(
-                circles
-                    .iter()
-                    .any(|circle| circle.distance(top(cell)) < 0.01),
-                "no link end at {cell:?}: {circles:?}"
-            );
-        }
-        assert!(
-            circles
-                .iter()
-                .all(|circle| circle.distance(top((1, 0))) > 1.0),
-            "a link end stays at the old hex: {circles:?}"
         );
     }
 

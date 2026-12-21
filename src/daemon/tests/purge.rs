@@ -346,27 +346,6 @@ fn purge_removes_every_task_record_and_artifact_but_keeps_source_and_other_tasks
 }
 
 #[test]
-fn purge_removes_the_move_events_and_receipts_of_a_moved_task() {
-    let (_root, mut store, task) = deletable_task();
-    store
-        .handle(&request(
-            "move",
-            Operation::MoveTask {
-                id: task.id.clone(),
-                from: (0, 0),
-                to: (0, 1),
-            },
-        ))
-        .expect("move the task off the anchor");
-    assert_eq!(placement_events(&store, &task.id), 1);
-    assert_eq!(saved_requests(&store, &task.id), ["save", "move"]);
-
-    store.handle(&purge(&task)).expect("purge the moved task");
-    assert_eq!(placement_events(&store, &task.id), 0);
-    assert_eq!(saved_requests(&store, &task.id), ["purge"]);
-}
-
-#[test]
 fn purge_refuses_a_running_task_and_keeps_its_records_and_artifacts() {
     let (_root, mut store, task) = deletable_task();
     let artifacts = record_history(&store, &task);

@@ -83,11 +83,6 @@ impl PendingMove {
         self.error = None;
     }
 
-    #[cfg(test)]
-    pub(crate) fn request_id(&self) -> &str {
-        &self.request.request_id
-    }
-
     // True once the service has moved the task.
     pub(crate) fn poll(&mut self) -> bool {
         let Some(reply) = &self.reply else {

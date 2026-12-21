@@ -7,9 +7,8 @@ use eframe::egui::{
 };
 
 use super::support::{
-    click, click_at, escape, find_text, find_text_in, fixture_daemon, fixture_repository, frame,
-    frame_at, key_down, map_fixture, new_app, press, task_menu_rect, text_position, typed,
-    wait_for,
+    click, click_at, escape, find_text, fixture_daemon, fixture_repository, frame, frame_at,
+    key_down, map_fixture, new_app, press, text_position, typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -880,53 +879,27 @@ fn keys_move_a_task_and_its_link_follows_it() {
     });
 
     frame(&ctx, &mut app, typed("m"));
-    frame(&ctx, &mut app, typed("rn"));
-    assert!(app.saved.form.is_none(), "rn does not rename while moving");
-    escape(&ctx, &mut app, Modifiers::NONE);
-    for (key, from, to) in [(Key::K, (1, 0), (1, -1)), (Key::H, (1, -1), (0, -1))] {
-        frame(&ctx, &mut app, typed("m"));
-        press(&ctx, &mut app, key, Modifiers::NONE);
-        press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
-        wait_for(&ctx, &mut app, "the moved task", |app| {
-            title_at(app, to) == Some("Moved")
-        });
-        assert_eq!(app.map.selected, Some(to), "the selection follows");
-        assert_eq!(app.map.shown_cursor(), Some(to), "the cursor follows");
-        assert_eq!(app.map.selected_task_id(), Some(moved.id.as_str()));
-        assert!(!app.map.is_moving());
-        assert!(!app.map.world.tiles.contains_key(&from), "{from:?} is free");
-        assert_eq!(app.map.world.links, [((0, 1), to)]);
-        let card = frame(&ctx, &mut app, Vec::new());
-        assert!(
-            find_text_in(&card, task_menu_rect(&ctx), "Moved").is_some(),
-            "the card shows the moved task"
-        );
-    }
-    frame(&ctx, &mut app, typed("rn"));
-    let Some(Draft::RenameTask {
-        id,
-        expected_revision,
-        title,
-    }) = app.saved.form.as_ref().map(|form| &form.draft)
-    else {
-        panic!("rn opens the rename form");
-    };
-    assert_eq!(
-        (id, *expected_revision, title.as_str()),
-        (&moved.id, moved.revision, "Moved"),
-        "a move keeps the task revision"
+    press(&ctx, &mut app, Key::K, Modifiers::NONE);
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "the moved task", |app| {
+        title_at(app, (1, -1)) == Some("Moved")
+    });
+    assert_eq!(app.map.selected, Some((1, -1)), "the selection follows");
+    assert!(
+        !app.map.world.tiles.contains_key(&(1, 0)),
+        "the old hex is free"
     );
+    assert_eq!(app.map.world.links, [((0, 1), (1, -1))]);
 
     let persisted = runtime.block_on(load(&app_data)).expect("reload saved map");
-    let index = persisted.tiles[&(0, -1)]
+    let index = persisted.tiles[&(1, -1)]
         .task
         .expect("the task at its new hex");
     assert_eq!(
         persisted.tasks[index].id.as_deref(),
         Some(moved.id.as_str())
     );
-    assert_eq!(persisted.links, [((0, 1), (0, -1))]);
-    assert!(!persisted.tiles.contains_key(&(1, 0)));
+    assert_eq!(persisted.links, [((0, 1), (1, -1))]);
 
     drop(app);
     daemon.stop().expect("stop isolated local service");

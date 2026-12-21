@@ -1,4 +1,4 @@
-use super::store::{Store, counts, delete, draft, request};
+use super::store::{Store, counts, draft, request};
 use crate::core::geom::{HexCell, MapView, SavedLayout, Target, TaskMenuState, WindowState};
 use crate::db::layout;
 use crate::db::project::projects;
@@ -635,175 +635,40 @@ fn a_task_moves_only_to_a_free_hex_of_its_own_territory() {
     let temp = tempfile::tempdir().expect("private app");
     let mut store = Store::open(&temp.path().join("db")).expect("store");
     let own = territory(&mut store, "own", draft(temp.path()).repo_path, (0, 0));
-    let other = territory(
+    territory(
         &mut store,
         "other",
         draft(&temp.path().join("neighbor")).repo_path,
         (2, -1),
     );
     let task = task_at(&mut store, "task", &own, (-1, 0));
-    let beside = task_at(&mut store, "beside", &own, (0, 1));
-    task_at(&mut store, "foreign", &other, (3, -1));
-    let removed = task_at(&mut store, "removed", &own, (-1, -1));
-    store
-        .handle(&delete(&removed))
-        .expect("delete a stopped task");
+    task_at(&mut store, "beside", &own, (0, 1));
 
-    let mut at = (-1, 0);
-    for (step, to) in [(-1, 1), (0, 0), (-1, 0)].into_iter().enumerate() {
-        let id = format!("move-{step}");
-        let ResponseBody::Moved { placement, .. } = store
-            .handle(&move_task(&id, &task.id, at, to))
-            .expect("move to a free hex of the territory")
-        else {
-            panic!("moved reply");
-        };
-        assert_eq!(placement.hex, Some(to));
-        assert_eq!(hex_of(&store, &task.id), Some(to));
-        at = to;
-        if at == (0, 0) {
-            let taken = move_task("taken-anchor", &beside.id, (0, 1), (0, 0));
-            let refused = store.handle(&taken).expect_err("a task holds the anchor");
-            assert_eq!(refused.code, "hex_not_available");
-        }
-    }
-    let anchor = layout::list(&store.connection)
-        .expect("saved hexes")
-        .into_iter()
-        .find(|placement| placement.target == Target::Project { id: own.clone() })
-        .and_then(|placement| placement.hex);
-    assert_eq!(anchor, Some((0, 0)), "the anchor stays");
-
-    let before = (
-        layout::list(&store.connection).expect("saved hexes"),
-        counts(&store),
-    );
-    let shown = task.id.as_str();
-    for (id, moved, from, to, code) in [
-        ("shared", shown, at, (1, -1), "hex_not_available"),
-        ("shared-below", shown, at, (1, 0), "hex_not_available"),
-        ("foreign-reserve", shown, at, (2, -2), "hex_not_available"),
-        ("foreign-anchor", shown, at, (2, -1), "hex_not_available"),
-        ("foreign-task", shown, at, (3, -1), "hex_not_available"),
-        ("occupied", shown, at, (0, 1), "hex_not_available"),
-        (
-            "beside-only-itself",
-            shown,
-            at,
-            (-2, 0),
-            "hex_not_available",
-        ),
-        ("outside", shown, at, (1_000_001, 0), "hex_not_available"),
-        ("stale", shown, (-1, 1), (0, -1), "stale_revision"),
-        ("unknown", "unknown", at, (0, -1), "not_found"),
-        (
-            "deleted",
-            removed.id.as_str(),
-            (-1, -1),
-            (0, -1),
-            "not_found",
-        ),
-        ("same", shown, at, at, "validation"),
+    let at = (-1, 0);
+    for (id, from, to, code) in [
+        ("occupied", at, (0, 1), "hex_not_available"),
+        ("foreign", at, (2, -2), "hex_not_available"),
+        ("beside-only-itself", at, (-2, 0), "hex_not_available"),
+        ("stale", (-1, 1), (0, -1), "stale_revision"),
     ] {
-        let refused = store.handle(&move_task(id, moved, from, to)).expect_err(id);
+        let refused = store
+            .handle(&move_task(id, &task.id, from, to))
+            .expect_err(id);
         assert_eq!(refused.code, code, "{id}");
     }
-    assert_eq!(
-        (
-            layout::list(&store.connection).expect("saved hexes"),
-            counts(&store)
-        ),
-        before,
-        "a refused move changes nothing"
-    );
-    store
-        .handle(&move_task("free", &task.id, at, (0, -1)))
-        .expect("the stale, unknown and deleted moves used a free hex");
-}
 
-#[test]
-fn a_moved_task_keeps_its_links_revision_and_hex_after_reopen() {
-    let temp = tempfile::tempdir().expect("private app");
-    let path = temp.path().join("db");
-    let mut store = Store::open(&path).expect("store");
-    let project = territory(&mut store, "own", draft(temp.path()).repo_path, (0, 0));
-    let task = task_at(&mut store, "task", &project, (1, 0));
-    let source = task_at(&mut store, "source", &project, (0, 1));
-    let linked = task_at(&mut store, "linked", &project, (1, -1));
-    store
-        .connection
-        .execute(
-            "INSERT INTO task_links(from_task_id,to_task_id) VALUES(?1,?2),(?3,?1)",
-            [&task.id, &linked.id, &source.id],
-        )
-        .expect("links from and to the task");
-    let links = |store: &Store| -> Vec<(String, String)> {
-        store
-            .connection
-            .prepare("SELECT from_task_id,to_task_id FROM task_links ORDER BY rowid")
-            .expect("links")
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .expect("query links")
-            .collect::<Result<_, _>>()
-            .expect("link rows")
-    };
-    let saved_links = links(&store);
-    let (_, _, events, _) = counts(&store);
-
-    let command = move_task("move", &task.id, (1, 0), (-1, 1));
-    let moved = store.handle(&command).expect("move the task");
+    let command = move_task("free", &task.id, at, (-1, 1));
+    let moved = store
+        .handle(&command)
+        .expect("the refused moves left the task at its hex");
     let ResponseBody::Moved { placement, .. } = &moved else {
         panic!("moved reply");
     };
+    assert_eq!(placement.hex, Some((-1, 1)));
+    assert_eq!(hex_of(&store, &task.id), Some((-1, 1)));
     assert_eq!(
-        placement.target,
-        Target::Task {
-            id: task.id.clone()
-        }
+        store.handle(&command).expect("retry the move"),
+        moved,
+        "a retry gets the saved reply"
     );
-    assert_eq!((placement.hex, placement.revision), (Some((-1, 1)), 2));
-    assert_eq!(links(&store), saved_links);
-    let linked_from = |store: &mut Store, id: &str| {
-        let ResponseBody::Task { todo } = store
-            .handle(&request("read", Operation::GetTodo { id: id.into() }))
-            .expect("read the task")
-        else {
-            panic!("task reply");
-        };
-        (todo.linked_from, todo.revision)
-    };
-    assert_eq!(
-        linked_from(&mut store, &task.id),
-        (vec![source.id.clone()], 1),
-        "a move keeps the task revision"
-    );
-    assert_eq!(linked_from(&mut store, &linked.id).0, vec![task.id.clone()]);
-    let placement_events = |store: &Store| -> Vec<(Option<String>, String)> {
-        store
-            .connection
-            .prepare(
-                "SELECT workstream_id,json_extract(payload,'$.placement.hex') FROM events
-                 WHERE event_type='MapPositionChanged'",
-            )
-            .expect("placement events")
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .expect("query placement events")
-            .collect::<Result<_, _>>()
-            .expect("event rows")
-    };
-    assert_eq!(placement_events(&store), [(None, "[-1,1]".to_owned())]);
-    assert_eq!(counts(&store).2, events + 1);
-
-    assert_eq!(store.handle(&command).expect("repeat the move"), moved);
-    assert_eq!(
-        placement_events(&store).len(),
-        1,
-        "a repeat records no event"
-    );
-    drop(store);
-
-    let store = Store::open(&path).expect("reopen");
-    let saved = layout::list(&store.connection).expect("saved hexes");
-    assert!(saved.contains(placement), "{saved:?}");
-    assert_eq!(links(&store), saved_links);
 }

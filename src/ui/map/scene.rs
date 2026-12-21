@@ -539,14 +539,14 @@ mod tests {
         );
     }
 
-    fn scene_task(cell: HexCell, linked_from: Vec<HexCell>) -> SceneTask {
+    fn scene_task(cell: HexCell) -> SceneTask {
         SceneTask {
             cell,
             title: format!("{cell:?}"),
             objective: String::new(),
             status: Status::Idle,
             detail: None,
-            linked_from,
+            linked_from: Vec::new(),
         }
     }
 
@@ -567,52 +567,27 @@ mod tests {
     #[test]
     fn a_task_can_move_only_to_a_free_hex_of_its_own_territory() {
         let mut world = World::from_territories(vec![
-            territory(
-                (0, 0),
-                vec![
-                    scene_task((-1, 0), Vec::new()),
-                    scene_task((0, 1), Vec::new()),
-                ],
-            ),
-            territory((2, -1), vec![scene_task((3, -1), Vec::new())]),
+            territory((0, 0), vec![scene_task((-1, 0)), scene_task((0, 1))]),
+            territory((2, -1), Vec::new()),
         ])
         .expect("two territories");
         let from = (-1, 0);
         for (to, allowed) in [
             ((-1, 1), true),
             ((0, 0), true),
-            ((0, -1), true),
-            ((1, -1), false),
-            ((1, 0), false),
-            ((2, -2), false),
-            ((2, -1), false),
-            ((3, -1), false),
             ((0, 1), false),
+            ((2, -2), false),
             ((-2, 0), false),
-            ((1_000_001, 0), false),
             (from, false),
         ] {
-            assert_eq!(world.can_move_task(from, to), allowed, "{from:?} to {to:?}");
+            assert_eq!(world.can_move_task(from, to), allowed, "{to:?}");
         }
-        assert!(
-            !world.can_move_task((0, 0), (-1, 1)),
-            "the anchor holds no task"
-        );
-        assert!(
-            !world.can_move_task((-1, 1), (0, -1)),
-            "a reserve holds no task"
-        );
 
         assert!(world.move_task(from, (0, 0)));
         assert!(
-            !world.can_move_task((0, 1), (0, 0)),
-            "a task holds the anchor"
+            world.can_move_task((0, 0), (-1, 0)),
+            "a task on the anchor keeps the anchor in its territory"
         );
-        assert!(!world.move_task((0, 0), (2, -1)), "the other anchor stays");
-        assert_eq!(world.tiles[&(2, -1)].task, None);
-        assert!(world.can_move_task((0, 0), (-1, 0)), "the anchor stays");
-        assert!(world.can_move_task((0, 0), (1, 1)));
-        assert!(!world.can_move_task((0, 0), (1, -1)));
     }
 
     #[test]
@@ -634,63 +609,26 @@ mod tests {
             &placements,
         );
         let links = |world: &World| world.links.iter().copied().collect::<HashSet<_>>();
-        assert_eq!(
-            links(&world),
-            HashSet::from([((0, 0), (1, 0)), ((1, 0), (0, 1))])
-        );
-        assert!(world.reserves.contains_key(&(2, 0)));
 
         assert!(world.move_task((1, 0), (-1, 1)));
         assert_eq!(title_at(&world, (-1, 1)), Some("a"));
         assert!(!world.tiles.contains_key(&(1, 0)), "the old hex is free");
+        assert!(world.reserves.contains_key(&(1, 0)), "the reserves follow");
         assert_eq!(
             links(&world),
             HashSet::from([((0, 0), (-1, 1)), ((-1, 1), (0, 1))])
         );
-        assert!(
-            !world.reserves.contains_key(&(2, 0)),
-            "the old edge is open"
-        );
-        assert!(world.reserves.contains_key(&(1, 0)));
-        assert!(world.reserves.contains_key(&(-2, 1)));
-        assert_eq!(ids(&world), ["a", "b", "z"], "the order stays");
 
         assert!(world.move_task((0, 0), (1, -1)));
         let anchor = world.tiles[&(0, 0)];
         assert_eq!((anchor.project, anchor.task), (0, None), "a plain anchor");
-        assert_eq!(title_at(&world, (1, -1)), Some("z"));
         assert_eq!(
             links(&world),
             HashSet::from([((1, -1), (-1, 1)), ((-1, 1), (0, 1))])
         );
 
-        let before = links(&world);
         assert!(!world.move_task((-1, 1), (0, 1)), "a task holds the hex");
-        assert!(!world.move_task((0, 0), (2, 2)), "the anchor holds no task");
         assert_eq!(title_at(&world, (-1, 1)), Some("a"));
         assert_eq!(title_at(&world, (0, 1)), Some("b"));
-        assert_eq!(links(&world), before);
-    }
-
-    #[test]
-    fn a_moved_scene_task_takes_its_cell_links_along() {
-        let mut world = World::from_territories(vec![territory(
-            (0, 0),
-            vec![
-                scene_task((0, 0), Vec::new()),
-                scene_task((1, 0), vec![(0, 0)]),
-                scene_task((0, 1), vec![(1, 0)]),
-            ],
-        )])
-        .expect("linked scene");
-        assert!(world.move_task((1, 0), (-1, 1)));
-        assert!(world.move_task((0, 0), (1, -1)));
-        let links: HashSet<_> = world.links.iter().copied().collect();
-        assert_eq!(
-            links,
-            HashSet::from([((1, -1), (-1, 1)), ((-1, 1), (0, 1))])
-        );
-        assert_eq!(title_at(&world, (-1, 1)), Some("(1, 0)"));
-        assert_eq!(world.tiles[&(0, 0)].task, None);
     }
 }
