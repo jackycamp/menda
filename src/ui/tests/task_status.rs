@@ -210,17 +210,31 @@ fn the_status_list_waits_for_saved_task_data() {
 }
 
 #[test]
-fn s_then_a_letter_sets_the_status_of_the_selected_task() {
+fn s_opens_the_status_list_and_the_arrows_and_enter_choose_a_status() {
     let directory = tempfile::tempdir().expect("private task status test directory");
     let ctx = UiContext::default();
     install_icon_font(&ctx);
     let (app_data, daemon, mut app, id) = one_saved_task(&directory, &ctx);
-    frame(&ctx, &mut app, typed("sb"));
+    let choose = |app: &mut App, arrow: Key, presses: usize| {
+        frame(&ctx, app, typed("s"));
+        frame(&ctx, app, Vec::new());
+        assert!(card_text(&ctx, app, "Failed"), "s opens the list");
+        for _ in 0..presses {
+            press(&ctx, app, arrow, Modifiers::NONE);
+        }
+        press(&ctx, app, Key::Enter, Modifiers::NONE);
+    };
+
+    choose(&mut app, Key::ArrowDown, 4);
     wait_for_status(&ctx, &mut app, &id, Status::Blocked);
     assert_eq!(saved_status(&app_data, &id).as_deref(), Some("blocked"));
-    assert_eq!(app.map.selected, Some(TASK_CELL), "the task stays selected");
+    assert_eq!(
+        app.map.selected,
+        Some(TASK_CELL),
+        "the arrows do not move the map"
+    );
 
-    frame(&ctx, &mut app, typed("sa"));
+    choose(&mut app, Key::ArrowUp, 5);
     wait_for_status(&ctx, &mut app, &id, Status::Idle);
     assert_eq!(saved_status(&app_data, &id), None);
 

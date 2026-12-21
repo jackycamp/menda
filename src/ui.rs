@@ -224,15 +224,9 @@ impl App {
                 }
                 None
             }
-            Some(MenuKeyAction::SetStatus(status)) => {
+            Some(MenuKeyAction::OpenStatusList) => {
                 if let Some((id, _)) = self.map.selected_task() {
-                    self.task_menu.choose_status(
-                        ctx,
-                        id,
-                        self.saved.feed.run_state(id),
-                        status,
-                        &self.saved.app_data,
-                    );
+                    self.task_menu.open_status_list(id);
                 }
                 None
             }
@@ -381,7 +375,7 @@ impl App {
             }
             self.saved.form = None;
         }
-        if self.keyboard_owner(ctx) == KeyboardOwner::Map {
+        if !status_list_open && self.keyboard_owner(ctx) == KeyboardOwner::Map {
             self.map.handle_keys(ctx);
         }
 

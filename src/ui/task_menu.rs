@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::mpsc;
 
 use anyhow::{Result, bail};
-use eframe::egui::{self, Context, Ui};
+use eframe::egui::{self, Context, Key, Modifiers, Ui};
 use egui_phosphor::regular;
 
 use crate::app_data::AppData;
@@ -131,6 +131,8 @@ pub(super) struct Menu {
     tab: Option<(String, Tab)>,
     status_list: Option<egui::Id>,
     status_list_open: bool,
+    status_list_requested: bool,
+    status_highlight: Option<usize>,
 }
 
 impl Menu {
@@ -264,19 +266,9 @@ impl Menu {
         }
     }
 
-    pub(super) fn choose_status(
-        &mut self,
-        ctx: &Context,
-        id: &str,
-        state: Option<State>,
-        status: Option<ManualStatus>,
-        app_data: &AppData,
-    ) {
-        let connected = state.is_some();
-        self.refresh_state(id, state);
-        if let Some(operation) = self.status_operation(id, connected, status) {
-            self.run(ctx, id, operation, app_data);
-        }
+    pub(super) fn open_status_list(&mut self, id: &str) {
+        self.tab = Some((id.to_owned(), Tab::Overview));
+        self.status_list_requested = true;
     }
 
     pub(super) fn show(
@@ -306,7 +298,9 @@ impl Menu {
             .map(|(_, state)| state);
         let pending = self.command.is_some();
         let ready = connected && !pending;
-        if opened == Opened::Now || chosen != Tab::Overview || !(ready && ui.is_enabled()) {
+        let list_usable = ready && ui.is_enabled();
+        let open_requested = std::mem::take(&mut self.status_list_requested);
+        if opened == Opened::Now || chosen != Tab::Overview || !list_usable {
             self.close_status_list(ui.ctx());
         }
         if !connected {
@@ -344,8 +338,15 @@ impl Menu {
             Tab::Overview => {
                 let current = state.and_then(|state| state.manual_status);
                 let list = ui
-                    .add_enabled_ui(ready, |ui| status_list(ui, id, current))
+                    .add_enabled_ui(ready, |ui| {
+                        status_list(ui, id, current, &mut self.status_highlight)
+                    })
                     .inner;
+                if open_requested && list_usable {
+                    // The ID that egui's private `ComboBox::widget_to_popup_id` gives.
+                    ui.memory_mut(|memory| memory.open_popup(list.button.with("popup")));
+                    ui.ctx().request_repaint();
+                }
                 self.status_list = Some(list.button);
                 self.status_list_open = egui::ComboBox::is_open(ui.ctx(), list.button);
                 if let Some(state) = self.state_for_agent_controls(id) {
@@ -428,7 +429,12 @@ struct StatusList {
     button: egui::Id,
 }
 
-fn status_list(ui: &mut Ui, id: &str, current: Option<ManualStatus>) -> StatusList {
+fn status_list(
+    ui: &mut Ui,
+    id: &str,
+    current: Option<ManualStatus>,
+    highlight: &mut Option<usize>,
+) -> StatusList {
     let mut chosen = current;
     let button = ui
         .horizontal(|ui| {
@@ -436,14 +442,42 @@ fn status_list(ui: &mut Ui, id: &str, current: Option<ManualStatus>) -> StatusLi
             egui::ComboBox::from_id_salt(("task-status", id))
                 .selected_text(status_label(current))
                 .show_ui(ui, |ui| {
-                    for choice in STATUS_CHOICES {
-                        ui.selectable_value(&mut chosen, choice, status_label(choice));
+                    let (up, down, enter) = ui.input_mut(|input| {
+                        (
+                            input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp),
+                            input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown),
+                            input.consume_key(Modifiers::NONE, Key::Enter),
+                        )
+                    });
+                    let start = highlight.unwrap_or_else(|| {
+                        STATUS_CHOICES
+                            .iter()
+                            .position(|choice| *choice == current)
+                            .unwrap_or_default()
+                    });
+                    let index = (start + down)
+                        .saturating_sub(up)
+                        .min(STATUS_CHOICES.len() - 1);
+                    *highlight = Some(index);
+                    for (row, choice) in STATUS_CHOICES.into_iter().enumerate() {
+                        let clicked = ui
+                            .selectable_label(row == index, status_label(choice))
+                            .clicked();
+                        if clicked || (enter && row == index) {
+                            chosen = choice;
+                        }
+                    }
+                    if enter {
+                        ui.memory_mut(|memory| memory.close_popup());
                     }
                 })
                 .response
                 .id
         })
         .inner;
+    if !egui::ComboBox::is_open(ui.ctx(), button) {
+        *highlight = None;
+    }
     StatusList { chosen, button }
 }
 

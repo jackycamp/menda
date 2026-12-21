@@ -6,7 +6,6 @@ use eframe::egui::{Event, Key, Modifiers};
 
 use crate::core::agent::Provider;
 use crate::core::geom::HexCell;
-use crate::core::task::ManualStatus;
 use crate::ui::keys::AllowedModifiers;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,7 +13,7 @@ pub(in crate::ui) enum MenuKeyAction {
     OpenAgent(Provider),
     RenameTask,
     AddTask,
-    SetStatus(Option<ManualStatus>),
+    OpenStatusList,
 }
 
 struct SingleKey {
@@ -22,10 +21,16 @@ struct SingleKey {
     action: MenuKeyAction,
 }
 
-const SINGLE_KEYS: [SingleKey; 1] = [SingleKey {
-    key: Key::A,
-    action: MenuKeyAction::AddTask,
-}];
+const SINGLE_KEYS: [SingleKey; 2] = [
+    SingleKey {
+        key: Key::A,
+        action: MenuKeyAction::AddTask,
+    },
+    SingleKey {
+        key: Key::S,
+        action: MenuKeyAction::OpenStatusList,
+    },
+];
 
 struct KeySequence {
     prefix: Key,
@@ -41,22 +46,10 @@ const fn sequence(prefix: Key, second: Key, action: MenuKeyAction) -> KeySequenc
     }
 }
 
-const fn set_status(second: Key, status: Option<ManualStatus>) -> KeySequence {
-    sequence(Key::S, second, MenuKeyAction::SetStatus(status))
-}
-
-const SEQUENCES: [KeySequence; 11] = [
+const SEQUENCES: [KeySequence; 3] = [
     sequence(Key::C, Key::C, MenuKeyAction::OpenAgent(Provider::Claude)),
     sequence(Key::C, Key::X, MenuKeyAction::OpenAgent(Provider::Codex)),
     sequence(Key::R, Key::N, MenuKeyAction::RenameTask),
-    set_status(Key::A, None),
-    set_status(Key::I, Some(ManualStatus::Idle)),
-    set_status(Key::R, Some(ManualStatus::Running)),
-    set_status(Key::W, Some(ManualStatus::Waiting)),
-    set_status(Key::B, Some(ManualStatus::Blocked)),
-    set_status(Key::F, Some(ManualStatus::Failed)),
-    set_status(Key::C, Some(ManualStatus::Completed)),
-    set_status(Key::S, Some(ManualStatus::Stopped)),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,8 +211,7 @@ mod tests {
 
     #[test]
     fn each_key_has_one_binding_in_the_map_and_the_task_menu() {
-        let map_keys: HashSet<Key> = map::bound_keys().collect();
-        let mut alone = map_keys.clone();
+        let mut alone: HashSet<Key> = map::bound_keys().collect();
         for key in SINGLE_KEYS
             .iter()
             .map(|single| single.key)
@@ -240,8 +232,8 @@ mod tests {
                 "{prefix:?} {second:?} is bound twice"
             );
             assert!(
-                !map_keys.contains(second),
-                "{second:?} is a map key and follows {prefix:?}"
+                !alone.contains(second),
+                "{second:?} is bound alone and after {prefix:?}"
             );
         }
     }
@@ -270,42 +262,5 @@ mod tests {
                 None
             );
         }
-    }
-
-    #[test]
-    fn s_then_a_letter_sets_a_status_and_a_alone_still_adds_a_task() {
-        let press = |key| Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        };
-        let mut keys = MenuKeys::new(Duration::from_secs(1));
-        for (second, status) in [
-            (Key::A, None),
-            (Key::I, Some(ManualStatus::Idle)),
-            (Key::R, Some(ManualStatus::Running)),
-            (Key::W, Some(ManualStatus::Waiting)),
-            (Key::B, Some(ManualStatus::Blocked)),
-            (Key::F, Some(ManualStatus::Failed)),
-            (Key::C, Some(ManualStatus::Completed)),
-            (Key::S, Some(ManualStatus::Stopped)),
-        ] {
-            assert_eq!(
-                keys.take_action((0, 0), &mut vec![press(Key::S), press(second)], 1.0),
-                Some(MenuKeyAction::SetStatus(status)),
-                "s {second:?}"
-            );
-        }
-        assert_eq!(
-            keys.take_action((0, 0), &mut vec![press(Key::S)], 2.0),
-            None
-        );
-        assert_eq!(
-            keys.take_action((0, 0), &mut vec![press(Key::A)], 3.5),
-            Some(MenuKeyAction::AddTask),
-            "a after the wait ends"
-        );
     }
 }
