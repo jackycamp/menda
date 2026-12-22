@@ -38,6 +38,7 @@ pub struct Map {
     cursor: Cursor,
     reveal_after_open: Option<PendingReveal>,
     camera: Camera,
+    opens: u64,
     // The hex of the task that the keys move. The cursor is the target hex.
     moving: Option<HexCell>,
 }
@@ -89,6 +90,7 @@ impl Map {
                 shown: false,
             },
             reveal_after_open: None,
+            opens: 0,
             moving: None,
         }
     }
@@ -155,6 +157,15 @@ impl Map {
         }
     }
 
+    /// Like [`Map::select`], but also make the hex's task the most recently opened task.
+    pub fn open(&mut self, ctx: &Context, cell: HexCell) {
+        self.select(ctx, Some(cell));
+        if let Some(index) = self.world.tiles.get(&cell).and_then(|tile| tile.task) {
+            self.opens += 1;
+            self.world.tasks[index].last_opened = Some(self.opens);
+        }
+    }
+
     // Returns the move that an Enter on a free target hex asks for.
     pub(super) fn apply_keys(&mut self, ctx: &Context, panel: Option<Rect>) -> Option<TaskMove> {
         self.camera.view()?;
@@ -217,7 +228,7 @@ impl Map {
                     return None;
                 }
                 MapAction::Open => return self.drop_task(from),
-                MapAction::Step(_) => return None,
+                MapAction::Step(..) => return None,
                 MapAction::Zoom(_) => {}
             }
         }
@@ -234,7 +245,7 @@ impl Map {
                 self.go_to(ctx, cursor::step(self.cursor.cell, direction), panel);
             }
             MapAction::Open => {
-                self.select(ctx, Some(self.cursor.cell));
+                self.open(ctx, self.cursor.cell);
                 self.reveal(self.cursor.cell, panel);
                 self.reveal_after_open = Some(PendingReveal {
                     cell: self.cursor.cell,
@@ -245,8 +256,8 @@ impl Map {
                 let focus = self.cursor.shown_cell().filter(|_| on_screen);
                 self.camera.zoom_step(zoom, focus);
             }
-            MapAction::Step(step) => {
-                if let Some(cell) = cursor::task_step(&self.world, self.cursor.cell, step) {
+            MapAction::Step(order, step) => {
+                if let Some(cell) = cursor::task_step(&self.world, order, self.cursor.cell, step) {
                     self.go_to(ctx, cell, panel);
                 }
             }
