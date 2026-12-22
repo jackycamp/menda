@@ -42,6 +42,18 @@ impl Projection {
     }
 }
 
+pub(super) fn overlay_frame() -> Frame {
+    Frame::new()
+        .fill(Color32::BLACK)
+        .stroke(Stroke::new(1.0, BORDER))
+        .shadow(egui::Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 1,
+            color: Color32::from_black_alpha(120),
+        })
+}
+
 pub(super) fn show(
     ctx: &egui::Context,
     world: &World,
@@ -53,17 +65,9 @@ pub(super) fn show(
         .order(egui::Order::Foreground)
         .sense(Sense::click() - Sense::FOCUSABLE)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(Color32::BLACK)
-                .stroke(Stroke::new(1.0, BORDER))
+            overlay_frame()
                 .corner_radius(5)
                 .inner_margin(9)
-                .shadow(egui::Shadow {
-                    offset: [0, 4],
-                    blur: 14,
-                    spread: 1,
-                    color: Color32::from_black_alpha(120),
-                })
                 .show(ui, |ui| {
                     let destination = surface(ui, world, center);
                     ui.label(

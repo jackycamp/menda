@@ -65,7 +65,6 @@ pub struct SceneTask {
     /// The task hex in axial coordinates.
     pub cell: HexCell,
     pub title: String,
-    /// The task objective shown in the details.
     pub objective: String,
     pub status: Status,
     /// An optional explanation of the status.

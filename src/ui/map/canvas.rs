@@ -47,6 +47,7 @@ const RED_MARK: Color32 = Color32::from_rgb(145, 54, 62);
 const YELLOW_HEX: Color32 = Color32::from_rgb(164, 125, 36);
 const YELLOW_MARK: Color32 = Color32::from_rgb(144, 110, 32);
 const TITLE_SHADOW: Color32 = Color32::from_black_alpha(225);
+pub(crate) const TITLE_TEXT: Color32 = Color32::from_rgb(244, 238, 217);
 const UNSTARTED_HEX: Color32 = Color32::from_rgba_premultiplied(98, 98, 98, 192);
 const UNSTARTED_EDGE: Color32 = Color32::from_rgba_premultiplied(135, 135, 135, 210);
 const LINK: Color32 = Color32::BLACK;
@@ -424,7 +425,7 @@ impl Camera {
                 if mark.is_some() {
                     painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
                 }
-                painter.galley(origin, text, Color32::from_rgb(244, 238, 217));
+                painter.galley(origin, text, TITLE_TEXT);
             }
         }
         if !pulses.is_empty() {
@@ -665,20 +666,48 @@ fn pulse_lift(scale: f32, time: f64, (q, r): HexCell, period: f64) -> f32 {
     LIFT + height * (0.5 - 0.5 * angle.cos()) as f32
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatusGroup {
+    Running,
+    Waiting,
+    Blocked,
+    Idle,
+}
+
+impl StatusGroup {
+    pub(crate) const ALL: [Self; 4] = [Self::Running, Self::Waiting, Self::Blocked, Self::Idle];
+
+    pub(crate) fn of(activity: &Activity) -> Option<Self> {
+        match activity.kind {
+            Status::Running => Some(Self::Running),
+            Status::Waiting => Some(Self::Waiting),
+            Status::Blocked | Status::Failed => Some(Self::Blocked),
+            Status::Idle | Status::Queued => match activity.run {
+                RunAppearance::Running => Some(Self::Running),
+                RunAppearance::Unstarted | RunAppearance::Started => Some(Self::Idle),
+            },
+            Status::Updated | Status::Completed | Status::Cancelling | Status::Stopped => None,
+        }
+    }
+
+    pub(crate) fn color(self) -> Color32 {
+        match self {
+            Self::Running => GREEN_HEX,
+            Self::Waiting => YELLOW_HEX,
+            Self::Blocked => RED_HEX,
+            Self::Idle => UNSTARTED_HEX,
+        }
+    }
+}
+
 fn tile_color(activity: Option<&Activity>, territory: Color32) -> Color32 {
     let Some(activity) = activity else {
         return territory;
     };
-    match activity.kind {
-        Status::Running => GREEN_HEX,
-        Status::Blocked | Status::Failed => RED_HEX,
-        Status::Waiting => YELLOW_HEX,
-        Status::Idle | Status::Queued => match activity.run {
-            RunAppearance::Unstarted => UNSTARTED_HEX,
-            RunAppearance::Running => GREEN_HEX,
-            RunAppearance::Started => territory,
-        },
-        _ => territory,
+    match StatusGroup::of(activity) {
+        Some(StatusGroup::Idle) if activity.run == RunAppearance::Started => territory,
+        Some(group) => group.color(),
+        None => territory,
     }
 }
 

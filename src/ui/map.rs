@@ -18,20 +18,18 @@ pub use crate::core::geom::{HexCell, neighbors};
 #[cfg(test)]
 pub(super) use canvas::{BLOCKED, CURSOR};
 use canvas::{Camera, Outlines, status_color};
+pub(super) use canvas::{StatusGroup, TITLE_TEXT};
 use cursor::Cursor;
 use keys::MapAction;
 #[cfg(test)]
 pub(super) use keys::bound_keys;
 use scene::MapTask;
 
-use super::task_menu::Opened;
-
 pub use super::window::run_window;
 pub use scene::{SceneTask, SceneTerritory, Status};
 pub(super) use scene::{Territory, World};
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
-pub(super) const OBJECTIVE_LINES: f32 = 6.0;
 
 /// A native map, its camera, and its selection.
 pub struct Map {
@@ -320,18 +318,13 @@ pub(super) enum Selection<'a> {
 }
 
 impl Selection<'_> {
-    pub(super) fn show(&self, ui: &mut Ui, opened: Opened) {
-        self.show_with_task_name(ui, opened, |ui, name| {
+    pub(super) fn show(&self, ui: &mut Ui) {
+        self.show_with_task_name(ui, |ui, name| {
             ui.heading(name);
         });
     }
 
-    pub(super) fn show_with_task_name(
-        &self,
-        ui: &mut Ui,
-        opened: Opened,
-        show_name: impl FnOnce(&mut Ui, &str),
-    ) {
+    pub(super) fn show_with_task_name(&self, ui: &mut Ui, show_name: impl FnOnce(&mut Ui, &str)) {
         match self {
             Self::Empty((q, r)) => {
                 ui.heading("Empty hex");
@@ -358,16 +351,6 @@ impl Selection<'_> {
                 );
                 if let Some(detail) = &task.activity.detail {
                     ui.label(detail);
-                }
-                if !task.objective.is_empty() {
-                    let area = egui::ScrollArea::vertical()
-                        .id_salt(("task-objective", task.id.as_deref()))
-                        .max_height(ui.text_style_height(&egui::TextStyle::Body) * OBJECTIVE_LINES)
-                        .auto_shrink([false, true])
-                        .drag_to_scroll(false);
-                    opened.start_at_top(area).show(ui, |ui| {
-                        ui.label(&task.objective);
-                    });
                 }
                 if let Some(name) = task.workspace.file_name() {
                     ui.label(
