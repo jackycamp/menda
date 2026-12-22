@@ -29,7 +29,7 @@ impl eframe::App for Demonstration {
             self.map.handle_keys(ctx);
         }
         if let Some(cell) = self.map.draw(ctx, Some(ctx.input(|input| input.time))) {
-            self.map.select(ctx, Some(cell));
+            self.map.open(ctx, cell);
         }
         self.map.show_details(ctx);
     }

@@ -570,6 +570,64 @@ fn keys_create_tasks_with_enter_and_rename_a_task() {
 }
 
 #[test]
+fn a_created_task_counts_as_opened() {
+    let dir = tempfile::tempdir().expect("private desktop key test directory");
+    let repo = dir.path().join("Observatory");
+    fixture_repository(&repo);
+    let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_daemon(app_data.clone());
+    let runtime = runtime().expect("client runtime");
+    let request = |operation| {
+        runtime
+            .block_on(client::request(&app_data, operation))
+            .expect("fixture daemon response")
+    };
+    let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
+        repo_path: repo.to_string_lossy().into_owned(),
+        name: None,
+        hex: Some((0, 0)),
+    }) else {
+        panic!("expected a saved project");
+    };
+    let ctx = UiContext::default();
+    let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
+    let world = runtime.block_on(load(&app_data)).expect("load saved map");
+    let mut app = new_app(Map::from_world(world), saved);
+
+    app.map.select(&ctx, Some((0, 1)));
+    frame(&ctx, &mut app, typed("a"));
+    let generated = new_task_title(&app);
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "the task created with keys", |app| {
+        title_at(app, (0, 1)) == Some(generated.as_str())
+    });
+    let created = request(Operation::CreateTerritoryTask {
+        project_id: project.id,
+        title: "Created elsewhere".into(),
+        objective: String::new(),
+        hex: Some((1, 0)),
+    });
+    assert!(matches!(created, ResponseBody::Mutation { .. }));
+    wait_for(&ctx, &mut app, "the task created elsewhere", |app| {
+        title_at(app, (1, 0)) == Some("Created elsewhere")
+    });
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(app.map.selected, None);
+
+    press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
+    assert_eq!(
+        app.map.shown_cursor(),
+        Some((0, 1)),
+        "the created task is the most recently opened"
+    );
+    press(&ctx, &mut app, Key::CloseCurlyBracket, Modifiers::SHIFT);
+    assert_eq!(app.map.shown_cursor(), Some((1, 0)));
+
+    drop(app);
+    daemon.stop().expect("stop isolated local service");
+}
+
+#[test]
 fn dragging_the_canvas_moves_the_scene_without_selecting_a_hex() {
     for coalesced_release in [false, true] {
         let ctx = UiContext::default();

@@ -329,7 +329,7 @@ impl App {
                 self.map
                     .world
                     .insert_saved(created.project, created.task, created.cell);
-                self.map.select(ctx, Some(created.cell));
+                self.map.open(ctx, created.cell);
             }
             self.saved.form = None;
         }
@@ -376,7 +376,7 @@ impl App {
         if let Some(cell) = draw_map_view(&mut self.map, ctx, animation_time)
             && !form_open
         {
-            self.map.select(ctx, Some(cell));
+            self.map.open(ctx, cell);
         }
         let selected_task = self.map.selected_task_id();
         if selected_task.is_none() {
