@@ -56,31 +56,34 @@ fn the_overview_status_list_sets_and_clears_a_manual_status() {
 }
 
 #[test]
-fn s_opens_the_status_list_and_the_arrows_and_enter_choose_a_status() {
+fn s_opens_the_status_list_and_the_arrows_jk_and_enter_choose_a_status() {
     let directory = tempfile::tempdir().expect("private task status test directory");
     let ctx = UiContext::default();
     install_icon_font(&ctx);
     let (app_data, daemon, mut app, id) = one_saved_task(&directory, &ctx);
-    let choose = |app: &mut App, arrow: Key, presses: usize| {
+    let choose = |app: &mut App, keys: &[Key]| {
         frame(&ctx, app, typed("s"));
         frame(&ctx, app, Vec::new());
         assert!(card_text(&ctx, app, "Failed"), "s opens the list");
-        for _ in 0..presses {
-            press(&ctx, app, arrow, Modifiers::NONE);
+        for &key in keys {
+            press(&ctx, app, key, Modifiers::NONE);
         }
         press(&ctx, app, Key::Enter, Modifiers::NONE);
     };
 
-    choose(&mut app, Key::ArrowDown, 4);
+    choose(&mut app, &[Key::ArrowDown, Key::J, Key::ArrowDown, Key::J]);
     wait_for_status(&ctx, &mut app, &id, Status::Blocked);
     assert_eq!(saved_status(&app_data, &id).as_deref(), Some("blocked"));
     assert_eq!(
         app.map.selected,
         Some(TASK_CELL),
-        "the arrows do not move the map"
+        "the arrows and jk do not move the map"
     );
 
-    choose(&mut app, Key::ArrowUp, 5);
+    choose(
+        &mut app,
+        &[Key::ArrowUp, Key::K, Key::ArrowUp, Key::K, Key::K],
+    );
     wait_for_status(&ctx, &mut app, &id, Status::Idle);
     assert_eq!(saved_status(&app_data, &id), None);
 
