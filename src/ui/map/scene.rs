@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use anyhow::{Result, ensure};
 
-use crate::core::geom::{HexCell, Placement, in_bounds, neighbors, reserve_owner};
+use crate::core::geom::{
+    HexCell, Occupant, Placement, in_bounds, neighbors, reserve_owner, task_may_take,
+};
 use crate::ipc::{Project, Task};
 
 use crate::ui::task_feed::Activity;
@@ -29,7 +31,7 @@ pub enum Status {
 }
 
 impl Status {
-    pub(super) fn label(self) -> &'static str {
+    pub(in crate::ui) fn label(self) -> &'static str {
         match self {
             Self::Idle => "Idle",
             Self::Queued => "Queued",
@@ -95,6 +97,7 @@ pub(crate) struct MapTask {
     pub(crate) workspace: PathBuf,
     pub(crate) activity: Activity,
     pub(crate) linked_from: Vec<String>,
+    pub(super) last_opened: Option<u64>,
 }
 
 impl MapTask {
@@ -108,6 +111,7 @@ impl MapTask {
             workspace,
             activity,
             linked_from: task.linked_from,
+            last_opened: None,
         }
     }
 }
@@ -160,6 +164,7 @@ impl World {
                         workspace: territory.workspace.clone(),
                         activity: Activity::new(task.status, task.detail),
                         linked_from: Vec::new(),
+                        last_opened: None,
                     },
                 );
             }
@@ -260,6 +265,56 @@ impl World {
         self.refresh_links();
     }
 
+    pub(super) fn can_move_task(&self, from: HexCell, to: HexCell) -> bool {
+        let Some(&Tile {
+            project,
+            task: Some(_),
+        }) = self.tiles.get(&from)
+        else {
+            return false;
+        };
+        let anchor = self.projects[project].anchor;
+        let at = |cell| {
+            let tile = self.tiles.get(&cell)?;
+            if cell == from && cell != anchor {
+                return None;
+            }
+            Some(Occupant {
+                territory: tile.project,
+                has_task: cell != from && tile.task.is_some(),
+            })
+        };
+        to != from && task_may_take(to, project, anchor, at)
+    }
+
+    pub(crate) fn move_task(&mut self, from: HexCell, to: HexCell) -> bool {
+        let Some(&tile) = self.tiles.get(&from) else {
+            return false;
+        };
+        let anchor = self.projects[tile.project].anchor;
+        let free = self
+            .tiles
+            .get(&to)
+            .is_none_or(|other| to == anchor && other.task.is_none());
+        if tile.task.is_none() || !free {
+            return false;
+        }
+        if anchor == from {
+            self.tiles.insert(from, Tile { task: None, ..tile });
+        } else {
+            self.tiles.remove(&from);
+        }
+        self.tiles.insert(to, tile);
+        for end in self.scene_links.iter_mut().flat_map(|(a, b)| [a, b]) {
+            if *end == from {
+                *end = to;
+            }
+        }
+        self.refresh_reserves();
+        self.refresh_links();
+        true
+    }
+
     pub(super) fn task_cell(&self, index: usize) -> Option<HexCell> {
         self.tiles
             .iter()
@@ -279,7 +334,7 @@ impl World {
             .collect();
     }
 
-    fn has_task(&self, cell: HexCell) -> bool {
+    pub(super) fn has_task(&self, cell: HexCell) -> bool {
         self.tiles
             .get(&cell)
             .is_some_and(|tile| tile.task.is_some())
@@ -484,5 +539,98 @@ mod tests {
             links(&world),
             HashSet::from([((2, 0), (3, 0)), ((0, 0), (1, 0))])
         );
+    }
+
+    fn scene_task(cell: HexCell) -> SceneTask {
+        SceneTask {
+            cell,
+            title: format!("{cell:?}"),
+            objective: String::new(),
+            status: Status::Idle,
+            detail: None,
+            linked_from: Vec::new(),
+        }
+    }
+
+    fn territory(anchor: HexCell, tasks: Vec<SceneTask>) -> SceneTerritory {
+        SceneTerritory {
+            name: format!("{anchor:?}"),
+            anchor,
+            workspace: "/fixture".into(),
+            tasks,
+        }
+    }
+
+    fn title_at(world: &World, cell: HexCell) -> Option<&str> {
+        let index = world.tiles.get(&cell)?.task?;
+        Some(&world.tasks[index].title)
+    }
+
+    #[test]
+    fn a_task_can_move_only_to_a_free_hex_of_its_own_territory() {
+        let mut world = World::from_territories(vec![
+            territory((0, 0), vec![scene_task((-1, 0)), scene_task((0, 1))]),
+            territory((2, -1), Vec::new()),
+        ])
+        .expect("two territories");
+        let from = (-1, 0);
+        for (to, allowed) in [
+            ((-1, 1), true),
+            ((0, 0), true),
+            ((0, 1), false),
+            ((2, -2), false),
+            ((-2, 0), false),
+            (from, false),
+        ] {
+            assert_eq!(world.can_move_task(from, to), allowed, "{to:?}");
+        }
+
+        assert!(world.move_task(from, (0, 0)));
+        assert!(
+            world.can_move_task((0, 0), (-1, 0)),
+            "a task on the anchor keeps the anchor in its territory"
+        );
+    }
+
+    #[test]
+    fn a_moved_saved_task_keeps_its_links_and_frees_its_old_hex() {
+        let linked = |id: &str, from: &[&str]| {
+            let mut task = task(id, "p");
+            task.linked_from = from.iter().map(|&from| from.to_owned()).collect();
+            task
+        };
+        let placements = [
+            placed(Target::Project { id: "p".into() }, (0, 0)),
+            placed(Target::Task { id: "a".into() }, (1, 0)),
+            placed(Target::Task { id: "b".into() }, (0, 1)),
+            placed(Target::Task { id: "z".into() }, (0, 0)),
+        ];
+        let mut world = World::saved(
+            vec![project("p")],
+            vec![linked("a", &["z"]), linked("b", &["a"]), linked("z", &[])],
+            &placements,
+        );
+        let links = |world: &World| world.links.iter().copied().collect::<HashSet<_>>();
+
+        assert!(world.move_task((1, 0), (-1, 1)));
+        assert_eq!(title_at(&world, (-1, 1)), Some("a"));
+        assert!(!world.tiles.contains_key(&(1, 0)), "the old hex is free");
+        assert!(world.reserves.contains_key(&(1, 0)), "the reserves follow");
+        assert_eq!(
+            links(&world),
+            HashSet::from([((0, 0), (-1, 1)), ((-1, 1), (0, 1))])
+        );
+
+        assert!(world.move_task((0, 0), (1, -1)));
+        let anchor = world.tiles[&(0, 0)];
+        assert_eq!((anchor.project, anchor.task), (0, None), "a plain anchor");
+        assert_eq!(
+            links(&world),
+            HashSet::from([((1, -1), (-1, 1)), ((-1, 1), (0, 1))])
+        );
+
+        assert!(!world.move_task((-1, 1), (0, 1)), "a task holds the hex");
+        assert_eq!(title_at(&world, (-1, 1)), Some("a"));
+        assert_eq!(title_at(&world, (0, 1)), Some("b"));
     }
 }

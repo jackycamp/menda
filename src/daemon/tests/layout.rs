@@ -1,9 +1,9 @@
 use super::store::{Store, counts, draft, request};
-use crate::core::geom::{MapView, SavedLayout, Target, TaskMenuState, WindowState};
+use crate::core::geom::{HexCell, MapView, SavedLayout, Target, TaskMenuState, WindowState};
 use crate::db::layout;
 use crate::db::project::projects;
 use crate::db::task::todos;
-use crate::ipc::{Fault, Operation, ResponseBody};
+use crate::ipc::{Fault, Operation, Request, ResponseBody, Task};
 
 #[test]
 fn new_tasks_get_distinct_hex_positions_without_cartesian_allocation() {
@@ -573,5 +573,102 @@ fn an_invalid_task_menu_is_refused_and_nothing_changes() {
             window: None,
             task_menu: Some(TASK_MENU)
         }
+    );
+}
+
+fn territory(store: &mut Store, id: &str, repo_path: String, anchor: HexCell) -> String {
+    let ResponseBody::Project { project, .. } = store
+        .handle(&request(
+            id,
+            Operation::RegisterProject {
+                repo_path,
+                name: None,
+                hex: Some(anchor),
+            },
+        ))
+        .expect("register a territory")
+    else {
+        panic!("project registration");
+    };
+    project.id
+}
+
+fn task_at(store: &mut Store, id: &str, project_id: &str, cell: HexCell) -> Task {
+    let ResponseBody::Mutation { change, .. } = store
+        .handle(&request(
+            id,
+            Operation::CreateTerritoryTask {
+                project_id: project_id.into(),
+                title: id.into(),
+                objective: String::new(),
+                hex: Some(cell),
+            },
+        ))
+        .expect("place a task")
+    else {
+        panic!("task creation");
+    };
+    change.todo
+}
+
+fn move_task(id: &str, task: &str, from: HexCell, to: HexCell) -> Request {
+    request(
+        id,
+        Operation::MoveTask {
+            id: task.into(),
+            from,
+            to,
+        },
+    )
+}
+
+fn hex_of(store: &Store, id: &str) -> Option<HexCell> {
+    layout::list(&store.connection)
+        .expect("saved hexes")
+        .into_iter()
+        .find(|placement| placement.target == Target::Task { id: id.into() })
+        .and_then(|placement| placement.hex)
+}
+
+#[test]
+fn a_task_moves_only_to_a_free_hex_of_its_own_territory() {
+    let temp = tempfile::tempdir().expect("private app");
+    let mut store = Store::open(&temp.path().join("db")).expect("store");
+    let own = territory(&mut store, "own", draft(temp.path()).repo_path, (0, 0));
+    territory(
+        &mut store,
+        "other",
+        draft(&temp.path().join("neighbor")).repo_path,
+        (2, -1),
+    );
+    let task = task_at(&mut store, "task", &own, (-1, 0));
+    task_at(&mut store, "beside", &own, (0, 1));
+
+    let at = (-1, 0);
+    for (id, from, to, code) in [
+        ("occupied", at, (0, 1), "hex_not_available"),
+        ("foreign", at, (2, -2), "hex_not_available"),
+        ("beside-only-itself", at, (-2, 0), "hex_not_available"),
+        ("stale", (-1, 1), (0, -1), "stale_revision"),
+    ] {
+        let refused = store
+            .handle(&move_task(id, &task.id, from, to))
+            .expect_err(id);
+        assert_eq!(refused.code, code, "{id}");
+    }
+
+    let command = move_task("free", &task.id, at, (-1, 1));
+    let moved = store
+        .handle(&command)
+        .expect("the refused moves left the task at its hex");
+    let ResponseBody::Moved { placement, .. } = &moved else {
+        panic!("moved reply");
+    };
+    assert_eq!(placement.hex, Some((-1, 1)));
+    assert_eq!(hex_of(&store, &task.id), Some((-1, 1)));
+    assert_eq!(
+        store.handle(&command).expect("retry the move"),
+        moved,
+        "a retry gets the saved reply"
     );
 }

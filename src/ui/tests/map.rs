@@ -8,7 +8,7 @@ use eframe::egui::{
 
 use super::support::{
     click, click_at, escape, find_text, fixture_daemon, fixture_repository, frame, frame_at,
-    key_down, map_fixture, new_app, press, text_position, typed, wait_for,
+    key_down, map_fixture, new_app, press, task_face, text_position, typed, wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -41,27 +41,6 @@ fn minimap_surface(output: &FullOutput) -> Rect {
         .iter()
         .find_map(|shape| find(&shape.shape))
         .expect("the minimap has a map surface")
-}
-
-fn task_face<'output>(
-    output: &'output FullOutput,
-    title: &str,
-) -> &'output eframe::egui::epaint::PathShape {
-    let center = text_position(output, title);
-    output
-        .shapes
-        .iter()
-        .find_map(|shape| match &shape.shape {
-            Shape::Path(path)
-                if path.points.len() == 6
-                    && path.fill != Color32::TRANSPARENT
-                    && Rect::from_points(&path.points).contains(center) =>
-            {
-                Some(path)
-            }
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("could not find the task face for {title:?}"))
 }
 
 fn new_task_title(app: &App) -> String {
@@ -591,6 +570,64 @@ fn keys_create_tasks_with_enter_and_rename_a_task() {
 }
 
 #[test]
+fn a_created_task_counts_as_opened() {
+    let dir = tempfile::tempdir().expect("private desktop key test directory");
+    let repo = dir.path().join("Observatory");
+    fixture_repository(&repo);
+    let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_daemon(app_data.clone());
+    let runtime = runtime().expect("client runtime");
+    let request = |operation| {
+        runtime
+            .block_on(client::request(&app_data, operation))
+            .expect("fixture daemon response")
+    };
+    let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
+        repo_path: repo.to_string_lossy().into_owned(),
+        name: None,
+        hex: Some((0, 0)),
+    }) else {
+        panic!("expected a saved project");
+    };
+    let ctx = UiContext::default();
+    let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
+    let world = runtime.block_on(load(&app_data)).expect("load saved map");
+    let mut app = new_app(Map::from_world(world), saved);
+
+    app.map.select(&ctx, Some((0, 1)));
+    frame(&ctx, &mut app, typed("a"));
+    let generated = new_task_title(&app);
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "the task created with keys", |app| {
+        title_at(app, (0, 1)) == Some(generated.as_str())
+    });
+    let created = request(Operation::CreateTerritoryTask {
+        project_id: project.id,
+        title: "Created elsewhere".into(),
+        objective: String::new(),
+        hex: Some((1, 0)),
+    });
+    assert!(matches!(created, ResponseBody::Mutation { .. }));
+    wait_for(&ctx, &mut app, "the task created elsewhere", |app| {
+        title_at(app, (1, 0)) == Some("Created elsewhere")
+    });
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(app.map.selected, None);
+
+    press(&ctx, &mut app, Key::CloseBracket, Modifiers::NONE);
+    assert_eq!(
+        app.map.shown_cursor(),
+        Some((0, 1)),
+        "the created task is the most recently opened"
+    );
+    press(&ctx, &mut app, Key::CloseCurlyBracket, Modifiers::SHIFT);
+    assert_eq!(app.map.shown_cursor(), Some((1, 0)));
+
+    drop(app);
+    daemon.stop().expect("stop isolated local service");
+}
+
+#[test]
 fn dragging_the_canvas_moves_the_scene_without_selecting_a_hex() {
     for coalesced_release in [false, true] {
         let ctx = UiContext::default();
@@ -821,6 +858,85 @@ fn tasks_created_elsewhere_appear_at_their_saved_hex() {
         std::thread::sleep(Duration::from_millis(15));
     }
     assert_eq!(app.map.world.tasks.len(), 2);
+
+    drop(app);
+    daemon.stop().expect("stop isolated local service");
+}
+
+#[test]
+fn keys_move_a_task_and_its_link_follows_it() {
+    let dir = tempfile::tempdir().expect("private desktop move test directory");
+    let repo = dir.path().join("Observatory");
+    fixture_repository(&repo);
+    let app_data = AppData::prepare(&dir.path().join("data")).expect("prepare fixture data");
+    let daemon = fixture_daemon(app_data.clone());
+    let runtime = runtime().expect("client runtime");
+    let request = |operation| {
+        runtime
+            .block_on(client::request(&app_data, operation))
+            .expect("fixture daemon response")
+    };
+    let ResponseBody::Project { project, .. } = request(Operation::RegisterProject {
+        repo_path: repo.to_string_lossy().into_owned(),
+        name: None,
+        hex: Some((0, 0)),
+    }) else {
+        panic!("expected a saved project");
+    };
+    let create = |title: &str, cell| {
+        let ResponseBody::Mutation { change, .. } = request(Operation::CreateTerritoryTask {
+            project_id: project.id.clone(),
+            title: title.into(),
+            objective: String::new(),
+            hex: Some(cell),
+        }) else {
+            panic!("expected a saved task");
+        };
+        change.todo
+    };
+    let source = create("Source", (0, 1));
+    let moved = create("Moved", (1, 0));
+    rusqlite::Connection::open(app_data.root.join("menda.db"))
+        .expect("open the fixture database")
+        .execute(
+            "INSERT INTO task_links(from_task_id,to_task_id) VALUES(?1,?2)",
+            [&source.id, &moved.id],
+        )
+        .expect("link the tasks");
+
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    let saved = SavedMap::new(app_data.clone(), &ctx).expect("start the status feed");
+    let world = runtime.block_on(load(&app_data)).expect("load saved map");
+    let mut app = new_app(Map::from_world(world), saved);
+    assert_eq!(app.map.world.links, [((0, 1), (1, 0))]);
+    app.map.select(&ctx, Some((1, 0)));
+    wait_for(&ctx, &mut app, "task data", |app| {
+        app.saved.feed.run_state(&moved.id).is_some()
+    });
+
+    frame(&ctx, &mut app, typed("m"));
+    press(&ctx, &mut app, Key::K, Modifiers::NONE);
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "the moved task", |app| {
+        title_at(app, (1, -1)) == Some("Moved")
+    });
+    assert_eq!(app.map.selected, Some((1, -1)), "the selection follows");
+    assert!(
+        !app.map.world.tiles.contains_key(&(1, 0)),
+        "the old hex is free"
+    );
+    assert_eq!(app.map.world.links, [((0, 1), (1, -1))]);
+
+    let persisted = runtime.block_on(load(&app_data)).expect("reload saved map");
+    let index = persisted.tiles[&(1, -1)]
+        .task
+        .expect("the task at its new hex");
+    assert_eq!(
+        persisted.tasks[index].id.as_deref(),
+        Some(moved.id.as_str())
+    );
+    assert_eq!(persisted.links, [((0, 1), (1, -1))]);
 
     drop(app);
     daemon.stop().expect("stop isolated local service");
