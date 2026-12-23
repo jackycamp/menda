@@ -5,11 +5,11 @@ use eframe::egui::{
 
 use super::support::{
     SCREEN, card_fixture, click, click_at, drag, drag_title, escape, find_text, find_text_in,
-    frame, key_down, map_fixture, open_task_menu, press, show_shell, task_menu_rect,
-    terminal_panel_rect, text_position,
+    find_text_matching, frame, key_down, map_fixture, open_task_menu, press, show_shell,
+    task_menu_rect, terminal_panel_rect, text_position, typed, wait_for,
 };
 use crate::ui::map::forms::Draft;
-use crate::ui::map::{CURSOR, HexCell, basis};
+use crate::ui::map::{BLOCKED, CURSOR, HexCell, basis};
 use crate::ui::{App, install_icon_font, task_menu};
 
 // The default zoom draws a hex with a 60 point radius, and the camera keeps
@@ -645,4 +645,114 @@ fn tab_does_not_take_the_map_keys() {
     assert!(!ctx.wants_keyboard_input(), "Tab found nothing to focus");
     press(&ctx, &mut app, Key::L, Modifiers::NONE);
     assert_eq!(app.map.shown_cursor(), Some((0, 0)));
+}
+
+fn card() -> (tempfile::TempDir, UiContext, App) {
+    let directory = tempfile::tempdir().expect("private map data");
+    let app = card_fixture(&directory);
+    let ctx = UiContext::default();
+    install_icon_font(&ctx);
+    (directory, ctx, app)
+}
+
+fn outlines(output: &FullOutput, color: Color32) -> Vec<Rect> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            Shape::Path(path)
+                if path.points.len() == 6
+                    && matches!(path.stroke.color, ColorMode::Solid(stroke) if stroke == color) =>
+            {
+                Some(Rect::from_points(&path.points))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn start_move(ctx: &UiContext, app: &mut App, title: &str) {
+    click(ctx, app, title);
+    frame(ctx, app, typed("m"));
+    assert!(app.map.is_moving(), "m starts to move {title}");
+}
+
+#[test]
+fn move_keys_choose_a_target_and_escape_or_a_click_ends_the_move() {
+    let (_directory, ctx, mut app) = card();
+    start_move(&ctx, &mut app, "Neighbor task");
+    let output = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        outlines(&output, BLOCKED).is_empty(),
+        "the task hex is not red"
+    );
+
+    press(&ctx, &mut app, Key::J, Modifiers::NONE);
+    assert_eq!(app.map.shown_cursor(), Some((1, 0)));
+    assert_eq!(app.map.selected, Some((1, -1)), "the task stays selected");
+    let output = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        outlines(&output, BLOCKED).is_empty(),
+        "a free hex is not red"
+    );
+
+    press(&ctx, &mut app, Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(app.map.shown_cursor(), Some((2, -1)));
+    let output = frame(&ctx, &mut app, Vec::new());
+    assert_eq!(outlines(&output, BLOCKED).len(), 1, "a red target");
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert!(app.task_move.is_none(), "Enter on a red hex sends nothing");
+
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert!(!app.map.is_moving());
+    assert_eq!(app.map.selected, Some((1, -1)), "Escape keeps the card");
+
+    frame(&ctx, &mut app, typed("m"));
+    click(&ctx, &mut app, "First task");
+    assert!(
+        !app.map.is_moving(),
+        "a click on another task ends the move"
+    );
+}
+
+#[test]
+fn a_failed_move_shows_the_error_and_the_task_stays() {
+    let (_directory, ctx, mut app) = card();
+    start_move(&ctx, &mut app, "Neighbor task");
+    press(&ctx, &mut app, Key::J, Modifiers::NONE);
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "the failed move", |app| {
+        app.task_move.as_ref().is_some_and(|sent| !sent.in_flight())
+    });
+    let output = frame(&ctx, &mut app, Vec::new());
+    assert!(
+        find_text_matching(&output, |text| text.starts_with("Menda is not listening")).is_some(),
+        "the card shows the error"
+    );
+    let at = |cell| app.map.task_at(cell).map(|(id, _)| id.to_owned());
+    assert_eq!(at((1, -1)).as_deref(), Some("fixture-task-1"));
+    assert_eq!(at((1, 0)), None);
+}
+
+#[test]
+fn a_move_in_flight_blocks_a_second_move() {
+    let (_directory, ctx, mut app) = card();
+    let _silent = std::os::unix::net::UnixListener::bind(app.saved.app_data.socket())
+        .expect("a service that never answers");
+    start_move(&ctx, &mut app, "Neighbor task");
+    press(&ctx, &mut app, Key::J, Modifiers::NONE);
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    let sent = |app: &App| {
+        app.task_move
+            .as_ref()
+            .map(|pending| (pending.step.to, pending.in_flight()))
+    };
+    assert_eq!(sent(&app), Some(((1, 0), true)));
+    for key in [Key::J, Key::H, Key::Enter] {
+        press(&ctx, &mut app, key, Modifiers::NONE);
+    }
+    assert_eq!(app.map.shown_cursor(), Some((0, 1)), "a free target");
+    assert_eq!(sent(&app), Some(((1, 0), true)), "one move at a time");
+    escape(&ctx, &mut app, Modifiers::NONE);
+    assert_eq!(sent(&app), Some(((1, 0), true)), "Escape keeps the request");
 }

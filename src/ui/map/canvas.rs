@@ -36,6 +36,11 @@ const CURSOR_STROKE: Stroke = Stroke {
     width: 4.0,
     color: CURSOR,
 };
+pub(crate) const BLOCKED: Color32 = Color32::from_rgb(255, 84, 96);
+const BLOCKED_STROKE: Stroke = Stroke {
+    width: 4.0,
+    color: BLOCKED,
+};
 const GREEN_HEX: Color32 = Color32::from_rgb(46, 132, 75);
 const RED_HEX: Color32 = Color32::from_rgb(165, 61, 70);
 const RED_MARK: Color32 = Color32::from_rgb(145, 54, 62);
@@ -62,17 +67,31 @@ pub(super) struct Camera {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HexHighlight {
     Selected,
+    Blocked,
     Cursor,
     Hover,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Outlines {
+    pub(super) selected: Option<HexCell>,
+    pub(super) cursor: Option<HexCell>,
+    pub(super) cursor_blocked: bool,
+}
+
 // Highest rank first: a hex with two highlights shows the first one.
-struct HexHighlights([(Option<HexCell>, HexHighlight); 3]);
+struct HexHighlights([(Option<HexCell>, HexHighlight); 4]);
 
 impl HexHighlights {
-    fn new(selected: Option<HexCell>, cursor: Option<HexCell>, hover: Option<HexCell>) -> Self {
+    fn new(outlines: Outlines, hover: Option<HexCell>) -> Self {
+        let Outlines {
+            selected,
+            cursor,
+            cursor_blocked,
+        } = outlines;
         Self([
             (selected, HexHighlight::Selected),
+            (cursor.filter(|_| cursor_blocked), HexHighlight::Blocked),
             (cursor, HexHighlight::Cursor),
             (hover, HexHighlight::Hover),
         ])
@@ -230,8 +249,7 @@ impl Camera {
         &mut self,
         ui: &mut Ui,
         world: &World,
-        selected: Option<HexCell>,
-        cursor: Option<HexCell>,
+        outlines: Outlines,
         animation_time: Option<f64>,
     ) -> Option<HexCell> {
         let (view, painter) = ui.allocate_painter(
@@ -283,7 +301,7 @@ impl Camera {
         let tile_lift = |cell, activity: Option<&Activity>| {
             let period = match activity?.run {
                 RunAppearance::Running => RUNNING_PULSE_PERIOD,
-                _ if selected == Some(cell) => SELECTED_PULSE_PERIOD,
+                _ if outlines.selected == Some(cell) => SELECTED_PULSE_PERIOD,
                 _ => return None,
             };
             let time = animation_time?;
@@ -314,12 +332,13 @@ impl Camera {
         } else {
             None
         };
-        let highlights = HexHighlights::new(selected, cursor, hover);
+        let highlights = HexHighlights::new(outlines, hover);
         self.paint_reserves(&painter, view.rect, world, &highlights);
         for (cell, highlight) in highlights.cells() {
             if !world.tiles.contains_key(&cell) && !world.reserves.contains_key(&cell) {
                 let stroke = match highlight {
                     HexHighlight::Selected | HexHighlight::Cursor => CURSOR_STROKE,
+                    HexHighlight::Blocked => BLOCKED_STROKE,
                     HexHighlight::Hover => Stroke::new(1.6, GRID_OUTLINE),
                 };
                 polygon(
@@ -355,6 +374,7 @@ impl Camera {
             }
             let edge = match highlights.of(cell) {
                 Some(HexHighlight::Selected | HexHighlight::Cursor) => CURSOR_STROKE,
+                Some(HexHighlight::Blocked) => BLOCKED_STROKE,
                 Some(HexHighlight::Hover) => Stroke::new(2.5, Color32::WHITE),
                 None if color == UNSTARTED_HEX => Stroke::new(1.1, UNSTARTED_EDGE),
                 None => Stroke::new(1.1, color.gamma_multiply(1.5)),
@@ -417,6 +437,7 @@ impl Camera {
                 let (fill, border) = match highlight {
                     HexHighlight::Selected => (0.84, CURSOR_STROKE),
                     HexHighlight::Cursor => (0.68, CURSOR_STROKE),
+                    HexHighlight::Blocked => (0.68, BLOCKED_STROKE),
                     HexHighlight::Hover => (0.68, Stroke::new(1.6, color.gamma_multiply(1.35))),
                 };
                 polygon(
@@ -812,6 +833,11 @@ mod tests {
         hover: Option<HexCell>,
     ) -> Vec<PathShape> {
         let world = task_world(&[((0, 0), Status::Idle)]);
+        let outlines = Outlines {
+            selected,
+            cursor,
+            cursor_blocked: false,
+        };
         let ctx = egui::Context::default();
         let mut camera = Camera::new(&world);
         let mut shapes = Vec::new();
@@ -820,7 +846,7 @@ mod tests {
             hover.map(|cell| camera_over(VIEW).center_of(VIEW, cell)),
         ] {
             shapes = frame(&ctx, pointer, |ui| {
-                camera.show(ui, &world, selected, cursor, None);
+                camera.show(ui, &world, outlines, None);
             });
         }
         shapes
@@ -836,7 +862,7 @@ mod tests {
         let world = task_world(&[((0, 0), status)]);
         let mut camera = camera_over(VIEW);
         let shapes = frame(ctx, None, |ui| {
-            camera.show(ui, &world, None, None, None);
+            camera.show(ui, &world, Outlines::default(), None);
         });
         (shapes, camera)
     }
@@ -1160,7 +1186,7 @@ mod tests {
             ..camera_over(VIEW)
         };
         let shapes = frame(&egui::Context::default(), None, |ui| {
-            camera.show(ui, &world, None, None, None);
+            camera.show(ui, &world, Outlines::default(), None);
         });
         let meshes = shapes
             .iter()
@@ -1186,7 +1212,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut camera = camera_over(VIEW);
         let shapes = frame(&ctx, None, |ui| {
-            camera.show(ui, &world, None, None, None);
+            camera.show(ui, &world, Outlines::default(), None);
         });
         let meshes: Vec<_> = shapes
             .iter()
@@ -1241,7 +1267,7 @@ mod tests {
         for step in 0..12 {
             let time = RUNNING_PULSE_PERIOD * f64::from(step) / 12.0;
             let shapes = frame(&ctx, None, |ui| {
-                camera.show(ui, &world, None, None, Some(time));
+                camera.show(ui, &world, Outlines::default(), Some(time));
             });
             let tops: Vec<Pos2> = shapes
                 .iter()
