@@ -5,8 +5,8 @@ use eframe::egui::{
 
 use super::support::{
     SCREEN, card_fixture, click, click_at, drag, drag_title, escape, find_text, find_text_in,
-    find_text_matching, frame, key_down, map_fixture, open_task_menu, press, show_shell,
-    task_menu_rect, terminal_panel_rect, text_position, typed, wait_for,
+    find_text_matching, frame, frame_on, key_down, key_up, map_fixture, open_task_menu, press,
+    show_shell, task_menu_rect, terminal_panel_rect, text_position, typed, wait_for,
 };
 use crate::ui::map::forms::Draft;
 use crate::ui::map::{BLOCKED, CURSOR, HexCell, basis};
@@ -383,6 +383,64 @@ fn after_a_drag_the_first_key_brings_the_cursor_to_the_view() {
 }
 
 #[test]
+fn repeated_side_steps_keep_the_cursor_at_the_margin_despite_rounding() {
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 825.0));
+    for (key, sign) in [(Key::ArrowRight, 1.0), (Key::H, -1.0)] {
+        let (_directory, ctx, mut app) = fixture();
+        frame_on(&ctx, &mut app, screen, Vec::new());
+        let mut hit = |key| frame_on(&ctx, &mut app, screen, vec![key_down(key, Modifiers::NONE)]);
+        hit(Key::Minus);
+        hit(Key::Minus);
+        hit(key); // Show the cursor.
+        // At 64% zoom the next column can fall a fraction of a point outside the screen.
+        for step in 1..=24 {
+            let output = hit(key);
+            let x = outline(&output, CURSOR).expect("visible cursor").center().x;
+            let distance = (step as f32 * COLUMN * 0.64).min(screen.width() / 2.0 - MARGIN * 0.64);
+            let expected = screen.center().x + sign * distance;
+            assert!(
+                (x - expected).abs() < 0.01,
+                "{key:?} step {step} at {x}, expected {expected}"
+            );
+        }
+        let before = app.map.viewpoint();
+        frame_on(&ctx, &mut app, screen, vec![key_up(key, Modifiers::NONE)]);
+        assert_eq!(app.map.viewpoint(), before, "release stops the camera");
+    }
+}
+
+#[test]
+fn each_step_pans_one_hex_when_the_margin_is_smaller_than_a_step() {
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(700.0, 520.0));
+    let column = vec2(basis((1, 0)).x, 0.0);
+    let row = basis((0, 1));
+    for (key, delta) in [
+        (Key::J, row),
+        (Key::ArrowDown, row),
+        (Key::K, -row),
+        (Key::ArrowUp, -row),
+        (Key::ArrowLeft, -column),
+        (Key::L, column),
+    ] {
+        let (_directory, ctx, mut app) = fixture();
+        frame_on(&ctx, &mut app, screen, Vec::new());
+        // Zoom all the way in, show the cursor and move two steps to the margin.
+        for key in [Key::Plus, Key::Plus, Key::Plus, Key::Plus, key, key, key] {
+            frame_on(&ctx, &mut app, screen, vec![key_down(key, Modifiers::NONE)]);
+        }
+        for _ in 0..4 {
+            let before = app.map.viewpoint().0;
+            frame_on(&ctx, &mut app, screen, vec![key_down(key, Modifiers::NONE)]);
+            let pan = app.map.viewpoint().0 - before;
+            assert!(
+                (pan - delta).length() < 0.001,
+                "{key:?} panned by {pan:?}, expected {delta:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_camera_keeps_the_cursor_clear_of_the_edges_and_the_task_menu() {
     let (_directory, ctx, mut app) = fixture();
     frame(&ctx, &mut app, Vec::new());
@@ -675,6 +733,24 @@ fn start_move(ctx: &UiContext, app: &mut App, title: &str) {
     click(ctx, app, title);
     frame(ctx, app, typed("m"));
     assert!(app.map.is_moving(), "m starts to move {title}");
+}
+
+#[test]
+fn moving_a_task_keeps_the_target_at_the_menu_margin() {
+    let (_directory, ctx, mut app) = card();
+    start_move(&ctx, &mut app, "First task");
+    press(&ctx, &mut app, Key::Minus, Modifiers::NONE);
+    press(&ctx, &mut app, Key::Minus, Modifiers::NONE);
+    let margin = task_menu_rect(&ctx).left() - MARGIN * 0.64;
+    for _ in 0..4 {
+        press(&ctx, &mut app, Key::L, Modifiers::NONE);
+    }
+    let output = frame(&ctx, &mut app, Vec::new());
+    let target = outline(&output, BLOCKED).expect("the target outside the territory");
+    assert!(
+        (target.center().x - margin).abs() < 0.5,
+        "{target:?} should stay at {margin}"
+    );
 }
 
 #[test]

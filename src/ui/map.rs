@@ -17,7 +17,7 @@ use crate::core::geom::MapView;
 pub use crate::core::geom::{HexCell, neighbors};
 #[cfg(test)]
 pub(super) use canvas::{BLOCKED, CURSOR};
-use canvas::{Camera, Outlines, status_color};
+use canvas::{Camera, Offscreen, Outlines, status_color};
 pub(super) use canvas::{StatusGroup, TITLE_TEXT};
 use cursor::Cursor;
 use keys::MapAction;
@@ -173,7 +173,7 @@ impl Map {
             && due_pass == ctx.cumulative_pass_nr()
             && self.selected == Some(cell)
         {
-            self.reveal(cell, panel);
+            self.camera.reveal(cell, panel, Offscreen::Center);
         }
         let actions = ctx.input_mut(|input| keys::take_actions(&mut input.events));
         let mut dropped = None;
@@ -221,15 +221,9 @@ impl Map {
     fn apply(&mut self, ctx: &Context, action: MapAction, panel: Option<Rect>) -> Option<TaskMove> {
         if let Some(from) = self.moving {
             match action {
-                MapAction::Move(direction) => {
-                    let cell = cursor::step(self.cursor.cell, direction);
-                    self.cursor = Cursor { cell, shown: true };
-                    self.reveal(cell, panel);
-                    return None;
-                }
                 MapAction::Open => return self.drop_task(from),
                 MapAction::Step(..) => return None,
-                MapAction::Zoom(_) => {}
+                MapAction::Move(_) | MapAction::Zoom(_) => {}
             }
         }
         let on_screen = self.camera.shows(self.cursor.cell);
@@ -242,11 +236,13 @@ impl Map {
                 self.cursor.shown = true;
             }
             MapAction::Move(direction) => {
-                self.go_to(ctx, cursor::step(self.cursor.cell, direction), panel);
+                let cell = cursor::step(self.cursor.cell, direction);
+                self.go_to(ctx, cell, panel, Offscreen::Pan);
             }
             MapAction::Open => {
                 self.open(ctx, self.cursor.cell);
-                self.reveal(self.cursor.cell, panel);
+                self.camera
+                    .reveal(self.cursor.cell, panel, Offscreen::Center);
                 self.reveal_after_open = Some(PendingReveal {
                     cell: self.cursor.cell,
                     due_pass: ctx.cumulative_pass_nr() + 1,
@@ -258,26 +254,21 @@ impl Map {
             }
             MapAction::Step(order, step) => {
                 if let Some(cell) = cursor::task_step(&self.world, order, self.cursor.cell, step) {
-                    self.go_to(ctx, cell, panel);
+                    self.go_to(ctx, cell, panel, Offscreen::Center);
                 }
             }
         }
         None
     }
 
-    fn go_to(&mut self, ctx: &Context, cell: HexCell, panel: Option<Rect>) {
+    fn go_to(&mut self, ctx: &Context, cell: HexCell, panel: Option<Rect>, offscreen: Offscreen) {
         self.cursor = Cursor { cell, shown: true };
-        if self.selected.is_some() {
+        if self.selected.is_some() && !self.is_moving() {
             self.select(ctx, Some(cell));
         }
-        self.reveal(cell, panel);
-    }
-
-    // `panel` is where the panel shows next, also while it is closed, so the
-    // rect alone does not mean that the panel is open.
-    fn reveal(&mut self, cell: HexCell, panel: Option<Rect>) {
+        // The panel can have a remembered position even while closed.
         let covered = panel.filter(|_| self.selected.is_some());
-        self.camera.reveal(cell, covered);
+        self.camera.reveal(cell, covered, offscreen);
     }
 
     pub(super) fn selection(&self, cell: HexCell) -> Selection<'_> {
