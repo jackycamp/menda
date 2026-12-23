@@ -1,6 +1,7 @@
 //! Plan step graph layout.
 
 use crate::core::task::plan::{Plan, Step, StepState};
+use crate::ui::map::{Status, status_color};
 use eframe::egui::{
     Color32, CornerRadius, FontId, Galley, Painter, Rect, RichText, Sense, Shape, Stroke,
     StrokeKind, Ui, Vec2, epaint::CubicBezierShape, pos2, vec2,
@@ -61,9 +62,7 @@ pub(super) fn layout(steps: &[Step]) -> Vec<Vec<usize>> {
     }
     layers
 }
-const GOLD: Color32 = Color32::from_rgb(240, 187, 107);
 const GREEN: Color32 = Color32::from_rgb(46, 132, 75);
-const YELLOW: Color32 = Color32::from_rgb(214, 165, 52);
 const RED: Color32 = Color32::from_rgb(165, 61, 70);
 pub(super) fn graph(
     ui: &mut Ui,
@@ -141,15 +140,15 @@ pub(super) fn graph(
         let state = states.get(&step.id).copied();
         let accent = match state {
             Some(StepState::Done) => GREEN,
-            Some(StepState::Blocked) => YELLOW,
-            Some(StepState::Started) => GOLD,
+            Some(StepState::Blocked) => status_color(Status::Waiting),
+            Some(StepState::Started) => status_color(Status::Running),
             Some(StepState::Failed) => RED,
             None => Color32::from_gray(110),
         };
         let fill = match state {
             Some(StepState::Done) => GREEN.gamma_multiply(0.3),
-            Some(StepState::Blocked) => YELLOW.gamma_multiply(0.25),
-            Some(StepState::Started) => GOLD.gamma_multiply(0.12),
+            Some(StepState::Blocked) => accent.gamma_multiply(0.25),
+            Some(StepState::Started) => accent.gamma_multiply(0.12),
             _ => Color32::from_gray(16),
         };
         let stroke = match state {

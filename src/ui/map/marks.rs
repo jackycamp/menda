@@ -19,10 +19,11 @@ pub(super) enum Icon {
     Prohibit,
     X,
     HandPalm,
+    WarningCircle,
 }
 
 impl Icon {
-    const ALL: [Self; 3] = [Self::Prohibit, Self::X, Self::HandPalm];
+    const ALL: [Self; 4] = [Self::Prohibit, Self::X, Self::HandPalm, Self::WarningCircle];
 
     fn index(self) -> usize {
         self as usize
@@ -33,6 +34,7 @@ impl Icon {
             Self::Prohibit => bold::PROHIBIT,
             Self::X => bold::X,
             Self::HandPalm => bold::HAND_PALM,
+            Self::WarningCircle => bold::WARNING_CIRCLE,
         };
         text.chars()
             .next()
@@ -208,6 +210,7 @@ mod tests {
             (Icon::Prohibit, 1.0, Some(true)),
             (Icon::X, 1.0, Some(false)),
             (Icon::HandPalm, 0.79, None),
+            (Icon::WarningCircle, 1.0, Some(true)),
         ] {
             for (level, uv) in sprites[icon.index()].uv.iter().enumerate() {
                 let ink = Rect::from_min_max(

@@ -17,8 +17,8 @@ use crate::core::geom::MapView;
 pub use crate::core::geom::{HexCell, neighbors};
 #[cfg(test)]
 pub(super) use canvas::{BLOCKED, CURSOR};
-use canvas::{Camera, Outlines, status_color};
-pub(super) use canvas::{StatusGroup, TITLE_TEXT};
+use canvas::{Camera, Outlines};
+pub(super) use canvas::{StatusGroup, TITLE_TEXT, status_color};
 use cursor::Cursor;
 use keys::MapAction;
 #[cfg(test)]

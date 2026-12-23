@@ -41,6 +41,7 @@ pub(super) fn show(ctx: &egui::Context, world: &World) {
 fn pill(ui: &mut Ui, group: StatusGroup, count: usize) {
     let glyph = match group {
         StatusGroup::Running => icon::PLAY,
+        StatusGroup::Interrupted => icon::WARNING_CIRCLE,
         StatusGroup::Waiting => icon::HAND_PALM,
         StatusGroup::Blocked => icon::PROHIBIT,
         StatusGroup::Idle => icon::MOON,
