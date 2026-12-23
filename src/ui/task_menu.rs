@@ -439,8 +439,10 @@ fn status_list(
                 .show_ui(ui, |ui| {
                     let (up, down, enter) = ui.input_mut(|input| {
                         (
-                            input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp),
-                            input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown),
+                            input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp)
+                                + input.count_and_consume_key(Modifiers::NONE, Key::K),
+                            input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown)
+                                + input.count_and_consume_key(Modifiers::NONE, Key::J),
                             input.consume_key(Modifiers::NONE, Key::Enter),
                         )
                     });
