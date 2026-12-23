@@ -104,16 +104,11 @@ impl Map {
             .frame(Frame::NONE)
             .show(ctx, |ui| {
                 let outlines = Outlines {
-                    selected: self.selected.filter(|_| self.moving.is_none()),
+                    selected: self.selected,
                     cursor: self.cursor.shown_cell(),
                     cursor_blocked: self.move_blocked(),
                 };
-                let carried = self.moving.map(|from| TaskMove {
-                    from,
-                    to: self.cursor.cell,
-                });
-                self.camera
-                    .show(ui, &self.world, outlines, carried, animation_time)
+                self.camera.show(ui, &self.world, outlines, animation_time)
             })
             .inner
     }

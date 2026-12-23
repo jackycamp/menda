@@ -9,13 +9,12 @@ use eframe::egui::{
 
 use super::keys::Zoom;
 use super::marks::{Icon, MarkAtlas};
-use super::scene::{MapTask, Status, World};
-use super::{CORNERS, ROOT_3, TILT, TaskMove, basis};
+use super::scene::{Status, World};
+use super::{CORNERS, ROOT_3, TILT, basis};
 use crate::core::geom::{HexCell, neighbors};
 use crate::ui::task_feed::{Activity, RunAppearance};
 
 const LIFT: f32 = 0.23;
-const CARRY_LIFT: f32 = 0.9;
 const MIN_SCALE: f32 = 3.0;
 const GRID_SCALE: f32 = 12.0;
 const DEFAULT_SCALE: f32 = 60.0;
@@ -78,13 +77,6 @@ pub(super) struct Outlines {
     pub(super) selected: Option<HexCell>,
     pub(super) cursor: Option<HexCell>,
     pub(super) cursor_blocked: bool,
-}
-
-struct Overlay<'t> {
-    center: Pos2,
-    title_center: Pos2,
-    title: &'t str,
-    mark: Option<(Icon, Color32)>,
 }
 
 // Highest rank first: a hex with two highlights shows the first one.
@@ -258,7 +250,6 @@ impl Camera {
         ui: &mut Ui,
         world: &World,
         outlines: Outlines,
-        carried: Option<TaskMove>,
         animation_time: Option<f64>,
     ) -> Option<HexCell> {
         let (view, painter) = ui.allocate_painter(
@@ -341,18 +332,10 @@ impl Camera {
         } else {
             None
         };
-        let carried = carried.and_then(|step| {
-            let tile = world.tiles.get(&step.from)?;
-            Some((step, tile, &world.tasks[tile.task?]))
-        });
-        let vacated = carried.and_then(|(step, tile, _)| {
-            (world.projects[tile.project].anchor != step.from).then_some(step.from)
-        });
         let highlights = HexHighlights::new(outlines, hover);
         self.paint_reserves(&painter, view.rect, world, &highlights);
         for (cell, highlight) in highlights.cells() {
-            let ground = vacated == Some(cell) || !world.tiles.contains_key(&cell);
-            if ground && !world.reserves.contains_key(&cell) {
+            if !world.tiles.contains_key(&cell) && !world.reserves.contains_key(&cell) {
                 let stroke = match highlight {
                     HexHighlight::Selected | HexHighlight::Cursor => CURSOR_STROKE,
                     HexHighlight::Blocked => BLOCKED_STROKE,
@@ -371,14 +354,7 @@ impl Camera {
             let Some(tile) = world.tiles.get(&cell) else {
                 continue;
             };
-            if vacated == Some(cell) {
-                continue;
-            }
-            let carried_here = carried.is_some_and(|(step, _, _)| step.from == cell);
-            let task = tile
-                .task
-                .filter(|_| !carried_here)
-                .map(|index| &world.tasks[index]);
+            let task = tile.task.map(|index| &world.tasks[index]);
             let activity = task.map(|task| &task.activity);
             let pulse = tile_lift(cell, activity);
             if let Some(lift) = pulse {
@@ -388,6 +364,14 @@ impl Camera {
             let base = self.top(view.rect, cell, 0.0);
             let top = self.top(view.rect, cell, lift);
             let color = tile_color(activity, PROJECT_COLORS[world.projects[tile.project].color]);
+            for i in 0..3 {
+                polygon(
+                    &painter,
+                    &[top[i], top[i + 1], base[i + 1], base[i]],
+                    color.gamma_multiply(if i == 0 { 0.65 } else { 0.42 }),
+                    Stroke::NONE,
+                );
+            }
             let edge = match highlights.of(cell) {
                 Some(HexHighlight::Selected | HexHighlight::Cursor) => CURSOR_STROKE,
                 Some(HexHighlight::Blocked) => BLOCKED_STROKE,
@@ -395,22 +379,55 @@ impl Camera {
                 None if color == UNSTARTED_HEX => Stroke::new(1.1, UNSTARTED_EDGE),
                 None => Stroke::new(1.1, color.gamma_multiply(1.5)),
             };
-            prism(&painter, &base, &top, color, edge);
+            polygon(&painter, &top, color, edge);
             if let Some(task) = task {
-                let center = self.top_center(view.rect, cell, lift);
-                overlays.extend(self.overlay(center, task, linked.contains(&cell)));
+                let mark = status_mark(self.scale, task.activity.kind);
+                if mark.is_some() || self.scale >= TITLE_SCALE {
+                    let center = self.top_center(view.rect, cell, lift);
+                    let raise = if linked.contains(&cell) {
+                        TITLE_RAISE
+                    } else {
+                        0.0
+                    };
+                    let title_center = center - vec2(0.0, self.scale * raise);
+                    overlays.push((center, title_center, &task.title, mark));
+                }
             }
         }
-        self.paint_marks(ui.ctx(), &painter, &overlays);
-        let link_end = |cell| {
-            let lift = pulses.get(&cell).copied().unwrap_or(LIFT);
-            self.top_center(view.rect, cell, lift)
-        };
-        let (carried_links, links): (Vec<_>, Vec<_>) = world.links.iter().partition(|&&(a, b)| {
-            carried.is_some_and(|(step, _, _)| step.from == a || step.from == b)
-        });
-        self.paint_links(&painter, view.rect, &links, link_end);
-        self.paint_titles(&painter, &overlays);
+        // Each texture switch is a draw call, so all marks share one mesh and titles follow it.
+        if overlays.iter().any(|(_, _, _, mark)| mark.is_some()) {
+            let atlas = self
+                .marks
+                .get_or_insert_with(|| MarkAtlas::load(ui.ctx(), MARK_TEXELS));
+            let mut mesh = egui::Mesh::with_texture(atlas.texture_id());
+            let longer = MARK_SHARE * ROOT_3 * self.scale;
+            let pixels_per_point = ui.ctx().pixels_per_point();
+            for &(center, _, _, mark) in &overlays {
+                if let Some((icon, color)) = mark {
+                    let (rect, uv) = atlas.quad(icon, center, longer, pixels_per_point);
+                    mesh.add_rect_with_uv(rect, uv, color);
+                }
+            }
+            painter.add(mesh);
+        }
+        self.paint_links(&painter, view.rect, world, &pulses);
+        if self.scale >= TITLE_SCALE {
+            for (_, title_center, title, mark) in overlays {
+                let caption: String = title.chars().take(17).collect();
+                let text = painter.layout_no_wrap(
+                    caption,
+                    FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
+                    Color32::PLACEHOLDER,
+                );
+                let origin = Align2::CENTER_CENTER
+                    .anchor_size(title_center, text.size())
+                    .min;
+                if mark.is_some() {
+                    painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
+                }
+                painter.galley(origin, text, TITLE_TEXT);
+            }
+        }
         if !pulses.is_empty() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
@@ -443,85 +460,7 @@ impl Camera {
                 );
             }
         }
-        if let Some((step, tile, task)) = carried {
-            let color = tile_color(
-                Some(&task.activity),
-                PROJECT_COLORS[world.projects[tile.project].color],
-            );
-            let base = self.top(view.rect, step.to, CARRY_LIFT - LIFT);
-            let top = self.top(view.rect, step.to, CARRY_LIFT);
-            prism(&painter, &base, &top, color, CURSOR_STROKE);
-            let center = self.top_center(view.rect, step.to, CARRY_LIFT);
-            let overlay = self.overlay(center, task, linked.contains(&step.from));
-            self.paint_marks(ui.ctx(), &painter, overlay.as_slice());
-            let link_end = |cell| {
-                if cell == step.from {
-                    center
-                } else {
-                    let lift = pulses.get(&cell).copied().unwrap_or(LIFT);
-                    self.top_center(view.rect, cell, lift)
-                }
-            };
-            self.paint_links(&painter, view.rect, &carried_links, link_end);
-            self.paint_titles(&painter, overlay.as_slice());
-        }
         clicked
-    }
-
-    fn overlay<'t>(&self, center: Pos2, task: &'t MapTask, linked: bool) -> Option<Overlay<'t>> {
-        let mark = status_mark(self.scale, task.activity.kind);
-        if mark.is_none() && self.scale < TITLE_SCALE {
-            return None;
-        }
-        let raise = if linked { TITLE_RAISE } else { 0.0 };
-        let title_center = center - vec2(0.0, self.scale * raise);
-        Some(Overlay {
-            center,
-            title_center,
-            title: &task.title,
-            mark,
-        })
-    }
-
-    // Each texture switch is a draw call, so all marks share one mesh and titles follow it.
-    fn paint_marks(&mut self, ctx: &egui::Context, painter: &Painter, overlays: &[Overlay<'_>]) {
-        if overlays.iter().all(|overlay| overlay.mark.is_none()) {
-            return;
-        }
-        let atlas = self
-            .marks
-            .get_or_insert_with(|| MarkAtlas::load(ctx, MARK_TEXELS));
-        let mut mesh = egui::Mesh::with_texture(atlas.texture_id());
-        let longer = MARK_SHARE * ROOT_3 * self.scale;
-        let pixels_per_point = ctx.pixels_per_point();
-        for overlay in overlays {
-            if let Some((icon, color)) = overlay.mark {
-                let (rect, uv) = atlas.quad(icon, overlay.center, longer, pixels_per_point);
-                mesh.add_rect_with_uv(rect, uv, color);
-            }
-        }
-        painter.add(mesh);
-    }
-
-    fn paint_titles(&self, painter: &Painter, overlays: &[Overlay<'_>]) {
-        if self.scale < TITLE_SCALE {
-            return;
-        }
-        for overlay in overlays {
-            let caption: String = overlay.title.chars().take(17).collect();
-            let text = painter.layout_no_wrap(
-                caption,
-                FontId::proportional((self.scale * 0.19).clamp(9.0, 17.0)),
-                Color32::PLACEHOLDER,
-            );
-            let origin = Align2::CENTER_CENTER
-                .anchor_size(overlay.title_center, text.size())
-                .min;
-            if overlay.mark.is_some() {
-                painter.galley(origin + vec2(0.0, 1.0), text.clone(), TITLE_SHADOW);
-            }
-            painter.galley(origin, text, TITLE_TEXT);
-        }
     }
 
     fn paint_reserves(
@@ -561,16 +500,17 @@ impl Camera {
         &self,
         painter: &Painter,
         rect: Rect,
-        links: &[&(HexCell, HexCell)],
-        top: impl Fn(HexCell) -> Pos2,
+        world: &World,
+        pulses: &HashMap<HexCell, f32>,
     ) {
         let stroke = Stroke::new((self.scale * 0.035).clamp(1.0, 3.5), LINK);
         let dash = (self.scale * 0.12).clamp(1.5, 10.0);
         let radius = (self.scale * 0.1).clamp(1.5, 10.0);
         let area = rect.expand(radius);
+        let top = |cell| self.top_center(rect, cell, pulses.get(&cell).copied().unwrap_or(LIFT));
         let mut shapes = Vec::new();
         let mut linked = BTreeSet::new();
-        for &&(from, to) in links {
+        for &(from, to) in &world.links {
             let (start, end) = (top(from), top(to));
             if !area.intersects(Rect::from_two_pos(start, end)) {
                 continue;
@@ -796,18 +736,6 @@ fn polygon(painter: &Painter, points: &[Pos2], color: Color32, stroke: Stroke) {
     painter.add(Shape::convex_polygon(points.to_vec(), color, stroke));
 }
 
-fn prism(painter: &Painter, base: &[Pos2; 6], top: &[Pos2; 6], color: Color32, edge: Stroke) {
-    for i in 0..3 {
-        polygon(
-            painter,
-            &[top[i], top[i + 1], base[i + 1], base[i]],
-            color.gamma_multiply(if i == 0 { 0.65 } else { 0.42 }),
-            Stroke::NONE,
-        );
-    }
-    polygon(painter, top, color, edge);
-}
-
 fn contains(points: &[Pos2; 6], pointer: Pos2) -> bool {
     (0..6).all(|i| {
         let edge = points[(i + 1) % 6] - points[i];
@@ -918,7 +846,7 @@ mod tests {
             hover.map(|cell| camera_over(VIEW).center_of(VIEW, cell)),
         ] {
             shapes = frame(&ctx, pointer, |ui| {
-                camera.show(ui, &world, outlines, None, None);
+                camera.show(ui, &world, outlines, None);
             });
         }
         shapes
@@ -934,7 +862,7 @@ mod tests {
         let world = task_world(&[((0, 0), status)]);
         let mut camera = camera_over(VIEW);
         let shapes = frame(ctx, None, |ui| {
-            camera.show(ui, &world, Outlines::default(), None, None);
+            camera.show(ui, &world, Outlines::default(), None);
         });
         (shapes, camera)
     }
@@ -1258,7 +1186,7 @@ mod tests {
             ..camera_over(VIEW)
         };
         let shapes = frame(&egui::Context::default(), None, |ui| {
-            camera.show(ui, &world, Outlines::default(), None, None);
+            camera.show(ui, &world, Outlines::default(), None);
         });
         let meshes = shapes
             .iter()
@@ -1284,7 +1212,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut camera = camera_over(VIEW);
         let shapes = frame(&ctx, None, |ui| {
-            camera.show(ui, &world, Outlines::default(), None, None);
+            camera.show(ui, &world, Outlines::default(), None);
         });
         let meshes: Vec<_> = shapes
             .iter()
@@ -1339,7 +1267,7 @@ mod tests {
         for step in 0..12 {
             let time = RUNNING_PULSE_PERIOD * f64::from(step) / 12.0;
             let shapes = frame(&ctx, None, |ui| {
-                camera.show(ui, &world, Outlines::default(), None, Some(time));
+                camera.show(ui, &world, Outlines::default(), Some(time));
             });
             let tops: Vec<Pos2> = shapes
                 .iter()
@@ -1420,63 +1348,6 @@ mod tests {
         assert!(
             running.iter().any(|top| top.distance(running[0]) > 3.0),
             "the running tile does not pulse: {running:?}"
-        );
-    }
-
-    #[test]
-    fn a_carried_task_floats_above_its_target_and_takes_its_link_along() {
-        let task = |cell, linked_from| SceneTask {
-            cell,
-            title: "Linked task".into(),
-            objective: String::new(),
-            status: Status::Idle,
-            detail: None,
-            linked_from,
-        };
-        let world = World::from_territories(vec![SceneTerritory {
-            name: "Fixture".into(),
-            anchor: (0, 0),
-            workspace: "/fixture".into(),
-            tasks: vec![task((0, 0), Vec::new()), task((1, 0), vec![(0, 0)])],
-        }])
-        .expect("linked world");
-        let (from, to) = ((1, 0), (-1, 1));
-        let outlines = Outlines {
-            cursor: Some(to),
-            ..Outlines::default()
-        };
-        let mut camera = camera_over(VIEW);
-        let shapes = frame(&egui::Context::default(), None, |ui| {
-            camera.show(ui, &world, outlines, Some(TaskMove { from, to }), None);
-        });
-        let hexes: Vec<Pos2> = shapes
-            .iter()
-            .filter_map(|shape| match shape {
-                Shape::Path(path) if path.points.len() == 6 => Some(center(path)),
-                _ => None,
-            })
-            .collect();
-        let circles: Vec<Pos2> = shapes
-            .iter()
-            .filter_map(|shape| match shape {
-                Shape::Circle(circle) if circle.fill == LINK => Some(circle.center),
-                _ => None,
-            })
-            .collect();
-        let carried = camera.top_center(VIEW, to, CARRY_LIFT);
-        let old = camera.top_center(VIEW, from, LIFT);
-        assert_near(*hexes.last().expect("painted hexes"), carried);
-        assert!(
-            hexes.iter().all(|hex| hex.distance(old) > 1.0),
-            "a tile stays at {from:?}"
-        );
-        assert!(
-            circles.iter().any(|end| end.distance(carried) < 0.01),
-            "no link end on the carried tile: {circles:?}"
-        );
-        assert!(
-            circles.iter().all(|end| end.distance(old) > 1.0),
-            "a link end stays at {from:?}: {circles:?}"
         );
     }
 
