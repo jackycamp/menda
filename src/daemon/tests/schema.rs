@@ -117,6 +117,7 @@ fn schema_eleven_keeps_existing_tasks_and_text_placements_when_backfilling_hexes
          DROP TABLE window_state;
          DROP TABLE task_menu_state;
          DROP TABLE task_links;
+         ALTER TABLE tasks DROP COLUMN manual_status;
          ALTER TABLE tasks RENAME TO todos;
          ALTER TABLE todos DROP COLUMN task_report;
          ALTER TABLE map_positions DROP COLUMN r;
@@ -668,7 +669,8 @@ fn schema_twenty_one_gets_an_empty_map_view_that_refuses_invalid_rows() {
         .connection
         .execute_batch(
             "DROP TABLE map_view; DROP TABLE window_state; DROP TABLE task_menu_state;
-             DROP TABLE task_links; PRAGMA user_version=21;",
+             DROP TABLE task_links; ALTER TABLE tasks DROP COLUMN manual_status;
+             PRAGMA user_version=21;",
         )
         .expect("schema twenty-one");
     drop(store);
@@ -744,7 +746,7 @@ fn schema_twenty_two_gets_an_empty_window_state_that_refuses_invalid_rows() {
         .connection
         .execute_batch(
             "DROP TABLE window_state; DROP TABLE task_menu_state; DROP TABLE task_links;
-             PRAGMA user_version=22;",
+             ALTER TABLE tasks DROP COLUMN manual_status; PRAGMA user_version=22;",
         )
         .expect("schema twenty-two");
     drop(store);
@@ -844,7 +846,10 @@ fn schema_twenty_three_gets_an_empty_task_menu_state_that_refuses_invalid_rows()
         .expect("save the map view and the window");
     store
         .connection
-        .execute_batch("DROP TABLE task_menu_state; DROP TABLE task_links; PRAGMA user_version=23;")
+        .execute_batch(
+            "DROP TABLE task_menu_state; DROP TABLE task_links;
+             ALTER TABLE tasks DROP COLUMN manual_status; PRAGMA user_version=23;",
+        )
         .expect("schema twenty-three");
     drop(store);
 

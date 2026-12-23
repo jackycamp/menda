@@ -29,7 +29,7 @@ pub enum Status {
 }
 
 impl Status {
-    pub(super) fn label(self) -> &'static str {
+    pub(in crate::ui) fn label(self) -> &'static str {
         match self {
             Self::Idle => "Idle",
             Self::Queued => "Queued",

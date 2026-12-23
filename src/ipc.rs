@@ -168,6 +168,11 @@ pub(crate) enum Operation {
         expected_revision: i64,
         title: String,
     },
+    SetTaskStatus {
+        id: String,
+        expected_revision: i64,
+        status: Option<crate::core::task::ManualStatus>,
+    },
     ListProjects,
     ListTodos,
     GetTodo {
@@ -193,6 +198,7 @@ impl Operation {
                 | Self::CreateTerritoryTask { .. }
                 | Self::UpdateTodo { .. }
                 | Self::RenameTodo { .. }
+                | Self::SetTaskStatus { .. }
                 | Self::DeleteTodo { .. }
                 | Self::PurgeTodo { .. }
                 | Self::RegisterProject { .. }

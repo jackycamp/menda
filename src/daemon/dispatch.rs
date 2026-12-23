@@ -341,6 +341,14 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
             scope,
             task::rename(transaction, id, *expected_revision, title)?,
         )?,
+        Operation::SetTaskStatus {
+            id,
+            expected_revision,
+            status,
+        } => mutation(
+            scope,
+            task::set_manual_status(transaction, id, *expected_revision, *status)?,
+        )?,
         Operation::ListTodos => ResponseBody::Tasks {
             todos: todos(transaction)?,
         },

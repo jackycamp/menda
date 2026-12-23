@@ -225,6 +225,12 @@ impl App {
                 }
                 None
             }
+            Some(MenuKeyAction::OpenStatusList) => {
+                if let Some((id, _)) = self.map.selected_task() {
+                    self.task_menu.open_status_list(id);
+                }
+                None
+            }
             Some(MenuKeyAction::RenameTask) => self
                 .map
                 .selected_task()
@@ -355,7 +361,9 @@ impl App {
         self.apply_menu_keys(ctx);
         let form_open = self.saved.form.is_some();
         let saving = self.saved.form.as_ref().is_some_and(Form::is_saving);
-        if self.terminals.escape(ctx)
+        let status_list_open = self.task_menu.take_status_list_open();
+        if !status_list_open
+            && self.terminals.escape(ctx)
             && !saving
             && !self
                 .saved
@@ -368,7 +376,7 @@ impl App {
             }
             self.saved.form = None;
         }
-        if self.keyboard_owner(ctx) == KeyboardOwner::Map {
+        if !status_list_open && self.keyboard_owner(ctx) == KeyboardOwner::Map {
             self.map.handle_keys(ctx);
         }
 

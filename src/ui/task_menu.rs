@@ -9,16 +9,18 @@ use std::collections::HashMap;
 use std::sync::mpsc;
 
 use anyhow::{Result, bail};
-use eframe::egui::{self, Context, Ui};
+use eframe::egui::{self, Context, Key, Modifiers, Ui};
 use egui_phosphor::regular;
 
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
 use crate::core::geom::HexCell;
+use crate::core::task::ManualStatus;
 use crate::ipc::{Operation, ResponseBody, Task, client};
 
 use self::keys::TabStep;
 use super::hex_button;
+use super::map::Status;
 use super::panel::{self, PanelWindow};
 use super::terminal::{Sessions, TaskConnectionStatus};
 
@@ -29,6 +31,7 @@ pub(super) struct State {
     latest_workflow_id: Option<i64>,
     pub(super) sessions: Vec<crate::core::exec::SessionStatus>,
     latest_output_id: Option<i64>,
+    manual_status: Option<ManualStatus>,
 }
 
 impl State {
@@ -39,6 +42,7 @@ impl State {
             latest_workflow_id: task.latest_workflow_id,
             sessions: task.sessions.clone(),
             latest_output_id: task.latest_output_id,
+            manual_status: task.manual_status,
         }
     }
 }
@@ -51,8 +55,20 @@ pub(super) struct TaskCard<'a> {
 
 struct Command {
     task_id: String,
+    removes_task: bool,
     reply: mpsc::Receiver<Result<()>>,
 }
+
+const STATUS_CHOICES: [Option<ManualStatus>; 8] = [
+    None,
+    Some(ManualStatus::Idle),
+    Some(ManualStatus::Running),
+    Some(ManualStatus::Waiting),
+    Some(ManualStatus::Blocked),
+    Some(ManualStatus::Failed),
+    Some(ManualStatus::Completed),
+    Some(ManualStatus::Stopped),
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tab {
@@ -113,6 +129,10 @@ pub(super) struct Menu {
     confirm_delete: Option<String>,
     // Keyed by task ID, so another task starts on Overview.
     tab: Option<(String, Tab)>,
+    status_list: Option<egui::Id>,
+    status_list_open: bool,
+    status_list_requested: bool,
+    status_highlight: Option<usize>,
 }
 
 impl Menu {
@@ -122,13 +142,16 @@ impl Menu {
             Ok(reply) => reply,
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(anyhow::anyhow!("Task deletion worker stopped."))
+                Err(anyhow::anyhow!("Task menu command worker stopped."))
             }
         };
         let command = self.command.take()?;
         match reply {
             Ok(()) => {
                 self.errors.remove(&command.task_id);
+                if !command.removes_task {
+                    return None;
+                }
                 if self
                     .state
                     .as_ref()
@@ -143,6 +166,15 @@ impl Menu {
                 None
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn command_pending(&self) -> bool {
+        self.command.is_some()
+    }
+
+    pub(super) fn take_status_list_open(&mut self) -> bool {
+        std::mem::take(&mut self.status_list_open)
     }
 
     pub(super) fn deselect(&mut self) {
@@ -196,13 +228,13 @@ impl Menu {
     }
 
     fn state_for_agent_controls(&self, id: &str) -> Option<&State> {
-        let delete_pending = self
+        let removal_pending = self
             .command
             .as_ref()
-            .is_some_and(|command| command.task_id == id);
+            .is_some_and(|command| command.removes_task && command.task_id == id);
         self.state
             .as_ref()
-            .filter(|(selected, _)| selected == id && !delete_pending)
+            .filter(|(selected, _)| selected == id && !removal_pending)
             .map(|(_, state)| state)
     }
 
@@ -227,6 +259,11 @@ impl Menu {
                 app_data,
             );
         }
+    }
+
+    pub(super) fn open_status_list(&mut self, id: &str) {
+        self.tab = Some((id.to_owned(), Tab::Overview));
+        self.status_list_requested = true;
     }
 
     pub(super) fn show(
@@ -256,6 +293,11 @@ impl Menu {
             .map(|(_, state)| state);
         let pending = self.command.is_some();
         let ready = connected && !pending;
+        let list_usable = ready && ui.is_enabled();
+        let open_requested = std::mem::take(&mut self.status_list_requested);
+        if opened == Opened::Now || chosen != Tab::Overview || !list_usable {
+            self.close_status_list(ui.ctx());
+        }
         if !connected {
             ui.label("Waiting for saved task data.");
         }
@@ -289,6 +331,19 @@ impl Menu {
         };
         let operation = match chosen {
             Tab::Overview => {
+                let current = state.and_then(|state| state.manual_status);
+                let list = ui
+                    .add_enabled_ui(ready, |ui| {
+                        status_list(ui, id, current, &mut self.status_highlight)
+                    })
+                    .inner;
+                if open_requested && list_usable {
+                    // The ID that egui's private `ComboBox::widget_to_popup_id` gives.
+                    ui.memory_mut(|memory| memory.open_popup(list.button.with("popup")));
+                    ui.ctx().request_repaint();
+                }
+                self.status_list = Some(list.button);
+                self.status_list_open = egui::ComboBox::is_open(ui.ctx(), list.button);
                 if let Some(state) = self.state_for_agent_controls(id) {
                     terminals.show_agent_controls(
                         ui,
@@ -299,7 +354,7 @@ impl Menu {
                     );
                 }
                 instructions(ui, id, objective, opened);
-                None
+                self.status_operation(id, connected, list.chosen)
             }
             Tab::Monitoring => {
                 if !self.plan.show(ui, id) {
@@ -318,15 +373,107 @@ impl Menu {
         };
         self.plan.show_expanded(ui.ctx(), id);
         if let Some(operation) = operation {
-            self.errors.remove(id);
-            match start_command(ui.ctx().clone(), id.to_owned(), app_data.clone(), operation) {
-                Ok(command) => self.command = Some(command),
-                Err(error) => {
-                    self.errors.insert(id.to_owned(), error.to_string());
-                }
+            self.run(ui.ctx(), id, operation, app_data);
+        }
+    }
+
+    // egui keeps a popup open while its widget is hidden or disabled, and still takes clicks on it.
+    fn close_status_list(&self, ctx: &Context) {
+        if self
+            .status_list
+            .is_some_and(|list| egui::ComboBox::is_open(ctx, list))
+        {
+            ctx.memory_mut(|memory| memory.close_popup());
+        }
+    }
+
+    fn status_operation(
+        &self,
+        id: &str,
+        connected: bool,
+        status: Option<ManualStatus>,
+    ) -> Option<Operation> {
+        if !connected || self.command.is_some() {
+            return None;
+        }
+        let (_, state) = self.state.as_ref().filter(|(selected, _)| selected == id)?;
+        (state.manual_status != status).then(|| Operation::SetTaskStatus {
+            id: id.to_owned(),
+            expected_revision: state.revision,
+            status,
+        })
+    }
+
+    fn run(&mut self, ctx: &Context, id: &str, operation: Operation, app_data: &AppData) {
+        self.errors.remove(id);
+        match start_command(ctx.clone(), id.to_owned(), app_data.clone(), operation) {
+            Ok(command) => self.command = Some(command),
+            Err(error) => {
+                self.errors.insert(id.to_owned(), error.to_string());
             }
         }
     }
+}
+
+fn status_label(status: Option<ManualStatus>) -> &'static str {
+    status.map_or("Automatic", |status| Status::from(status).label())
+}
+
+struct StatusList {
+    chosen: Option<ManualStatus>,
+    button: egui::Id,
+}
+
+fn status_list(
+    ui: &mut Ui,
+    id: &str,
+    current: Option<ManualStatus>,
+    highlight: &mut Option<usize>,
+) -> StatusList {
+    let mut chosen = current;
+    let button = ui
+        .horizontal(|ui| {
+            ui.label("Status");
+            egui::ComboBox::from_id_salt(("task-status", id))
+                .selected_text(status_label(current))
+                .show_ui(ui, |ui| {
+                    let (up, down, enter) = ui.input_mut(|input| {
+                        (
+                            input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp),
+                            input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown),
+                            input.consume_key(Modifiers::NONE, Key::Enter),
+                        )
+                    });
+                    let start = highlight.unwrap_or_else(|| {
+                        STATUS_CHOICES
+                            .iter()
+                            .position(|choice| *choice == current)
+                            .unwrap_or_default()
+                    });
+                    let index = (start + down)
+                        .saturating_sub(up)
+                        .min(STATUS_CHOICES.len() - 1);
+                    *highlight = Some(index);
+                    for (row, choice) in STATUS_CHOICES.into_iter().enumerate() {
+                        let clicked = ui
+                            .selectable_label(row == index, status_label(choice))
+                            .clicked();
+                        if clicked || (enter && row == index) {
+                            chosen = choice;
+                        }
+                    }
+                    if enter {
+                        ui.memory_mut(|memory| memory.close_popup());
+                    }
+                })
+                .response
+                .id
+        })
+        .inner;
+    if !egui::ComboBox::is_open(ui.ctx(), button) {
+        *highlight = None;
+    }
+    StatusList { chosen, button }
 }
 
 fn instructions(ui: &mut Ui, id: &str, objective: &str, opened: Opened) {
@@ -433,22 +580,31 @@ fn start_command(
     app_data: AppData,
     operation: Operation,
 ) -> Result<Command> {
+    let removes_task = matches!(
+        operation,
+        Operation::DeleteTodo { .. } | Operation::PurgeTodo { .. }
+    );
     let (send, reply) = mpsc::channel();
     std::thread::Builder::new()
-        .name("menda-task-delete".into())
+        .name("menda-task-command".into())
         .spawn(move || {
             let result = super::runtime().and_then(|runtime| {
                 runtime.block_on(async {
-                    match client::request(&app_data, operation).await? {
-                        ResponseBody::Deleted { .. } => Ok(()),
-                        _ => bail!("Expected a task deletion reply."),
+                    match (removes_task, client::request(&app_data, operation).await?) {
+                        (true, ResponseBody::Deleted { .. })
+                        | (false, ResponseBody::Mutation { .. }) => Ok(()),
+                        _ => bail!("Unexpected reply to a task menu command."),
                     }
                 })
             });
             let _ = send.send(result);
             ctx.request_repaint();
         })?;
-    Ok(Command { task_id, reply })
+    Ok(Command {
+        task_id,
+        removes_task,
+        reply,
+    })
 }
 
 const TASK_MENU_SIZE: egui::Vec2 = egui::vec2(420.0, 312.0);
@@ -501,4 +657,60 @@ pub(super) fn show_panel(ctx: &Context, card: HexCell, contents: impl FnOnce(&mu
 
 pub(super) fn task_menu_id() -> egui::Id {
     egui::Id::new("task-menu")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blocked_task() -> Task {
+        serde_json::from_value(serde_json::json!({
+            "id": "task", "project_id": "project", "title": "Task", "objective": "",
+            "acceptance": "", "status": "todo", "revision": 4, "created_at": 0,
+            "updated_at": 0, "manual_status": "blocked"
+        }))
+        .expect("saved task")
+    }
+
+    #[test]
+    fn a_status_operation_needs_task_data_no_pending_command_and_another_status() {
+        let task = blocked_task();
+        let mut menu = Menu {
+            state: Some((task.id.clone(), State::saved(&task))),
+            ..Menu::default()
+        };
+        assert_eq!(
+            menu.status_operation("task", true, None),
+            Some(Operation::SetTaskStatus {
+                id: "task".into(),
+                expected_revision: task.revision,
+                status: None,
+            })
+        );
+        assert_eq!(
+            menu.status_operation("task", false, None),
+            None,
+            "no task data from the feed"
+        );
+        assert_eq!(
+            menu.status_operation("task", true, Some(ManualStatus::Blocked)),
+            None,
+            "the same status"
+        );
+        assert_eq!(
+            menu.status_operation("other", true, None),
+            None,
+            "data for another task"
+        );
+        menu.command = Some(Command {
+            task_id: "other".into(),
+            removes_task: false,
+            reply: mpsc::channel().1,
+        });
+        assert_eq!(
+            menu.status_operation("task", true, None),
+            None,
+            "a pending command"
+        );
+    }
 }

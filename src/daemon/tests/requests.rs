@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::params;
 
 use super::store::{Store, counts, draft, request};
+use crate::core::task::ManualStatus;
 use crate::ipc::{Cursor, EVENT_BATCH, Operation, ResponseBody, TaskDraft};
 
 #[test]
@@ -790,6 +791,16 @@ fn every_event_kind_keeps_its_saved_payload_json() {
         store = Store::open(&path).expect("restart fences the legacy run");
         log.collect(&store);
     }
+    let third = crate::db::task::todo(&store.connection, &third.id).expect("third task");
+    log.call(
+        &mut store,
+        "set-status",
+        Operation::SetTaskStatus {
+            id: third.id.clone(),
+            expected_revision: third.revision,
+            status: Some(ManualStatus::Completed),
+        },
+    );
 
     let root = directory.path();
     let names = [
@@ -848,6 +859,7 @@ fn every_event_kind_keeps_its_saved_payload_json() {
         r#"WorkstreamCreated <task-3> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":1,"created_at":<time>,"updated_at":<time>}}"#,
         r#"RunInterrupted <task-3> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"legacy-lead","kind":"autonomous","provider":"codex","attention":"failed","active":false}],"id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"todo","revision":2,"created_at":<time>,"updated_at":<time>}}"#,
         r#"ExecutionInterrupted <task-3> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"legacy-lead","kind":"autonomous","provider":"codex","attention":"failed","active":false}],"id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"blocked","revision":3,"created_at":<time>,"updated_at":<time>}}"#,
+        r#"TaskStatusSet <task-3> <time> {"project":{"id":"<project-1>","name":"Fixture project","repo_path":"<root>/repo","created_at":<time>},"todo":{"sessions":[{"resumable":false,"id":"legacy-lead","kind":"autonomous","provider":"codex","attention":"failed","active":false}],"manual_status":"completed","id":"<task-3>","project_id":"<project-1>","title":"Greeting","objective":"Add a greeting","acceptance":"Test passes","status":"blocked","revision":4,"created_at":<time>,"updated_at":<time>}}"#,
     ];
     assert_eq!(recorded.len(), expected.len(), "{recorded:#?}");
     for (index, (got, want)) in recorded.iter().zip(expected).enumerate() {

@@ -84,6 +84,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::sql(include_str!("migrations/023_window_state.sql")),
     Migration::sql(include_str!("migrations/024_task_menu_state.sql")),
     Migration::sql(include_str!("migrations/025_task_links.sql")),
+    Migration::sql(include_str!("migrations/026_task_manual_status.sql")),
 ];
 
 pub(crate) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
