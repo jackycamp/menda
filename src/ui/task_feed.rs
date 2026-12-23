@@ -8,9 +8,10 @@ use eframe::egui;
 use tokio::sync::watch;
 
 use crate::app_data::AppData;
+use crate::core::exec;
 use crate::core::geom::{HexCell, Placement, Target};
 use crate::core::task::report::Status as ReportStatus;
-use crate::core::{exec, task::TaskStatus};
+use crate::core::task::{ManualStatus, TaskStatus};
 use crate::ipc::{Change, Cursor, EventPayload, Operation, Project, ResponseBody, Task, client};
 
 use super::map::{Status, World};
@@ -32,10 +33,18 @@ pub(super) enum RunAppearance {
 
 impl Activity {
     pub(super) fn saved(task: &Task) -> Self {
-        let mut activity = Self::saved_status(task);
-        if task.has_started_run {
+        let mut activity = match task.manual_status {
+            Some(status) => Self::new(status.into(), None),
+            None => Self::automatic(task),
+        };
+        if task.has_started_run && activity.run == RunAppearance::Unstarted {
             activity.run = RunAppearance::Started;
         }
+        activity
+    }
+
+    fn automatic(task: &Task) -> Self {
+        let mut activity = Self::saved_status(task);
         if let Some(session) = task.sessions.first().filter(|s| s.active) {
             use exec::Attention;
             activity.kind = match session.attention {
@@ -83,6 +92,20 @@ impl Activity {
                 Status::Running => RunAppearance::Running,
                 _ => RunAppearance::Started,
             },
+        }
+    }
+}
+
+impl From<ManualStatus> for Status {
+    fn from(status: ManualStatus) -> Self {
+        match status {
+            ManualStatus::Idle => Status::Idle,
+            ManualStatus::Running => Status::Running,
+            ManualStatus::Waiting => Status::Waiting,
+            ManualStatus::Blocked => Status::Blocked,
+            ManualStatus::Failed => Status::Failed,
+            ManualStatus::Completed => Status::Completed,
+            ManualStatus::Stopped => Status::Stopped,
         }
     }
 }
@@ -438,5 +461,25 @@ mod tests {
         assert_eq!(Activity::saved(&task).kind, Status::Stopped);
         task.status = TaskStatus::NeedsReview;
         assert_eq!(Activity::saved(&task).kind, Status::Waiting);
+    }
+
+    #[test]
+    fn a_manual_status_replaces_the_session_and_the_report() {
+        let mut task: Task = serde_json::from_value(serde_json::json!({
+            "id": "task", "project_id": "project", "title": "Saved task",
+            "objective": "", "acceptance": "", "status": "cancelled", "revision": 1,
+            "created_at": 0, "updated_at": 0, "has_started_run": true,
+            "sessions": [{"id": "run", "kind": "interactive", "provider": "codex",
+                "attention": "working", "active": true}],
+            "task_report": {"run_id": "run", "reported_at": 1,
+                "status": {"kind": "blocked", "message": "Need a key"}}
+        }))
+        .expect("saved task with a live session and a report");
+        let automatic = Activity::saved(&task);
+        assert_eq!(automatic.kind, Status::Running);
+        task.manual_status = Some(ManualStatus::Completed);
+        assert_eq!(Activity::saved(&task).kind, Status::Completed);
+        task.manual_status = None;
+        assert_eq!(Activity::saved(&task), automatic);
     }
 }

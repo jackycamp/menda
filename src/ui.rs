@@ -232,6 +232,12 @@ impl App {
                 }
                 None
             }
+            Some(MenuKeyAction::OpenStatusList) => {
+                if let Some((id, _)) = self.map.selected_task() {
+                    self.task_menu.open_status_list(id);
+                }
+                None
+            }
             Some(MenuKeyAction::RenameTask) => self
                 .map
                 .selected_task()
@@ -255,11 +261,14 @@ impl App {
     }
 
     // Call it before `Sessions::escape`, which otherwise closes the panel with the same Esc.
-    fn end_move_when_due(&mut self, ctx: &UiContext) {
+    fn end_move_when_due(&mut self, ctx: &UiContext, status_list_open: bool) {
         if !self.map.is_moving() {
             return;
         }
-        if self.keyboard_owner(ctx) != KeyboardOwner::Map || self.map.selected_task_id().is_none() {
+        if status_list_open
+            || self.keyboard_owner(ctx) != KeyboardOwner::Map
+            || self.map.selected_task_id().is_none()
+        {
             self.map.cancel_move();
         } else if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
             self.map.cancel_move();
@@ -446,8 +455,10 @@ impl App {
         self.apply_menu_keys(ctx);
         let form_open = self.saved.form.is_some();
         let saving = self.saved.form.as_ref().is_some_and(Form::is_saving);
-        self.end_move_when_due(ctx);
-        if self.terminals.escape(ctx)
+        let status_list_open = self.task_menu.take_status_list_open();
+        self.end_move_when_due(ctx, status_list_open);
+        if !status_list_open
+            && self.terminals.escape(ctx)
             && !saving
             && !self
                 .saved
@@ -460,7 +471,8 @@ impl App {
             }
             self.saved.form = None;
         }
-        if self.keyboard_owner(ctx) == KeyboardOwner::Map
+        if !status_list_open
+            && self.keyboard_owner(ctx) == KeyboardOwner::Map
             && let Some(step) = self.map.apply_keys(ctx, next_task_menu_rect(ctx))
         {
             self.send_task_move(ctx, step);

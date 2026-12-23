@@ -174,6 +174,11 @@ pub(crate) enum Operation {
         from: crate::core::geom::HexCell,
         to: crate::core::geom::HexCell,
     },
+    SetTaskStatus {
+        id: String,
+        expected_revision: i64,
+        status: Option<crate::core::task::ManualStatus>,
+    },
     ListProjects,
     ListTodos,
     GetTodo {
@@ -200,6 +205,7 @@ impl Operation {
                 | Self::UpdateTodo { .. }
                 | Self::RenameTodo { .. }
                 | Self::MoveTask { .. }
+                | Self::SetTaskStatus { .. }
                 | Self::DeleteTodo { .. }
                 | Self::PurgeTodo { .. }
                 | Self::RegisterProject { .. }

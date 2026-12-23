@@ -360,6 +360,14 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
                 cursor: cursor(scope)?,
             }
         }
+        Operation::SetTaskStatus {
+            id,
+            expected_revision,
+            status,
+        } => mutation(
+            scope,
+            task::set_manual_status(transaction, id, *expected_revision, *status)?,
+        )?,
         Operation::ListTodos => ResponseBody::Tasks {
             todos: todos(transaction)?,
         },
