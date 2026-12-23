@@ -190,7 +190,8 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
         SELECT json_set(status.summary,'$.resumable',json(CASE
             WHEN json_extract(status.summary,'$.resumable')
                 AND (status.active=1 OR json_extract(execution.record,'$.phase.stopped') IS 1)
-            THEN 'true' ELSE 'false' END)) AS summary
+            THEN 'true' ELSE 'false' END),
+            '$.interrupted_attention',json_extract(execution.record,'$.interrupted_attention')) AS summary
         FROM task_session_status AS status
         JOIN executions AS execution ON execution.rowid=status.ordinal
         WHERE status.workstream_id=tasks.id AND (status.active=1 OR status.ordinal=(

@@ -977,6 +977,68 @@ fn early_interactive_report_waits_for_process_registration() {
 }
 
 #[test]
+fn recovery_keeps_the_last_attention_only_for_sessions_lost_in_the_crash() {
+    let mut daemon = DaemonFixture::new();
+    daemon.start_crash_worker();
+    let mut client = daemon.client();
+    let owner = client.call(&request("ping", "owner"))["pid"].clone();
+    let mut tasks = Vec::new();
+    for (column, state) in ["working", "waiting", "idle", "surviving"]
+        .into_iter()
+        .enumerate()
+    {
+        let task = create(&daemon, state, [column as i32, 0]);
+        let launch = client.call(&json!({
+            "version":PROTOCOL_VERSION,"kind":"start_interactive","request_id":format!("launch-{state}"),
+            "id":task["id"],"provider":"claude","owner_pid":owner,
+        }));
+        let id = &launch["execution_id"];
+        // The worker exits in the crash. The test process stands in for a surviving child.
+        let pid = if state == "surviving" {
+            json!(std::process::id())
+        } else {
+            owner.clone()
+        };
+        let started = client.call(&json!({
+            "version":PROTOCOL_VERSION,"kind":"interactive_started","request_id":format!("started-{state}"),
+            "execution_id":id,"pid":pid,
+        }));
+        assert_eq!(started["kind"], "mutation", "{started}");
+        let signal = if state == "surviving" {
+            "working"
+        } else {
+            state
+        };
+        let change = client.call(&json!({
+            "version":PROTOCOL_VERSION,"kind":"session_event","request_id":format!("attention-{state}"),
+            "execution_id":id,"state":signal,
+        }));
+        assert_eq!(change["kind"], "mutation", "{change}");
+        tasks.push(task);
+    }
+    drop(client);
+    daemon.crash();
+    daemon.start();
+    let sessions = tasks
+        .iter()
+        .map(|task| status(&daemon, task)["sessions"][0].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(sessions[0]["interrupted_attention"], "working");
+    assert_eq!(sessions[1]["interrupted_attention"], "waiting");
+    assert!(sessions[2]["interrupted_attention"].is_null());
+    assert_eq!(sessions[2]["active"], false);
+    assert_eq!(sessions[3]["active"], true);
+    assert!(sessions[3]["interrupted_attention"].is_null());
+
+    // A normal exit can arrive after process reconciliation.
+    close_session(&daemon, sessions[0]["id"].as_str().unwrap(), "late");
+    let saved = status(&daemon, &tasks[0]);
+    assert_eq!(saved["sessions"][0]["attention"], "finished");
+    assert!(saved["sessions"][0]["interrupted_attention"].is_null());
+    daemon.stop();
+}
+
+#[test]
 fn interactive_state_keeps_newer_signals_and_final_exit_status() {
     let mut daemon = harness();
     let task = create(&daemon, "Session status", [0, 0]);

@@ -66,7 +66,7 @@ impl InteractiveSession {
             app_data,
             id: execution_id,
             prompted: prompt.is_some(),
-            exit_code: None,
+            end: SessionEnd::Exited(None),
         };
         let program = find_executable(&command).with_context(|| {
             format!(
@@ -118,13 +118,18 @@ fn launch_error(code: &str, message: String) -> anyhow::Error {
     }
 }
 
+pub(super) enum SessionEnd {
+    Exited(Option<i32>),
+    Quit,
+}
+
 pub(super) struct InteractiveSession {
     settings: Option<tempfile::NamedTempFile>,
     app_data: AppData,
     id: String,
     reports: Reporter,
     prompted: bool,
-    pub(super) exit_code: Option<i32>,
+    pub(super) end: SessionEnd,
 }
 impl InteractiveSession {
     pub(super) fn environment(&self) -> Result<[(String, String); 2]> {
@@ -165,9 +170,13 @@ impl InteractiveSession {
 }
 impl Drop for InteractiveSession {
     fn drop(&mut self) {
-        self.reports.send(Operation::InteractiveExited {
-            execution_id: self.id.clone(),
-            exit_code: self.exit_code,
+        let execution_id = self.id.clone();
+        self.reports.send(match self.end {
+            SessionEnd::Quit => Operation::InteractiveQuit { execution_id },
+            SessionEnd::Exited(exit_code) => Operation::InteractiveExited {
+                execution_id,
+                exit_code,
+            },
         });
     }
 }
@@ -372,7 +381,7 @@ mod tests {
             id: "fixture".into(),
             reports,
             prompted: false,
-            exit_code: None,
+            end: SessionEnd::Exited(None),
         };
         let term = Terminal::start_tracked(
             &eframe::egui::Context::default(),

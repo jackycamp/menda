@@ -97,8 +97,18 @@ impl Attention {
         }
     }
 }
+// Live attention at the time Menda stopped an unfinished session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum InterruptedAttention {
+    Working,
+    Waiting,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SessionStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) interrupted_attention: Option<InterruptedAttention>,
     #[serde(default)]
     pub(crate) resumable: bool,
     pub(crate) id: String,
