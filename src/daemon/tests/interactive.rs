@@ -981,11 +981,19 @@ fn recovery_keeps_the_last_attention_only_for_sessions_lost_in_the_crash() {
     let mut daemon = DaemonFixture::new();
     daemon.start_crash_worker();
     let mut client = daemon.client();
-    let owner = client.call(&request("ping", "owner"))["pid"].clone();
+    // The worker dies in the crash. The test process survives.
+    let worker = client.call(&request("ping", "owner"))["pid"].clone();
+    let live = json!(std::process::id());
     let mut tasks = Vec::new();
-    for (column, state) in ["working", "waiting", "idle", "surviving"]
-        .into_iter()
-        .enumerate()
+    for (column, (state, signal, owner, pid)) in [
+        ("working", "working", &worker, &worker),
+        ("waiting", "waiting", &worker, &worker),
+        ("idle", "idle", &worker, &worker),
+        ("live-child", "working", &worker, &live),
+        ("live-owner", "working", &live, &worker),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let task = create(&daemon, state, [column as i32, 0]);
         let launch = client.call(&json!({
@@ -993,22 +1001,11 @@ fn recovery_keeps_the_last_attention_only_for_sessions_lost_in_the_crash() {
             "id":task["id"],"provider":"claude","owner_pid":owner,
         }));
         let id = &launch["execution_id"];
-        // The worker exits in the crash. The test process stands in for a surviving child.
-        let pid = if state == "surviving" {
-            json!(std::process::id())
-        } else {
-            owner.clone()
-        };
         let started = client.call(&json!({
             "version":PROTOCOL_VERSION,"kind":"interactive_started","request_id":format!("started-{state}"),
             "execution_id":id,"pid":pid,
         }));
         assert_eq!(started["kind"], "mutation", "{started}");
-        let signal = if state == "surviving" {
-            "working"
-        } else {
-            state
-        };
         let change = client.call(&json!({
             "version":PROTOCOL_VERSION,"kind":"session_event","request_id":format!("attention-{state}"),
             "execution_id":id,"state":signal,
@@ -1029,6 +1026,11 @@ fn recovery_keeps_the_last_attention_only_for_sessions_lost_in_the_crash() {
     assert_eq!(recovered[2]["sessions"][0]["active"], false);
     assert_eq!(recovered[3]["sessions"][0]["active"], true);
     assert!(recovered[3]["interruption"].is_null());
+    assert_eq!(recovered[4]["sessions"][0]["active"], false);
+    assert!(
+        recovered[4]["interruption"].is_null(),
+        "a dead child alone does not mean Menda crashed"
+    );
 
     // A normal exit can arrive after process reconciliation.
     close_session(
