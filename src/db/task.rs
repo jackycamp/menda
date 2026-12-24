@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
-use crate::core::exec::{Attention, Execution, Phase};
+use crate::core::exec::{Attention, Execution, InterruptedAttention, Interruption, Phase};
 use crate::core::geom::Placement;
 use crate::core::task::output::{Output, SavedOutput};
 use crate::core::task::plan::{Graph, Plan, SavedPlan};
@@ -44,6 +44,7 @@ pub(crate) fn create(
         execution: None,
         sessions: Vec::new(),
         has_started_run: false,
+        interruption: None,
         task_report: None,
         manual_status: None,
         latest_output_id: None,
@@ -182,7 +183,11 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     task_report,
     (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id),
     (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id),
-    EXISTS(SELECT 1 FROM executions WHERE workstream_id=tasks.id AND json_type(record,'$.process')='object'),
+    -- The latest registered process determines the interruption. Include runs without
+    -- a marker so a normal session supersedes an older interruption.
+    (SELECT json_array(id,json_extract(record,'$.interrupted_attention')) FROM executions
+        WHERE workstream_id=tasks.id AND json_type(record,'$.process')='object'
+        ORDER BY active DESC,rowid DESC LIMIT 1),
     (SELECT json_group_array(json(summary)) FROM (
         -- A closed session is resumable only after a confirmed stop, as StartInteractive requires.
         -- The saved view checks only the provider session ID, so legacy unconfirmed runs
@@ -190,8 +195,7 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
         SELECT json_set(status.summary,'$.resumable',json(CASE
             WHEN json_extract(status.summary,'$.resumable')
                 AND (status.active=1 OR json_extract(execution.record,'$.phase.stopped') IS 1)
-            THEN 'true' ELSE 'false' END),
-            '$.interrupted_attention',json_extract(execution.record,'$.interrupted_attention')) AS summary
+            THEN 'true' ELSE 'false' END)) AS summary
         FROM task_session_status AS status
         JOIN executions AS execution ON execution.rowid=status.ordinal
         WHERE status.workstream_id=tasks.id AND (status.active=1 OR status.ordinal=(
@@ -216,10 +220,14 @@ pub(crate) fn todo(connection: &Connection, id: &str) -> Result<Task, Error> {
 }
 
 fn read_todo(row: &Row<'_>) -> rusqlite::Result<Task> {
+    let last_run: Option<(String, Option<InterruptedAttention>)> = read_json(row, 14)?;
     Ok(Task {
         execution: read_json(row, 10)?,
         sessions: read_json(row, 15)?.unwrap_or_default(),
-        has_started_run: row.get(14)?,
+        has_started_run: last_run.is_some(),
+        interruption: last_run.and_then(|(run_id, signal)| {
+            signal.map(|attention| Interruption { run_id, attention })
+        }),
         task_report: read_json(row, 11)?,
         manual_status: read_json(row, 20)?,
         latest_output_id: row.get(12)?,

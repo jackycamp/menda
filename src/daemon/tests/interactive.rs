@@ -1019,22 +1019,26 @@ fn recovery_keeps_the_last_attention_only_for_sessions_lost_in_the_crash() {
     drop(client);
     daemon.crash();
     daemon.start();
-    let sessions = tasks
+    let recovered = tasks
         .iter()
-        .map(|task| status(&daemon, task)["sessions"][0].clone())
+        .map(|task| status(&daemon, task))
         .collect::<Vec<_>>();
-    assert_eq!(sessions[0]["interrupted_attention"], "working");
-    assert_eq!(sessions[1]["interrupted_attention"], "waiting");
-    assert!(sessions[2]["interrupted_attention"].is_null());
-    assert_eq!(sessions[2]["active"], false);
-    assert_eq!(sessions[3]["active"], true);
-    assert!(sessions[3]["interrupted_attention"].is_null());
+    assert_eq!(recovered[0]["interruption"]["attention"], "working");
+    assert_eq!(recovered[1]["interruption"]["attention"], "waiting");
+    assert!(recovered[2]["interruption"].is_null());
+    assert_eq!(recovered[2]["sessions"][0]["active"], false);
+    assert_eq!(recovered[3]["sessions"][0]["active"], true);
+    assert!(recovered[3]["interruption"].is_null());
 
     // A normal exit can arrive after process reconciliation.
-    close_session(&daemon, sessions[0]["id"].as_str().unwrap(), "late");
+    close_session(
+        &daemon,
+        recovered[0]["sessions"][0]["id"].as_str().unwrap(),
+        "late",
+    );
     let saved = status(&daemon, &tasks[0]);
     assert_eq!(saved["sessions"][0]["attention"], "finished");
-    assert!(saved["sessions"][0]["interrupted_attention"].is_null());
+    assert!(saved["interruption"].is_null());
     daemon.stop();
 }
 

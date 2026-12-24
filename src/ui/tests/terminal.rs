@@ -675,9 +675,18 @@ fn a_waiting_session_survives_a_manual_override_and_two_restarts() {
     click(&ctx, &mut app, "Completed");
     click(&ctx, &mut app, "Automatic");
     wait_card(&ctx, &mut app, "Task status · Waiting on you");
+    // Quit before the first resume can start its PTY.
+    let card = frame(&ctx, &mut app, Vec::new());
+    click_before_next_frame(&ctx, &mut app, text_position(&card, RESUME));
     fixture.quit(app, ctx);
 
     fixture.restart_with(|_| {});
+    assert!(
+        fixture
+            .resumed_from(&task.id, &execution_id)
+            .process
+            .is_none()
+    );
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Review");
@@ -1130,8 +1139,8 @@ fn a_resume_that_exits_with_an_error_before_any_input_warns_until_a_new_session_
 
 #[test]
 fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retried() {
-    let fixture = Fixture::new();
-    let task = fixture.task(fixture.project(), "Retry resume");
+    let mut fixture = Fixture::new();
+    let task = fixture.task_with(fixture.project(), "Retry resume", "Start work", (0, 0));
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Retry resume");
@@ -1139,15 +1148,17 @@ fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retrie
     wait_for(&ctx, &mut app, "manual Claude ready", |app| {
         agent_contains(app, &task.id, "manual claude READY")
     });
+    wait_newest(&ctx, &mut app, &task.id, "running before quit", |s| {
+        s.attention == Attention::Working
+    });
     let first = fixture.saved(&task.id).sessions.remove(0);
-    click(&ctx, &mut app, "Close terminal");
-    wait_newest(
-        &ctx,
-        &mut app,
-        &task.id,
-        "closed Claude session",
-        |newest| newest.id == first.id && !newest.active && newest.resumable,
-    );
+    fixture.quit(app, ctx);
+    fixture.restart_with(|_| {});
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Retry resume");
+    wait_card(&ctx, &mut app, RESUME);
+    assert_card(&ctx, &mut app, &["Task status · Interrupted"], &[]);
 
     fixture.set_program_mode("claude", 0o600);
     click(&ctx, &mut app, RESUME);
@@ -1160,7 +1171,7 @@ fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retrie
     assert_card(
         &ctx,
         &mut app,
-        &[RESUME],
+        &[RESUME, "Task status · Interrupted"],
         &[UNRESUMABLE, "Open Codex", "Open Claude Code"],
     );
     assert!(card_text_matching(&ctx, &mut app, missing));
@@ -1177,4 +1188,5 @@ fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retrie
     });
     assert!(!card_text_matching(&ctx, &mut app, missing));
     click(&ctx, &mut app, "Close terminal");
+    wait_card(&ctx, &mut app, "Task status · Idle");
 }

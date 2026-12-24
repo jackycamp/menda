@@ -45,10 +45,19 @@ impl Activity {
 
     fn automatic(task: &Task) -> Self {
         let mut activity = Self::saved_status(task);
-        let Some(session) = task.sessions.first() else {
-            return activity;
-        };
-        if session.active {
+        if let Some(previous) = &task.interruption {
+            use exec::InterruptedAttention;
+            // A blocker from this session also sets waiting. Keep its explicit status.
+            let blocked = task.task_report.as_ref().is_some_and(|report| {
+                report.run_id == previous.run_id
+                    && matches!(report.status, ReportStatus::Blocked(_))
+            });
+            activity.kind = match previous.attention {
+                InterruptedAttention::Working => Status::Interrupted,
+                InterruptedAttention::Waiting if blocked => Status::Blocked,
+                InterruptedAttention::Waiting => Status::Waiting,
+            };
+        } else if let Some(session) = task.sessions.first().filter(|s| s.active) {
             use exec::Attention;
             activity.kind = match session.attention {
                 Attention::Waiting => Status::Waiting,
@@ -61,17 +70,6 @@ impl Activity {
                 RunAppearance::Running
             } else {
                 RunAppearance::Started
-            };
-        } else if let Some(previous) = session.interrupted_attention {
-            use exec::InterruptedAttention;
-            // A blocker from this session also sets waiting. Keep its explicit status.
-            let blocked = task.task_report.as_ref().is_some_and(|report| {
-                report.run_id == session.id && matches!(report.status, ReportStatus::Blocked(_))
-            });
-            activity.kind = match previous {
-                InterruptedAttention::Working => Status::Interrupted,
-                InterruptedAttention::Waiting if blocked => Status::Blocked,
-                InterruptedAttention::Waiting => Status::Waiting,
             };
         }
         activity
@@ -483,8 +481,7 @@ mod tests {
             "id": "task", "project_id": "project", "title": "Saved task",
             "objective": "", "acceptance": "", "status": "todo", "revision": 1,
             "created_at": 0, "updated_at": 0, "has_started_run": true,
-            "sessions": [{"id": "run", "kind": "interactive", "provider": "codex",
-                "attention": "failed", "active": false, "interrupted_attention": "waiting"}],
+            "interruption": {"run_id": "run", "attention": "waiting"},
             "task_report": {"run_id": "run", "reported_at": 1,
                 "status": {"kind": "blocked", "message": "Need a key"}}
         }))
@@ -492,7 +489,10 @@ mod tests {
         let saved = Activity::saved(&task);
         assert_eq!(saved.kind, Status::Blocked);
         assert_eq!(saved.detail.as_deref(), Some("Need a key"));
-        task.sessions[0].id = "next".into();
+        task.interruption
+            .as_mut()
+            .expect("interrupted session")
+            .run_id = "next".into();
         assert_eq!(Activity::saved(&task).kind, Status::Waiting);
     }
 

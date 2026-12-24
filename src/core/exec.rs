@@ -106,9 +106,13 @@ pub(crate) enum InterruptedAttention {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Interruption {
+    pub(crate) run_id: String,
+    pub(crate) attention: InterruptedAttention,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SessionStatus {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) interrupted_attention: Option<InterruptedAttention>,
     #[serde(default)]
     pub(crate) resumable: bool,
     pub(crate) id: String,
