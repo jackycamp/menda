@@ -173,7 +173,8 @@ impl Map {
             && due_pass == ctx.cumulative_pass_nr()
             && self.selected == Some(cell)
         {
-            self.camera.reveal(cell, panel, Offscreen::Center);
+            self.camera
+                .bring_hex_into_view(cell, panel, Offscreen::Center);
         }
         let actions = ctx.input_mut(|input| keys::take_actions(&mut input.events));
         let mut dropped = None;
@@ -242,7 +243,7 @@ impl Map {
             MapAction::Open => {
                 self.open(ctx, self.cursor.cell);
                 self.camera
-                    .reveal(self.cursor.cell, panel, Offscreen::Center);
+                    .bring_hex_into_view(self.cursor.cell, panel, Offscreen::Center);
                 self.reveal_after_open = Some(PendingReveal {
                     cell: self.cursor.cell,
                     due_pass: ctx.cumulative_pass_nr() + 1,
@@ -268,7 +269,7 @@ impl Map {
         }
         // The panel can have a remembered position even while closed.
         let covered = panel.filter(|_| self.selected.is_some());
-        self.camera.reveal(cell, covered, offscreen);
+        self.camera.bring_hex_into_view(cell, covered, offscreen);
     }
 
     pub(super) fn selection(&self, cell: HexCell) -> Selection<'_> {
