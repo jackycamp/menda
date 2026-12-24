@@ -207,6 +207,9 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
         Operation::InteractiveStarted { execution_id, pid } => {
             mutation(scope, session::started(transaction, execution_id, *pid)?)?
         }
+        Operation::InteractiveQuit { execution_id } => {
+            mutation(scope, session::quit(transaction, execution_id)?)?
+        }
         Operation::InteractiveExited {
             execution_id,
             exit_code,

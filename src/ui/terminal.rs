@@ -176,6 +176,13 @@ impl Default for Sessions {
 
 impl Sessions {
     pub(super) fn close(&mut self) -> Result<()> {
+        for slot in self.slots.values() {
+            if let TerminalState::Open(terminal) = &slot.state
+                && let Some(io) = &terminal.io
+            {
+                io.send(pty::Message::Quit);
+            }
+        }
         self.slots.clear();
         self.shown = None;
         self.reports.take().map_or(Ok(()), ReportDrain::finish)

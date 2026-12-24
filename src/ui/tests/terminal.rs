@@ -117,6 +117,19 @@ impl Fixture {
         *todo
     }
 
+    fn quit(&mut self, app: App, ctx: UiContext) {
+        let mut shut_down = Ok(());
+        eframe::App::on_exit(&mut NativeApp {
+            app,
+            window: WindowTracker::new(None),
+            ctx,
+            daemon: &mut self.daemon,
+            shut_down: &mut shut_down,
+        });
+        shut_down.expect("drain final terminal reports and stop the service");
+        assert!(!self.app_data.socket().exists(), "Quit removes the socket");
+    }
+
     fn restart_with(&mut self, seed: impl FnOnce(&rusqlite::Connection)) {
         if let Some(daemon) = self.daemon.take() {
             daemon.stop().expect("stop isolated local service");
@@ -547,7 +560,7 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
 
     let mut fixture = Fixture::new();
     let project = fixture.project();
-    let hidden = fixture.task(project.clone(), "Save on quit");
+    let hidden = fixture.task_with(project.clone(), "Save on quit", "Start work", (0, 0));
     let pending = fixture.task_at(project, "Launch on quit", (1, 0));
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
@@ -573,6 +586,7 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
     )
     .expect("send a direct task report while the terminal is open");
     click(&ctx, &mut app, "Hide");
+    wait_card(&ctx, &mut app, "Task status · Running");
     assert!(test_kill_process(codex).is_ok(), "Hide keeps Codex alive");
 
     click(&ctx, &mut app, "Launch on quit");
@@ -580,19 +594,7 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
     let card = frame(&ctx, &mut app, Vec::new());
     click_before_next_frame(&ctx, &mut app, text_position(&card, "Open Claude Code"));
     // The click queues a launch. Quit before the next frame can start its PTY.
-    let mut shut_down = Ok(());
-    eframe::App::on_exit(&mut NativeApp {
-        app,
-        window: WindowTracker::new(None),
-        ctx,
-        daemon: &mut fixture.daemon,
-        shut_down: &mut shut_down,
-    });
-    shut_down.expect("drain final terminal reports and stop the service");
-    assert!(
-        !fixture.app_data.socket().exists(),
-        "Quit removes the socket"
-    );
+    fixture.quit(app, ctx);
     assert_eq!(test_kill_process(codex), Err(rustix::io::Errno::SRCH));
     assert!(!fixture.repo.join("claude-manual.pid").exists());
 
@@ -629,6 +631,79 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
             Phase::Finished { stopped: true, .. }
         ));
     }
+
+    let ctx = UiContext::default();
+    let mut reopened = fixture.app(&ctx);
+    click(&ctx, &mut reopened, "Save on quit");
+    assert_card(&ctx, &mut reopened, &["Task status · Interrupted"], &[]);
+    click(&ctx, &mut reopened, "Launch on quit");
+    assert_card(&ctx, &mut reopened, &["Task status · Idle"], &[]);
+}
+
+#[test]
+fn a_waiting_session_survives_a_manual_override_and_two_restarts() {
+    let mut fixture = Fixture::new();
+    let task = fixture.task_with(fixture.project(), "Review", "Ask for input", (0, 0));
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Review");
+    wait_card(&ctx, &mut app, "Open Claude Code");
+    click(&ctx, &mut app, "Open Claude Code");
+    wait_newest(&ctx, &mut app, &task.id, "working", |s| {
+        s.attention == Attention::Working
+    });
+    let execution_id = fixture.saved(&task.id).sessions[0].id.clone();
+    fixture.request(Operation::SessionEvent {
+        execution_id: execution_id.clone(),
+        provider_session_id: None,
+        state: Some(Attention::Waiting),
+        observed_at: None,
+    });
+    click(&ctx, &mut app, "Hide");
+    wait_card(&ctx, &mut app, "Task status · Waiting on you");
+    click(&ctx, &mut app, "Automatic");
+    click(&ctx, &mut app, "Completed");
+    wait_card(&ctx, &mut app, "Task status · Completed");
+    fixture.quit(app, ctx);
+
+    fixture.restart_with(|_| {});
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Review");
+    wait_card(&ctx, &mut app, "Completed");
+    assert_card(&ctx, &mut app, &["Task status · Completed"], &[]);
+    click(&ctx, &mut app, "Completed");
+    click(&ctx, &mut app, "Automatic");
+    wait_card(&ctx, &mut app, "Task status · Waiting on you");
+    let card = frame(&ctx, &mut app, Vec::new());
+    click_before_next_frame(&ctx, &mut app, text_position(&card, RESUME));
+    fixture.quit(app, ctx);
+
+    fixture.restart_with(|_| {});
+    assert!(
+        fixture
+            .resumed_from(&task.id, &execution_id)
+            .process
+            .is_none()
+    );
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Review");
+    wait_card(&ctx, &mut app, RESUME);
+    assert_card(&ctx, &mut app, &["Task status · Waiting on you"], &[]);
+    click(&ctx, &mut app, RESUME);
+    wait_for(&ctx, &mut app, "resumed Claude terminal", |app| {
+        agent_contains(app, &task.id, &format!("claude RESUMED {execution_id}"))
+    });
+    input(&ctx, &mut app, "Continue");
+    wait_newest(&ctx, &mut app, &task.id, "resumed work", |s| {
+        s.attention == Attention::Working
+    });
+    click(&ctx, &mut app, "Hide");
+    wait_card(&ctx, &mut app, "Task status · Running");
+    click(&ctx, &mut app, RESUME);
+    click(&ctx, &mut app, "Close terminal");
+    wait_card(&ctx, &mut app, "Task status · Idle");
 }
 
 #[test]
@@ -1063,8 +1138,8 @@ fn a_resume_that_exits_with_an_error_before_any_input_warns_until_a_new_session_
 
 #[test]
 fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retried() {
-    let fixture = Fixture::new();
-    let task = fixture.task(fixture.project(), "Retry resume");
+    let mut fixture = Fixture::new();
+    let task = fixture.task_with(fixture.project(), "Retry resume", "Start work", (0, 0));
     let ctx = UiContext::default();
     let mut app = fixture.app(&ctx);
     click(&ctx, &mut app, "Retry resume");
@@ -1072,15 +1147,17 @@ fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retrie
     wait_for(&ctx, &mut app, "manual Claude ready", |app| {
         agent_contains(app, &task.id, "manual claude READY")
     });
+    wait_newest(&ctx, &mut app, &task.id, "running before quit", |s| {
+        s.attention == Attention::Working
+    });
     let first = fixture.saved(&task.id).sessions.remove(0);
-    click(&ctx, &mut app, "Close terminal");
-    wait_newest(
-        &ctx,
-        &mut app,
-        &task.id,
-        "closed Claude session",
-        |newest| newest.id == first.id && !newest.active && newest.resumable,
-    );
+    fixture.quit(app, ctx);
+    fixture.restart_with(|_| {});
+    let ctx = UiContext::default();
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Retry resume");
+    wait_card(&ctx, &mut app, RESUME);
+    assert_card(&ctx, &mut app, &["Task status · Interrupted"], &[]);
 
     fixture.set_program_mode("claude", 0o600);
     click(&ctx, &mut app, RESUME);
@@ -1093,7 +1170,7 @@ fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retrie
     assert_card(
         &ctx,
         &mut app,
-        &[RESUME],
+        &[RESUME, "Task status · Interrupted"],
         &[UNRESUMABLE, "Open Codex", "Open Claude Code"],
     );
     assert!(card_text_matching(&ctx, &mut app, missing));
@@ -1110,4 +1187,5 @@ fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retrie
     });
     assert!(!card_text_matching(&ctx, &mut app, missing));
     click(&ctx, &mut app, "Close terminal");
+    wait_card(&ctx, &mut app, "Task status · Idle");
 }

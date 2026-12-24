@@ -74,6 +74,9 @@ pub(crate) enum Operation {
         execution_id: String,
         pid: u32,
     },
+    InteractiveQuit {
+        execution_id: String,
+    },
     InteractiveExited {
         execution_id: String,
         exit_code: Option<i32>,
@@ -197,6 +200,7 @@ impl Operation {
             Self::SessionEvent { .. }
                 | Self::StartInteractive { .. }
                 | Self::InteractiveStarted { .. }
+                | Self::InteractiveQuit { .. }
                 | Self::InteractiveExited { .. }
                 | Self::ReportTask { .. }
                 | Self::CreateTodo { .. }

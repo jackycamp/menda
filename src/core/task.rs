@@ -44,6 +44,8 @@ pub(crate) struct Task {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) has_started_run: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) interruption: Option<super::exec::Interruption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) task_report: Option<report::SavedStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) manual_status: Option<ManualStatus>,

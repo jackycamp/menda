@@ -41,14 +41,15 @@ fn status_box(output: &FullOutput, area: Rect) -> (RectShape, Vec<RectShape>) {
     (frame_shape, pills)
 }
 
-fn assert_pill_numbers(output: &FullOutput, pills: &[RectShape], numbers: [&str; 4]) {
+fn assert_pill_numbers(output: &FullOutput, pills: &[RectShape], numbers: [&str; 5]) {
     let glyphs = [
         egui_phosphor::regular::PLAY,
+        egui_phosphor::regular::WARNING_CIRCLE,
         egui_phosphor::regular::HAND_PALM,
         egui_phosphor::regular::PROHIBIT,
         egui_phosphor::regular::MOON,
     ];
-    assert_eq!(pills.len(), 4, "one pill for each status: {pills:?}");
+    assert_eq!(pills.len(), 5, "one pill for each status: {pills:?}");
     for (pill, (glyph, number)) in pills.iter().zip(glyphs.into_iter().zip(numbers)) {
         let rect = pill.rect;
         assert!(
@@ -94,8 +95,8 @@ fn status_counts_show_in_the_top_left_corner_in_the_tile_colors() {
         CornerRadius::ZERO,
         "the box has square corners"
     );
-    assert_pill_numbers(&idle, &pills, ["0", "0", "0", "2"]);
-    let (first, last) = (pills[0].rect, pills[3].rect);
+    assert_pill_numbers(&idle, &pills, ["0", "0", "0", "0", "2"]);
+    let (first, last) = (pills[0].rect, pills[4].rect);
     for (edge, inset) in [
         ("left", first.left() - area.left()),
         ("top", first.top() - area.top()),
@@ -127,7 +128,7 @@ fn status_counts_show_in_the_top_left_corner_in_the_tile_colors() {
         );
     }
     assert_eq!(
-        pills[3].fill,
+        pills[4].fill,
         task_face(&idle, "First task").fill,
         "the idle pill has the color of an unstarted tile"
     );
@@ -136,25 +137,32 @@ fn status_counts_show_in_the_top_left_corner_in_the_tile_colors() {
     set_status(&mut app, "Neighbor task", map::Status::Waiting);
     let busy = frame(&ctx, &mut app, Vec::new());
     let (_, pills) = status_box(&busy, area);
-    assert_pill_numbers(&busy, &pills, ["1", "1", "0", "0"]);
+    assert_pill_numbers(&busy, &pills, ["1", "0", "1", "0", "0"]);
     assert_eq!(
         pills[0].fill,
         task_face(&busy, "First task").fill,
         "the running pill has the color of a running tile"
     );
     assert_eq!(
-        pills[1].fill,
+        pills[2].fill,
         task_face(&busy, "Neighbor task").fill,
         "the waiting pill has the color of a waiting tile"
     );
+
+    set_status(&mut app, "First task", map::Status::Interrupted);
+    let interrupted = frame(&ctx, &mut app, Vec::new());
+    let (_, pills) = status_box(&interrupted, area);
+    assert_pill_numbers(&interrupted, &pills, ["0", "1", "1", "0", "0"]);
+    assert_eq!(pills[1].fill, task_face(&interrupted, "First task").fill);
+    assert_ne!(pills[1].fill, pills[2].fill);
 
     set_status(&mut app, "First task", map::Status::Failed);
     set_status(&mut app, "Neighbor task", map::Status::Completed);
     let failed = frame(&ctx, &mut app, Vec::new());
     let (_, pills) = status_box(&failed, area);
-    assert_pill_numbers(&failed, &pills, ["0", "0", "1", "0"]);
+    assert_pill_numbers(&failed, &pills, ["0", "0", "0", "1", "0"]);
     assert_eq!(
-        pills[2].fill,
+        pills[3].fill,
         task_face(&failed, "First task").fill,
         "the blocked pill has the color of a failed tile"
     );

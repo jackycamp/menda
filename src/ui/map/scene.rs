@@ -19,6 +19,8 @@ pub enum Status {
     Idle,
     Queued,
     Running,
+    /// Menda stopped while the agent was working.
+    Interrupted,
     /// The lead reported an outcome without closing the task.
     Updated,
     /// Needs user input.
@@ -36,6 +38,7 @@ impl Status {
             Self::Idle => "Idle",
             Self::Queued => "Queued",
             Self::Running => "Running",
+            Self::Interrupted => "Interrupted",
             Self::Updated => "Updated",
             Self::Waiting => "Waiting on you",
             Self::Blocked => "Blocked",

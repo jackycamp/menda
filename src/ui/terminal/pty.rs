@@ -23,6 +23,7 @@ use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, kill_process, kill_process_group, waitid,
 };
 
+use super::launch::SessionEnd;
 use super::view::{ScrollAccumulator, SelectionInput, TEXT, from_rgb, indexed};
 
 #[derive(Clone)]
@@ -282,6 +283,7 @@ pub(super) enum Message {
     Input(Vec<u8>),
     Submit(Vec<u8>, i64),
     Resize(WindowSize),
+    Quit,
     Stop,
 }
 
@@ -323,11 +325,11 @@ impl Io {
                     session.as_ref(),
                 );
                 drop(pty);
-                if let Some(mut session) = session.take() {
-                    session.exit_code = outcome.as_ref().ok().copied().flatten();
-                }
-                if let Ok(Some(code)) = outcome {
+                if let Ok(SessionEnd::Exited(Some(code))) = outcome {
                     listener.send_event(Event::ChildExit(code));
+                }
+                if let (Some(mut session), Ok(end)) = (session.take(), outcome) {
+                    session.end = end;
                 }
                 grid.lock().exit();
                 listener.send_event(Event::Wakeup);
@@ -431,7 +433,7 @@ fn drive<L: EventListener>(
     grid: &FairMutex<Term<L>>,
     listener: &L,
     session: Option<&crate::ui::terminal::launch::InteractiveSession>,
-) -> io::Result<Option<i32>> {
+) -> io::Result<SessionEnd> {
     let mut parser = ansi::Processor::new();
     let mut pending_input = VecDeque::new();
     let mut master_open = true;
@@ -446,7 +448,15 @@ fn drive<L: EventListener>(
                 }
                 Ok(Message::Input(bytes)) => pending_input.extend(bytes),
                 Ok(Message::Resize(size)) => pty.0.on_resize(size),
-                Ok(Message::Stop) | Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
+                Ok(Message::Quit) => {
+                    return Ok(match pty.status()? {
+                        Some(status) => SessionEnd::Exited(status.exit_status()),
+                        None => SessionEnd::Quit,
+                    });
+                }
+                Ok(Message::Stop) | Err(mpsc::TryRecvError::Disconnected) => {
+                    return Ok(SessionEnd::Exited(None));
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
@@ -462,7 +472,7 @@ fn drive<L: EventListener>(
                 }
             }
             parser.stop_sync(&mut *grid.lock());
-            return Ok(status.exit_status());
+            return Ok(SessionEnd::Exited(status.exit_status()));
         }
 
         if parser
@@ -506,7 +516,7 @@ fn drive<L: EventListener>(
         if wake_events.intersects(PollFlags::IN | PollFlags::HUP) {
             let mut buffer = [0; 256];
             match wake.read(&mut buffer) {
-                Ok(0) => return Ok(None),
+                Ok(0) => return Ok(SessionEnd::Exited(None)),
                 Ok(_) => {}
                 Err(error)
                     if matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {}

@@ -45,7 +45,19 @@ impl Activity {
 
     fn automatic(task: &Task) -> Self {
         let mut activity = Self::saved_status(task);
-        if let Some(session) = task.sessions.first().filter(|s| s.active) {
+        if let Some(previous) = &task.interruption {
+            use exec::InterruptedAttention;
+            // Reporting a blocker also sets the session to waiting.
+            let blocked = task.task_report.as_ref().is_some_and(|report| {
+                report.run_id == previous.run_id
+                    && matches!(report.status, ReportStatus::Blocked(_))
+            });
+            activity.kind = match previous.attention {
+                InterruptedAttention::Working => Status::Interrupted,
+                InterruptedAttention::Waiting if blocked => Status::Blocked,
+                InterruptedAttention::Waiting => Status::Waiting,
+            };
+        } else if let Some(session) = task.sessions.first().filter(|s| s.active) {
             use exec::Attention;
             activity.kind = match session.attention {
                 Attention::Waiting => Status::Waiting,
@@ -460,6 +472,27 @@ mod tests {
         task.status = TaskStatus::Cancelled;
         assert_eq!(Activity::saved(&task).kind, Status::Stopped);
         task.status = TaskStatus::NeedsReview;
+        assert_eq!(Activity::saved(&task).kind, Status::Waiting);
+    }
+
+    #[test]
+    fn only_a_blocker_from_the_waiting_session_overrides_its_request_for_input() {
+        let mut task: Task = serde_json::from_value(serde_json::json!({
+            "id": "task", "project_id": "project", "title": "Saved task",
+            "objective": "", "acceptance": "", "status": "todo", "revision": 1,
+            "created_at": 0, "updated_at": 0, "has_started_run": true,
+            "interruption": {"run_id": "run", "attention": "waiting"},
+            "task_report": {"run_id": "run", "reported_at": 1,
+                "status": {"kind": "blocked", "message": "Need a key"}}
+        }))
+        .expect("an explicit blocker on quit");
+        let saved = Activity::saved(&task);
+        assert_eq!(saved.kind, Status::Blocked);
+        assert_eq!(saved.detail.as_deref(), Some("Need a key"));
+        task.interruption
+            .as_mut()
+            .expect("interrupted session")
+            .run_id = "next".into();
         assert_eq!(Activity::saved(&task).kind, Status::Waiting);
     }
 

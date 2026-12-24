@@ -97,6 +97,20 @@ impl Attention {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum InterruptedAttention {
+    Working,
+    Waiting,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Interruption {
+    pub(crate) run_id: String,
+    pub(crate) attention: InterruptedAttention,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SessionStatus {
     #[serde(default)]

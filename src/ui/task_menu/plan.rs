@@ -4,6 +4,7 @@ use super::plan_graph::{graph, layout};
 use crate::app_data::AppData;
 use crate::core::task::plan::{Graph, StepState};
 use crate::ipc::{Operation, ResponseBody, client};
+use crate::ui::map::{Status, status_color};
 use anyhow::{Result, bail};
 use eframe::egui::{self, Color32, CursorIcon, Response, Sense, Stroke, Ui, vec2};
 use std::ops::RangeInclusive;
@@ -125,7 +126,7 @@ impl Section {
                     .find(|step| saved.states.get(&step.id) == Some(&StepState::Blocked))
                 {
                     ui.colored_label(
-                        egui::Color32::from_rgb(214, 165, 52),
+                        status_color(Status::Waiting),
                         format!("Waiting on you · {}", step.name),
                     );
                 }

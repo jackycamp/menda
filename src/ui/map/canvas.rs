@@ -44,8 +44,10 @@ const BLOCKED_STROKE: Stroke = Stroke {
 const GREEN_HEX: Color32 = Color32::from_rgb(46, 132, 75);
 const RED_HEX: Color32 = Color32::from_rgb(165, 61, 70);
 const RED_MARK: Color32 = Color32::from_rgb(145, 54, 62);
-const YELLOW_HEX: Color32 = Color32::from_rgb(164, 125, 36);
-const YELLOW_MARK: Color32 = Color32::from_rgb(144, 110, 32);
+const AMBER_HEX: Color32 = Color32::from_rgb(173, 105, 22);
+const AMBER_MARK: Color32 = Color32::from_rgb(135, 80, 20);
+const PINK_HEX: Color32 = Color32::from_rgb(181, 78, 133);
+const PINK_MARK: Color32 = Color32::from_rgb(143, 53, 95);
 const TITLE_SHADOW: Color32 = Color32::from_black_alpha(225);
 pub(crate) const TITLE_TEXT: Color32 = Color32::from_rgb(244, 238, 217);
 const UNSTARTED_HEX: Color32 = Color32::from_rgba_premultiplied(98, 98, 98, 192);
@@ -681,17 +683,25 @@ fn pulse_lift(scale: f32, time: f64, (q, r): HexCell, period: f64) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StatusGroup {
     Running,
+    Interrupted,
     Waiting,
     Blocked,
     Idle,
 }
 
 impl StatusGroup {
-    pub(crate) const ALL: [Self; 4] = [Self::Running, Self::Waiting, Self::Blocked, Self::Idle];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Running,
+        Self::Interrupted,
+        Self::Waiting,
+        Self::Blocked,
+        Self::Idle,
+    ];
 
     pub(crate) fn of(activity: &Activity) -> Option<Self> {
         match activity.kind {
             Status::Running => Some(Self::Running),
+            Status::Interrupted => Some(Self::Interrupted),
             Status::Waiting => Some(Self::Waiting),
             Status::Blocked | Status::Failed => Some(Self::Blocked),
             Status::Idle | Status::Queued => match activity.run {
@@ -705,7 +715,8 @@ impl StatusGroup {
     pub(crate) fn color(self) -> Color32 {
         match self {
             Self::Running => GREEN_HEX,
-            Self::Waiting => YELLOW_HEX,
+            Self::Interrupted => AMBER_HEX,
+            Self::Waiting => PINK_HEX,
             Self::Blocked => RED_HEX,
             Self::Idle => UNSTARTED_HEX,
         }
@@ -730,15 +741,17 @@ fn status_mark(scale: f32, kind: Status) -> Option<(Icon, Color32)> {
     match kind {
         Status::Blocked => Some((Icon::Prohibit, RED_MARK)),
         Status::Failed => Some((Icon::X, RED_MARK)),
-        Status::Waiting => Some((Icon::HandPalm, YELLOW_MARK)),
+        Status::Interrupted => Some((Icon::WarningCircle, AMBER_MARK)),
+        Status::Waiting => Some((Icon::HandPalm, PINK_MARK)),
         _ => None,
     }
 }
 
-pub(super) fn status_color(kind: Status) -> Color32 {
+pub(in crate::ui) fn status_color(kind: Status) -> Color32 {
     match kind {
         Status::Running => Color32::from_rgb(128, 237, 161),
-        Status::Waiting => Color32::from_rgb(255, 210, 92),
+        Status::Interrupted => Color32::from_rgb(255, 190, 80),
+        Status::Waiting => Color32::from_rgb(255, 151, 208),
         Status::Blocked | Status::Failed => Color32::from_rgb(255, 120, 129),
         _ => Color32::from_gray(170),
     }
@@ -1108,7 +1121,7 @@ mod tests {
     }
 
     #[test]
-    fn blocked_failed_and_waiting_tasks_show_a_tilted_icon_at_the_hex_center() {
+    fn task_status_marks_are_tilted_and_centered_on_the_hex() {
         let ctx = egui::Context::default();
         let camera = camera_over(VIEW);
         let center = camera.center_of(VIEW, (0, 0)) - vec2(0.0, LIFT * camera.scale);
@@ -1116,7 +1129,11 @@ mod tests {
         for (status, expected) in [
             (Status::Blocked, Some((Icon::Prohibit, RED_MARK, 1.0))),
             (Status::Failed, Some((Icon::X, RED_MARK, 1.0))),
-            (Status::Waiting, Some((Icon::HandPalm, YELLOW_MARK, 0.79))),
+            (
+                Status::Interrupted,
+                Some((Icon::WarningCircle, AMBER_MARK, 1.0)),
+            ),
+            (Status::Waiting, Some((Icon::HandPalm, PINK_MARK, 0.79))),
             (Status::Idle, None),
             (Status::Queued, None),
             (Status::Running, None),

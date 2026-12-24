@@ -363,6 +363,22 @@ pub(crate) fn started(tx: &Transaction, id: &str, pid: u32) -> Result<TaskChange
         "InteractiveStarted",
     )
 }
+
+fn remember_interruption(tx: &Transaction, id: &str) -> Result<(), Error> {
+    tx.execute(
+        "UPDATE executions SET record=json_set(record,'$.interrupted_attention',attention)
+         WHERE id=?1 AND active=1 AND kind='interactive'
+         AND json_type(record,'$.process')='object' AND attention IN ('working','waiting')",
+        [id],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn quit(tx: &Transaction, id: &str) -> Result<TaskChange, Error> {
+    remember_interruption(tx, id)?;
+    exited(tx, id, None)
+}
+
 pub(crate) fn exited(tx: &Transaction, id: &str, code: Option<i32>) -> Result<TaskChange, Error> {
     let mut run = load(tx, id)?;
     // Reconciliation can observe a dead PID before a delayed desktop exit arrives.
@@ -372,6 +388,12 @@ pub(crate) fn exited(tx: &Transaction, id: &str, code: Option<i32>) -> Result<Ta
         return Err(Error::InvalidState(
             "This interactive session has already ended.",
         ));
+    }
+    if matches!(run.phase, Phase::Interrupted { .. }) {
+        tx.execute(
+            "UPDATE executions SET record=json_remove(record,'$.interrupted_attention') WHERE id=?1",
+            [id],
+        )?;
     }
     run.phase = Phase::Finished {
         success: code == Some(0),
@@ -416,6 +438,9 @@ pub(super) fn reconcile(tx: &Transaction<'_>, record_change: RecordChange) -> Re
             .as_ref()
             .map_or_else(|| dead(owner), |p| dead(p.pid))
         {
+            if run.process.is_some() && dead(owner) {
+                remember_interruption(tx, &run.id)?;
+            }
             run.phase = Phase::Interrupted {
                 stopped: true,
                 reason: "Interactive terminal process disappeared.".into(),
