@@ -675,7 +675,6 @@ fn a_waiting_session_survives_a_manual_override_and_two_restarts() {
     click(&ctx, &mut app, "Completed");
     click(&ctx, &mut app, "Automatic");
     wait_card(&ctx, &mut app, "Task status · Waiting on you");
-    // Quit before the first resume can start its PTY.
     let card = frame(&ctx, &mut app, Vec::new());
     click_before_next_frame(&ctx, &mut app, text_position(&card, RESUME));
     fixture.quit(app, ctx);

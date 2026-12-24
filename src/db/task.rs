@@ -183,8 +183,7 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     task_report,
     (SELECT max(id) FROM task_outputs WHERE task_id=tasks.id),
     (SELECT max(id) FROM task_workflows WHERE task_id=tasks.id),
-    -- The latest registered process determines the interruption. Include runs without
-    -- a marker so a normal session supersedes an older interruption.
+    -- A failed launch must not clear an earlier interruption.
     (SELECT json_array(id,json_extract(record,'$.interrupted_attention')) FROM executions
         WHERE workstream_id=tasks.id AND json_type(record,'$.process')='object'
         ORDER BY active DESC,rowid DESC LIMIT 1),

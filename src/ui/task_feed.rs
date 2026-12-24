@@ -47,7 +47,7 @@ impl Activity {
         let mut activity = Self::saved_status(task);
         if let Some(previous) = &task.interruption {
             use exec::InterruptedAttention;
-            // A blocker from this session also sets waiting. Keep its explicit status.
+            // Reporting a blocker also sets the session to waiting.
             let blocked = task.task_report.as_ref().is_some_and(|report| {
                 report.run_id == previous.run_id
                     && matches!(report.status, ReportStatus::Blocked(_))

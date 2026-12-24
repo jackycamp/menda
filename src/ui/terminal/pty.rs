@@ -449,7 +449,6 @@ fn drive<L: EventListener>(
                 Ok(Message::Input(bytes)) => pending_input.extend(bytes),
                 Ok(Message::Resize(size)) => pty.0.on_resize(size),
                 Ok(Message::Quit) => {
-                    // A process that already exited was not stopped by the desktop.
                     return Ok(match pty.status()? {
                         Some(status) => SessionEnd::Exited(status.exit_status()),
                         None => SessionEnd::Quit,

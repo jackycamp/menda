@@ -97,7 +97,7 @@ impl Attention {
         }
     }
 }
-// Live attention at the time Menda stopped an unfinished session.
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum InterruptedAttention {

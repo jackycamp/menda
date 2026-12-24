@@ -363,8 +363,7 @@ pub(crate) fn started(tx: &Transaction, id: &str, pid: u32) -> Result<TaskChange
         "InteractiveStarted",
     )
 }
-// Save the last live signal before persist replaces attention with the process result.
-// Keep the snapshot on this execution so a later run supersedes it automatically.
+
 fn remember_interruption(tx: &Transaction, id: &str) -> Result<(), Error> {
     tx.execute(
         "UPDATE executions SET record=json_set(record,'$.interrupted_attention',attention)
@@ -391,7 +390,6 @@ pub(crate) fn exited(tx: &Transaction, id: &str, code: Option<i32>) -> Result<Ta
         ));
     }
     if matches!(run.phase, Phase::Interrupted { .. }) {
-        // A delayed desktop exit corrects the provisional result from reconciliation.
         tx.execute(
             "UPDATE executions SET record=json_remove(record,'$.interrupted_attention') WHERE id=?1",
             [id],

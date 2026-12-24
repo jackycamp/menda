@@ -981,7 +981,6 @@ fn recovery_keeps_the_last_attention_only_for_sessions_lost_in_the_crash() {
     let mut daemon = DaemonFixture::new();
     daemon.start_crash_worker();
     let mut client = daemon.client();
-    // The worker dies in the crash. The test process survives.
     let worker = client.call(&request("ping", "owner"))["pid"].clone();
     let live = json!(std::process::id());
     let mut tasks = Vec::new();
@@ -1032,7 +1031,6 @@ fn recovery_keeps_the_last_attention_only_for_sessions_lost_in_the_crash() {
         "a dead child alone does not mean Menda crashed"
     );
 
-    // A normal exit can arrive after process reconciliation.
     close_session(
         &daemon,
         recovered[0]["sessions"][0]["id"].as_str().unwrap(),
