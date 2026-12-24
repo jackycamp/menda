@@ -54,6 +54,12 @@ const LINK: Color32 = Color32::BLACK;
 const RUNNING_PULSE_PERIOD: f64 = 2.6;
 const SELECTED_PULSE_PERIOD: f64 = 3.2;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Offscreen {
+    Pan,
+    Center,
+}
+
 pub(super) struct Camera {
     center: Vec2,
     scale: f32,
@@ -143,7 +149,12 @@ impl Camera {
         self.view.map(|view| self.ground_hex(view, view.center()))
     }
 
-    pub(super) fn reveal(&mut self, cell: HexCell, covered: Option<Rect>) {
+    pub(super) fn bring_hex_into_view(
+        &mut self,
+        cell: HexCell,
+        covered: Option<Rect>,
+        offscreen: Offscreen,
+    ) {
         let Some(view) = self.view else {
             return;
         };
@@ -152,7 +163,8 @@ impl Camera {
             return;
         }
         let point = self.center_of(view, cell);
-        let target = if clear.contains(point) {
+        // A single step can cross the edge through rounding or a reduced margin.
+        let target = if offscreen == Offscreen::Pan || clear.contains(point) {
             // At most a quarter of each side, so `inner` cannot invert and make `clamp` panic.
             let margin = (1.5 * self.scale).min(0.25 * clear.width().min(clear.height()));
             let inner = clear.shrink(margin);
@@ -772,7 +784,7 @@ mod tests {
 
     fn revealed(cell: HexCell, covered: Option<Rect>) -> Pos2 {
         let mut camera = camera_over(VIEW);
-        camera.reveal(cell, covered);
+        camera.bring_hex_into_view(cell, covered, Offscreen::Center);
         camera.center_of(VIEW, cell)
     }
 
@@ -954,7 +966,7 @@ mod tests {
         assert_eq!(uncovered(view, tall, 120.0), view, "no strip has room");
 
         let mut camera = camera_over(view);
-        camera.reveal((0, 0), Some(low));
+        camera.bring_hex_into_view((0, 0), Some(low), Offscreen::Center);
         let margin = 0.25 * above.height();
         assert_near(
             camera.center_of(view, (0, 0)),
@@ -966,9 +978,9 @@ mod tests {
     fn reveal_survives_tiny_and_covered_views() {
         let tiny = Rect::from_min_size(Pos2::ZERO, vec2(10.0, 10.0));
         let mut camera = camera_over(tiny);
-        camera.reveal((0, 0), None);
+        camera.bring_hex_into_view((0, 0), None, Offscreen::Center);
         assert_near(camera.center_of(tiny, (0, 0)), tiny.center());
-        camera.reveal((1, 0), None);
+        camera.bring_hex_into_view((1, 0), None, Offscreen::Center);
         assert_near(camera.center_of(tiny, (1, 0)), tiny.center());
 
         let all = VIEW.expand(10.0);
@@ -976,12 +988,12 @@ mod tests {
 
         let empty = Rect::from_min_size(Pos2::new(5.0, 5.0), Vec2::ZERO);
         let mut camera = camera_over(empty);
-        camera.reveal((3, 0), None);
+        camera.bring_hex_into_view((3, 0), None, Offscreen::Center);
         assert_eq!(camera.center, Vec2::ZERO, "an empty view does not move");
 
         let mut camera = camera_over(VIEW);
         camera.view = None;
-        camera.reveal((30, 0), None);
+        camera.bring_hex_into_view((30, 0), None, Offscreen::Center);
         assert_eq!(
             camera.center,
             Vec2::ZERO,
