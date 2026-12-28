@@ -126,7 +126,20 @@ pub(super) struct InteractiveSession {
     prompted: bool,
     pub(super) exit_code: Option<i32>,
 }
+// The UI shares the terminal's ordered, retryable report queue with its I/O thread.
+pub(super) struct ReplyReader {
+    pub(super) execution_id: String,
+    pub(super) reports: Reporter,
+}
+
 impl InteractiveSession {
+    pub(super) fn reader(&self) -> ReplyReader {
+        ReplyReader {
+            execution_id: self.id.clone(),
+            reports: self.reports.clone(),
+        }
+    }
+
     pub(super) fn environment(&self) -> Result<[(String, String); 2]> {
         Ok([
             (

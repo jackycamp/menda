@@ -327,7 +327,7 @@ impl Sessions {
         true
     }
 
-    pub(super) fn pane(&mut self, ui: &mut Ui) {
+    pub(super) fn pane(&mut self, ui: &mut Ui, mark_read: impl FnOnce(&str, &str) -> Option<i64>) {
         let Some(Slot {
             request,
             title,
@@ -367,7 +367,18 @@ impl Sessions {
                 .drag_stopped_id()
                 .and_then(|id| ui.ctx().read_response(id))
                 .is_some_and(|response| response.layer_id == ui.layer_id());
-            terminal.show(ui, std::mem::take(&mut self.focus) || refocus);
+            if terminal.show(ui, std::mem::take(&mut self.focus) || refocus)
+                && let Some(reader) = &terminal.reader
+                && let Some(key) = &self.shown
+                && let Some(token) = mark_read(&key.task, &reader.execution_id)
+            {
+                reader.reports.send(crate::ipc::Operation::MarkReplyRead {
+                    id: key.task.clone(),
+                    token,
+                });
+                // The map was drawn before the terminal. Repaint it without flashing the inlay.
+                ui.ctx().request_discard("viewed the agent reply");
+            }
         }
     }
 

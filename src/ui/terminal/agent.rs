@@ -270,6 +270,7 @@ impl Sessions {
         }
     }
 
+    // Return true when the conversation is no longer available.
     pub(in crate::ui) fn show_agent_controls(
         &mut self,
         ui: &mut Ui,
@@ -277,8 +278,9 @@ impl Sessions {
         session: Option<&SessionStatus>,
         connection: TaskConnectionStatus,
         app_data: &AppData,
-    ) {
+    ) -> bool {
         let AgentControls { notice, action } = self.agent_controls(task.0, session, connection);
+        let unavailable = matches!(action, AgentAction::ChooseProvider);
         match notice {
             Some(Notice::CannotAutoResume { last_resume_error }) => {
                 let warning = ui.colored_label(ui.visuals().warn_fg_color, UNRESUMABLE);
@@ -313,6 +315,7 @@ impl Sessions {
         if clicked {
             self.perform(ui.ctx(), task, action, app_data);
         }
+        unavailable
     }
 
     pub(in crate::ui) fn open_agent(

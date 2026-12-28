@@ -8,6 +8,7 @@ use anyhow::{Result, ensure};
 use crate::core::geom::{
     HexCell, Occupant, Placement, in_bounds, neighbors, reserve_owner, task_may_take,
 };
+use crate::core::task::UnreadReply;
 use crate::ipc::{Project, Task};
 
 use crate::ui::task_feed::Activity;
@@ -98,6 +99,9 @@ pub(crate) struct MapTask {
     pub(crate) activity: Activity,
     pub(crate) linked_from: Vec<String>,
     pub(super) last_opened: Option<u64>,
+    pub(crate) unread_reply: Option<UnreadReply>,
+    // Suppress a stale feed update while the read is in flight.
+    pub(crate) read_token: Option<i64>,
 }
 
 impl MapTask {
@@ -112,6 +116,8 @@ impl MapTask {
             activity,
             linked_from: task.linked_from,
             last_opened: None,
+            unread_reply: task.unread_reply,
+            read_token: None,
         }
     }
 }
@@ -123,6 +129,18 @@ pub(crate) struct Tile {
 }
 
 impl World {
+    pub(in crate::ui) fn mark_reply_read(&mut self, id: &str, execution_id: &str) -> Option<i64> {
+        let task = self
+            .tasks
+            .iter_mut()
+            .find(|task| task.id.as_deref() == Some(id))?;
+        let reply = task
+            .unread_reply
+            .take_if(|reply| reply.execution_id == execution_id)?;
+        task.read_token = Some(reply.token);
+        task.read_token
+    }
+
     pub(super) fn from_territories(territories: Vec<SceneTerritory>) -> Result<Self> {
         let mut world = Self::empty();
         for territory in territories {
@@ -165,6 +183,8 @@ impl World {
                         activity: Activity::new(task.status, task.detail),
                         linked_from: Vec::new(),
                         last_opened: None,
+                        unread_reply: None,
+                        read_token: None,
                     },
                 );
             }

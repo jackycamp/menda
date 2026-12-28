@@ -78,6 +78,7 @@ impl ReportDrain {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Reporter {
     pending: Arc<Mutex<VecDeque<Operation>>>,
     wake: mpsc::SyncSender<()>,

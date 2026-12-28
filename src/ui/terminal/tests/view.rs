@@ -11,12 +11,16 @@ mod interaction {
     use crate::ui::terminal::pty::Terminal;
     use crate::ui::terminal::tests::support::{shell, wait_for};
 
-    fn frame(ctx: &egui::Context, terminal: &mut Terminal, mut input: RawInput) {
+    fn frame(ctx: &egui::Context, terminal: &mut Terminal, mut input: RawInput) -> bool {
+        let mut viewing_latest = false;
         input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(680.0, 400.0)));
         let _ = ctx.run(input, |ctx| {
             let first_frame = terminal.input_id.is_none();
-            egui::CentralPanel::default().show(ctx, |ui| terminal.show(ui, first_frame));
+            viewing_latest = egui::CentralPanel::default()
+                .show(ctx, |ui| terminal.show(ui, first_frame))
+                .inner;
         });
+        viewing_latest
     }
 
     fn enter(modifiers: Modifiers) -> Event {
@@ -115,11 +119,13 @@ mod interaction {
         }
         assert!(terminal.grid.lock().grid().display_offset() > 0);
         assert!(!terminal.test_text().contains("READY"));
+        assert!(!frame(&ctx, &mut terminal, RawInput::default()));
         for _ in 0..100 {
             frame(&ctx, &mut terminal, wheel(-0.5, Modifiers::NONE));
         }
         assert_eq!(terminal.grid.lock().grid().display_offset(), 0);
         assert!(terminal.test_text().contains("READY"));
+        assert!(frame(&ctx, &mut terminal, RawInput::default()));
     }
 
     #[test]

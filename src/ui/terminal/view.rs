@@ -37,7 +37,8 @@ impl Terminal {
                 .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, take_focus: bool) {
+    // Return true only for a foreground view of the live end of terminal output.
+    pub(super) fn show(&mut self, ui: &mut Ui, take_focus: bool) -> bool {
         let font = FontId::monospace(13.0);
         let step = ui.fonts(|fonts| {
             vec2(
@@ -147,7 +148,8 @@ impl Terminal {
         });
         painter.rect_filled(area.rect, 6.0, BG);
         let painter = painter.with_clip_rect(rect);
-        let (cells, cursor) = self.visible_cells();
+        let (cells, cursor, at_bottom) = self.visible_cells();
+        let mut has_text = false;
         for data in cells {
             let at = rect.min + vec2(data.col as f32 * step.x, data.row as f32 * step.y);
             let width = if data.wide { 2.0 * step.x } else { step.x };
@@ -160,6 +162,7 @@ impl Terminal {
                 painter.rect_filled(Rect::from_min_size(at, vec2(width, step.y)), 0.0, data.bg);
             }
             if let Some(text) = data.text {
+                has_text |= painter.clip_rect().contains(at);
                 painter.text(at, egui::Align2::LEFT_TOP, text, font.clone(), fg);
             }
             if data.underline {
@@ -172,6 +175,7 @@ impl Terminal {
                 painter.vline(at.x + 1.0, at.y..=at.y + step.y, (1.5, TEXT));
             }
         }
+        at_bottom && has_text && ui.is_visible() && ui.input(|i| i.focused)
     }
 
     fn scroll_input(&mut self, ui: &Ui, area: &Response, rect: Rect, step: Vec2) {
@@ -210,7 +214,7 @@ impl Terminal {
         }
     }
 
-    pub(super) fn visible_cells(&self) -> (Vec<Cell>, Option<(usize, i32)>) {
+    pub(super) fn visible_cells(&self) -> (Vec<Cell>, Option<(usize, i32)>, bool) {
         let term = self.grid.lock();
         let content = term.renderable_content();
         let offset = content.display_offset as i32;
@@ -258,7 +262,7 @@ impl Terminal {
                 })
             })
             .collect();
-        (cells, cursor)
+        (cells, cursor, offset == 0)
     }
 }
 

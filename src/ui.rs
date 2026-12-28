@@ -497,7 +497,10 @@ impl App {
         });
 
         if self.terminals.shown() {
-            terminal::show_panel(ctx, |ui| self.terminals.pane(ui));
+            terminal::show_panel(ctx, |ui| {
+                self.terminals
+                    .pane(ui, |task, run| self.map.world.mark_reply_read(task, run))
+            });
             return;
         }
         let Some(cell) = self.map.selected else {
