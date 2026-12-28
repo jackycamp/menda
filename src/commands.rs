@@ -356,6 +356,9 @@ enum SessionCommand {
         /// Report working instead if the Claude Stop payload on stdin lists a running background task.
         #[arg(long, conflicts_with_all = ["bind_session", "payload"])]
         unless_background: bool,
+        // Only new launch commands opt in. A running desktop may still use the old protocol.
+        #[arg(long, hide = true, conflicts_with = "bind_session")]
+        turn_complete: bool,
         /// Optional completion event appended by Codex.
         payload: Option<String>,
     },
@@ -366,12 +369,16 @@ fn send_session_event(
         state,
         bind_session,
         unless_background,
+        turn_complete,
         payload,
     }: SessionCommand,
 ) -> Result<()> {
     let observed_at = crate::core::exec::attention_time();
     let mut state = Some(state);
-    let turn_complete = unless_background || payload.is_some();
+    ensure!(
+        !turn_complete || unless_background || payload.is_some(),
+        "--turn-complete needs a provider completion event"
+    );
     let mut provider_session_id = None;
     if unless_background {
         ensure!(

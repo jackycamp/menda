@@ -996,66 +996,66 @@ fn interactive_state_keeps_newer_signals_and_final_exit_status() {
     daemon.stop();
 }
 
+fn hook(daemon: &DaemonFixture, id: &str, args: &[&str], stdin: &str) {
+    use std::io::Write;
+    let mut child = frontend_child(["session", "event"].into_iter().chain(args.iter().copied()))
+        .env("MENDA_EXECUTION_ID", id)
+        .env("MENDA_SOCKET", daemon.socket())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    let reply = child.wait_with_output().unwrap();
+    assert!(reply.status.success(), "{:?}", reply.stderr);
+    assert!(frontend_stdout(&reply.stdout).is_empty());
+}
+
 #[test]
 fn provider_hook_command_updates_the_interactive_session() {
     let mut daemon = harness();
     let task = create(&daemon, "Review permission", [0, 0]);
-    let launch=daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"start_interactive","request_id":"start","id":task["id"],"provider":"codex","owner_pid":std::process::id()}));
-    let id = launch["execution_id"]
-        .as_str()
-        .expect("interactive execution");
-    daemon.client().call(&json!({"version":PROTOCOL_VERSION,"kind":"interactive_started","request_id":"registered","execution_id":id,"pid":std::process::id()}));
+    let id = open_session(&daemon, &task, "codex", "chat");
+    let signal = |args: &[&str], stdin: &str, expected: &str| {
+        hook(&daemon, &id, args, stdin);
+        assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], expected);
+    };
     for state in ["working", "waiting", "idle"] {
-        let reply = frontend_child(["session", "event", state])
-            .env("MENDA_EXECUTION_ID", id)
-            .env(
-                "MENDA_SOCKET",
-                daemon.directory.path().join("run/menda.sock"),
-            )
-            .output()
-            .unwrap();
-        assert!(reply.status.success(), "{:?}", reply.stderr);
-        assert!(frontend_stdout(&reply.stdout).is_empty());
-        assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], state);
+        signal(&[state], "", state);
     }
     let lead = uuid::Uuid::new_v4().to_string();
     let background = uuid::Uuid::new_v4().to_string();
-    let signal = |args: &[&str], stdin: &str, expected: &str| {
-        use std::io::Write;
-        let mut child =
-            frontend_child(["session", "event"].into_iter().chain(args.iter().copied()))
-                .env("MENDA_EXECUTION_ID", id)
-                .env(
-                    "MENDA_SOCKET",
-                    daemon.directory.path().join("run/menda.sock"),
-                )
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .unwrap();
-        assert!(child.wait().unwrap().success());
-        assert_eq!(status(&daemon, &task)["sessions"][0]["attention"], expected);
-    };
     let completion =
         |thread: &str| json!({"type":"agent-turn-complete","thread-id":thread}).to_string();
+    let notify = |thread: &str, expected| {
+        signal(
+            &["idle", "--turn-complete", &completion(thread)],
+            "",
+            expected,
+        );
+    };
     signal(&["working"], "", "working");
-    signal(&["idle", &completion(&background)], "", "working");
+    notify(&background, "working");
     signal(
         &["idle", "--bind-session"],
         &json!({"session_id":lead}).to_string(),
         "working",
     );
-    signal(&["idle", &completion(&background)], "", "working");
+    notify(&background, "working");
     assert!(status(&daemon, &task)["unread_reply"].is_null());
+    // Hook commands from a running older desktop still report attention alone.
     signal(&["idle", &completion(&lead)], "", "idle");
+    assert!(status(&daemon, &task)["unread_reply"].is_null());
+    notify(&lead, "idle");
     let reply = status(&daemon, &task)["unread_reply"].clone();
     assert_eq!(reply["execution_id"], id);
-    signal(&["idle", &completion(&background)], "", "idle");
+    notify(&background, "idle");
     signal(&["waiting"], "", "waiting");
     signal(&["idle"], "", "idle");
     assert_eq!(status(&daemon, &task)["unread_reply"], reply);
@@ -1064,53 +1064,65 @@ fn provider_hook_command_updates_the_interactive_session() {
 
 #[test]
 fn a_claude_reply_survives_background_work_restart_and_delayed_reads() {
-    use std::io::Write;
     let mut daemon = harness();
     let task = create(&daemon, "Replies", [0, 0]);
     let id = open_session(&daemon, &task, "claude", "chat");
-    let mut child = frontend_child(["session", "event", "idle", "--unless-background"])
-        .env("MENDA_EXECUTION_ID", &id)
-        .env(
-            "MENDA_SOCKET",
-            daemon.directory.path().join("run/menda.sock"),
-        )
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(br#"{"background_tasks":[{"status":"running"}]}"#)
-        .unwrap();
-    assert!(child.wait().unwrap().success());
+    let payload = r#"{"background_tasks":[{"status":"running"}]}"#;
+    hook(&daemon, &id, &["idle", "--unless-background"], payload);
+    let legacy = status(&daemon, &task);
+    assert_eq!(legacy["sessions"][0]["attention"], "working");
+    assert!(legacy["unread_reply"].is_null());
+    hook(
+        &daemon,
+        &id,
+        &["idle", "--turn-complete", "--unless-background"],
+        payload,
+    );
     let first = status(&daemon, &task);
     assert_eq!(first["sessions"][0]["attention"], "working");
     let first = &first["unread_reply"];
     assert_eq!(first["execution_id"], id);
     let completion = json!({"version":PROTOCOL_VERSION,"kind":"session_event","request_id":"second",
         "execution_id":id,"state":"idle","turn_complete":true});
-    let second = daemon.client().call(&completion)["change"]["todo"]["unread_reply"].clone();
+    let completed = daemon.client().call(&completion);
+    let second = &completed["change"]["todo"]["unread_reply"];
     assert_eq!(second["execution_id"], id);
     assert_ne!(first["token"], second["token"]);
+    let manual = daemon.client().call(&json!({
+        "version":PROTOCOL_VERSION, "kind":"set_task_status", "request_id":"manual",
+        "id":task["id"], "expected_revision":completed["change"]["todo"]["revision"], "status":"blocked",
+    }));
+    assert_eq!(
+        manual["change"]["todo"]["manual_status"], "blocked",
+        "{manual}"
+    );
     close_session(&daemon, &id, "chat");
     daemon.stop();
     daemon.start();
     let saved = status(&daemon, &task);
-    assert_eq!(saved["unread_reply"], second);
+    assert_eq!(&saved["unread_reply"], second);
+    assert_eq!(saved["manual_status"], "blocked");
     let read = |key: &str, reply: &Value| {
         json!({"version":PROTOCOL_VERSION,"kind":"mark_reply_read",
         "request_id":key,"id":task["id"],"token":reply["token"]})
     };
-    daemon.client().call(&read("late", first));
+    assert_eq!(
+        daemon.client().call(&read("late", first))["kind"],
+        "session_event_ignored"
+    );
     assert_eq!(status(&daemon, &task), saved);
-    let reply = daemon.client().call(&read("now", &second));
+    let reply = daemon.client().call(&read("now", second));
     assert_eq!(reply["kind"], "mutation", "{reply}");
     assert!(reply["change"]["todo"]["unread_reply"].is_null());
-    daemon.client().call(&completion);
-    daemon.client().call(&read("duplicate", &second));
+    assert_eq!(daemon.client().call(&completion), completed);
+    assert_eq!(daemon.client().call(&read("now", second)), reply);
+    assert_eq!(
+        daemon.client().call(&read("duplicate", second))["kind"],
+        "session_event_ignored"
+    );
     let after = status(&daemon, &task);
     assert!(after["unread_reply"].is_null());
+    assert_eq!(after["manual_status"], "blocked");
     assert_eq!(after["revision"], saved["revision"]);
     daemon.stop();
 }

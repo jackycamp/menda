@@ -205,6 +205,13 @@ fn fresh_sessions_ignore_retired_ownership_and_use_the_registered_worktree() {
 }
 
 #[test]
+fn legacy_session_events_keep_their_wire_format_and_receipt_json() {
+    let event = r#"{"kind":"session_event","observed_at":123,"execution_id":"run","state":"idle"}"#;
+    let operation: Operation = serde_json::from_str(event).unwrap();
+    assert_eq!(serde_json::to_string(&operation).unwrap(), event);
+}
+
+#[test]
 fn a_session_task_request_without_instructions_keeps_its_receipt_json() {
     let operation = Operation::CreateTaskFromSession {
         execution_id: "run".into(),
