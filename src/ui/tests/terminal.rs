@@ -822,6 +822,7 @@ fn codex_resume_requires_a_bound_session_id() {
     });
     let session_id = uuid::Uuid::new_v4().to_string();
     let bound = fixture.request(Operation::SessionEvent {
+        turn_complete: false,
         execution_id: parent.clone(),
         provider_session_id: Some(session_id.clone()),
         observed_at: None,

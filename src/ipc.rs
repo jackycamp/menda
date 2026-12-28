@@ -62,7 +62,13 @@ pub(crate) enum Operation {
         execution_id: String,
         report: crate::core::task::report::Report,
     },
+    MarkReplyRead {
+        id: String,
+        token: i64,
+    },
     SessionEvent {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        turn_complete: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_session_id: Option<String>,
         #[serde(default)]
@@ -195,6 +201,7 @@ impl Operation {
         matches!(
             self,
             Self::SessionEvent { .. }
+                | Self::MarkReplyRead { .. }
                 | Self::StartInteractive { .. }
                 | Self::InteractiveStarted { .. }
                 | Self::InteractiveExited { .. }

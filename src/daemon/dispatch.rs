@@ -189,7 +189,14 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
                 prompt: launch.prompt,
             }
         }
+        Operation::MarkReplyRead { id, token } => {
+            match task::mark_reply_read(transaction, id, *token)? {
+                Some(change) => mutation(scope, change)?,
+                None => ResponseBody::SessionEventIgnored,
+            }
+        }
         Operation::SessionEvent {
+            turn_complete,
             observed_at,
             execution_id,
             state,
@@ -200,6 +207,7 @@ fn operate(scope: &mut Scope<'_>, operation: &Operation) -> Result<ResponseBody,
             *state,
             provider_session_id.as_deref(),
             *observed_at,
+            *turn_complete,
         )? {
             Some(change) => mutation(scope, change)?,
             None => ResponseBody::SessionEventIgnored,

@@ -1051,6 +1051,95 @@ fn provider_hook_command_updates_the_interactive_session() {
         "working",
     );
     signal(&["idle", &completion(&background)], "", "working");
+    assert!(status(&daemon, &task)["unread_reply"].is_null());
     signal(&["idle", &completion(&lead)], "", "idle");
+    let reply = status(&daemon, &task)["unread_reply"].clone();
+    assert_eq!(reply["execution_id"], id);
+    signal(&["idle", &completion(&background)], "", "idle");
+    signal(&["waiting"], "", "waiting");
+    signal(&["idle"], "", "idle");
+    assert_eq!(status(&daemon, &task)["unread_reply"], reply);
+    daemon.stop();
+}
+
+#[test]
+fn a_claude_reply_survives_background_work_restart_and_delayed_reads() {
+    use std::io::Write;
+    let mut daemon = harness();
+    let task = create(&daemon, "Replies", [0, 0]);
+    let id = open_session(&daemon, &task, "claude", "chat");
+    let mut child = frontend_child(["session", "event", "idle", "--unless-background"])
+        .env("MENDA_EXECUTION_ID", &id)
+        .env(
+            "MENDA_SOCKET",
+            daemon.directory.path().join("run/menda.sock"),
+        )
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"background_tasks":[{"status":"running"}]}"#)
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    let first = status(&daemon, &task);
+    assert_eq!(first["sessions"][0]["attention"], "working");
+    let first = &first["unread_reply"];
+    assert_eq!(first["execution_id"], id);
+    let completion = json!({"version":PROTOCOL_VERSION,"kind":"session_event","request_id":"second",
+        "execution_id":id,"state":"idle","turn_complete":true});
+    let second = daemon.client().call(&completion)["change"]["todo"]["unread_reply"].clone();
+    assert_eq!(second["execution_id"], id);
+    assert_ne!(first["token"], second["token"]);
+    close_session(&daemon, &id, "chat");
+    daemon.stop();
+    daemon.start();
+    let saved = status(&daemon, &task);
+    assert_eq!(saved["unread_reply"], second);
+    let read = |key: &str, reply: &Value| {
+        json!({"version":PROTOCOL_VERSION,"kind":"mark_reply_read",
+        "request_id":key,"id":task["id"],"token":reply["token"]})
+    };
+    daemon.client().call(&read("late", first));
+    assert_eq!(status(&daemon, &task), saved);
+    let reply = daemon.client().call(&read("now", &second));
+    assert_eq!(reply["kind"], "mutation", "{reply}");
+    assert!(reply["change"]["todo"]["unread_reply"].is_null());
+    daemon.client().call(&completion);
+    daemon.client().call(&read("duplicate", &second));
+    let after = status(&daemon, &task);
+    assert!(after["unread_reply"].is_null());
+    assert_eq!(after["revision"], saved["revision"]);
+    daemon.stop();
+}
+
+#[test]
+fn late_replies_do_not_reset_attention_or_reappear_after_a_read() {
+    let mut daemon = harness();
+    let task = create(&daemon, "Delay", [0, 0]);
+    let id = open_session(&daemon, &task, "claude", "delayed");
+    daemon.client().call(
+        &json!({"version":PROTOCOL_VERSION,"kind":"session_event","request_id":"working",
+        "execution_id":id,"state":"working","observed_at":30}),
+    );
+    let finish = |key: &str, time| {
+        daemon.client().call(
+            &json!({"version":PROTOCOL_VERSION,"kind":"session_event","request_id":key,
+        "execution_id":id,"state":"idle","turn_complete":true,"observed_at":time}),
+        )
+    };
+    let reply = finish("finish", 20);
+    let saved = &reply["change"]["todo"];
+    assert_eq!(saved["sessions"][0]["attention"], "working");
+    assert_eq!(saved["unread_reply"]["execution_id"], id);
+    daemon.client().call(
+        &json!({"version":PROTOCOL_VERSION,"kind":"mark_reply_read","request_id":"read",
+        "id":task["id"],"token":saved["unread_reply"]["token"]}),
+    );
+    finish("duplicate", 20);
+    finish("older", 10);
+    assert!(status(&daemon, &task)["unread_reply"].is_null());
     daemon.stop();
 }
