@@ -301,6 +301,15 @@ pub(crate) fn start(
         finished_at: None,
     };
     tx.execute("INSERT INTO executions(id,workstream_id,record,active,kind,parent_execution_id,owner_pid,attention) VALUES(?1,?2,?3,1,'interactive',?4,?5,'idle')",params![id,task_id,serde_json::to_string(&execution)?,parent,owner_pid])?;
+    if parent.is_some()
+        && let Some(reply) = task.unread_reply
+        && owned(tx, task_id, &reply.execution_id)?.provider_session == execution.provider_session
+    {
+        tx.execute(
+            "UPDATE tasks SET unread_reply=json_set(unread_reply,'$.pending_resume',?1) WHERE id=?2",
+            params![id, task_id],
+        )?;
+    }
     let change = persist(tx, &execution, task.status, "InteractiveOpening")?;
     let prompt = if parent.is_none() && !task.has_started_run {
         instructions::checked(&task.objective)
@@ -474,15 +483,16 @@ pub(crate) fn attention(
         if provider_session_id.is_none() {
             return Err(Error::Validation("Session identity is required.".into()));
         }
-        // A launch attempt can end on an error screen. Only transfer an unread
-        // reply when the provider identifies the resumed conversation.
-        if run.parent_execution_id.is_some()
-            && let Some(reply) = task.unread_reply
-            && reply.execution_id != run.id
-            && owned(tx, &task.id, &reply.execution_id)?.provider_session == run.provider_session
+        // Wait for the provider to identify the conversation before a view counts as a read.
+        if let Some(mut reply) = task.unread_reply
+            && reply.pending_resume.as_deref() == Some(id)
         {
-            tx.execute("UPDATE tasks SET unread_reply=json_set(unread_reply,'$.execution_id',?1) WHERE id=?2",
-                params![id, task.id])?;
+            reply.execution_id = run.id.clone();
+            reply.pending_resume = None;
+            tx.execute(
+                "UPDATE tasks SET unread_reply=?1 WHERE id=?2",
+                params![serde_json::to_string(&reply)?, task.id],
+            )?;
         }
         return persist(tx, &run, task.status, "SessionIdentified").map(Some);
     };
@@ -500,6 +510,7 @@ pub(crate) fn attention(
         let reply = UnreadReply {
             execution_id: run.id.clone(),
             token: task.revision + 1,
+            pending_resume: None,
         };
         tx.execute(
             "UPDATE tasks SET unread_reply=?1,reply_observed_at=?3 WHERE id=?2 AND reply_observed_at<?3",

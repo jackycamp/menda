@@ -647,6 +647,11 @@ fn desktop_quit_saves_exits_for_a_hidden_terminal_and_pending_launch() {
 
 #[test]
 fn only_viewing_the_agent_in_the_foreground_clears_a_reply() {
+    let has_inlay = |output: FullOutput| {
+        output.shapes.iter().any(
+            |clipped| matches!(&clipped.shape, Shape::Path(p) if p.fill == crate::ui::map::UNREAD),
+        )
+    };
     let fixture = Fixture::new();
     let task = fixture.task(fixture.project(), "Search");
     let ctx = UiContext::default();
@@ -665,6 +670,7 @@ fn only_viewing_the_agent_in_the_foreground_clears_a_reply() {
     wait_for(&ctx, &mut app, "unread on the selected task", |app| {
         app.map.world.tasks[0].unread_reply.is_some()
     });
+    assert!(has_inlay(frame(&ctx, &mut app, Vec::new())));
     assert_card(&ctx, &mut app, &[RESUME], &["Mark as read"]);
     assert!(fixture.saved(&task.id).unread_reply.is_some());
     click(&ctx, &mut app, RESUME);
@@ -694,10 +700,18 @@ fn only_viewing_the_agent_in_the_foreground_clears_a_reply() {
         fixture.saved(&task.id).unread_reply.is_none()
     });
     fixture.claude_reply(&id);
-    wait_for(&ctx, &mut app, "read in visible terminal", |app| {
-        assert!(app.map.world.tasks[0].unread_reply.is_none());
-        fixture.saved(&task.id).unread_reply.is_none()
-    });
+    let until = std::time::Instant::now() + crate::ui::TEST_DEADLINE;
+    loop {
+        assert!(!has_inlay(frame(&ctx, &mut app, Vec::new())));
+        if fixture.saved(&task.id).unread_reply.is_none() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "read in visible terminal"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
     click(&ctx, &mut app, "Close terminal");
 }
 
@@ -732,8 +746,19 @@ fn an_unread_reply_needs_a_confirmed_resume_or_an_explicit_read_after_failure() 
         click(&ctx, &mut app, RESUME);
         if missing {
             wait_card(&ctx, &mut app, "Agent exited (1)");
+            assert!(app.terminals.has_agent_reader(&task.id));
             click(&ctx, &mut app, "Hide");
             wait_card(&ctx, &mut app, "Mark as read");
+            assert!(!app.terminals.has_agent_reader(&task.id));
+            click(&ctx, &mut app, "Open Codex");
+            wait_for(&ctx, &mut app, "replacement terminal", |app| {
+                app.terminals.shown() && agent_contains(app, &task.id, "READY")
+            });
+            click(&ctx, &mut app, "Hide");
+            wait_newest(&ctx, &mut app, &task.id, "replacement session", |s| {
+                s.active && s.provider == Provider::Codex
+            });
+            assert_card(&ctx, &mut app, &["Mark as read"], &[]);
             assert!(fixture.saved(&task.id).unread_reply.is_some());
             click(&ctx, &mut app, "Mark as read");
         } else {
@@ -744,6 +769,12 @@ fn an_unread_reply_needs_a_confirmed_resume_or_an_explicit_read_after_failure() 
             wait_for(&ctx, &mut app, "registered resume", |_| {
                 fixture.registered(&task.id, &child.id)
             });
+            click(&ctx, &mut app, "Hide");
+            wait_newest(&ctx, &mut app, &task.id, "pending resume", |s| {
+                s.active && s.id == child.id
+            });
+            assert_card(&ctx, &mut app, &[RESUME], &["Mark as read"]);
+            click(&ctx, &mut app, RESUME);
             assert!(
                 fixture.saved(&task.id).unread_reply.is_some(),
                 "launch alone is not a read"

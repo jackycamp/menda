@@ -201,6 +201,9 @@ impl Sessions {
             let result = match &mut slot.state {
                 TerminalState::Open(terminal) => {
                     terminal.update();
+                    if terminal.ended() && self.shown.as_ref() != Some(key) {
+                        terminal.reader = None;
+                    }
                     continue;
                 }
                 TerminalState::LaunchFailed(_) => continue,

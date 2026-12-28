@@ -38,6 +38,11 @@ impl Sessions {
         self.open_terminal(self.shown.as_ref()?)
     }
 
+    pub(in crate::ui) fn has_agent_reader(&self, task: &str) -> bool {
+        self.open_terminal(&SlotKey::agent(task))
+            .is_some_and(|terminal| terminal.reader.is_some())
+    }
+
     pub(in crate::ui) fn agent_text(&self, task: &str) -> Option<String> {
         self.open_terminal(&SlotKey::agent(task))
             .map(Terminal::test_text)

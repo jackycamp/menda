@@ -347,26 +347,23 @@ impl Menu {
                 self.status_list = Some(list.button);
                 self.status_list_open = egui::ComboBox::is_open(ui.ctx(), list.button);
                 let mut operation = self.status_operation(id, connected, list.chosen);
-                if let Some(state) = self.state_for_agent_controls(id) {
-                    let session = state.sessions.first();
-                    let unavailable = terminals.show_agent_controls(
+                if let Some(state) = self.state_for_agent_controls(id)
+                    && let Some(token) = terminals.show_agent_controls(
                         ui,
                         (id, title),
-                        session,
+                        state.sessions.first(),
                         connection,
                         app_data,
-                    );
-                    if let Some(reply) = &state.unread_reply
-                        && (unavailable || session.is_some_and(|s| s.id != reply.execution_id))
-                        && ui
-                            .add_enabled(ready, egui::Button::new("Mark as read"))
-                            .clicked()
-                    {
-                        operation = Some(Operation::MarkReplyRead {
-                            id: id.into(),
-                            token: reply.token,
-                        });
-                    }
+                        state.unread_reply.as_ref(),
+                    )
+                    && ui
+                        .add_enabled(ready, egui::Button::new("Mark as read"))
+                        .clicked()
+                {
+                    operation = Some(Operation::MarkReplyRead {
+                        id: id.into(),
+                        token,
+                    });
                 }
                 instructions(ui, id, objective, opened);
                 operation

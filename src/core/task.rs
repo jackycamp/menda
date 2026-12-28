@@ -39,6 +39,9 @@ pub(crate) struct UnreadReply {
     // Acknowledgements refer to the revision of the reply, even after later task edits.
     pub(crate) token: i64,
     pub(crate) execution_id: String,
+    // An attempted resume can show a startup error instead of the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_resume: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

@@ -41,7 +41,7 @@ const BLOCKED_STROKE: Stroke = Stroke {
     width: 4.0,
     color: BLOCKED,
 };
-const UNREAD: Color32 = Color32::from_rgb(106, 242, 226);
+pub(crate) const UNREAD: Color32 = Color32::from_rgb(106, 242, 226);
 const GREEN_HEX: Color32 = Color32::from_rgb(46, 132, 75);
 const RED_HEX: Color32 = Color32::from_rgb(165, 61, 70);
 const RED_MARK: Color32 = Color32::from_rgb(145, 54, 62);
@@ -911,6 +911,7 @@ mod tests {
         let mut world = task_world(&[((0, 0), Status::Running), ((1, 0), Status::Idle)]);
         world.tasks[0].unread_reply = Some(crate::core::task::UnreadReply {
             execution_id: "run".into(),
+            pending_resume: None,
             token: 1,
         });
         let mut camera = camera_over(VIEW);

@@ -16,7 +16,7 @@ use eframe::egui::{self, Color32, Context, Frame, Rect, RichText, Ui, Vec2, vec2
 use crate::core::geom::MapView;
 pub use crate::core::geom::{HexCell, neighbors};
 #[cfg(test)]
-pub(super) use canvas::{BLOCKED, CURSOR};
+pub(super) use canvas::{BLOCKED, CURSOR, UNREAD};
 use canvas::{Camera, Offscreen, Outlines, status_color};
 pub(super) use canvas::{StatusGroup, TITLE_TEXT};
 use cursor::Cursor;
