@@ -284,6 +284,7 @@ impl Sessions {
         let AgentControls { notice, action } = self.agent_controls(task.0, session, connection);
         let unavailable = reply.filter(|reply| {
             matches!(action, AgentAction::ChooseProvider)
+                || matches!(notice, Some(Notice::LaunchError(_)))
                 || session.is_some_and(|session| {
                     session.id != reply.execution_id
                         && reply.pending_resume.as_ref() != Some(&session.id)

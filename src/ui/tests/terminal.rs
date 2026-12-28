@@ -1237,7 +1237,17 @@ fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retrie
         agent_contains(app, &task.id, "manual claude READY")
     });
     let first = fixture.saved(&task.id).sessions.remove(0);
-    click(&ctx, &mut app, "Close terminal");
+    wait_for(&ctx, &mut app, "registered session", |_| {
+        fixture.registered(&task.id, &first.id)
+    });
+    click(&ctx, &mut app, "Hide");
+    fixture.claude_reply(&first.id);
+    app.terminals
+        .close()
+        .expect("save the hidden session on quit");
+    drop(app);
+    let mut app = fixture.app(&ctx);
+    click(&ctx, &mut app, "Retry resume");
     wait_newest(
         &ctx,
         &mut app,
@@ -1257,12 +1267,20 @@ fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retrie
     assert_card(
         &ctx,
         &mut app,
-        &[RESUME],
+        &[RESUME, "Mark as read"],
         &[UNRESUMABLE, "Open Codex", "Open Claude Code"],
     );
     assert!(card_text_matching(&ctx, &mut app, missing));
     assert!(button_enabled(&ctx, &mut app, RESUME));
     assert!(!app.terminals.shown());
+
+    assert!(fixture.saved(&task.id).unread_reply.is_some());
+    click(&ctx, &mut app, "Mark as read");
+    wait_for(&ctx, &mut app, "read after launch error", |app| {
+        app.map.world.tasks[0].unread_reply.is_none()
+            && fixture.saved(&task.id).unread_reply.is_none()
+    });
+    assert_card(&ctx, &mut app, &[RESUME], &["Mark as read"]);
 
     fixture.set_program_mode("claude", 0o700);
     click(&ctx, &mut app, RESUME);
