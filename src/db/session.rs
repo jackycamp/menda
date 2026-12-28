@@ -11,7 +11,7 @@ use crate::core::exec::{
 use crate::core::task::{TaskStatus, UnreadReply, instructions};
 
 use super::events::TaskChange;
-use super::project::read_project;
+use super::project::project_by_id;
 use super::rows::timestamp;
 use super::task::todo;
 use super::{Error, RecordChange};
@@ -137,11 +137,7 @@ fn persist(
             task.id
         ],
     )?;
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&task.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(transaction, &task.project_id)?;
     Ok(TaskChange {
         event_type: kind,
         project,

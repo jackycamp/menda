@@ -115,7 +115,15 @@ pub(super) fn project(
     Ok(project)
 }
 
-pub(super) fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
+pub(super) fn project_by_id(connection: &Connection, id: &str) -> rusqlite::Result<Project> {
+    connection.query_row(
+        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
+        [id],
+        read_project,
+    )
+}
+
+fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
     Ok(Project {
         registration: read_json(row, 4)?,
         id: row.get(0)?,

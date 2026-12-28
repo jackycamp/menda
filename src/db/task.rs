@@ -15,7 +15,7 @@ use crate::core::task::{ManualStatus, Task, TaskDraft, TaskStatus, instructions,
 use super::Error;
 use super::events::TaskChange;
 use super::layout::{self, Spot};
-use super::project::{project, read_project};
+use super::project::{project, project_by_id};
 use super::rows::{bounded_rows, read_json, timestamp};
 use super::session::set_attention;
 
@@ -274,11 +274,7 @@ fn revised_change(
     if task.revision != revision {
         return Err(stale);
     }
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&task.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(transaction, &task.project_id)?;
     let now = timestamp()?;
     task.revision += 1;
     task.updated_at = now;
@@ -331,11 +327,7 @@ pub(crate) fn mark_reply_read(
         return Ok(None);
     }
     let task = todo(tx, id)?;
-    let project = tx.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&task.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(tx, &task.project_id)?;
     Ok(Some(TaskChange {
         event_type: "ReplyRead",
         task,
@@ -573,11 +565,7 @@ pub(crate) fn record_report(
         "UPDATE tasks SET revision=?1,updated_at=?2 WHERE id=?3",
         params![task.revision, now, task.id],
     )?;
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&task.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(transaction, &task.project_id)?;
     Ok(TaskChange {
         event_type: kind,
         project,
