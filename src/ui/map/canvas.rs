@@ -41,6 +41,7 @@ const BLOCKED_STROKE: Stroke = Stroke {
     width: 4.0,
     color: BLOCKED,
 };
+const UNREAD: Color32 = Color32::from_rgb(106, 242, 226);
 const GREEN_HEX: Color32 = Color32::from_rgb(46, 132, 75);
 const RED_HEX: Color32 = Color32::from_rgb(165, 61, 70);
 const RED_MARK: Color32 = Color32::from_rgb(145, 54, 62);
@@ -393,6 +394,9 @@ impl Camera {
             };
             polygon(&painter, &top, color, edge);
             if let Some(task) = task {
+                if task.unread_reply.is_some() {
+                    paint_unread(&painter, &top, self.scale, edge.width);
+                }
                 let mark = status_mark(self.scale, task.activity.kind);
                 if mark.is_some() || self.scale >= TITLE_SCALE {
                     let center = self.top_center(view.rect, cell, lift);
@@ -744,6 +748,28 @@ pub(super) fn status_color(kind: Status) -> Color32 {
     }
 }
 
+// Offset the northeast edge towards the center. Intersect each parallel
+// with the inset top edge and the horizontal line through the right corner.
+fn paint_unread(painter: &Painter, top: &[Pos2; 6], scale: f32, stroke: f32) {
+    let edge = top[0] - top[5];
+    let inset = (scale * 0.024).max(1.2).max(stroke * 1.125);
+    let inner = (inset + (scale * 0.078).max(3.0)).min(edge.y * 0.75);
+    if inner - inset < 1.0 {
+        return;
+    }
+
+    let direction = edge.normalized();
+    let right = |distance: f32| top[0] - vec2(distance / direction.y, 0.0);
+    let upper =
+        |distance: f32| top[5] + vec2((direction.x - 1.0) * distance / direction.y, distance);
+    polygon(
+        painter,
+        &[upper(inset), right(inset), right(inner), upper(inner)],
+        UNREAD,
+        Stroke::NONE,
+    );
+}
+
 fn polygon(painter: &Painter, points: &[Pos2], color: Color32, stroke: Stroke) {
     painter.add(Shape::convex_polygon(points.to_vec(), color, stroke));
 }
@@ -877,6 +903,59 @@ mod tests {
             camera.show(ui, &world, Outlines::default(), None);
         });
         (shapes, camera)
+    }
+
+    #[test]
+    fn unread_inlay_follows_the_lifted_edge_and_leaves_the_outline_clear() {
+        let ctx = egui::Context::default();
+        let mut world = task_world(&[((0, 0), Status::Running), ((1, 0), Status::Idle)]);
+        world.tasks[0].unread_reply = Some(crate::core::task::UnreadReply {
+            execution_id: "run".into(),
+            token: 1,
+        });
+        let mut camera = camera_over(VIEW);
+        for (scale, selected) in [
+            (35.0, false),
+            (DEFAULT_SCALE, true),
+            (MAX_SCALE, true),
+            (MIN_SCALE, false),
+        ] {
+            camera.scale = scale;
+            let outlines = Outlines {
+                selected: selected.then_some((0, 0)),
+                ..Outlines::default()
+            };
+            for time in [0.0, RUNNING_PULSE_PERIOD / 2.0] {
+                let shapes = frame(&ctx, None, |ui| {
+                    camera.show(ui, &world, outlines, Some(time));
+                });
+                let mut stripes = shapes.iter().filter_map(|shape| match shape {
+                    Shape::Path(p) if p.fill == UNREAD => Some(&p.points),
+                    _ => None,
+                });
+                if scale == MIN_SCALE {
+                    assert!(stripes.next().is_none());
+                    continue;
+                }
+                let stripe = stripes.next().expect("unread task has a stripe");
+                assert!(stripes.next().is_none(), "the read task has no stripe");
+                let face = shapes
+                    .iter()
+                    .find_map(|shape| match shape {
+                        Shape::Path(p) if p.fill == GREEN_HEX && p.points.len() == 6 => Some(p),
+                        _ => None,
+                    })
+                    .expect("running face");
+                let ne = (face.points[0] - face.points[5]).normalized();
+                let distance = |point: Pos2| (point - face.points[5]).dot(-ne.rot90());
+                assert!((distance(stripe[0]) - distance(stripe[1])).abs() < 0.01);
+                assert!(distance(stripe[0]) > face.stroke.width * 0.5);
+                assert!(distance(stripe[2]) > distance(stripe[0]));
+                assert!(stripe.iter().all(|p| p.y <= face.points[0].y
+                    && p.y > face.points[5].y
+                    && p.x > center(face).x));
+            }
+        }
     }
 
     fn title_shadows(shapes: &[Shape]) -> usize {
