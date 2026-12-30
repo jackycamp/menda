@@ -26,6 +26,7 @@ use self::launch::{InteractiveSession, Refused};
 use self::pty::Terminal;
 use self::reporting::{ReportDrain, ReportTicket};
 use crate::app_data::AppData;
+use crate::ui::map::{MapTask, World};
 use crate::ui::panel::{self, PanelWindow};
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
@@ -185,16 +186,18 @@ impl Sessions {
         &mut self,
         ctx: &Context,
         selected: Option<&str>,
-        keep_saved: impl Fn(&str) -> bool,
-    ) {
-        if self
+        world: &World,
+    ) -> Option<usize> {
+        let shown_index = self
             .shown
             .as_ref()
-            .is_some_and(|key| !keep_saved(&key.task))
-        {
+            .and_then(|key| world.task_index(&key.task));
+        if self.shown.is_some() && shown_index.is_none() {
             self.hide(ctx);
         }
-        self.slots.retain(|key, _| keep_saved(&key.task));
+        self.slots.retain(|key, _| {
+            self.shown.as_ref() == Some(key) || world.task_index(&key.task).is_some()
+        });
 
         let mut show = None;
         for (key, slot) in &mut self.slots {
@@ -227,8 +230,11 @@ impl Sessions {
             };
         }
         if let Some(key) = show {
+            let index = world.task_index(&key.task);
             self.show(ctx, key);
+            return index;
         }
+        shown_index
     }
 
     pub(super) fn shown(&self) -> bool {
@@ -330,7 +336,7 @@ impl Sessions {
         true
     }
 
-    pub(super) fn pane(&mut self, ui: &mut Ui, mark_read: impl FnOnce(&str, &str) -> Option<i64>) {
+    pub(super) fn pane(&mut self, ui: &mut Ui, task: &mut MapTask) {
         let Some(Slot {
             request,
             title,
@@ -373,7 +379,7 @@ impl Sessions {
             if terminal.show(ui, std::mem::take(&mut self.focus) || refocus)
                 && let Some(reader) = &terminal.reader
                 && let Some(key) = &self.shown
-                && let Some(token) = mark_read(&key.task, &reader.execution_id)
+                && let Some(token) = task.mark_reply_read(&reader.execution_id)
             {
                 reader.reports.send(crate::ipc::Operation::MarkReplyRead {
                     id: key.task.clone(),

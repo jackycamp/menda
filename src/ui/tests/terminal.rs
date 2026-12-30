@@ -66,6 +66,7 @@ impl Fixture {
         let task = self.task(self.project(), "Search").id;
         let mut app = self.app(ctx);
         click(ctx, &mut app, "Search");
+        wait_card(ctx, &mut app, "Open Claude Code");
         click(ctx, &mut app, "Open Claude Code");
         wait_for(ctx, &mut app, "Claude ready", |app| {
             agent_contains(app, &task, "READY")
@@ -706,6 +707,7 @@ fn only_viewing_the_agent_in_the_foreground_clears_a_reply() {
         };
         let _ = ctx.run(input, |ctx| app.draw(ctx));
     }
+    app.map.select(&ctx, None);
     assert!(!has_inlay(frame(&ctx, &mut app, Vec::new())));
     wait_for(&ctx, &mut app, "read after activating window", |_| {
         fixture.saved(&task).unread_reply.is_none()

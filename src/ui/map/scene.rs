@@ -77,6 +77,7 @@ pub(crate) struct World {
     pub(crate) projects: Vec<Territory>,
     // Tasks in this vec are sorted by creation order, oldest first.
     pub(crate) tasks: Vec<MapTask>,
+    pub(super) task_indices: HashMap<String, usize>,
     pub(crate) tiles: HashMap<HexCell, Tile>,
     pub(crate) reserves: HashMap<HexCell, usize>,
     pub(crate) links: Vec<(HexCell, HexCell)>,
@@ -104,6 +105,14 @@ pub(crate) struct MapTask {
 }
 
 impl MapTask {
+    pub(in crate::ui) fn mark_reply_read(&mut self, execution_id: &str) -> Option<i64> {
+        let reply = self
+            .unread_reply
+            .take_if(|reply| reply.execution_id == execution_id)?;
+        self.read_token = Some(reply.token);
+        self.read_token
+    }
+
     fn saved(task: Task, project: usize, workspace: PathBuf) -> Self {
         let activity = Activity::saved(&task);
         Self {
@@ -128,16 +137,17 @@ pub(crate) struct Tile {
 }
 
 impl World {
-    pub(in crate::ui) fn mark_reply_read(&mut self, id: &str, execution_id: &str) -> Option<i64> {
-        let task = self
+    pub(in crate::ui) fn task_index(&self, id: &str) -> Option<usize> {
+        self.task_indices.get(id).copied()
+    }
+
+    pub(in crate::ui) fn rebuild_task_index(&mut self) {
+        self.task_indices = self
             .tasks
-            .iter_mut()
-            .find(|task| task.id.as_deref() == Some(id))?;
-        let reply = task
-            .unread_reply
-            .take_if(|reply| reply.execution_id == execution_id)?;
-        task.read_token = Some(reply.token);
-        task.read_token
+            .iter()
+            .enumerate()
+            .filter_map(|(index, task)| Some((task.id.clone()?, index)))
+            .collect();
     }
 
     pub(super) fn from_territories(territories: Vec<SceneTerritory>) -> Result<Self> {
@@ -233,11 +243,7 @@ impl World {
     pub(crate) fn insert_saved(&mut self, project: Project, task: Option<Task>, cell: HexCell) {
         if let Some(task) = task {
             // The status feed can add a created task before the form reads its reply.
-            if self
-                .tasks
-                .iter()
-                .any(|shown| shown.id.as_deref() == Some(task.id.as_str()))
-            {
+            if self.task_indices.contains_key(&task.id) {
                 return;
             }
             let Some(index) = self
@@ -273,6 +279,7 @@ impl World {
             index.is_some()
         });
         if indices.len() != self.tasks.len() {
+            self.rebuild_task_index();
             self.tiles.retain(|&cell, tile| {
                 if let Some(index) = tile.task {
                     tile.task = indices[index];
@@ -366,12 +373,6 @@ impl World {
                 cells[index] = Some(cell);
             }
         }
-        let by_id: HashMap<&str, HexCell> = self
-            .tasks
-            .iter()
-            .zip(&cells)
-            .filter_map(|(task, &cell)| Some((task.id.as_deref()?, cell?)))
-            .collect();
         let mut links: Vec<_> = self
             .scene_links
             .iter()
@@ -383,7 +384,7 @@ impl World {
             links.extend(
                 task.linked_from
                     .iter()
-                    .filter_map(|from| Some((*by_id.get(from.as_str())?, to))),
+                    .filter_map(|from| Some((cells[self.task_index(from)?]?, to))),
             );
         }
         self.links = links;
@@ -393,6 +394,7 @@ impl World {
         Self {
             projects: Vec::new(),
             tasks: Vec::new(),
+            task_indices: HashMap::new(),
             tiles: HashMap::new(),
             reserves: HashMap::new(),
             links: Vec::new(),
@@ -419,6 +421,9 @@ impl World {
     }
 
     fn add_task(&mut self, cell: HexCell, task: MapTask) {
+        if let Some(id) = &task.id {
+            self.task_indices.insert(id.clone(), self.tasks.len());
+        }
         self.tiles.insert(
             cell,
             Tile {
@@ -507,6 +512,8 @@ mod tests {
 
         world.sync_tasks(|task| task.id.as_deref() != Some("b"));
         assert_eq!(ids(&world), ["c", "a", "new"]);
+        assert_eq!(world.task_index("b"), None);
+        assert_eq!(world.task_index("new"), Some(2));
         let at = |cell| world.tiles[&cell].task.map(|index| ids(&world)[index]);
         assert_eq!(at((1, 0)), Some("new"), "tiles follow the remaining tasks");
         assert_eq!(at((9, 0)), Some("a"));

@@ -23,11 +23,10 @@ use cursor::Cursor;
 use keys::MapAction;
 #[cfg(test)]
 pub(super) use keys::bound_keys;
-use scene::MapTask;
 
 pub use super::window::run_window;
+pub(super) use scene::{MapTask, Territory, World};
 pub use scene::{SceneTask, SceneTerritory, Status};
-pub(super) use scene::{Territory, World};
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 

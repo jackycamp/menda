@@ -488,19 +488,9 @@ impl App {
         if selected_task.is_none() {
             self.task_menu.deselect();
         }
-        self.terminals.sync(ctx, selected_task, |id| {
-            self.map
-                .world
-                .tasks
-                .iter()
-                .any(|task| task.id.as_deref() == Some(id))
-        });
-
-        if self.terminals.shown() {
-            terminal::show_panel(ctx, |ui| {
-                self.terminals
-                    .pane(ui, |task, run| self.map.world.mark_reply_read(task, run))
-            });
+        if let Some(index) = self.terminals.sync(ctx, selected_task, &self.map.world) {
+            let task = &mut self.map.world.tasks[index];
+            terminal::show_panel(ctx, |ui| self.terminals.pane(ui, task));
             return;
         }
         let Some(cell) = self.map.selected else {

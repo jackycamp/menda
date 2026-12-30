@@ -49,6 +49,7 @@ pub(super) fn card_fixture(directory: &tempfile::TempDir) -> App {
     for (index, task) in app.map.world.tasks.iter_mut().enumerate() {
         task.id = Some(format!("fixture-task-{index}"));
     }
+    app.map.world.rebuild_task_index();
     app
 }
 

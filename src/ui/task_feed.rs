@@ -1,6 +1,6 @@
 //! Keeps the ui's copy of tasks in sync with daemon events.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -204,15 +204,10 @@ impl Feed {
                     self.pending_creates.contains_key(id)
                 }
             });
-            let shown: HashSet<&str> = world
-                .tasks
-                .iter()
-                .filter_map(|task| task.id.as_deref())
-                .collect();
             let mut arrivals: Vec<_> = statuses
                 .by_task
                 .values()
-                .filter(|status| !shown.contains(status.task.id.as_str()))
+                .filter(|status| world.task_index(&status.task.id).is_none())
                 .filter_map(|status| Some((status, status.cell?)))
                 .collect();
             arrivals.sort_by_key(|(status, _)| (status.task.created_at, &status.task.id));

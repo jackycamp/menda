@@ -1430,6 +1430,7 @@ mod tests {
         let mut world = World {
             projects: Vec::new(),
             tasks: Vec::new(),
+            task_indices: Default::default(),
             tiles: [(
                 anchor,
                 Tile {
