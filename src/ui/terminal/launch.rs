@@ -126,7 +126,7 @@ pub(super) struct InteractiveSession {
     prompted: bool,
     pub(super) exit_code: Option<i32>,
 }
-// The UI shares the terminal's ordered, retryable report queue with its I/O thread.
+
 pub(super) struct ReplyReader {
     pub(super) execution_id: String,
     pub(super) reports: Reporter,

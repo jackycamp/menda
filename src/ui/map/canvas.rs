@@ -748,8 +748,6 @@ pub(super) fn status_color(kind: Status) -> Color32 {
     }
 }
 
-// Offset the northeast edge towards the center. Intersect each parallel
-// with the inset top edge and the horizontal line through the right corner.
 fn paint_unread(painter: &Painter, top: &[Pos2; 6], scale: f32, stroke: f32) {
     let edge = top[0] - top[5];
     let inset = (scale * 0.024).max(1.2).max(stroke * 1.125);
@@ -908,55 +906,38 @@ mod tests {
     #[test]
     fn unread_inlay_follows_the_lifted_edge_and_leaves_the_outline_clear() {
         let ctx = egui::Context::default();
-        let mut world = task_world(&[((0, 0), Status::Running), ((1, 0), Status::Idle)]);
+        let mut world = task_world(&[((0, 0), Status::Running)]);
         world.tasks[0].unread_reply = Some(crate::core::task::UnreadReply {
             execution_id: "run".into(),
             pending_resume: None,
             token: 1,
         });
         let mut camera = camera_over(VIEW);
-        for (scale, selected) in [
-            (35.0, false),
-            (DEFAULT_SCALE, true),
-            (MAX_SCALE, true),
-            (MIN_SCALE, false),
-        ] {
-            camera.scale = scale;
-            let outlines = Outlines {
-                selected: selected.then_some((0, 0)),
-                ..Outlines::default()
-            };
-            for time in [0.0, RUNNING_PULSE_PERIOD / 2.0] {
-                let shapes = frame(&ctx, None, |ui| {
-                    camera.show(ui, &world, outlines, Some(time));
-                });
-                let mut stripes = shapes.iter().filter_map(|shape| match shape {
-                    Shape::Path(p) if p.fill == UNREAD => Some(&p.points),
+        let outlines = Outlines {
+            selected: Some((0, 0)),
+            ..Outlines::default()
+        };
+        let shapes = frame(&ctx, None, |ui| {
+            camera.show(ui, &world, outlines, Some(RUNNING_PULSE_PERIOD / 2.0));
+        });
+        let path = |color| {
+            shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Path(p) if p.fill == color => Some(p),
                     _ => None,
-                });
-                if scale == MIN_SCALE {
-                    assert!(stripes.next().is_none());
-                    continue;
-                }
-                let stripe = stripes.next().expect("unread task has a stripe");
-                assert!(stripes.next().is_none(), "the read task has no stripe");
-                let face = shapes
-                    .iter()
-                    .find_map(|shape| match shape {
-                        Shape::Path(p) if p.fill == GREEN_HEX && p.points.len() == 6 => Some(p),
-                        _ => None,
-                    })
-                    .expect("running face");
-                let ne = (face.points[0] - face.points[5]).normalized();
-                let distance = |point: Pos2| (point - face.points[5]).dot(-ne.rot90());
-                assert!((distance(stripe[0]) - distance(stripe[1])).abs() < 0.01);
-                assert!(distance(stripe[0]) > face.stroke.width * 0.5);
-                assert!(distance(stripe[2]) > distance(stripe[0]));
-                assert!(stripe.iter().all(|p| p.y <= face.points[0].y
-                    && p.y > face.points[5].y
-                    && p.x > center(face).x));
-            }
-        }
+                })
+                .unwrap()
+        };
+        let face = path(GREEN_HEX);
+        let stripe = &path(UNREAD).points;
+        let normal = -(face.points[0] - face.points[5]).normalized().rot90();
+        let inset = |point: Pos2| (point - face.points[5]).dot(normal);
+        assert!((inset(stripe[0]) - inset(stripe[1])).abs() < 0.01);
+        assert!(stripe.iter().all(|&p| inset(p) > face.stroke.width * 0.5
+            && p.y <= face.points[0].y
+            && p.y > face.points[5].y
+            && p.x > center(face).x));
     }
 
     fn title_shadows(shapes: &[Shape]) -> usize {

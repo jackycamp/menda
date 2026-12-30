@@ -37,7 +37,6 @@ impl Terminal {
                 .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
     }
 
-    // Return true only for a foreground view of the live end of terminal output.
     pub(super) fn show(&mut self, ui: &mut Ui, take_focus: bool) -> bool {
         let font = FontId::monospace(13.0);
         let step = ui.fonts(|fonts| {

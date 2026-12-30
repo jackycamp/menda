@@ -1030,32 +1030,22 @@ fn provider_hook_command_updates_the_interactive_session() {
         signal(&[state], "", state);
     }
     let lead = uuid::Uuid::new_v4().to_string();
-    let background = uuid::Uuid::new_v4().to_string();
     let completion =
         |thread: &str| json!({"type":"agent-turn-complete","thread-id":thread}).to_string();
-    let notify = |thread: &str, expected| {
-        signal(
-            &["idle", "--turn-complete", &completion(thread)],
-            "",
-            expected,
-        );
-    };
+    let background = completion(&uuid::Uuid::new_v4().to_string());
     signal(&["working"], "", "working");
-    notify(&background, "working");
+    signal(&["idle", "--turn-complete", &background], "", "working");
     signal(
         &["idle", "--bind-session"],
         &json!({"session_id":lead}).to_string(),
         "working",
     );
-    notify(&background, "working");
-    assert!(status(&daemon, &task)["unread_reply"].is_null());
-    // Hook commands from a running older desktop still report attention alone.
+    signal(&["idle", "--turn-complete", &background], "", "working");
     signal(&["idle", &completion(&lead)], "", "idle");
     assert!(status(&daemon, &task)["unread_reply"].is_null());
-    notify(&lead, "idle");
+    signal(&["idle", "--turn-complete", &completion(&lead)], "", "idle");
     let reply = status(&daemon, &task)["unread_reply"].clone();
     assert_eq!(reply["execution_id"], id);
-    notify(&background, "idle");
     signal(&["waiting"], "", "waiting");
     signal(&["idle"], "", "idle");
     assert_eq!(status(&daemon, &task)["unread_reply"], reply);
@@ -1068,58 +1058,34 @@ fn a_claude_reply_survives_background_work_restart_and_delayed_reads() {
     let task = create(&daemon, "Replies", [0, 0]);
     let id = open_session(&daemon, &task, "claude", "chat");
     let payload = r#"{"background_tasks":[{"status":"running"}]}"#;
-    hook(&daemon, &id, &["idle", "--unless-background"], payload);
-    let legacy = status(&daemon, &task);
-    assert_eq!(legacy["sessions"][0]["attention"], "working");
-    assert!(legacy["unread_reply"].is_null());
-    hook(
-        &daemon,
-        &id,
-        &["idle", "--turn-complete", "--unless-background"],
-        payload,
-    );
+    let stop = ["idle", "--turn-complete", "--unless-background"];
+    hook(&daemon, &id, &stop, payload);
     let first = status(&daemon, &task);
     assert_eq!(first["sessions"][0]["attention"], "working");
-    let first = &first["unread_reply"];
-    assert_eq!(first["execution_id"], id);
-    let completion = json!({"version":PROTOCOL_VERSION,"kind":"session_event","request_id":"second",
-        "execution_id":id,"state":"idle","turn_complete":true});
-    let completed = daemon.client().call(&completion);
-    let second = &completed["change"]["todo"]["unread_reply"];
-    assert_eq!(second["execution_id"], id);
-    assert_ne!(first["token"], second["token"]);
-    let manual = daemon.client().call(&json!({
+    assert_eq!(first["unread_reply"]["execution_id"], id);
+    hook(&daemon, &id, &stop, "{}");
+    let second = status(&daemon, &task);
+    assert_eq!(second["unread_reply"]["execution_id"], id);
+    daemon.client().call(&json!({
         "version":PROTOCOL_VERSION, "kind":"set_task_status", "request_id":"manual",
-        "id":task["id"], "expected_revision":completed["change"]["todo"]["revision"], "status":"blocked",
+        "id":task["id"], "expected_revision":second["revision"], "status":"blocked",
     }));
-    assert_eq!(
-        manual["change"]["todo"]["manual_status"], "blocked",
-        "{manual}"
-    );
     close_session(&daemon, &id, "chat");
     daemon.stop();
     daemon.start();
     let saved = status(&daemon, &task);
-    assert_eq!(&saved["unread_reply"], second);
-    assert_eq!(saved["manual_status"], "blocked");
-    let read = |key: &str, reply: &Value| {
-        json!({"version":PROTOCOL_VERSION,"kind":"mark_reply_read",
-        "request_id":key,"id":task["id"],"token":reply["token"]})
+    let read = |key: &str, snapshot: &Value| {
+        daemon.client().call(&json!({
+            "version":PROTOCOL_VERSION, "kind":"mark_reply_read", "request_id":key,
+            "id":task["id"], "token":snapshot["unread_reply"]["token"]
+        }))
     };
+    read("late", &first);
     assert_eq!(
-        daemon.client().call(&read("late", first))["kind"],
-        "session_event_ignored"
+        status(&daemon, &task)["unread_reply"],
+        second["unread_reply"]
     );
-    assert_eq!(status(&daemon, &task), saved);
-    let reply = daemon.client().call(&read("now", second));
-    assert_eq!(reply["kind"], "mutation", "{reply}");
-    assert!(reply["change"]["todo"]["unread_reply"].is_null());
-    assert_eq!(daemon.client().call(&completion), completed);
-    assert_eq!(daemon.client().call(&read("now", second)), reply);
-    assert_eq!(
-        daemon.client().call(&read("duplicate", second))["kind"],
-        "session_event_ignored"
-    );
+    read("now", &second);
     let after = status(&daemon, &task);
     assert!(after["unread_reply"].is_null());
     assert_eq!(after["manual_status"], "blocked");

@@ -271,7 +271,6 @@ impl Sessions {
         }
     }
 
-    // Return the token for manual acknowledgement only if the conversation is unavailable.
     pub(in crate::ui) fn show_agent_controls(
         &mut self,
         ui: &mut Ui,

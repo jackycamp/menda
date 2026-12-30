@@ -100,7 +100,6 @@ pub(crate) struct MapTask {
     pub(crate) linked_from: Vec<String>,
     pub(super) last_opened: Option<u64>,
     pub(crate) unread_reply: Option<UnreadReply>,
-    // Suppress a stale feed update while the read is in flight.
     pub(crate) read_token: Option<i64>,
 }
 

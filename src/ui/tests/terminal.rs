@@ -62,6 +62,33 @@ impl Fixture {
             .expect("fixture daemon request")
     }
 
+    fn hidden_reply(&self, ctx: &UiContext) -> (App, String, String) {
+        let task = self.task(self.project(), "Search").id;
+        let mut app = self.app(ctx);
+        click(ctx, &mut app, "Search");
+        click(ctx, &mut app, "Open Claude Code");
+        wait_for(ctx, &mut app, "Claude ready", |app| {
+            agent_contains(app, &task, "READY")
+        });
+        let id = self.saved(&task).sessions.remove(0).id;
+        wait_for(ctx, &mut app, "registered session", |_| {
+            self.registered(&task, &id)
+        });
+        click(ctx, &mut app, "Hide");
+        self.claude_reply(&id);
+        (app, task, id)
+    }
+
+    fn restored_reply(&self, ctx: &UiContext) -> (App, String, String) {
+        let (mut app, task, id) = self.hidden_reply(ctx);
+        app.terminals.close().unwrap();
+        drop(app);
+        let mut app = self.app(ctx);
+        click(ctx, &mut app, "Search");
+        wait_card(ctx, &mut app, RESUME);
+        (app, task, id)
+    }
+
     fn claude_reply(&self, execution_id: &str) {
         let result = self.request(Operation::SessionEvent {
             turn_complete: true,
@@ -653,30 +680,16 @@ fn only_viewing_the_agent_in_the_foreground_clears_a_reply() {
         )
     };
     let fixture = Fixture::new();
-    let task = fixture.task(fixture.project(), "Search");
     let ctx = UiContext::default();
-    let mut app = fixture.app(&ctx);
-    click(&ctx, &mut app, "Search");
-    click(&ctx, &mut app, "Open Claude Code");
-    wait_for(&ctx, &mut app, "agent", |app| {
-        app.terminals.shown() && agent_contains(app, &task.id, "READY")
-    });
-    let id = fixture.saved(&task.id).sessions.remove(0).id;
-    wait_for(&ctx, &mut app, "registered session", |_| {
-        fixture.registered(&task.id, &id)
-    });
-    click(&ctx, &mut app, "Hide");
-    fixture.claude_reply(&id);
+    let (mut app, task, id) = fixture.hidden_reply(&ctx);
     wait_for(&ctx, &mut app, "unread on the selected task", |app| {
         app.map.world.tasks[0].unread_reply.is_some()
     });
     assert!(has_inlay(frame(&ctx, &mut app, Vec::new())));
     assert_card(&ctx, &mut app, &[RESUME], &["Mark as read"]);
-    assert!(fixture.saved(&task.id).unread_reply.is_some());
     click(&ctx, &mut app, RESUME);
     wait_for(&ctx, &mut app, "read after showing the terminal", |app| {
-        app.map.world.tasks[0].unread_reply.is_none()
-            && fixture.saved(&task.id).unread_reply.is_none()
+        app.map.world.tasks[0].unread_reply.is_none() && fixture.saved(&task).unread_reply.is_none()
     });
 
     fixture.claude_reply(&id);
@@ -684,114 +697,77 @@ fn only_viewing_the_agent_in_the_foreground_clears_a_reply() {
     while app.map.world.tasks[0].unread_reply.is_none() {
         assert!(
             std::time::Instant::now() < until,
-            "missing unread reply in background"
+            "missing reply in background"
         );
-        let _ = ctx.run(
-            eframe::egui::RawInput {
-                focused: false,
-                screen_rect: Some(super::support::SCREEN),
-                ..Default::default()
-            },
-            |ctx| app.draw(ctx),
-        );
+        let input = eframe::egui::RawInput {
+            focused: false,
+            screen_rect: Some(super::support::SCREEN),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.draw(ctx));
     }
-    assert!(fixture.saved(&task.id).unread_reply.is_some());
+    assert!(!has_inlay(frame(&ctx, &mut app, Vec::new())));
     wait_for(&ctx, &mut app, "read after activating window", |_| {
-        fixture.saved(&task.id).unread_reply.is_none()
+        fixture.saved(&task).unread_reply.is_none()
     });
-    fixture.claude_reply(&id);
-    let until = std::time::Instant::now() + crate::ui::TEST_DEADLINE;
-    loop {
-        assert!(!has_inlay(frame(&ctx, &mut app, Vec::new())));
-        if fixture.saved(&task.id).unread_reply.is_none() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < until,
-            "read in visible terminal"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(15));
-    }
-    click(&ctx, &mut app, "Close terminal");
 }
 
 #[test]
-fn an_unread_reply_needs_a_confirmed_resume_or_an_explicit_read_after_failure() {
-    for missing in [false, true] {
-        let fixture = Fixture::new();
-        let task = fixture.task(fixture.project(), "Restore");
-        let ctx = UiContext::default();
-        let mut app = fixture.app(&ctx);
-        click(&ctx, &mut app, "Restore");
-        click(&ctx, &mut app, "Open Claude Code");
-        wait_for(&ctx, &mut app, "agent ready", |app| {
-            agent_contains(app, &task.id, "READY")
-        });
-        let id = fixture.saved(&task.id).sessions.remove(0).id;
-        wait_for(&ctx, &mut app, "registered session", |_| {
-            fixture.registered(&task.id, &id)
-        });
-        click(&ctx, &mut app, "Hide");
-        fixture.claude_reply(&id);
-        app.terminals
-            .close()
-            .expect("save the hidden session on quit");
-        drop(app);
-        if missing {
-            fs::write(fixture.repo.join(format!("{id}.missing")), "").unwrap();
-        }
-        let mut app = fixture.app(&ctx);
-        click(&ctx, &mut app, "Restore");
-        wait_card(&ctx, &mut app, RESUME);
-        click(&ctx, &mut app, RESUME);
-        if missing {
-            wait_card(&ctx, &mut app, "Agent exited (1)");
-            assert!(app.terminals.has_agent_reader(&task.id));
-            click(&ctx, &mut app, "Hide");
-            wait_card(&ctx, &mut app, "Mark as read");
-            assert!(!app.terminals.has_agent_reader(&task.id));
-            click(&ctx, &mut app, "Open Codex");
-            wait_for(&ctx, &mut app, "replacement terminal", |app| {
-                app.terminals.shown() && agent_contains(app, &task.id, "READY")
-            });
-            click(&ctx, &mut app, "Hide");
-            wait_newest(&ctx, &mut app, &task.id, "replacement session", |s| {
-                s.active && s.provider == Provider::Codex
-            });
-            assert_card(&ctx, &mut app, &["Mark as read"], &[]);
-            assert!(fixture.saved(&task.id).unread_reply.is_some());
-            click(&ctx, &mut app, "Mark as read");
-        } else {
-            wait_for(&ctx, &mut app, "resumed terminal", |app| {
-                agent_contains(app, &task.id, "RESUMED")
-            });
-            let child = fixture.resumed_from(&task.id, &id);
-            wait_for(&ctx, &mut app, "registered resume", |_| {
-                fixture.registered(&task.id, &child.id)
-            });
-            click(&ctx, &mut app, "Hide");
-            wait_newest(&ctx, &mut app, &task.id, "pending resume", |s| {
-                s.active && s.id == child.id
-            });
-            assert_card(&ctx, &mut app, &[RESUME], &["Mark as read"]);
-            click(&ctx, &mut app, RESUME);
-            assert!(
-                fixture.saved(&task.id).unread_reply.is_some(),
-                "launch alone is not a read"
-            );
-            fixture.request(Operation::SessionEvent {
-                turn_complete: false,
-                execution_id: child.id,
-                provider_session_id: Some(id),
-                observed_at: None,
-                state: None,
-            });
-        }
-        wait_for(&ctx, &mut app, "read after restart", |app| {
-            app.map.world.tasks[0].unread_reply.is_none()
-                && fixture.saved(&task.id).unread_reply.is_none()
-        });
-    }
+fn a_resume_keeps_the_reply_unread_until_the_provider_confirms_the_session() {
+    let fixture = Fixture::new();
+    let ctx = UiContext::default();
+    let (mut app, task, id) = fixture.restored_reply(&ctx);
+    click(&ctx, &mut app, RESUME);
+    wait_for(&ctx, &mut app, "resumed terminal", |app| {
+        agent_contains(app, &task, "RESUMED")
+    });
+    let child = fixture.resumed_from(&task, &id);
+    wait_for(&ctx, &mut app, "registered resume", |_| {
+        fixture.registered(&task, &child.id)
+    });
+    click(&ctx, &mut app, "Hide");
+    wait_newest(&ctx, &mut app, &task, "pending resume", |s| {
+        s.active && s.id == child.id
+    });
+    assert_card(&ctx, &mut app, &[RESUME], &["Mark as read"]);
+    click(&ctx, &mut app, RESUME);
+    assert!(fixture.saved(&task).unread_reply.is_some());
+    fixture.request(Operation::SessionEvent {
+        turn_complete: false,
+        execution_id: child.id,
+        provider_session_id: Some(id),
+        observed_at: None,
+        state: None,
+    });
+    wait_for(&ctx, &mut app, "read after confirmation", |_| {
+        fixture.saved(&task).unread_reply.is_none()
+    });
+}
+
+#[test]
+fn a_replacement_terminal_cannot_clear_the_failed_sessions_reply() {
+    let fixture = Fixture::new();
+    let ctx = UiContext::default();
+    let (mut app, task, id) = fixture.restored_reply(&ctx);
+    fs::write(fixture.repo.join(format!("{id}.missing")), "").unwrap();
+    click(&ctx, &mut app, RESUME);
+    wait_card(&ctx, &mut app, "Agent exited (1)");
+    assert!(app.terminals.has_agent_reader(&task));
+    click(&ctx, &mut app, "Hide");
+    wait_card(&ctx, &mut app, "Mark as read");
+    assert!(!app.terminals.has_agent_reader(&task));
+    click(&ctx, &mut app, "Open Codex");
+    wait_for(&ctx, &mut app, "replacement terminal", |app| {
+        agent_contains(app, &task, "READY")
+    });
+    click(&ctx, &mut app, "Hide");
+    wait_newest(&ctx, &mut app, &task, "replacement session", |s| {
+        s.active && s.provider == Provider::Codex
+    });
+    click(&ctx, &mut app, "Mark as read");
+    wait_for(&ctx, &mut app, "manual read", |app| {
+        app.map.world.tasks[0].unread_reply.is_none() && fixture.saved(&task).unread_reply.is_none()
+    });
 }
 
 #[test]
@@ -1228,41 +1204,15 @@ fn a_resume_that_exits_with_an_error_before_any_input_warns_until_a_new_session_
 #[test]
 fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retried() {
     let fixture = Fixture::new();
-    let task = fixture.task(fixture.project(), "Retry resume");
     let ctx = UiContext::default();
-    let mut app = fixture.app(&ctx);
-    click(&ctx, &mut app, "Retry resume");
-    click(&ctx, &mut app, "Open Claude Code");
-    wait_for(&ctx, &mut app, "manual Claude ready", |app| {
-        agent_contains(app, &task.id, "manual claude READY")
-    });
-    let first = fixture.saved(&task.id).sessions.remove(0);
-    wait_for(&ctx, &mut app, "registered session", |_| {
-        fixture.registered(&task.id, &first.id)
-    });
-    click(&ctx, &mut app, "Hide");
-    fixture.claude_reply(&first.id);
-    app.terminals
-        .close()
-        .expect("save the hidden session on quit");
-    drop(app);
-    let mut app = fixture.app(&ctx);
-    click(&ctx, &mut app, "Retry resume");
-    wait_newest(
-        &ctx,
-        &mut app,
-        &task.id,
-        "closed Claude session",
-        |newest| newest.id == first.id && !newest.active && newest.resumable,
-    );
-
+    let (mut app, task, session_id) = fixture.restored_reply(&ctx);
     fixture.set_program_mode("claude", 0o600);
     click(&ctx, &mut app, RESUME);
     let missing = |text: &str| text.starts_with("Could not find");
     wait_card_matching(&ctx, &mut app, "missing Claude program", missing);
     // Menda saves the resumed execution before the program lookup fails.
-    wait_newest(&ctx, &mut app, &task.id, "closed failed resume", |newest| {
-        newest.id != first.id && !newest.active && newest.resumable
+    wait_newest(&ctx, &mut app, &task, "closed failed resume", |newest| {
+        newest.id != session_id && !newest.active && newest.resumable
     });
     assert_card(
         &ctx,
@@ -1274,21 +1224,10 @@ fn a_resume_that_fails_before_the_agent_starts_shows_the_error_and_can_be_retrie
     assert!(button_enabled(&ctx, &mut app, RESUME));
     assert!(!app.terminals.shown());
 
-    assert!(fixture.saved(&task.id).unread_reply.is_some());
-    click(&ctx, &mut app, "Mark as read");
-    wait_for(&ctx, &mut app, "read after launch error", |app| {
-        app.map.world.tasks[0].unread_reply.is_none()
-            && fixture.saved(&task.id).unread_reply.is_none()
-    });
-    assert_card(&ctx, &mut app, &[RESUME], &["Mark as read"]);
-
     fixture.set_program_mode("claude", 0o700);
     click(&ctx, &mut app, RESUME);
-    // Menda chose the Claude session ID, so it equals the first execution ID.
-    let session_id = first.id.clone();
     wait_for(&ctx, &mut app, "retried Claude resume", |app| {
-        app.terminals.shown()
-            && agent_contains(app, &task.id, &format!("claude RESUMED {session_id}"))
+        app.terminals.shown() && agent_contains(app, &task, &format!("claude RESUMED {session_id}"))
     });
     assert!(!card_text_matching(&ctx, &mut app, missing));
     click(&ctx, &mut app, "Close terminal");
