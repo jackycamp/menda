@@ -500,8 +500,8 @@ pub(crate) fn attention(
     let now = crate::core::exec::attention_time();
     let observed_at = observed_at.unwrap_or(now).min(now);
     set_attention_at(tx, id, state, observed_at)?;
-    // A later prompt can arrive before the last reply. Order replies separately
-    // from attention and retain the clock after a read to reject late duplicates.
+    // The next prompt can arrive before the previous reply. Keep the reply's
+    // timestamp after it's read so a duplicate can't mark it unread again.
     if turn_complete {
         let reply = UnreadReply {
             execution_id: run.id.clone(),

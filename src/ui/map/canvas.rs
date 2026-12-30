@@ -395,7 +395,7 @@ impl Camera {
             polygon(&painter, &top, color, edge);
             if let Some(task) = task {
                 if task.unread_reply.is_some() {
-                    paint_unread(&painter, &top, self.scale, edge.width);
+                    paint_unread_polygon(&painter, &top, self.scale, edge.width);
                 }
                 let mark = status_mark(self.scale, task.activity.kind);
                 if mark.is_some() || self.scale >= TITLE_SCALE {
@@ -748,7 +748,7 @@ pub(super) fn status_color(kind: Status) -> Color32 {
     }
 }
 
-fn paint_unread(painter: &Painter, top: &[Pos2; 6], scale: f32, stroke: f32) {
+fn paint_unread_polygon(painter: &Painter, top: &[Pos2; 6], scale: f32, stroke: f32) {
     let edge = top[0] - top[5];
     let inset = (scale * 0.024).max(1.2).max(stroke * 1.125);
     let inner = (inset + (scale * 0.078).max(3.0)).min(edge.y * 0.75);

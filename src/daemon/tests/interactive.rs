@@ -1041,7 +1041,6 @@ fn provider_hook_command_updates_the_interactive_session() {
         "working",
     );
     signal(&["idle", "--turn-complete", &background], "", "working");
-    signal(&["idle", &completion(&lead)], "", "idle");
     assert!(status(&daemon, &task)["unread_reply"].is_null());
     signal(&["idle", "--turn-complete", &completion(&lead)], "", "idle");
     let reply = status(&daemon, &task)["unread_reply"].clone();

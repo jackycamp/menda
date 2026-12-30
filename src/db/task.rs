@@ -312,7 +312,6 @@ pub(crate) fn rename(
     Ok(change)
 }
 
-// Reading a reply does not edit the task or invalidate an open rename form.
 pub(crate) fn mark_reply_read(
     tx: &Transaction<'_>,
     id: &str,
