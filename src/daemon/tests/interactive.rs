@@ -1034,15 +1034,15 @@ fn provider_hook_command_updates_the_interactive_session() {
         |thread: &str| json!({"type":"agent-turn-complete","thread-id":thread}).to_string();
     let background = completion(&uuid::Uuid::new_v4().to_string());
     signal(&["working"], "", "working");
-    signal(&["idle", "--turn-complete", &background], "", "working");
+    signal(&["idle", &background], "", "working");
     signal(
         &["idle", "--bind-session"],
         &json!({"session_id":lead}).to_string(),
         "working",
     );
-    signal(&["idle", "--turn-complete", &background], "", "working");
+    signal(&["idle", &background], "", "working");
     assert!(status(&daemon, &task)["unread_reply"].is_null());
-    signal(&["idle", "--turn-complete", &completion(&lead)], "", "idle");
+    signal(&["idle", &completion(&lead)], "", "idle");
     let reply = status(&daemon, &task)["unread_reply"].clone();
     assert_eq!(reply["execution_id"], id);
     signal(&["waiting"], "", "waiting");
@@ -1057,7 +1057,7 @@ fn a_claude_reply_survives_background_work_restart_and_delayed_reads() {
     let task = create(&daemon, "Replies", [0, 0]);
     let id = open_session(&daemon, &task, "claude", "chat");
     let payload = r#"{"background_tasks":[{"status":"running"}]}"#;
-    let stop = ["idle", "--turn-complete", "--unless-background"];
+    let stop = ["idle", "--unless-background"];
     hook(&daemon, &id, &stop, payload);
     let first = status(&daemon, &task);
     assert_eq!(first["sessions"][0]["attention"], "working");

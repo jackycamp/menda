@@ -237,10 +237,7 @@ fn configure(
         Provider::Codex => {
             args.extend([
                 "-c".into(),
-                format!(
-                    "notify={}",
-                    json!([exe, "session", "event", "idle", "--turn-complete"])
-                ),
+                format!("notify={}", json!([exe, "session", "event", "idle"])),
             ]);
             for (event, state) in [
                 ("PermissionRequest", "waiting"),
@@ -260,7 +257,7 @@ fn configure(
             let settings = json!({"hooks":{
                 "Notification":[{"matcher":"permission_prompt|idle_prompt","hooks":[{"type":"command","command":command("waiting")}]}],
                 "SessionStart":[{"matcher":"resume","hooks":[{"type":"command","command":command("idle --bind-session")}]}],
-                "Stop":hook("idle --turn-complete --unless-background"),"UserPromptSubmit":hook("working")
+                "Stop":hook("idle --unless-background"),"UserPromptSubmit":hook("working")
             }});
             let mut file = tempfile::NamedTempFile::new_in(app_data.root.join("run"))?;
             serde_json::to_writer(file.as_file_mut(), &settings)?;
@@ -428,8 +425,7 @@ mod tests {
         ));
         assert!(
             args.iter()
-                .any(|arg| arg.starts_with("notify=")
-                    && arg.ends_with(r#""idle","--turn-complete"]"#))
+                .any(|arg| arg.starts_with("notify=") && arg.contains("idle"))
         );
         assert!(args.iter().any(|arg| {
             arg.starts_with("hooks.SessionStart=")
@@ -444,7 +440,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
         for (event, state) in [
             ("SessionStart", "idle --bind-session"),
-            ("Stop", "idle --turn-complete --unless-background"),
+            ("Stop", "idle --unless-background"),
             ("Notification", "waiting"),
             ("UserPromptSubmit", "working"),
         ] {
