@@ -688,6 +688,7 @@ fn every_event_kind_keeps_its_saved_payload_json() {
             &mut store,
             id,
             Operation::SessionEvent {
+                turn_complete: false,
                 provider_session_id: Some("01900000-0000-7000-8000-000000000002".into()),
                 observed_at: None,
                 execution_id: first_run.clone(),

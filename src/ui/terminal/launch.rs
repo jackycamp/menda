@@ -126,7 +126,20 @@ pub(super) struct InteractiveSession {
     prompted: bool,
     pub(super) exit_code: Option<i32>,
 }
+
+pub(super) struct ReplyReader {
+    pub(super) execution_id: String,
+    pub(super) reports: Reporter,
+}
+
 impl InteractiveSession {
+    pub(super) fn reader(&self) -> ReplyReader {
+        ReplyReader {
+            execution_id: self.id.clone(),
+            reports: self.reports.clone(),
+        }
+    }
+
     pub(super) fn environment(&self) -> Result<[(String, String); 2]> {
         Ok([
             (
@@ -146,6 +159,7 @@ impl InteractiveSession {
 
     pub(super) fn submitted(&self, observed_at: i64) {
         self.reports.send(Operation::SessionEvent {
+            turn_complete: false,
             provider_session_id: None,
             execution_id: self.id.clone(),
             state: Some(crate::core::exec::Attention::Working),
@@ -242,6 +256,7 @@ fn configure(
                 |state: &str| json!([{"hooks":[{"type":"command","command":command(state)}]}]);
             let settings = json!({"hooks":{
                 "Notification":[{"matcher":"permission_prompt|idle_prompt","hooks":[{"type":"command","command":command("waiting")}]}],
+                "SessionStart":[{"matcher":"resume","hooks":[{"type":"command","command":command("idle --bind-session")}]}],
                 "Stop":hook("idle --unless-background"),"UserPromptSubmit":hook("working")
             }});
             let mut file = tempfile::NamedTempFile::new_in(app_data.root.join("run"))?;
@@ -424,6 +439,7 @@ mod tests {
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
         for (event, state) in [
+            ("SessionStart", "idle --bind-session"),
             ("Stop", "idle --unless-background"),
             ("Notification", "waiting"),
             ("UserPromptSubmit", "working"),

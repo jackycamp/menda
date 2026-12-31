@@ -7,6 +7,7 @@ use super::{LaunchFailure, Sessions, SlotKey, TerminalRequest, TerminalState};
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
 use crate::core::exec::SessionStatus;
+use crate::core::task::UnreadReply;
 
 const PROVIDERS: [Provider; 2] = [Provider::Codex, Provider::Claude];
 const RESUME: &str = "Resume agent session";
@@ -277,8 +278,17 @@ impl Sessions {
         session: Option<&SessionStatus>,
         connection: TaskConnectionStatus,
         app_data: &AppData,
-    ) {
+        reply: Option<&UnreadReply>,
+    ) -> Option<i64> {
         let AgentControls { notice, action } = self.agent_controls(task.0, session, connection);
+        let unavailable = reply.filter(|reply| {
+            matches!(action, AgentAction::ChooseProvider)
+                || matches!(notice, Some(Notice::LaunchError(_)))
+                || session.is_some_and(|session| {
+                    session.id != reply.execution_id
+                        && reply.pending_resume.as_ref() != Some(&session.id)
+                })
+        });
         match notice {
             Some(Notice::CannotAutoResume { last_resume_error }) => {
                 let warning = ui.colored_label(ui.visuals().warn_fg_color, UNRESUMABLE);
@@ -313,6 +323,7 @@ impl Sessions {
         if clicked {
             self.perform(ui.ctx(), task, action, app_data);
         }
+        unavailable.map(|reply| reply.token)
     }
 
     pub(in crate::ui) fn open_agent(

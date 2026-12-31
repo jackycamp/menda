@@ -15,7 +15,7 @@ use egui_phosphor::regular;
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
 use crate::core::geom::HexCell;
-use crate::core::task::ManualStatus;
+use crate::core::task::{ManualStatus, UnreadReply};
 use crate::ipc::{Operation, ResponseBody, Task, client};
 
 use self::keys::TabStep;
@@ -32,6 +32,7 @@ pub(super) struct State {
     pub(super) sessions: Vec<crate::core::exec::SessionStatus>,
     latest_output_id: Option<i64>,
     manual_status: Option<ManualStatus>,
+    unread_reply: Option<UnreadReply>,
 }
 
 impl State {
@@ -43,6 +44,7 @@ impl State {
             sessions: task.sessions.clone(),
             latest_output_id: task.latest_output_id,
             manual_status: task.manual_status,
+            unread_reply: task.unread_reply.clone(),
         }
     }
 }
@@ -344,17 +346,27 @@ impl Menu {
                 }
                 self.status_list = Some(list.button);
                 self.status_list_open = egui::ComboBox::is_open(ui.ctx(), list.button);
-                if let Some(state) = self.state_for_agent_controls(id) {
-                    terminals.show_agent_controls(
+                let mut operation = self.status_operation(id, connected, list.chosen);
+                if let Some(state) = self.state_for_agent_controls(id)
+                    && let Some(token) = terminals.show_agent_controls(
                         ui,
                         (id, title),
                         state.sessions.first(),
                         connection,
                         app_data,
-                    );
+                        state.unread_reply.as_ref(),
+                    )
+                    && ui
+                        .add_enabled(ready, egui::Button::new("Mark as read"))
+                        .clicked()
+                {
+                    operation = Some(Operation::MarkReplyRead {
+                        id: id.into(),
+                        token,
+                    });
                 }
                 instructions(ui, id, objective, opened);
-                self.status_operation(id, connected, list.chosen)
+                operation
             }
             Tab::Monitoring => {
                 if !self.plan.show(ui, id) {
@@ -594,7 +606,10 @@ fn start_command(
                 runtime.block_on(async {
                     match (removes_task, client::request(&app_data, operation).await?) {
                         (true, ResponseBody::Deleted { .. })
-                        | (false, ResponseBody::Mutation { .. }) => Ok(()),
+                        | (
+                            false,
+                            ResponseBody::Mutation { .. } | ResponseBody::SessionEventIgnored,
+                        ) => Ok(()),
                         _ => bail!("Unexpected reply to a task menu command."),
                     }
                 })

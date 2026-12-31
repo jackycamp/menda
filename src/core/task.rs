@@ -35,7 +35,17 @@ impl TaskDraft {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct UnreadReply {
+    pub(crate) token: i64,
+    pub(crate) execution_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_resume: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Task {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unread_reply: Option<UnreadReply>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution: Option<super::exec::Execution>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

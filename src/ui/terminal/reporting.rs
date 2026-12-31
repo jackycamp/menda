@@ -78,6 +78,7 @@ impl ReportDrain {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Reporter {
     pending: Arc<Mutex<VecDeque<Operation>>>,
     wake: mpsc::SyncSender<()>,
@@ -192,6 +193,7 @@ mod tests {
         });
         for time in 1..=1000 {
             push(Operation::SessionEvent {
+                turn_complete: false,
                 execution_id: "run".into(),
                 provider_session_id: None,
                 state: Some(crate::core::exec::Attention::Working),

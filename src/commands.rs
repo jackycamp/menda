@@ -371,6 +371,7 @@ fn send_session_event(
 ) -> Result<()> {
     let observed_at = crate::core::exec::attention_time();
     let mut state = Some(state);
+    let turn_complete = unless_background || payload.is_some();
     let mut provider_session_id = None;
     if unless_background {
         ensure!(
@@ -410,6 +411,7 @@ fn send_session_event(
         std::env::var(EXECUTION_ID_ENV).context("run this command inside a Menda terminal")?;
     let socket = std::env::var_os(SOCKET_ENV).context("missing Menda socket")?;
     let operation = Operation::SessionEvent {
+        turn_complete,
         observed_at: Some(observed_at),
         execution_id,
         state,

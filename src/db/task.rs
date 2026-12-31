@@ -15,7 +15,7 @@ use crate::core::task::{ManualStatus, Task, TaskDraft, TaskStatus, instructions,
 use super::Error;
 use super::events::TaskChange;
 use super::layout::{self, Spot};
-use super::project::{project, read_project};
+use super::project::{project, project_by_id};
 use super::rows::{bounded_rows, read_json, timestamp};
 use super::session::set_attention;
 
@@ -46,6 +46,7 @@ pub(crate) fn create(
         has_started_run: false,
         task_report: None,
         manual_status: None,
+        unread_reply: None,
         latest_output_id: None,
         latest_step_event_id: None,
         latest_workflow_id: None,
@@ -201,7 +202,7 @@ const TASK_FIELDS: &str = "id,project_id,title,objective,acceptance,revision,cre
     CASE WHEN json_valid(managed) THEN managed END,
     CASE WHEN json_valid(checkout) THEN checkout END,
     (SELECT json_group_array(from_task_id ORDER BY rowid) FROM task_links WHERE to_task_id=tasks.id),
-    json_quote(manual_status)";
+    json_quote(manual_status),unread_reply";
 
 pub(crate) fn todo(connection: &Connection, id: &str) -> Result<Task, Error> {
     connection
@@ -221,6 +222,7 @@ fn read_todo(row: &Row<'_>) -> rusqlite::Result<Task> {
         has_started_run: row.get(14)?,
         task_report: read_json(row, 11)?,
         manual_status: read_json(row, 20)?,
+        unread_reply: read_json(row, 21)?,
         latest_output_id: row.get(12)?,
         latest_step_event_id: row.get(16)?,
         latest_workflow_id: row.get(13)?,
@@ -272,11 +274,7 @@ fn revised_change(
     if task.revision != revision {
         return Err(stale);
     }
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&task.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(transaction, &task.project_id)?;
     let now = timestamp()?;
     task.revision += 1;
     task.updated_at = now;
@@ -312,6 +310,29 @@ pub(crate) fn rename(
         params![task.title, task.revision, task.updated_at, task.id],
     )?;
     Ok(change)
+}
+
+pub(crate) fn mark_reply_read(
+    tx: &Transaction<'_>,
+    id: &str,
+    token: i64,
+) -> Result<Option<TaskChange>, Error> {
+    if tx.execute(
+        "UPDATE tasks SET unread_reply=NULL WHERE id=?1 AND deleted_at IS NULL
+         AND json_extract(unread_reply,'$.token')=?2",
+        params![id, token],
+    )? == 0
+    {
+        return Ok(None);
+    }
+    let task = todo(tx, id)?;
+    let project = project_by_id(tx, &task.project_id)?;
+    Ok(Some(TaskChange {
+        event_type: "ReplyRead",
+        task,
+        project,
+        timestamp: timestamp()?,
+    }))
 }
 
 pub(crate) fn set_manual_status(
@@ -543,11 +564,7 @@ pub(crate) fn record_report(
         "UPDATE tasks SET revision=?1,updated_at=?2 WHERE id=?3",
         params![task.revision, now, task.id],
     )?;
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&task.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(transaction, &task.project_id)?;
     Ok(TaskChange {
         event_type: kind,
         project,

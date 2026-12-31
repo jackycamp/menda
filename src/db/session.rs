@@ -8,10 +8,10 @@ use crate::core::agent::Provider;
 use crate::core::exec::{
     Execution, Kind, Phase, ProcessIdentity, ProviderSession, Spec, WorkspaceIdentity,
 };
-use crate::core::task::{TaskStatus, instructions};
+use crate::core::task::{TaskStatus, UnreadReply, instructions};
 
 use super::events::TaskChange;
-use super::project::read_project;
+use super::project::project_by_id;
 use super::rows::timestamp;
 use super::task::todo;
 use super::{Error, RecordChange};
@@ -137,11 +137,7 @@ fn persist(
             task.id
         ],
     )?;
-    let project = transaction.query_row(
-        "SELECT id,name,repo_path,created_at,registration FROM projects WHERE id=?1",
-        [&task.project_id],
-        read_project,
-    )?;
+    let project = project_by_id(transaction, &task.project_id)?;
     Ok(TaskChange {
         event_type: kind,
         project,
@@ -301,6 +297,15 @@ pub(crate) fn start(
         finished_at: None,
     };
     tx.execute("INSERT INTO executions(id,workstream_id,record,active,kind,parent_execution_id,owner_pid,attention) VALUES(?1,?2,?3,1,'interactive',?4,?5,'idle')",params![id,task_id,serde_json::to_string(&execution)?,parent,owner_pid])?;
+    if parent.is_some()
+        && let Some(reply) = task.unread_reply
+        && owned(tx, task_id, &reply.execution_id)?.provider_session == execution.provider_session
+    {
+        tx.execute(
+            "UPDATE tasks SET unread_reply=json_set(unread_reply,'$.pending_resume',?1) WHERE id=?2",
+            params![id, task_id],
+        )?;
+    }
     let change = persist(tx, &execution, task.status, "InteractiveOpening")?;
     let prompt = if parent.is_none() && !task.has_started_run {
         instructions::checked(&task.objective)
@@ -441,6 +446,7 @@ pub(crate) fn attention(
     state: Option<crate::core::exec::Attention>,
     provider_session_id: Option<&str>,
     observed_at: Option<i64>,
+    turn_complete: bool,
 ) -> Result<Option<TaskChange>, Error> {
     use crate::core::exec::Attention;
     let mut run = registered(tx, id)?;
@@ -460,36 +466,54 @@ pub(crate) fn attention(
         }
         lead.session_id = Some(id.into());
     }
+    if turn_complete {
+        let provider = run.provider_session.as_ref().map(|lead| lead.provider);
+        match (provider, provider_session_id, state) {
+            (Some(Provider::Codex), Some(_), Some(Attention::Idle))
+            | (Some(Provider::Claude), None, Some(Attention::Working | Attention::Idle)) => {}
+            _ => return Err(Error::Validation("Invalid turn completion.".into())),
+        }
+    }
+    let task = todo(tx, &run.task_id)?;
     let Some(state) = state else {
         if provider_session_id.is_none() {
             return Err(Error::Validation("Session identity is required.".into()));
         }
-        return persist(
-            tx,
-            &run,
-            todo(tx, &run.task_id)?.status,
-            "SessionIdentified",
-        )
-        .map(Some);
+        // Wait for the provider to identify the conversation before a view counts as a read.
+        if let Some(mut reply) = task.unread_reply
+            && reply.pending_resume.as_deref() == Some(id)
+        {
+            reply.execution_id = run.id.clone();
+            reply.pending_resume = None;
+            tx.execute(
+                "UPDATE tasks SET unread_reply=?1 WHERE id=?2",
+                params![serde_json::to_string(&reply)?, task.id],
+            )?;
+        }
+        return persist(tx, &run, task.status, "SessionIdentified").map(Some);
     };
     if matches!(state, Attention::Failed | Attention::Finished) {
         return Err(Error::Validation(
             "Session event must be working, idle, or waiting.".into(),
         ));
     }
-    set_attention_at(
-        tx,
-        id,
-        state,
-        observed_at.unwrap_or_else(crate::core::exec::attention_time),
-    )?;
-    persist(
-        tx,
-        &run,
-        todo(tx, &run.task_id)?.status,
-        "SessionAttentionChanged",
-    )
-    .map(Some)
+    let now = crate::core::exec::attention_time();
+    let observed_at = observed_at.unwrap_or(now).min(now);
+    set_attention_at(tx, id, state, observed_at)?;
+    // The next prompt can arrive before the previous reply. Keep the reply's
+    // timestamp after it's read so a duplicate can't mark it unread again.
+    if turn_complete {
+        let reply = UnreadReply {
+            execution_id: run.id.clone(),
+            token: task.revision + 1,
+            pending_resume: None,
+        };
+        tx.execute(
+            "UPDATE tasks SET unread_reply=?1,reply_observed_at=?3 WHERE id=?2 AND reply_observed_at<?3",
+            params![serde_json::to_string(&reply)?, task.id, observed_at],
+        )?;
+    }
+    persist(tx, &run, task.status, "SessionAttentionChanged").map(Some)
 }
 
 fn resolve(connection: &Connection, project_id: &str) -> Result<WorkspaceIdentity, Error> {

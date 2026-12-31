@@ -16,18 +16,17 @@ use eframe::egui::{self, Color32, Context, Frame, Rect, RichText, Ui, Vec2, vec2
 use crate::core::geom::MapView;
 pub use crate::core::geom::{HexCell, neighbors};
 #[cfg(test)]
-pub(super) use canvas::{BLOCKED, CURSOR};
+pub(super) use canvas::{BLOCKED, CURSOR, UNREAD};
 use canvas::{Camera, Offscreen, Outlines, status_color};
 pub(super) use canvas::{StatusGroup, TITLE_TEXT};
 use cursor::Cursor;
 use keys::MapAction;
 #[cfg(test)]
 pub(super) use keys::bound_keys;
-use scene::MapTask;
 
 pub use super::window::run_window;
+pub(super) use scene::{MapTask, Territory, World};
 pub use scene::{SceneTask, SceneTerritory, Status};
-pub(super) use scene::{Territory, World};
 
 const MUTED: Color32 = Color32::from_rgb(155, 174, 165);
 

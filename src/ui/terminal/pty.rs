@@ -97,6 +97,7 @@ pub(super) struct Terminal {
     /// Neovim needs Ctrl+J, Ctrl+K, Ctrl+U and Ctrl+D, so only agent terminals
     /// take these keys to scroll the view.
     pub(super) scroll_keys: bool,
+    pub(super) reader: Option<super::launch::ReplyReader>,
 }
 
 impl Terminal {
@@ -160,6 +161,7 @@ impl Terminal {
             &size,
             listener.clone(),
         )));
+        let reader = session.as_ref().map(|session| session.reader());
         let io = Io::start(&options, size.into(), Arc::clone(&grid), listener, session)
             .context("opening the agent terminal")?;
         Ok(Self {
@@ -174,6 +176,7 @@ impl Terminal {
             scroll: ScrollAccumulator::default(),
             selection_input: SelectionInput::default(),
             scroll_keys: false,
+            reader,
         })
     }
 
