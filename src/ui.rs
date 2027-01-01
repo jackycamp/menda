@@ -205,7 +205,7 @@ impl App {
         }
     }
 
-    fn apply_menu_keys(&mut self, ctx: &UiContext) {
+    fn apply_menu_keys(&mut self, ctx: &UiContext, status_list_open: bool) {
         let selected = self
             .map
             .selected
@@ -246,6 +246,12 @@ impl App {
                 Selection::Territory { project, .. } => new_task_draft(project, cell),
                 Selection::Empty(_) | Selection::Task(..) => None,
             },
+            Some(MenuKeyAction::Dismiss) => {
+                if !status_list_open {
+                    self.map.select(ctx, None);
+                }
+                None
+            }
             Some(MenuKeyAction::MoveTask) => {
                 if self.map.selected_task().is_some() && !self.move_in_flight() {
                     self.forget_move_error();
@@ -452,10 +458,10 @@ impl App {
         {
             self.saved.form = None;
         }
-        self.apply_menu_keys(ctx);
+        let status_list_open = self.task_menu.take_status_list_open();
+        self.apply_menu_keys(ctx, status_list_open);
         let form_open = self.saved.form.is_some();
         let saving = self.saved.form.as_ref().is_some_and(Form::is_saving);
-        let status_list_open = self.task_menu.take_status_list_open();
         self.end_move_when_due(ctx, status_list_open);
         if !status_list_open
             && self.terminals.escape(ctx)

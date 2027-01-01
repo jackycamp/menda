@@ -10,7 +10,8 @@ use super::support::{
     MONITORING, OUTPUTS, OVERVIEW, PANEL_CORNER, SETTINGS, card_fixture, card_text, click,
     click_tab, drag, drag_menu, escape, find_text, find_text_in, fixture_daemon,
     fixture_repository, frame, frame_at, frame_on, key_down, key_up, map_fixture, new_app,
-    open_task_menu, press, scroll_at, scroll_menu, settle, task_menu_rect, text_position, wait_for,
+    open_task_menu, press, scroll_at, scroll_menu, settle, task_menu_rect, text_position, typed,
+    wait_for,
 };
 use crate::app_data::AppData;
 use crate::ipc::{Operation, ResponseBody, client};
@@ -476,6 +477,25 @@ fn ctrl_tab_steps_through_the_tabs_without_moving_the_focus() {
         OUTPUTS,
         "a focused widget keeps Ctrl+Tab"
     );
+}
+
+#[test]
+fn wd_closes_the_menu_and_keeps_the_cursor_on_the_task() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let mut app = card_fixture(&directory);
+    app.menu_keys = MenuKeys::new(Duration::from_millis(500));
+    let ctx = UiContext::default();
+    frame(&ctx, &mut app, Vec::new());
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+
+    frame_at(&ctx, &mut app, typed("w"), Some(10.0));
+    frame_at(&ctx, &mut app, typed("d"), Some(10.5));
+    assert_eq!(app.map.selected, Some((0, 0)), "the prefix expired");
+    frame_at(&ctx, &mut app, typed("w"), Some(11.0));
+    frame_at(&ctx, &mut app, typed("d"), Some(11.25));
+    assert_eq!(app.map.selected, None);
+    assert_eq!(app.map.shown_cursor(), Some((0, 0)));
 }
 
 #[test]
