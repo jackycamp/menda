@@ -23,8 +23,22 @@ const ANSI: [u32; 16] = [
     0xff9a96, 0xb9dea9, 0xffdda3, 0xa2c8fd, 0xe2b6f3, 0xaef1ec, 0xf7faf3,
 ];
 
+pub(super) struct TerminalResponse {
+    pub(super) viewing_latest: bool,
+    pub(super) dismiss: bool,
+}
+
 impl Terminal {
-    pub(super) fn release_focus(&self, ctx: &egui::Context) {
+    fn cancel_prefix(&mut self) {
+        if let Some(keys) = &mut self.agent_keys
+            && let Some(text) = keys.cancel_prefix()
+        {
+            self.input(text.into_bytes(), false);
+        }
+    }
+
+    pub(super) fn release_focus(&mut self, ctx: &egui::Context) {
+        self.cancel_prefix();
         if let Some(id) = self.input_id {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
@@ -37,7 +51,7 @@ impl Terminal {
                 .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, take_focus: bool) -> bool {
+    pub(super) fn show(&mut self, ui: &mut Ui, take_focus: bool) -> TerminalResponse {
         let font = FontId::monospace(13.0);
         let step = ui.fonts(|fonts| {
             vec2(
@@ -74,14 +88,20 @@ impl Terminal {
         if drop_target && !self.ended {
             let dropped = ui.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
             if let Some(text) = input::dropped_paths(&dropped) {
+                self.cancel_prefix();
                 area.request_focus();
                 let mode = *self.grid.lock().mode();
                 self.input(input::paste(&text, mode), false);
             }
         }
         self.scroll_input(ui, &area, rect, step);
+        let press = selection_press(&area);
+        if press.is_some() {
+            self.cancel_prefix();
+        }
         self.selection_input
-            .update(ui, &area, rect, step, &mut self.grid.lock());
+            .update(ui, &area, rect, step, press, &mut self.grid.lock());
+        let mut dismiss = false;
         if area.has_focus() {
             ui.memory_mut(|memory| {
                 memory.set_focus_lock_filter(
@@ -98,7 +118,20 @@ impl Terminal {
                 let grid = self.grid.lock();
                 (*grid.mode(), grid.screen_lines())
             };
-            let (events, modifiers) = ui.input(|input| (input.events.clone(), input.modifiers));
+            let (mut events, modifiers, now) =
+                ui.input(|input| (input.events.clone(), input.modifiers, input.time));
+            if let Some(keys) = &mut self.agent_keys
+                && !self.ended
+            {
+                let was_normal = keys.normal();
+                dismiss = keys.filter(&mut events, now);
+                if let Some(delay) = keys.remaining(now) {
+                    ui.ctx().request_repaint_after(delay);
+                }
+                if keys.normal() != was_normal {
+                    ui.ctx().request_repaint();
+                }
+            }
             for event in &events {
                 if input::is_copy(event, modifiers) {
                     if let Some(text) = self
@@ -109,7 +142,7 @@ impl Terminal {
                     {
                         ui.ctx().copy_text(text);
                     }
-                } else if self.scroll_keys
+                } else if self.agent_keys.is_some()
                     && let Some(lines) = input::scroll_lines(event, screen_lines)
                 {
                     self.grid.lock().scroll_display(Scroll::Delta(lines));
@@ -127,6 +160,8 @@ impl Terminal {
                     self.input(bytes, submit);
                 }
             }
+        } else {
+            self.cancel_prefix();
         }
         area.context_menu(|ui| {
             let text = self
@@ -174,7 +209,10 @@ impl Terminal {
                 painter.vline(at.x + 1.0, at.y..=at.y + step.y, (1.5, TEXT));
             }
         }
-        at_bottom && has_text && ui.is_visible() && ui.input(|i| i.focused)
+        TerminalResponse {
+            viewing_latest: at_bottom && has_text && ui.is_visible() && ui.input(|i| i.focused),
+            dismiss,
+        }
     }
 
     fn scroll_input(&mut self, ui: &Ui, area: &Response, rect: Rect, step: Vec2) {
@@ -187,6 +225,7 @@ impl Terminal {
         if lines == 0 {
             return;
         }
+        self.cancel_prefix();
         let modifiers = ui.input(|input| input.modifiers);
         if modifiers.shift || self.ended {
             self.grid.lock().scroll_display(Scroll::Delta(lines));
@@ -366,6 +405,24 @@ pub(super) struct SelectionInput {
     next_scroll: f64,
 }
 
+fn selection_press(area: &Response) -> Option<Pos2> {
+    let press = area.ctx.input(|input| {
+        // The press and release can arrive in one frame. The pointer's
+        // current position is then the endpoint, not the selection anchor.
+        input.events.iter().find_map(|event| match event {
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        })
+    })?;
+    (area.rect.contains(press) && area.ctx.layer_id_at(press) == Some(area.layer_id))
+        .then_some(press)
+}
+
 impl SelectionInput {
     fn update<T: EventListener>(
         &mut self,
@@ -373,31 +430,18 @@ impl SelectionInput {
         area: &Response,
         rect: Rect,
         step: Vec2,
+        press: Option<Pos2>,
         term: &mut Term<T>,
     ) {
-        let (press, down, released, pointer, time) = ui.input(|input| {
+        let (down, released, pointer, time) = ui.input(|input| {
             (
-                // The press and release can arrive in one frame. The pointer's
-                // current position is then the endpoint, not the selection anchor.
-                input.events.iter().find_map(|event| match event {
-                    Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: true,
-                        ..
-                    } => Some(*pos),
-                    _ => None,
-                }),
                 input.pointer.primary_down(),
                 input.pointer.primary_released(),
                 input.pointer.interact_pos(),
                 input.time,
             )
         });
-        if let Some(press) = press
-            && area.rect.contains(press)
-            && ui.ctx().layer_id_at(press) == Some(area.layer_id)
-        {
+        if let Some(press) = press {
             area.request_focus();
             self.dragging = true;
             self.next_scroll = time;

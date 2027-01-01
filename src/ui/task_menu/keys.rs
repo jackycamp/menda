@@ -15,6 +15,7 @@ pub(in crate::ui) enum MenuKeyAction {
     AddTask,
     MoveTask,
     OpenStatusList,
+    Dismiss,
 }
 
 struct SingleKey {
@@ -51,10 +52,11 @@ const fn sequence(prefix: Key, second: Key, action: MenuKeyAction) -> KeySequenc
     }
 }
 
-const SEQUENCES: [KeySequence; 3] = [
+const SEQUENCES: [KeySequence; 4] = [
     sequence(Key::C, Key::C, MenuKeyAction::OpenAgent(Provider::Claude)),
     sequence(Key::C, Key::X, MenuKeyAction::OpenAgent(Provider::Codex)),
     sequence(Key::R, Key::N, MenuKeyAction::RenameTask),
+    sequence(Key::W, Key::D, MenuKeyAction::Dismiss),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

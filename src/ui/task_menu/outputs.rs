@@ -228,7 +228,7 @@ mod tests {
                 next: None,
             }),
         ));
-        let mut terminals = Sessions::default();
+        let mut terminals = Sessions::new(crate::config::Config::default().key_sequence_timeout);
         let ctx = Context::default();
         let mut height = 0.0;
         let mut show = |ui: &mut Ui| {

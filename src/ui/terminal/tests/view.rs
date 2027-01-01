@@ -8,8 +8,10 @@ mod interaction {
         vec2,
     };
 
+    use crate::ui::terminal::agent_keys::AgentKeys;
     use crate::ui::terminal::pty::Terminal;
     use crate::ui::terminal::tests::support::{shell, wait_for};
+    use crate::ui::tests::support::typed;
 
     fn frame(ctx: &egui::Context, terminal: &mut Terminal, mut input: RawInput) -> bool {
         let mut viewing_latest = false;
@@ -18,7 +20,8 @@ mod interaction {
             let first_frame = terminal.input_id.is_none();
             viewing_latest = egui::CentralPanel::default()
                 .show(ctx, |ui| terminal.show(ui, first_frame))
-                .inner;
+                .inner
+                .viewing_latest;
         });
         viewing_latest
     }
@@ -129,7 +132,51 @@ mod interaction {
     }
 
     #[test]
-    fn scroll_keys_flag_makes_ctrl_keys_scroll_history_instead_of_reaching_the_child() {
+    fn agent_flushes_j_on_an_idle_frame_and_when_focus_leaves() {
+        let directory = tempfile::tempdir().expect("private terminal workspace");
+        let ctx = egui::Context::default();
+        let mut terminal = shell(
+            &ctx,
+            directory.path(),
+            "stty raw -echo; printf READY; dd bs=1 of=input.bin 2>/dev/null",
+        );
+        terminal.agent_keys = Some(AgentKeys::new(std::time::Duration::from_secs(1)));
+        wait_for(&mut terminal, "the terminal fixture", |terminal| {
+            terminal.test_text().contains("READY")
+        });
+        let input = directory.path().join("input.bin");
+        let at = |time, events, focused| RawInput {
+            time: Some(time),
+            events,
+            focused,
+            ..Default::default()
+        };
+        frame(&ctx, &mut terminal, at(1.0, typed("j"), true));
+        frame(&ctx, &mut terminal, at(1.2, vec![], true));
+        wait_for(&mut terminal, "lone j", |_| {
+            fs::read(&input).is_ok_and(|bytes| bytes == b"j")
+        });
+        frame(&ctx, &mut terminal, at(2.0, typed("j"), true));
+        frame(&ctx, &mut terminal, at(2.05, vec![], false));
+        wait_for(&mut terminal, "j on focus loss", |_| {
+            fs::read(&input).is_ok_and(|bytes| bytes == b"jj")
+        });
+        let mut events = typed("jk");
+        events.push(Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        frame(&ctx, &mut terminal, at(3.0, events, true));
+        wait_for(&mut terminal, "Escape in Normal mode", |_| {
+            fs::read(&input).is_ok_and(|bytes| bytes == b"jj\x1b")
+        });
+    }
+
+    #[test]
+    fn agent_ctrl_keys_scroll_history_instead_of_reaching_the_child() {
         let directory = tempfile::tempdir().expect("private terminal workspace");
         let ctx = egui::Context::default();
         let mut terminal = shell(
@@ -157,7 +204,7 @@ mod interaction {
         let offset = |terminal: &Terminal| terminal.grid.lock().grid().display_offset();
         frame(&ctx, &mut terminal, ctrl(&[Key::U]));
         assert_eq!(offset(&terminal), 0);
-        terminal.scroll_keys = true;
+        terminal.agent_keys = Some(AgentKeys::new(std::time::Duration::from_secs(1)));
         let half = terminal.grid.lock().screen_lines() / 2;
         frame(&ctx, &mut terminal, ctrl(&[Key::K, Key::K]));
         assert_eq!(offset(&terminal), 2);
@@ -292,14 +339,26 @@ mod interaction {
             wait_for(&mut terminal, "the terminal fixture", |terminal| {
                 terminal.test_text().contains("READY")
             });
-            frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
+            terminal.agent_keys = Some(AgentKeys::new(std::time::Duration::from_secs(1)));
+            frame(
+                &ctx,
+                &mut terminal,
+                RawInput {
+                    events: typed("j"),
+                    ..wheel(0.0, Modifiers::NONE)
+                },
+            );
             frame(&ctx, &mut terminal, wheel(32.0, Modifiers::NONE));
             let input = directory.path().join("input.bin");
-            wait_for(&mut terminal, "the terminal fixture", |_| {
-                fs::read(&input).is_ok_and(|bytes| bytes.len() >= 3)
+            terminal.write(b"END".to_vec());
+            wait_for(&mut terminal, "wheel and marker", |_| {
+                fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"END"))
             });
             let bytes = fs::read(input).expect("alternate scroll keys");
-            assert!(bytes.chunks_exact(3).all(|bytes| bytes == arrow));
+            assert_eq!(bytes[0], b'j', "pending text precedes wheel input");
+            let arrows = &bytes[1..bytes.len() - 3];
+            assert!(!arrows.is_empty());
+            assert!(arrows.chunks(3).all(|bytes| bytes == arrow));
         }
     }
 
@@ -463,9 +522,11 @@ mod selection {
         RawInput, Rect, Vec2, vec2,
     };
 
+    use crate::ui::terminal::agent_keys::AgentKeys;
     use crate::ui::terminal::pty::Terminal;
     use crate::ui::terminal::tests::support::{shell, wait_for};
     use crate::ui::terminal::view::SELECTION_BG;
+    use crate::ui::tests::support::typed;
 
     fn frame(
         ctx: &egui::Context,
@@ -605,7 +666,16 @@ mod selection {
         wait_for(&mut terminal, "the terminal fixture", |terminal| {
             terminal.test_text().contains("alpha beta")
         });
-        let (_, rect, step) = frame(&ctx, &mut terminal, RawInput::default());
+        terminal.agent_keys = Some(AgentKeys::new(std::time::Duration::from_secs(1)));
+        let (_, rect, step) = frame(
+            &ctx,
+            &mut terminal,
+            RawInput {
+                events: typed("j"),
+                time: Some(1.0),
+                ..Default::default()
+            },
+        );
         let from = rect.min + step * 0.1;
         let to = rect.min + vec2(step.x * 5.1, step.y * 0.1);
         frame(
@@ -618,6 +688,15 @@ mod selection {
                     Event::PointerMoved(to),
                     button(to, false),
                 ],
+                ..Default::default()
+            },
+        );
+        // Advancing past the jk deadline must not clear the new selection.
+        frame(
+            &ctx,
+            &mut terminal,
+            RawInput {
+                time: Some(1.5),
                 ..Default::default()
             },
         );

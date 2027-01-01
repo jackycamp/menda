@@ -377,7 +377,7 @@ pub(super) fn key_up(key: Key, modifiers: Modifiers) -> Event {
 }
 
 // egui-winit sends the text of a letter right after its key press.
-pub(super) fn typed(letters: &str) -> Vec<Event> {
+pub(in crate::ui) fn typed(letters: &str) -> Vec<Event> {
     letters
         .chars()
         .flat_map(|letter| {

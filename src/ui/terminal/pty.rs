@@ -23,6 +23,7 @@ use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, kill_process, kill_process_group, waitid,
 };
 
+use super::agent_keys::AgentKeys;
 use super::view::{ScrollAccumulator, SelectionInput, TEXT, from_rgb, indexed};
 
 #[derive(Clone)]
@@ -94,9 +95,8 @@ pub(super) struct Terminal {
     pub(super) input_id: Option<egui::Id>,
     pub(super) scroll: ScrollAccumulator,
     pub(super) selection_input: SelectionInput,
-    /// Neovim needs Ctrl+J, Ctrl+K, Ctrl+U and Ctrl+D, so only agent terminals
-    /// take these keys to scroll the view.
-    pub(super) scroll_keys: bool,
+    /// Neovim handles its own shortcuts, including Ctrl+J, Ctrl+K, Ctrl+U and Ctrl+D.
+    pub(super) agent_keys: Option<AgentKeys>,
     pub(super) reader: Option<super::launch::ReplyReader>,
 }
 
@@ -175,7 +175,7 @@ impl Terminal {
             input_id: None,
             scroll: ScrollAccumulator::default(),
             selection_input: SelectionInput::default(),
-            scroll_keys: false,
+            agent_keys: None,
             reader,
         })
     }
