@@ -529,6 +529,13 @@ fn jkwd_hides_the_agent_and_menu_without_ending_the_session_or_typing_commands()
     frame_at(&ctx, &mut app, typed("w"), Some(11.0));
     frame_at(&ctx, &mut app, typed("d"), Some(12.0));
     assert!(app.terminals.shown(), "the command expired");
+    frame(&ctx, &mut app, typed("i"));
+    input(&ctx, &mut app, "clear");
+    wait_for(&ctx, &mut app, "no leaked command keys", |app| {
+        agent_contains(app, &task, "REPLY=clear")
+    });
+
+    frame(&ctx, &mut app, typed("jk"));
     frame_at(&ctx, &mut app, typed("w"), Some(13.0));
     frame_at(&ctx, &mut app, typed("d"), Some(13.75));
     assert!(!app.terminals.shown());
