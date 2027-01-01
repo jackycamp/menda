@@ -187,7 +187,7 @@ impl App {
         Self {
             map,
             saved,
-            terminals: Sessions::default(),
+            terminals: Sessions::new(key_sequence_timeout),
             task_menu: task_menu::Menu::default(),
             menu_keys: MenuKeys::new(key_sequence_timeout),
             task_move: None,
@@ -495,8 +495,11 @@ impl App {
             self.task_menu.deselect();
         }
         if let Some(index) = self.terminals.sync(ctx, selected_task, &self.map.world) {
-            let task = &mut self.map.world.tasks[index];
-            terminal::show_panel(ctx, |ui| self.terminals.pane(ui, task));
+            terminal::show_panel(ctx, |ui| {
+                if self.terminals.pane(ui, &mut self.map.world.tasks[index]) {
+                    self.map.select(ctx, None);
+                }
+            });
             return;
         }
         let Some(cell) = self.map.selected else {

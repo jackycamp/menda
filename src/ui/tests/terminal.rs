@@ -6,9 +6,10 @@ use eframe::egui::{Context as UiContext, Event, FullOutput, Key, Modifiers, Pos2
 use rustix::process::{Pid, test_kill_process};
 
 use super::support::{
-    MONITORING, OVERVIEW, SETTINGS, card_text, card_text_matching, click, click_before_next_frame,
-    click_tab, find_text, find_text_matching, fixture_daemon, fixture_repository, frame, frame_at,
-    new_app, press, text_position, typed, typed_line, wait_for,
+    MONITORING, OVERVIEW, SETTINGS, card_fixture, card_text, card_text_matching, click,
+    click_before_next_frame, click_tab, find_text, find_text_matching, fixture_daemon,
+    fixture_repository, frame, frame_at, new_app, open_task_menu, press, show_shell, text_position,
+    typed, typed_line, wait_for,
 };
 use crate::app_data::AppData;
 use crate::core::agent::Provider;
@@ -487,6 +488,93 @@ fn a_task_shows_its_hidden_agent_terminal_again_instead_of_a_second_session() {
             .iter()
             .all(|run| run.interactive() && run.phase.stopped() && run.process.is_some())
     );
+}
+
+fn open_typing_fixture(fixture: &Fixture, ctx: &UiContext) -> (App, String) {
+    let task = fixture.task(fixture.project(), "Typing");
+    let mut app = fixture.app(ctx);
+    click(ctx, &mut app, "Typing");
+    wait_card(ctx, &mut app, "Open Codex");
+    frame(ctx, &mut app, typed("cx"));
+    wait_for(ctx, &mut app, "Codex ready", |app| {
+        agent_contains(app, &task.id, "manual codex READY")
+    });
+    (app, task.id)
+}
+
+#[test]
+fn jkwd_hides_the_agent_and_menu_without_ending_the_session_or_typing_commands() {
+    let fixture = Fixture::new();
+    let ctx = UiContext::default();
+    let (mut app, task) = open_typing_fixture(&fixture, &ctx);
+    let pid = fixture.pid("codex-manual");
+    assert!(card_text(&ctx, &mut app, "INSERT"));
+    frame(&ctx, &mut app, typed("draftjkwd"));
+    assert!(!app.terminals.shown());
+    assert_eq!(app.map.selected, None);
+
+    click(&ctx, &mut app, "Typing");
+    frame(&ctx, &mut app, typed("cx"));
+    assert!(card_text(&ctx, &mut app, "INSERT"));
+    frame(&ctx, &mut app, typed("jkitype"));
+    input(&ctx, &mut app, "d");
+    wait_for(&ctx, &mut app, "draft plus text after i", |app| {
+        agent_contains(app, &task, "REPLY=drafttyped")
+    });
+    assert_eq!(fixture.pid("codex-manual"), pid);
+
+    frame_at(&ctx, &mut app, typed("j"), Some(10.0));
+    frame_at(&ctx, &mut app, typed("k"), Some(10.199));
+    assert!(card_text(&ctx, &mut app, "NORMAL"));
+    frame_at(&ctx, &mut app, typed("w"), Some(11.0));
+    frame_at(&ctx, &mut app, typed("d"), Some(12.0));
+    assert!(app.terminals.shown(), "the command expired");
+    frame_at(&ctx, &mut app, typed("w"), Some(13.0));
+    frame_at(&ctx, &mut app, typed("d"), Some(13.75));
+    assert!(!app.terminals.shown());
+    assert_eq!(app.map.selected, None);
+}
+
+#[test]
+fn agent_typing_preserves_slow_jk_paste_and_pending_j_on_hide() {
+    let fixture = Fixture::new();
+    let ctx = UiContext::default();
+    let (mut app, task) = open_typing_fixture(&fixture, &ctx);
+    frame_at(&ctx, &mut app, typed("j"), Some(10.0));
+    frame_at(&ctx, &mut app, typed("k"), Some(10.2));
+    frame(&ctx, &mut app, typed("jwdj"));
+    frame(&ctx, &mut app, vec![Event::Paste("jkwd".into())]);
+    frame(&ctx, &mut app, typed("j"));
+    press(&ctx, &mut app, Key::Escape, Modifiers::SHIFT);
+    assert!(!app.terminals.shown());
+    click(&ctx, &mut app, "Typing");
+    frame(&ctx, &mut app, typed("cx"));
+    frame(&ctx, &mut app, typed("k"));
+    input(&ctx, &mut app, "end");
+    wait_for(&ctx, &mut app, "literal text in order", |app| {
+        agent_contains(app, &task, "REPLY=jkjwdjjkwdjkend")
+    });
+}
+
+#[test]
+fn file_terminals_receive_jkwd_literally() {
+    let directory = tempfile::tempdir().expect("private map data");
+    let ctx = UiContext::default();
+    let mut app = card_fixture(&directory);
+    open_task_menu(&ctx, &mut app);
+    show_shell(
+        &ctx,
+        &mut app,
+        &directory,
+        "echo READY; read -r line; echo REPLY=$line",
+    );
+    frame(&ctx, &mut app, typed("jkwd"));
+    press(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    wait_for(&ctx, &mut app, "editor input", |app| {
+        app.terminals
+            .shown_text()
+            .is_some_and(|text| text.contains("REPLY=jkwd"))
+    });
 }
 
 #[test]

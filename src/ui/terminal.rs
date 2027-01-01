@@ -1,6 +1,7 @@
 //! Terminal panel: a task's agent terminal and editors, show/hide/close; find a program on PATH.
 
 mod agent;
+mod agent_keys;
 mod input;
 mod launch;
 mod open_file;
@@ -13,6 +14,7 @@ mod view;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::Duration;
 
 use anyhow::Result;
 use eframe::egui::style::Spacing;
@@ -22,6 +24,7 @@ use eframe::egui::{
 
 use self::agent::AgentLaunch;
 pub(super) use self::agent::TaskConnectionStatus;
+use self::agent_keys::AgentKeys;
 use self::launch::{InteractiveSession, Refused};
 use self::pty::Terminal;
 use self::reporting::{ReportDrain, ReportTicket};
@@ -161,21 +164,21 @@ pub(super) struct Sessions {
     slots: HashMap<SlotKey, Slot>,
     shown: Option<SlotKey>,
     focus: bool,
+    command_timeout: Duration,
     reports: Option<ReportDrain>,
 }
 
-impl Default for Sessions {
-    fn default() -> Self {
+impl Sessions {
+    pub(super) fn new(command_timeout: Duration) -> Self {
         Self {
             slots: HashMap::new(),
             shown: None,
             focus: false,
+            command_timeout,
             reports: Some(ReportDrain::new()),
         }
     }
-}
 
-impl Sessions {
     pub(super) fn close(&mut self) -> Result<()> {
         self.slots.clear();
         self.shown = None;
@@ -219,8 +222,7 @@ impl Sessions {
                 },
             };
             slot.state = match result.and_then(|prepared| prepared.start(ctx)) {
-                Ok(mut terminal) => {
-                    terminal.scroll_keys = key.target == Target::Agent;
+                Ok(terminal) => {
                     if self.shown.is_none() && selected == Some(key.task.as_str()) {
                         show = Some(key.clone());
                     }
@@ -336,7 +338,8 @@ impl Sessions {
         true
     }
 
-    pub(super) fn pane(&mut self, ui: &mut Ui, task: &mut MapTask) {
+    /// Return true when a terminal command also dismisses the task menu.
+    pub(super) fn pane(&mut self, ui: &mut Ui, task: &mut MapTask) -> bool {
         let Some(Slot {
             request,
             title,
@@ -345,12 +348,22 @@ impl Sessions {
         else {
             // An egui window takes the size of its content, so every path fills the panel.
             ui.allocate_space(ui.available_size());
-            return;
+            return false;
         };
         let hide = header_row(
             ui,
             RichText::new(title.as_str()).strong().color(Color32::WHITE),
-            |ui| ui.button("Hide").on_hover_text("Shift+Escape").clicked(),
+            |ui| {
+                let hide = ui.button("Hide").on_hover_text("Shift+Escape").clicked();
+                if let Some(keys) = &terminal.agent_keys
+                    && !terminal.ended()
+                {
+                    let label = if keys.normal() { "NORMAL" } else { "INSERT" };
+                    ui.label(RichText::new(label).monospace().strong())
+                        .on_hover_text("jk for Normal mode · i to type · wd to return to the map");
+                }
+                hide
+            },
         );
         let status = if terminal.ended() {
             terminal.exit_message()
@@ -376,7 +389,12 @@ impl Sessions {
                 .drag_stopped_id()
                 .and_then(|id| ui.ctx().read_response(id))
                 .is_some_and(|response| response.layer_id == ui.layer_id());
-            if terminal.show(ui, std::mem::take(&mut self.focus) || refocus)
+            let response = terminal.show(ui, std::mem::take(&mut self.focus) || refocus);
+            if response.dismiss {
+                self.hide(ui.ctx());
+                return true;
+            }
+            if response.viewing_latest
                 && let Some(reader) = &terminal.reader
                 && let Some(key) = &self.shown
                 && let Some(token) = task.mark_reply_read(&reader.execution_id)
@@ -389,12 +407,13 @@ impl Sessions {
                 ui.ctx().request_discard("viewed the agent reply");
             }
         }
+        false
     }
 
     fn hide(&mut self, ctx: &Context) {
         if let Some(key) = self.shown.take() {
             if let Some(TerminalState::Open(terminal)) =
-                self.slots.get(&key).map(|slot| &slot.state)
+                self.slots.get_mut(&key).map(|slot| &mut slot.state)
             {
                 terminal.release_focus(ctx);
             }
@@ -405,6 +424,14 @@ impl Sessions {
 
     fn show(&mut self, ctx: &Context, key: SlotKey) {
         self.hide(ctx);
+        if key.target == Target::Agent
+            && let Some(Slot {
+                state: TerminalState::Open(terminal),
+                ..
+            }) = self.slots.get_mut(&key)
+        {
+            terminal.agent_keys = Some(AgentKeys::new(self.command_timeout));
+        }
         self.shown = Some(key);
         self.focus = true;
         ctx.request_repaint();
