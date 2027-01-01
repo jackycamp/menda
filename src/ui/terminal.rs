@@ -359,7 +359,7 @@ impl Sessions {
                     && !terminal.ended()
                 {
                     let label = if keys.normal() { "NORMAL" } else { "INSERT" };
-                    ui.label(RichText::new(label).monospace().strong())
+                    ui.add(Label::new(RichText::new(label).monospace().strong()).selectable(false))
                         .on_hover_text("jk for Normal mode · i to type · wd to return to the map");
                 }
                 hide
