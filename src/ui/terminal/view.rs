@@ -95,8 +95,12 @@ impl Terminal {
             }
         }
         self.scroll_input(ui, &area, rect, step);
+        let press = selection_press(&area);
+        if press.is_some() {
+            self.cancel_prefix();
+        }
         self.selection_input
-            .update(ui, &area, rect, step, &mut self.grid.lock());
+            .update(ui, &area, rect, step, press, &mut self.grid.lock());
         let mut dismiss = false;
         if area.has_focus() {
             ui.memory_mut(|memory| {
@@ -221,6 +225,7 @@ impl Terminal {
         if lines == 0 {
             return;
         }
+        self.cancel_prefix();
         let modifiers = ui.input(|input| input.modifiers);
         if modifiers.shift || self.ended {
             self.grid.lock().scroll_display(Scroll::Delta(lines));
@@ -400,6 +405,24 @@ pub(super) struct SelectionInput {
     next_scroll: f64,
 }
 
+fn selection_press(area: &Response) -> Option<Pos2> {
+    let press = area.ctx.input(|input| {
+        // The press and release can arrive in one frame. The pointer's
+        // current position is then the endpoint, not the selection anchor.
+        input.events.iter().find_map(|event| match event {
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        })
+    })?;
+    (area.rect.contains(press) && area.ctx.layer_id_at(press) == Some(area.layer_id))
+        .then_some(press)
+}
+
 impl SelectionInput {
     fn update<T: EventListener>(
         &mut self,
@@ -407,31 +430,18 @@ impl SelectionInput {
         area: &Response,
         rect: Rect,
         step: Vec2,
+        press: Option<Pos2>,
         term: &mut Term<T>,
     ) {
-        let (press, down, released, pointer, time) = ui.input(|input| {
+        let (down, released, pointer, time) = ui.input(|input| {
             (
-                // The press and release can arrive in one frame. The pointer's
-                // current position is then the endpoint, not the selection anchor.
-                input.events.iter().find_map(|event| match event {
-                    Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: true,
-                        ..
-                    } => Some(*pos),
-                    _ => None,
-                }),
                 input.pointer.primary_down(),
                 input.pointer.primary_released(),
                 input.pointer.interact_pos(),
                 input.time,
             )
         });
-        if let Some(press) = press
-            && area.rect.contains(press)
-            && ui.ctx().layer_id_at(press) == Some(area.layer_id)
-        {
+        if let Some(press) = press {
             area.request_focus();
             self.dragging = true;
             self.next_scroll = time;

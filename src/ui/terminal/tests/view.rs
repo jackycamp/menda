@@ -339,14 +339,26 @@ mod interaction {
             wait_for(&mut terminal, "the terminal fixture", |terminal| {
                 terminal.test_text().contains("READY")
             });
-            frame(&ctx, &mut terminal, wheel(0.0, Modifiers::NONE));
+            terminal.agent_keys = Some(AgentKeys::new(std::time::Duration::from_secs(1)));
+            frame(
+                &ctx,
+                &mut terminal,
+                RawInput {
+                    events: typed("j"),
+                    ..wheel(0.0, Modifiers::NONE)
+                },
+            );
             frame(&ctx, &mut terminal, wheel(32.0, Modifiers::NONE));
             let input = directory.path().join("input.bin");
-            wait_for(&mut terminal, "the terminal fixture", |_| {
-                fs::read(&input).is_ok_and(|bytes| bytes.len() >= 3)
+            terminal.write(b"END".to_vec());
+            wait_for(&mut terminal, "wheel and marker", |_| {
+                fs::read(&input).is_ok_and(|bytes| bytes.ends_with(b"END"))
             });
             let bytes = fs::read(input).expect("alternate scroll keys");
-            assert!(bytes.chunks_exact(3).all(|bytes| bytes == arrow));
+            assert_eq!(bytes[0], b'j', "pending text precedes wheel input");
+            let arrows = &bytes[1..bytes.len() - 3];
+            assert!(!arrows.is_empty());
+            assert!(arrows.chunks(3).all(|bytes| bytes == arrow));
         }
     }
 
@@ -510,9 +522,11 @@ mod selection {
         RawInput, Rect, Vec2, vec2,
     };
 
+    use crate::ui::terminal::agent_keys::AgentKeys;
     use crate::ui::terminal::pty::Terminal;
     use crate::ui::terminal::tests::support::{shell, wait_for};
     use crate::ui::terminal::view::SELECTION_BG;
+    use crate::ui::tests::support::typed;
 
     fn frame(
         ctx: &egui::Context,
@@ -652,7 +666,16 @@ mod selection {
         wait_for(&mut terminal, "the terminal fixture", |terminal| {
             terminal.test_text().contains("alpha beta")
         });
-        let (_, rect, step) = frame(&ctx, &mut terminal, RawInput::default());
+        terminal.agent_keys = Some(AgentKeys::new(std::time::Duration::from_secs(1)));
+        let (_, rect, step) = frame(
+            &ctx,
+            &mut terminal,
+            RawInput {
+                events: typed("j"),
+                time: Some(1.0),
+                ..Default::default()
+            },
+        );
         let from = rect.min + step * 0.1;
         let to = rect.min + vec2(step.x * 5.1, step.y * 0.1);
         frame(
@@ -665,6 +688,15 @@ mod selection {
                     Event::PointerMoved(to),
                     button(to, false),
                 ],
+                ..Default::default()
+            },
+        );
+        // Advancing past the jk deadline must not clear the new selection.
+        frame(
+            &ctx,
+            &mut terminal,
+            RawInput {
+                time: Some(1.5),
                 ..Default::default()
             },
         );
