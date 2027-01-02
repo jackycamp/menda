@@ -196,10 +196,18 @@ fn launch_arguments(
     let instructions = report_instructions();
     let mut args = match provider {
         Provider::Codex => {
-            let mut args = session_id
-                .map(codex_resume_arguments)
-                .unwrap_or_else(|| vec!["--no-daemon".into()]);
+            let mut args = vec!["--no-daemon".into()];
+            if resume {
+                args.extend([
+                    "resume".into(),
+                    session_id.context("Codex session ID missing.")?,
+                ]);
+            }
             args.extend([
+                "--sandbox".into(),
+                "danger-full-access".into(),
+                "--ask-for-approval".into(),
+                "never".into(),
                 "-c".into(),
                 format!(
                     "developer_instructions={}",
@@ -303,11 +311,6 @@ fn report_instructions() -> String {
          Menda shows them in the task menu and sends them as the first prompt when the user starts \
          the task. Write them so that a new agent can start the task without this conversation."
     )
-}
-
-// The provider handles workspace trust.
-fn codex_resume_arguments(session_id: String) -> Vec<String> {
-    vec!["--no-daemon".into(), "resume".into(), session_id]
 }
 
 #[cfg(test)]
@@ -511,10 +514,64 @@ mod tests {
     }
 
     #[test]
-    fn codex_resume_never_starts_a_new_session() {
+    fn codex_starts_and_resumes_with_full_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = AppData::prepare(&dir.path().join("data")).unwrap();
+        let (start, _) = launch_arguments(Provider::Codex, None, false, None, &data).unwrap();
+        let (resume, _) =
+            launch_arguments(Provider::Codex, Some("session".into()), true, None, &data).unwrap();
+
+        assert_eq!(start[0], "--no-daemon");
+        assert_eq!(resume[..3], ["--no-daemon", "resume", "session"]);
+        assert_eq!(resume[3..], start[1..]);
         assert_eq!(
-            codex_resume_arguments("session".into()),
-            ["--no-daemon", "resume", "session"]
+            start[1..5],
+            [
+                "--sandbox",
+                "danger-full-access",
+                "--ask-for-approval",
+                "never"
+            ]
         );
+        assert!(
+            start
+                .iter()
+                .any(|arg| arg.starts_with("developer_instructions="))
+        );
+    }
+
+    #[test]
+    fn codex_resume_requires_an_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = AppData::prepare(&dir.path().join("data")).unwrap();
+        assert!(launch_arguments(Provider::Codex, None, true, None, &data).is_err());
+    }
+
+    #[test]
+    fn claude_only_gets_its_session_instructions_and_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = AppData::prepare(&dir.path().join("data")).unwrap();
+        for (resume, flag) in [(false, "--session-id"), (true, "--resume")] {
+            let (args, settings) = launch_arguments(
+                Provider::Claude,
+                Some("session".into()),
+                resume,
+                None,
+                &data,
+            )
+            .unwrap();
+            let settings = settings.unwrap();
+            assert_eq!(
+                args,
+                [
+                    flag,
+                    "session",
+                    "--append-system-prompt",
+                    &report_instructions(),
+                    "--settings",
+                    settings.path().to_str().unwrap()
+                ]
+            );
+        }
     }
 }
